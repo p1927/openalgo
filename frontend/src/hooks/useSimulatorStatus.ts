@@ -20,6 +20,7 @@ export interface SimulatorStatus {
   week_dates?: string[]
   data_watermark?: string | null
   active_expiry?: string | null
+  listing_window?: { replay_date?: string | null } | null
 }
 
 interface UseSimulatorStatusOptions {
