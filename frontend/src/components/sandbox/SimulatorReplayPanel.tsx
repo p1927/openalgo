@@ -237,7 +237,7 @@ export function SimulatorReplayPanel() {
             <AlertDescription>Simulator status unavailable: {simError}</AlertDescription>
           </Alert>
         ) : null}
-        {simStatus?.clock ? (
+        {!simError && simStatus?.clock ? (
           <Alert className="md:col-span-4">
             <AlertDescription>
               SIM · {String(simClock.sim_now || '—')} · speed {String(simClock.speed ?? simSpeed)}x
