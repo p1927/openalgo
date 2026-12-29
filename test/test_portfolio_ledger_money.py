@@ -1,5 +1,7 @@
 """Banked profit is net of charges, and paper and live closed trades are not pooled."""
 
+from decimal import Decimal
+
 from database import strategy_book_db  # first: the two modules import each other
 from database import strategy_risk_book_db as risk
 
@@ -68,6 +70,10 @@ def test_a_trade_that_made_less_than_it_cost_is_a_loss(monkeypatch):
         "product": "NRML",
     }
     monkeypatch.setattr(strategy_book_db, "get_closed_trades", lambda **kwargs: [short])
+    # Charges on, whatever another test left in the shared settings.
+    monkeypatch.setattr(
+        "sandbox.charge_manager.brokerage_plan", lambda key: (True, Decimal("20"), Decimal("0.03"))
+    )
     for mode in ("sandbox", "live"):
         got = ledger.get_strategy_performance("u", mode=mode)
         assert got["loss_count"] == 1 and got["total_charges"] > 7.5
