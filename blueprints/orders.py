@@ -24,6 +24,7 @@ from services.position_strategies_service import strategy_positions
 from services.positionbook_service import get_positionbook
 from services.tradebook_service import get_tradebook
 from utils import runtime
+from utils.freeze_slices import partly_sent
 from utils.latency_monitor import track_latency
 from utils.logging import get_logger
 from utils.position_read import says_no_positions
@@ -750,6 +751,14 @@ def close_position():
                 if response and "message" in response
                 else "Failed to close position (broker did not return order ID).",
             }
+            if partly_sent(response):
+                from services.reduce_only_service import name_stops_after_partial
+
+                response_data["closed_quantity"] = response["closed_quantity"]
+                name_stops_after_partial(
+                    response_data, get_api_key_for_tradingview(login_username),
+                    auth_token, broker_name, False, order_data,
+                )
             if res and hasattr(res, "status") and isinstance(res.status, int) and res.status >= 400:
                 status_code = res.status  # Use broker's HTTP error code if available
             else:

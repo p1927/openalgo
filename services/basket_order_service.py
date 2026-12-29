@@ -267,7 +267,11 @@ def place_single_order(
                 "status": "error",
                 "message": message,
                 **unknown_mark(False, 400 if refused else res.status, None),
-                **({"outcome_unknown": True} if partly_sent(response_data) else {}),
+                **(
+                    {"outcome_unknown": True, "orderids": response_data.get("orderids") or []}
+                    if partly_sent(response_data)
+                    else {}
+                ),
             }
             if unanswered:
                 result["outcome_unknown"] = True
@@ -415,6 +419,11 @@ def process_basket_order_with_auth(
                         "quantity": order.get("quantity"),
                         "status": "success",
                         "orderid": response.get("orderid"),
+                        **(
+                            {"orderids": response["orderids"]}  # freeze slices
+                            if response.get("orderids")
+                            else {}
+                        ),
                         "batch_order": True,
                         "is_last_order": i == total_orders - 1,
                     }
