@@ -590,15 +590,16 @@ class ExecutionEngine:
         )
         if needed is None:
             return f"Unable to calculate margin: {message}"
-        extra = needed - order.margin_blocked
-        if extra > 0:
-            success, message = manager._block_margin(extra, f"Order fill: {order.orderid}")
-            if not success:
-                return message
-        elif extra < 0:
-            manager.fund_manager.release_margin(-extra, 0, f"Order fill: {order.orderid}")
-        order.margin_blocked = needed
-        db_session.commit()
+        with FundManager._lock:  # until the order row holds it, as at placement
+            extra = needed - order.margin_blocked
+            if extra > 0:
+                success, message = manager._block_margin(extra, f"Order fill: {order.orderid}")
+                if not success:
+                    return message
+            elif extra < 0:
+                manager.fund_manager.release_margin(-extra, 0, f"Order fill: {order.orderid}")
+            order.margin_blocked = needed
+            db_session.commit()
         return None
 
     def _reject_unfunded(self, order, reason):

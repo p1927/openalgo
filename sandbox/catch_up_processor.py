@@ -33,6 +33,7 @@ def catch_up_mis_squareoff():
     """
     try:
         from database.sandbox_db import SandboxFunds, SandboxPositions, db_session
+        from sandbox.execution_engine import ExecutionEngine
         from sandbox.fund_manager import FundManager
         from sandbox.session_boundary import last_session_expiry_utc
 
@@ -86,59 +87,63 @@ def catch_up_mis_squareoff():
                 continue
 
             try:
-                user_id = position.user_id
-                symbol = position.symbol
-                quantity = position.quantity
-                avg_price = Decimal(str(position.average_price))
-                margin_blocked = Decimal(str(position.margin_blocked or 0))
+                with ExecutionEngine._position_lock, FundManager._lock:
+                    db_session.refresh(position)
+                    if position.quantity == 0:
+                        continue  # another settlement path closed it
+                    user_id = position.user_id
+                    symbol = position.symbol
+                    quantity = position.quantity
+                    avg_price = Decimal(str(position.average_price))
+                    margin_blocked = Decimal(str(position.margin_blocked or 0))
 
-                # Get current LTP for settlement (use last known LTP or avg price)
-                if position.ltp and Decimal(str(position.ltp)) > 0:
-                    settlement_price = Decimal(str(position.ltp))
-                else:
-                    settlement_price = avg_price
+                    # Get current LTP for settlement (use last known LTP or avg price)
+                    if position.ltp and Decimal(str(position.ltp)) > 0:
+                        settlement_price = Decimal(str(position.ltp))
+                    else:
+                        settlement_price = avg_price
 
-                # Calculate realized P&L (apply contract_value for crypto, e.g. 0.01 for ETHUSD.P)
-                from database.token_db import get_symbol_info as _get_sym_info
-                _sym_cv = _get_sym_info(symbol, position.exchange)
-                _cv = Decimal(str(_sym_cv.contract_value)) if _sym_cv and _sym_cv.contract_value else Decimal("1.0")
-                if quantity > 0:
-                    realized_pnl = (settlement_price - avg_price) * Decimal(str(quantity)) * _cv
-                else:
-                    realized_pnl = (avg_price - settlement_price) * Decimal(str(abs(quantity))) * _cv
+                    # Calculate realized P&L (apply contract_value for crypto, e.g. 0.01 for ETHUSD.P)
+                    from database.token_db import get_symbol_info as _get_sym_info
+                    _sym_cv = _get_sym_info(symbol, position.exchange)
+                    _cv = Decimal(str(_sym_cv.contract_value)) if _sym_cv and _sym_cv.contract_value else Decimal("1.0")
+                    if quantity > 0:
+                        realized_pnl = (settlement_price - avg_price) * Decimal(str(quantity)) * _cv
+                    else:
+                        realized_pnl = (avg_price - settlement_price) * Decimal(str(abs(quantity))) * _cv
 
-                logger.info(
-                    f"Catch-up settling stale MIS: {symbol} for {user_id}, "
-                    f"qty={quantity}, pnl={realized_pnl}, margin={margin_blocked}"
-                )
+                    logger.info(
+                        f"Catch-up settling stale MIS: {symbol} for {user_id}, "
+                        f"qty={quantity}, pnl={realized_pnl}, margin={margin_blocked}"
+                    )
 
-                # Update funds - add to realized_pnl but NOT today_realized_pnl
-                funds = SandboxFunds.query.filter_by(user_id=user_id).first()
-                if funds:
-                    # Release margin back to available balance
-                    funds.available_balance += margin_blocked + realized_pnl
-                    funds.used_margin -= margin_blocked
+                    # Update funds - add to realized_pnl but NOT today_realized_pnl
+                    funds = SandboxFunds.query.filter_by(user_id=user_id).first()
+                    if funds:
+                        # Release margin back to available balance
+                        funds.available_balance += margin_blocked + realized_pnl
+                        funds.used_margin -= margin_blocked
 
-                    # Add to all-time realized P&L only (NOT today_realized_pnl)
-                    funds.realized_pnl = (funds.realized_pnl or Decimal("0.00")) + realized_pnl
-                    funds.total_pnl = funds.realized_pnl + (funds.unrealized_pnl or Decimal("0.00"))
+                        # Add to all-time realized P&L only (NOT today_realized_pnl)
+                        funds.realized_pnl = (funds.realized_pnl or Decimal("0.00")) + realized_pnl
+                        funds.total_pnl = funds.realized_pnl + (funds.unrealized_pnl or Decimal("0.00"))
 
-                    # Ensure used_margin doesn't go negative
-                    if funds.used_margin < 0:
-                        funds.used_margin = Decimal("0.00")
+                        # Ensure used_margin doesn't go negative
+                        if funds.used_margin < 0:
+                            funds.used_margin = Decimal("0.00")
 
-                # Update position to closed state
-                position.quantity = 0
-                position.margin_blocked = Decimal("0.00")
-                position.pnl = realized_pnl
-                position.accumulated_realized_pnl = (
-                    position.accumulated_realized_pnl or Decimal("0.00")
-                ) + realized_pnl
-                # DO NOT update today_realized_pnl since this is from a previous day
-                position.today_realized_pnl = Decimal("0.00")
+                    # Update position to closed state
+                    position.quantity = 0
+                    position.margin_blocked = Decimal("0.00")
+                    position.pnl = realized_pnl
+                    position.accumulated_realized_pnl = (
+                        position.accumulated_realized_pnl or Decimal("0.00")
+                    ) + realized_pnl
+                    # DO NOT update today_realized_pnl since this is from a previous day
+                    position.today_realized_pnl = Decimal("0.00")
 
-                db_session.commit()
-                logger.info(f"Catch-up: Settled stale MIS position {symbol} for {user_id}")
+                    db_session.commit()
+                    logger.info(f"Catch-up: Settled stale MIS position {symbol} for {user_id}")
 
             except Exception as e:
                 db_session.rollback()

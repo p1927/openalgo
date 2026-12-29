@@ -799,23 +799,24 @@ def _compensate_failed_fire(gtt, leg_id: int, released: Decimal, order_committed
         )
         return
 
-    restored = True
-    if released > 0:
-        try:
-            restored, reason = FundManager(gtt.user_id).block_margin(
-                released, description=f"GTT {gtt.gtt_id} fire failed"
-            )
-        except Exception:
-            restored = False
-            reason = "block_margin raised"
-            logger.exception(f"GTT {gtt.gtt_id}: restoring margin raised")
+    with FundManager._lock:  # until the GTT row holds it: reconcile credits back unheld margin
+        restored = True
+        if released > 0:
+            try:
+                restored, reason = FundManager(gtt.user_id).block_margin(
+                    released, description=f"GTT {gtt.gtt_id} fire failed"
+                )
+            except Exception:
+                restored = False
+                reason = "block_margin raised"
+                logger.exception(f"GTT {gtt.gtt_id}: restoring margin raised")
 
-        try:
-            gtt.margin_blocked = released if restored else Decimal("0.00")
-            db_session.commit()
-        except Exception:
-            db_session.rollback()
-            logger.exception(f"GTT {gtt.gtt_id}: could not persist the restored margin")
+            try:
+                gtt.margin_blocked = released if restored else Decimal("0.00")
+                db_session.commit()
+            except Exception:
+                db_session.rollback()
+                logger.exception(f"GTT {gtt.gtt_id}: could not persist the restored margin")
 
         if not restored:
             logger.error(
@@ -1321,48 +1322,49 @@ def reclaim_stranded_parents() -> int:
                     default=Decimal("0.00"),
                 )
 
-            restored = True
-            if required > 0:
-                try:
-                    restored, reason = FundManager(gtt.user_id).block_margin(
-                        required, description=f"GTT {gtt.gtt_id} crash recovery"
-                    )
-                except Exception:
-                    restored, reason = False, "block_margin raised"
-                    logger.exception(f"GTT {gtt.gtt_id}: recovery re-block raised")
+            with FundManager._lock:  # until the GTT row holds the margin
+                restored = True
+                if required > 0:
+                    try:
+                        restored, reason = FundManager(gtt.user_id).block_margin(
+                            required, description=f"GTT {gtt.gtt_id} crash recovery"
+                        )
+                    except Exception:
+                        restored, reason = False, "block_margin raised"
+                        logger.exception(f"GTT {gtt.gtt_id}: recovery re-block raised")
 
-            if not restored:
-                logger.error(
-                    f"GTT {gtt.gtt_id}: stranded by an interrupted fire and its "
-                    f"{required} margin could not be restored ({reason}). Marking it "
-                    "rejected rather than re-arming it unfunded."
-                )
+                if not restored:
+                    logger.error(
+                        f"GTT {gtt.gtt_id}: stranded by an interrupted fire and its "
+                        f"{required} margin could not be restored ({reason}). Marking it "
+                        "rejected rather than re-arming it unfunded."
+                    )
+                    db_session.execute(
+                        update(SandboxGTT)
+                        .where(SandboxGTT.gtt_id == gtt.gtt_id)
+                        .values(gtt_status="rejected")
+                    )
+                    db_session.commit()
+                    recovered += 1
+                    continue
+
                 db_session.execute(
                     update(SandboxGTT)
-                    .where(SandboxGTT.gtt_id == gtt.gtt_id)
-                    .values(gtt_status="rejected")
+                    .where(SandboxGTT.gtt_id == gtt.gtt_id, SandboxGTT.gtt_status == "triggered")
+                    .values(
+                        gtt_status="active",
+                        margin_blocked=still_reserved if still_reserved > 0 else required,
+                    )
+                )
+                db_session.execute(
+                    update(SandboxGTTLeg)
+                    .where(
+                        SandboxGTTLeg.gtt_id == gtt.gtt_id,
+                        SandboxGTTLeg.leg_status == "triggering",
+                    )
+                    .values(leg_status="pending", claimed_at=None)
                 )
                 db_session.commit()
-                recovered += 1
-                continue
-
-            db_session.execute(
-                update(SandboxGTT)
-                .where(SandboxGTT.gtt_id == gtt.gtt_id, SandboxGTT.gtt_status == "triggered")
-                .values(
-                    gtt_status="active",
-                    margin_blocked=still_reserved if still_reserved > 0 else required,
-                )
-            )
-            db_session.execute(
-                update(SandboxGTTLeg)
-                .where(
-                    SandboxGTTLeg.gtt_id == gtt.gtt_id,
-                    SandboxGTTLeg.leg_status == "triggering",
-                )
-                .values(leg_status="pending", claimed_at=None)
-            )
-            db_session.commit()
             recovered += 1
             logger.warning(
                 f"GTT {gtt.gtt_id}: recovered from an interrupted fire - back to "
