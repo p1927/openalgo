@@ -43,6 +43,21 @@ def day_order_lapsed(order, now):
     return False
 
 
+def market_closed(symbol, exchange, now):
+    """Is this contract's market shut at ``now``, the broker clock? No exchange trades outside its
+    session, so paper fills nothing then: the order rests until it opens (Trade D686). An exchange the
+    calendar does not cover is never shut.
+    """
+    from database.market_calendar_db import CRYPTO_EXCHANGES, SUPPORTED_EXCHANGES
+    from services.contract_session import contract_session_window
+
+    if exchange not in SUPPORTED_EXCHANGES or exchange in CRYPTO_EXCHANGES:
+        return False
+    now = now.astimezone(IST)
+    window = contract_session_window(symbol, exchange, now.date())
+    return not window or not window["start_ms"] <= now.timestamp() * 1000 <= window["end_ms"]
+
+
 def as_db_utc(aware_local):
     """Convert a timezone-aware local datetime to the naive UTC the database stores.
 
