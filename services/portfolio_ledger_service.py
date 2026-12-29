@@ -125,6 +125,37 @@ def get_portfolio_rollup(user_id: str) -> dict[str, Any]:
     }
 
 
+def _round_trip_charges(trade: dict[str, Any], mode: str) -> float:
+    """What the entry and exit of one closed trade cost, under the saved charge plan.
+
+    A sandbox trade pays nothing with charges switched off; a live one still pays.
+    A row keeps no side, so it is read off the sign of its profit.
+    """
+    from sandbox.charge_manager import charges_for_fill, order_charges
+
+    long = trade["realized_pnl"] * (trade["exit_price"] - trade["entry_price"]) >= 0
+    fills = (("BUY", "entry_price"), ("SELL", "exit_price"))
+    if not long:
+        fills = (("SELL", "entry_price"), ("BUY", "exit_price"))
+
+    total = 0.0
+    for action, price in fills:
+        order = (
+            trade["symbol"],
+            trade["exchange"],
+            trade["product"],
+            action,
+            trade["closed_quantity"],
+            trade[price],
+        )
+        if mode == "live":
+            estimate = order_charges(*order)
+            total += estimate["charges"]["total"] if estimate else 0.0
+        else:
+            total += float(charges_for_fill(*order).total)
+    return total
+
+
 def get_strategy_performance(
     user_id: str, strategy: str | None = None, mode: str = "sandbox"
 ) -> dict[str, Any]:
@@ -136,6 +167,10 @@ def get_strategy_performance(
     that closed some or all of an open leg) — a partial close counts as its
     own event, not a fraction of a "round trip", same as this codebase's
     fill-level P&L accounting elsewhere.
+
+    Every figure is after charges (`_round_trip_charges`, an estimate: a partial
+    close is charged its own entry order), so a trade that made less than it
+    cost is a loss.
 
     Expectancy is `win_rate * average_win + loss_rate * average_loss`
     (`average_loss` is negative) — the standard "expected P&L per trade"
@@ -160,9 +195,11 @@ def get_strategy_performance(
             "gross_profit": 0.0,
             "gross_loss": 0.0,
             "net_pnl": 0.0,
+            "total_charges": 0.0,
         }
 
-    pnls = [t["realized_pnl"] for t in trades]
+    charges = [_round_trip_charges(t, mode) for t in trades]
+    pnls = [round(t["realized_pnl"] - c, 2) for t, c in zip(trades, charges, strict=True)]
     wins = [p for p in pnls if p > 0]
     losses = [p for p in pnls if p < 0]
     trade_count = len(pnls)
@@ -185,4 +222,5 @@ def get_strategy_performance(
         "gross_profit": round(sum(wins), 2),
         "gross_loss": round(sum(losses), 2),
         "net_pnl": round(sum(pnls), 2),
+        "total_charges": round(sum(charges), 2),
     }
