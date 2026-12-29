@@ -119,7 +119,8 @@ def _bars(symbol: str, exchange: str) -> list[dict]:
     if not ok:
         logger.warning(f"No replay bars for {symbol}: {response.get('message')}")
         return []
-    return sorted(response["data"], key=lambda bar: bar["timestamp"])
+    # An untraded strike is never filled or triggered (Trade D685): its flat bars are not prints.
+    return sorted((bar for bar in response["data"] if not bar.get("untraded")), key=lambda bar: bar["timestamp"])
 
 
 def _touch(order, bar) -> Decimal | None:

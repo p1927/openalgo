@@ -235,8 +235,21 @@ def on_sandbox_order_filled(event):
 
 def on_sandbox_auto_squareoff(event):
     """Emit analyzer_update after the sandbox auto-square-off cycle so
-    OrderBook (cancelled MIS orders) and Positions (closed MIS) refresh."""
+    OrderBook (cancelled MIS orders) and Positions (closed MIS) refresh. An exit
+    that found no price is said out loud: the position is still open."""
     _emit_analyzer_update(event)
+    for symbol in event.unfilled:
+        socketio.emit(
+            "order_notification",
+            {
+                "symbol": symbol,
+                "status": "warning",
+                "id": f"squareoff:{symbol}",
+                "stays": True,
+                "message": "Auto square-off not filled: no price to trade at. The position is still "
+                "open; the exit waits for the next usable quote.",
+            },
+        )
 
 
 def on_sandbox_t1_settlement(event):

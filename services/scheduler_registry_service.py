@@ -18,8 +18,9 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Iterator
 from datetime import datetime
-from typing import Any, Iterator
+from typing import Any
 
 from database.auth_db import get_auth_token_broker
 from utils.logging import get_logger
@@ -289,10 +290,11 @@ def stream_scheduler_run_log(job_id: str) -> Iterator[str]:
     ``is_disconnected()`` poll the way FastAPI's routes use.
     """
     from services.scheduler_run_log_buffer import get_logs_since
+    from utils import stream_registry
 
     last_seq = 0
     started = last_emit = time.monotonic()
-    while True:
+    while not stream_registry.should_stop():
         for entry in get_logs_since(job_id, last_seq):
             yield _sse_frame("log", entry)
             last_seq = entry["seq"]

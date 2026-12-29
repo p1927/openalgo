@@ -183,6 +183,8 @@ class SquareOffManager:
             else:
                 logger.debug(f"No positions due for square-off at {now.strftime('%H:%M')}")
             self._overdue[run_id] = failed or set()
+            # Sent but not filled (no usable quote): the trader is told, once, as the exit is not resent
+            unfilled = [p.symbol for p in positions_to_close if p.quantity and _exit_waiting(p)]
             # always: a stuck close must not leave later days' new positions "missed"
             self._last_checked[run_id] = now
 
@@ -202,6 +204,7 @@ class SquareOffManager:
                             api_type="sandbox.auto_squareoff",
                             cancelled_orders=cancelled_count,
                             closed_positions=len(positions_to_close),
+                            unfilled=unfilled,
                         )
                     )
                 except Exception as pub_err:

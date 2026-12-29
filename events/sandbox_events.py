@@ -11,7 +11,7 @@ the `analyzer_update` channel that OrderBook / Positions / Holdings already
 listen to.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from events.base import OrderEvent
 
@@ -47,6 +47,7 @@ class SandboxAutoSquareOffEvent(OrderEvent):
     topic: str = "sandbox.auto_squareoff"
     cancelled_orders: int = 0
     closed_positions: int = 0
+    unfilled: list = field(default_factory=list)  # symbols whose exit was sent and still rests
 
 
 @dataclass

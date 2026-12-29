@@ -87,10 +87,10 @@ class Reply:
 
 
 def send(client: FlaskClient, method: str, url: str, **options: Any) -> Reply:
-    """``method url`` from a new remote address; ``options`` go to the test client."""
-    response = client.open(
-        url, method=method, environ_base={"REMOTE_ADDR": next_address()}, **options
-    )
+    """``method url`` from a new remote address, or from ``peer`` for a route that answers only
+    some callers; ``options`` go to the test client."""
+    peer = options.pop("peer", None) or next_address()
+    response = client.open(url, method=method, environ_base={"REMOTE_ADDR": peer}, **options)
     try:
         body = response.get_data(as_text=True)
     finally:

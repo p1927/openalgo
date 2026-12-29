@@ -12,12 +12,17 @@ from services.scheduler_registry_service import (
     trigger_scheduler_job_now,
     validate_stream_access,
 )
+from utils import stream_registry
 from utils.logging import get_logger
 
 API_RATE_LIMIT = os.getenv("API_RATE_LIMIT", "10 per second")
 api = Namespace("scheduler/registry", description="Aggregated scheduler registry API")
 
 logger = get_logger(__name__)
+
+#: Under gthread each open tail holds a request thread, so only this many at once.
+LOG_STREAM_MAX = 6
+_STREAM_KIND = "scheduler_log_sse"
 
 
 @api.route("/", strict_slashes=False)
@@ -92,6 +97,7 @@ class SchedulerRegistryTrigger(Resource):
 
 @api.route("/<string:source>/<string:job_id>/stream", strict_slashes=False)
 class SchedulerRegistryStream(Resource):
+    @limiter.limit(API_RATE_LIMIT)
     def get(self, source, job_id):
         """Live-log-tail SSE for one Flow/Historify job.
 
@@ -105,8 +111,19 @@ class SchedulerRegistryStream(Resource):
         ok, message = validate_stream_access(request.args.get("apikey"), source)
         if not ok:
             return make_response(jsonify({"status": "error", "message": message}), 403)
-        return Response(
-            stream_with_context(stream_scheduler_run_log(job_id)),
+        ticket = stream_registry.admit(_STREAM_KIND, stream_registry.enforced_limit(LOG_STREAM_MAX))
+        if ticket is None:
+            message = "Too many windows are showing a live log. Close one and try again."
+            return make_response(jsonify({"status": "error", "message": message}), 503)
+
+        def frames():
+            try:
+                yield from stream_scheduler_run_log(job_id)
+            finally:
+                ticket.release()
+
+        response = Response(
+            stream_with_context(frames()),
             mimetype="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -114,3 +131,6 @@ class SchedulerRegistryStream(Resource):
                 "X-Accel-Buffering": "no",
             },
         )
+        # A generator never started (the client left first) never runs its finally.
+        response.call_on_close(ticket.release)
+        return response

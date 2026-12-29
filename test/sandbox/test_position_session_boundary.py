@@ -86,7 +86,7 @@ def positions_around_boundary():
             average_price=Decimal("100"),
             updated_at=boundary + timedelta(minutes=30),
         ),
-        # Open MIS updated before the UTC boundary -> previous session, hidden.
+        # Open MIS the square-off could not fill: it still holds margin, shown.
         SandboxPositions(
             user_id=TEST_USER,
             symbol="SBTEST2",
@@ -131,4 +131,25 @@ def test_position_book_filters_on_the_utc_boundary(positions_around_boundary):
     success, response, status = PositionManager(TEST_USER).get_open_positions(update_mtm=False)
     assert success is True and status == 200
     shown = {row["symbol"] for row in response["data"]}
-    assert shown == {"SBTEST1", "SBTEST3"}
+    assert shown == {"SBTEST1", "SBTEST2", "SBTEST3"}
+
+
+def test_order_book_keeps_a_resting_order_from_an_earlier_session():
+    from database.sandbox_db import SandboxOrders, db_session
+    from sandbox.order_manager import OrderManager
+
+    SandboxOrders.query.filter_by(user_id=TEST_USER).delete()
+    old = datetime.now() - timedelta(days=3)
+    for orderid, status in (("sb-old-open", "open"), ("sb-old-done", "complete")):
+        db_session.add(SandboxOrders(
+            orderid=orderid, user_id=TEST_USER, symbol="SBTEST2", exchange="NSE", action="SELL", quantity=10,
+            price_type="MARKET", product="MIS", order_status=status, filled_quantity=0, pending_quantity=10,
+            order_timestamp=old, update_timestamp=old,
+        ))
+    db_session.commit()
+    try:
+        _ok, response, _status = OrderManager(TEST_USER).get_orderbook()
+        assert [row["orderid"] for row in response["data"]["orders"]] == ["sb-old-open"]
+    finally:
+        SandboxOrders.query.filter_by(user_id=TEST_USER).delete()
+        db_session.commit()
