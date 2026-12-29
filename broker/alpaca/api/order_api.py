@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from broker.alpaca.api._http import alpaca_request
 from broker.alpaca.api.baseurl import trade_base
@@ -39,12 +41,18 @@ def get_order_book(auth):  # noqa: ANN001
 
 
 def get_trade_book(auth):  # noqa: ANN001
-    status, payload = alpaca_request(
-        "GET", _trade_url("/v2/account/activities"), auth, params={"activity_types": "FILL"}
-    )
-    if status >= 400 or not isinstance(payload, list):
-        raise RuntimeError(f"Alpaca trade book fetch failed ({status}): {payload}")
-    return [row for row in payload if row.get("activity_type") == "FILL"]
+    """Today's fills (New York date), every page: a trade book is the day's, and callers sum it."""
+    today = datetime.now(ZoneInfo("America/New_York")).replace(hour=0, minute=0, second=0, microsecond=0)
+    params = {"activity_types": "FILL", "after": today.isoformat(), "page_size": 100}
+    fills: list = []
+    while True:
+        status, payload = alpaca_request("GET", _trade_url("/v2/account/activities"), auth, params=params)
+        if status >= 400 or not isinstance(payload, list):
+            raise RuntimeError(f"Alpaca trade book fetch failed ({status}): {payload}")
+        fills += [row for row in payload if row.get("activity_type") == "FILL"]
+        if len(payload) < 100:
+            return fills
+        params = {**params, "page_token": payload[-1]["id"]}
 
 
 def get_positions(auth):  # noqa: ANN001
