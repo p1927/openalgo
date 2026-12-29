@@ -1294,27 +1294,20 @@ def _derivative_legs(order) -> tuple[dict, list[dict]]:
         return {}, []
 
 
-_CONTRACT = re.compile(r"^(.+?)(\d{2}[A-Z]{3}\d{2})(?:[\d.]+(?:CE|PE)|FUT)$")
+_CONTRACT = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}(?:[\d.]+(?:CE|PE)|FUT)$")
 
 
-def _contract_key(leg: dict, data: dict) -> tuple[str, str]:
-    """(underlying, expiry) of a leg; an empty part matches any."""
-    symbol = str(leg.get("symbol") or "").upper()
-    underlying = symbol or str(data.get("underlying") or "").upper()
-    match = _CONTRACT.match(underlying)
-    if match:
-        return match.group(1), match.group(2)
-    expiry = str(leg.get("expiry_date") or data.get("expiry_date") or "")
-    return underlying, expiry.upper().replace("-", "")
+def _underlying(leg: dict, data: dict) -> str:
+    """A leg's underlying; empty matches any. Expiry is left out on purpose: a far-expiry hedge covers
+    a near-expiry short (D703 counts cover across expiries)."""
+    name = str(leg.get("symbol") or data.get("underlying") or "").upper()
+    match = _CONTRACT.match(name)
+    return match.group(1) if match else name
 
 
-def _same_contracts(a: tuple[str, str], b: tuple[str, str]) -> bool:
-    return all(not x or not y or x == y for x, y in zip(a, b))
-
-
-def _unfilled_earlier_buys(user_id: str) -> list[tuple[tuple[str, str], int]]:
+def _unfilled_earlier_buys(user_id: str) -> list[tuple[str, int]]:
     """Derivative BUYs approved today that the order book does not show filled, as
-    ``(contract key, pending order id)``. An unreadable book shows nothing filled."""
+    ``(underlying, pending order id)``. An unreadable book shows nothing filled."""
     from database.action_center_db import NO_ACTION, get_ist_timestamp, get_pending_orders
 
     today = get_ist_timestamp()[:10]
@@ -1340,7 +1333,7 @@ def _unfilled_earlier_buys(user_id: str) -> list[tuple[tuple[str, str], int]]:
             if len(mine) < (1 if symbol else len(buys)) or any(
                 str(o.get("order_status") or "").lower() != "complete" for o in mine
             ):
-                unfilled.append((_contract_key(leg, data), row.id))
+                unfilled.append((_underlying(leg, data), row.id))
     return unfilled
 
 
@@ -1441,10 +1434,11 @@ def approve_all_pending_orders():
         sides = _derivative_sides(order)
         if sides == {"SELL"}:
             data, legs = _derivative_legs(order)
+            sold = {_underlying(leg, data) for leg in legs}
             waiting = [
                 row_id
-                for key, row_id in unfilled_earlier
-                if any(_same_contracts(key, _contract_key(leg, data)) for leg in legs)
+                for bought, row_id in unfilled_earlier
+                if sold and (not bought or "" in sold or bought in sold)
             ]
             if waiting:
                 message = (

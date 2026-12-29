@@ -419,6 +419,8 @@ def test_service_reference_names_the_strategy_book_boundary() -> None:
     for name in entry_points:
         assert f"`{name}`" in services_doc
         assert f"def {name}(" in views
+    # The position book is read by order_dispatch, which the engine's hedge hold shares.
+    reads = views + _read("services/strategy_module/order_dispatch.py")
     for name in account_services:
         assert f"`{name}`" in services_doc
-        assert name in views
+        assert name in reads

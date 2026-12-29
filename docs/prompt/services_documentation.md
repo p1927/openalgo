@@ -54,7 +54,8 @@ credentials: `services/strategy_module/views.py` exposes `strategy_orderbook`,
 `strategy_tradebook` and `strategy_positions`, which reuse
 `get_orderbook_with_auth`, `get_tradebook_with_auth` and
 `get_positionbook_with_auth` for live runs (and the matching sandbox book
-services for sandbox runs). The run's own mode selects live versus sandbox; the platform-wide
+services for sandbox runs). The position book is read through
+`order_dispatch.fetch_positions`, which the engine's hedge hold shares. The run's own mode selects live versus sandbox; the platform-wide
 analyzer toggle cannot divert a live strategy, and sandbox never reads the real
 account. Broker rows are narrowed by durable strategy order ids/contracts and
 the browser labels recorded order rows as local audit rather than broker truth.

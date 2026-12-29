@@ -1,0 +1,321 @@
+"""Trade D712/D714 for signal alerts, and D712 counted over the whole account (D703).
+
+A signal exit never sells a long that covers a held short, a signal short entry waits for its hedge
+to be shown filled, and neither ever holds a buy-back or a whole-run stop.
+"""
+
+from unittest.mock import patch
+
+import pytest
+
+import restx_api  # noqa: F401  (imported first: see test_strategy_module_order_dispatch.py)
+from database import strategy_module_db as store
+from services.strategy_module import (
+    engine,
+    order_dispatch,
+    order_events,
+    recovery,
+    signals,
+    state,
+    symbol_resolver,
+)
+
+USER = "hedge_signal_user"
+LONG, SHORT = "NIFTY30DEC3024500CE", "NIFTY30DEC3024000CE"
+
+
+class Broker:
+    """Accepts orders, fills them only when told to, and keeps the position book."""
+
+    def __init__(self):
+        self.sent = []  # (action, symbol)
+        self.orders = {}
+        self.answer = "accept"  # or "reject", "lose"
+        self.fill_at_once = False
+        self.readable = True
+        self.others = []  # positions of other runs and agents
+        self.reads = 0
+
+    def dispatch(self, **kwargs):
+        order = kwargs["order"]
+        self.sent.append((order["action"], order["symbol"]))
+        if self.answer != "accept":
+            return order_dispatch.DispatchResult(
+                ok=False, error=self.answer, unknown=self.answer == "lose"
+            )
+        order_id = f"H{len(self.orders) + 1}"
+        self.orders[order_id] = {
+            "orderid": order_id,
+            "symbol": order["symbol"],
+            "action": order["action"],
+            "order_status": "open",
+            "quantity": int(order["quantity"]),
+            "filled_quantity": 0,
+        }
+        if self.fill_at_once:
+            self.fill(order_id)
+        return order_dispatch.DispatchResult(ok=True, broker_order_id=order_id)
+
+    def fill(self, order_id, quantity=None, status="complete"):
+        order = self.orders[order_id]
+        order.update(
+            order_status=status,
+            filled_quantity=order["quantity"] if quantity is None else quantity,
+            average_price=50.0,
+        )
+
+    def push(self):
+        """Every fact the broker holds, over the order stream."""
+        for order_id, order in list(self.orders.items()):
+            order_events.apply_order_snapshot(order_id, dict(order))
+
+    def status(self, **kwargs):
+        order = self.orders.get(kwargs["broker_order_id"])
+        return order_dispatch.OrderStatusResult(ok=order is not None, order=order and dict(order))
+
+    def positions(self, mode, api_key, binding=None):
+        self.reads += 1
+        if not self.readable:
+            return False, {"message": "down"}
+        net = {}
+        for order in self.orders.values():
+            sign = 1 if order["action"] == "BUY" else -1
+            net[order["symbol"]] = net.get(order["symbol"], 0) + sign * order["filled_quantity"]
+        rows = [{"symbol": s, "exchange": "NFO", "product": "NRML", "quantity": q} for s, q in net.items()]
+        return True, {"data": rows + self.others}
+
+
+def _other(symbol, quantity):
+    return {"symbol": symbol, "exchange": "NFO", "product": "NRML", "quantity": quantity}
+
+
+@pytest.fixture
+def broker(monkeypatch):
+    store.db_session.remove()
+    store.init_db()
+
+    def purge():
+        for row in store.list_strategies(USER):
+            for run in store.list_runs(row["id"]):
+                state.clear_run_state(run["id"])
+                if run["stopped_at"] is None:
+                    store.finish_run(run["id"], "error")
+            store.set_strategy_status(row["id"], "stopped", None)
+            store.delete_strategy(row["id"], USER)
+        store.clear_strategy_module_cache()
+        engine._held_hedges.clear()
+        engine._account_holds.clear()
+        signals._held_shorts.clear()
+
+    purge()
+    fake = Broker()
+    monkeypatch.setattr(order_dispatch, "dispatch_order", fake.dispatch)
+    monkeypatch.setattr(order_dispatch, "fetch_order_status", fake.status)
+    monkeypatch.setattr(order_dispatch, "fetch_positions", fake.positions)
+    monkeypatch.setattr(order_dispatch, "cancel_order", lambda **kw: order_dispatch.DispatchResult(ok=False))
+    monkeypatch.setattr(symbol_resolver, "contract_exists", lambda *a: True)
+    monkeypatch.setattr(symbol_resolver, "resolve_quantity", lambda qty, *a: (int(qty), 1, None))
+    monkeypatch.setattr(engine.time, "sleep", lambda s: None)
+    with (
+        patch.object(engine, "_api_key_for", return_value="k"),
+        patch.object(signals, "_api_key_for", return_value="k"),
+        patch.object(engine, "_subscribe_run"),
+        patch.object(engine, "_unsubscribe_run"),
+    ):
+        yield fake
+    purge()
+
+
+def _make():
+    legs = [
+        {"id": i, "symbol": symbol, "exchange": "NFO", "side": side, "qty": 65, "segment": "options",
+         "trail": {"x": 0, "y": 0}}
+        for i, symbol, side in ((1, LONG, "both"), (2, SHORT, "short"))
+    ]
+    created, error = store.create_strategy(
+        USER,
+        {
+            "name": "Signal spread",
+            "underlying": "MULTI",
+            "underlying_exchange": "NSE",
+            "universe_tab": "stocks_fno",
+            "strategy_kind": "signal",
+            "direction": "both",
+            "strategy_type": "positional",
+            "product": "NRML",
+            "legs": legs,
+        },
+    )
+    assert error is None, error
+    return created["id"]
+
+
+def _signal(sid, action, leg_id):
+    return signals.handle_signal(store.get_strategy(sid, USER), action, leg_id=leg_id)
+
+
+def _run_id(sid):
+    return store.get_strategy(sid, USER).current_run_id
+
+
+def _events(sid, kind):
+    return [
+        e for e in store.list_events(sid) if e["kind"] == kind and e["severity"] == "critical"
+    ]
+
+
+def _spread(broker):
+    """A filled long (leg 1) and short (leg 2), placed by alerts."""
+    broker.fill_at_once = True
+    sid = _make()
+    assert _signal(sid, "long_entry", 1).ok
+    broker.push()
+    assert _signal(sid, "short_entry", 2).ok
+    broker.push()
+    broker.sent.clear()
+    return sid
+
+
+def test_a_signal_short_waits_for_the_hedge_to_fill(broker):
+    sid = _make()
+    assert _signal(sid, "long_entry", 1).ok
+    for _ in range(3):
+        result = _signal(sid, "short_entry", 2)
+        assert not result.ok and "not shown filled" in result.error
+    assert broker.sent == [("BUY", LONG)]
+    assert len(_events(sid, "leg_entry_rejected")) == 1
+
+    broker.fill("H1")  # no push: the wait reads the order itself
+    assert _signal(sid, "short_entry", 2).ok
+    assert broker.sent[-1] == ("SELL", SHORT)
+
+
+@pytest.mark.parametrize("hedge", ["part_cancelled", "rejected", "lost"])
+def test_a_part_filled_refused_or_unanswered_hedge_holds_the_short(broker, hedge):
+    sid = _make()
+    if hedge != "part_cancelled":
+        broker.answer = "reject" if hedge == "rejected" else "lose"
+    _signal(sid, "long_entry", 1)
+    if hedge == "part_cancelled":
+        broker.fill("H1", quantity=30, status="cancelled")
+    broker.answer = "accept"
+
+    assert not _signal(sid, "short_entry", 2).ok
+    assert [a for a, _ in broker.sent] == ["BUY"]
+
+
+def test_a_long_still_being_placed_holds_the_short(broker):
+    sid = _make()
+    assert _signal(sid, "short_entry", 2).ok  # no long in the run: an outright short goes out
+    broker.fill("H1")
+    broker.push()
+    assert _signal(sid, "short_exit", 2).ok
+    broker.fill("H2")
+    broker.push()
+    state.claim_signal_entry(_run_id(sid), 1, "B")
+
+    assert not _signal(sid, "short_entry", 2).ok
+
+
+def test_a_signal_exit_keeps_the_long_until_the_short_is_bought_back(broker):
+    sid = _spread(broker)
+    for _ in range(2):
+        result = _signal(sid, "long_exit", 1)
+        assert not result.ok and "send the alert again" in result.error
+    assert broker.sent == []
+    assert len(_events(sid, "leg_exit_rejected")) == 1
+
+    broker.readable = False  # a buy-back never reads the book, so nothing holds it
+    broker.fill_at_once = True
+    assert _signal(sid, "short_exit", 2).ok
+    assert broker.sent == [("BUY", SHORT)]
+    broker.push()
+    broker.readable = True
+    assert _signal(sid, "long_exit", 1).ok
+    assert broker.sent[-1] == ("SELL", LONG)
+
+
+def test_a_flip_that_would_sell_the_hedge_sends_nothing(broker):
+    sid = _spread(broker)
+
+    assert not _signal(sid, "short_entry", 1).ok
+    assert broker.sent == []
+    assert len(_events(sid, "leg_exit_rejected")) == 1
+
+
+def test_the_hold_survives_a_restart(broker):
+    sid = _spread(broker)
+    run_id = _run_id(sid)
+    assert store.write_checkpoint(run_id, state.snapshot_for_checkpoint(state.get_run_state(run_id)))
+    state.clear_run_state(run_id)
+    assert recovery.recover_run(run_id).ok
+
+    assert not _signal(sid, "long_exit", 1).ok
+    assert broker.sent == []
+
+
+def test_a_resting_hedge_still_holds_the_short_after_a_restart(broker):
+    sid = _make()
+    assert _signal(sid, "long_entry", 1).ok
+    run_id = _run_id(sid)
+    assert store.write_checkpoint(run_id, state.snapshot_for_checkpoint(state.get_run_state(run_id)))
+    state.clear_run_state(run_id)
+    assert recovery.recover_run(run_id).ok
+
+    assert not _signal(sid, "short_entry", 2).ok
+    assert broker.sent == [("BUY", LONG)]
+
+
+def _long_only(broker):
+    broker.fill_at_once = True
+    sid = _make()
+    assert _signal(sid, "long_entry", 1).ok
+    broker.push()
+    broker.sent.clear()
+    return sid
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_a_leg_stop_counts_the_whole_account(broker, readable):
+    sid = _long_only(broker)
+    run_id = _run_id(sid)
+    strategy = store.strategy_to_dict(store.get_strategy(sid, USER))
+    broker.others = [_other(SHORT, -65)]  # another run's, or an agent's, short
+    broker.readable = readable
+    for _ in range(3):  # the stop fires again on every tick
+        [out] = engine._exit_legs(run_id, strategy, [1], "exit_sl", "sandbox", "k", USER)
+    assert out["held_back"] and broker.sent == [] and broker.reads == 1
+    assert len(_events(sid, "leg_exit_rejected")) == 1
+    assert state.get_run_state(run_id)["legs"]["1"].get("exit_claim_token") is None
+
+    broker.others, broker.readable = [], True
+    assert engine.close_leg(run_id, 1, USER)["ok"]  # a click reads again at once
+    assert broker.sent == [("SELL", LONG)]
+
+
+@pytest.mark.parametrize(
+    "others",
+    [
+        [_other("NIFTY30DEC3024000PE", -65)],
+        [_other("BANKNIFTY30DEC3052000CE", -30)],
+        [_other("NIFTY27JAN3124600CE", 65), _other(SHORT, -65)],  # still covered without this long
+    ],
+)
+def test_an_account_short_this_long_does_not_cover_holds_nothing(broker, others):
+    sid = _long_only(broker)
+    broker.others = others
+
+    assert _signal(sid, "long_exit", 1).ok
+    assert broker.sent == [("SELL", LONG)]
+
+
+@pytest.mark.parametrize("reason", ["manual", "scheduler", "kill_switch"])
+def test_a_whole_run_stop_is_not_held_by_the_account_and_buys_back_first(broker, reason):
+    sid = _spread(broker)
+    run_id = _run_id(sid)
+    broker.others = [_other(SHORT, -650)]
+    broker.readable = False
+
+    engine.stop_run(run_id, USER, reason=reason)
+
+    assert broker.sent == [("BUY", SHORT), ("SELL", LONG)]

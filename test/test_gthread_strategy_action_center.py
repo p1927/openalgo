@@ -490,3 +490,21 @@ def test_approve_all_holds_the_short_when_it_could_not_approve_the_hedge_itself(
     assert broker == []
     assert action_center_db.get_pending_order_by_id(sell).status == "pending"
     assert "Left pending" in body["message"]
+
+
+def test_an_unfilled_far_expiry_hedge_holds_a_near_expiry_short(client, broker, monkeypatch):
+    """Trade D714(4): cover counts across expiries (D703), so the hedge is matched by underlying."""
+    buy = _pending(symbol="NIFTY27JAN3124500CE", exchange="NFO", action="BUY")
+    assert client.post(f"/action-center/approve/{buy}").status_code == 200
+    entry = {"orderid": "GT-1", "symbol": "NIFTY27JAN3124500CE", "action": "BUY", "order_status": "open"}
+    monkeypatch.setattr("blueprints.orders.get_api_key_for_tradingview", lambda user: "k")
+    monkeypatch.setattr(
+        "blueprints.orders.get_orderbook", lambda **kw: (True, {"data": {"orders": [entry]}}, 200)
+    )
+    sell = _pending(symbol="NIFTY30DEC3024000CE", exchange="NFO", action="SELL")
+    exit_buy = _pending(symbol="NIFTY30DEC3024000PE", exchange="NFO", action="BUY")
+
+    client.post("/action-center/approve-all")
+
+    assert action_center_db.get_pending_order_by_id(sell).status == "pending"
+    assert action_center_db.get_pending_order_by_id(exit_buy).status == "approved"  # a buy is never held
