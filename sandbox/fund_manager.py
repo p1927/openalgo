@@ -349,7 +349,10 @@ class FundManager:
         """Release blocked margin and update P&L.
 
         ``commit=False`` leaves the change in the caller's transaction (and lets errors raise), so a
-        fill's funds, trade and position land together or not at all."""
+        fill's funds, trade and position land together or not at all.
+
+        An amount above ``used_margin`` releases no margin and returns False, but a realized P&L is
+        still booked: the caller closes the position whatever the reply."""
         with self._lock:
             try:
                 funds = self._ensure_funds_initialized()
@@ -373,15 +376,13 @@ class FundManager:
                 # every figure derived from the balance is wrong afterwards.
                 # Failing here instead leaves the margin blocked, which
                 # reconcile_margin(auto_fix=True) already exists to correct.
+                refused = None
                 if amount > funds.used_margin:
-                    logger.error(
-                        f"Refusing to release ₹{amount} for user {self.user_id}: only "
-                        f"₹{funds.used_margin} is reserved. {description}"
-                    )
-                    return (
-                        False,
-                        f"Cannot release ₹{amount}: only ₹{funds.used_margin} is reserved",
-                    )
+                    refused = f"Cannot release ₹{amount}: only ₹{funds.used_margin} is reserved"
+                    logger.error(f"{refused} for user {self.user_id}. {description}")
+                    if not realized_pnl:
+                        return False, refused
+                    amount = Decimal("0")
 
                 # Release the margin
                 funds.used_margin -= amount
@@ -402,6 +403,8 @@ class FundManager:
                 logger.info(
                     f"Released ₹{amount} margin for user {self.user_id}. Realized P&L: ₹{realized_pnl}. {description}"
                 )
+                if refused:
+                    return False, refused
                 return True, f"Margin released: ₹{amount}, P&L: ₹{realized_pnl}"
 
             except Exception as e:
