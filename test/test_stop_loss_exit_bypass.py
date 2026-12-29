@@ -831,3 +831,45 @@ def test_leftover_stops_names_resting_orders_and_says_when_a_book_is_unread(venu
     venue.orders = [_open_order(status="trigger pending", pricetype="SL-M")]
     text = reduce_only.leftover_stops("k", "token", "zerodha", True, CE, "NFO", "NRML")
     assert "order 9 (SELL 75 SL-M)" in text and "GTT book could not be read" in text
+
+
+@pytest.mark.parametrize("analyze", [True, False])
+def test_close_all_names_everything_left_resting(venue, monkeypatch, analyze):
+    """Close All and /closeposition flatten the account, so every resting stop and GTT is left."""
+    import services.close_position_service as closer
+
+    gtt = {
+        "trigger_id": "g1",
+        "status": "active",
+        "symbol": "OTHER",
+        "exchange": "NFO",
+        "legs": [{"action": "SELL", "quantity": 75, "product": "NRML"}],
+    }
+    monkeypatch.setattr(
+        "services.gtt_orderbook_service.get_gtt_orderbook_with_auth",
+        lambda *a, **k: (True, {"data": [gtt]}, 200),
+    )
+    monkeypatch.setattr(closer, "get_analyze_mode", lambda: analyze)
+    monkeypatch.setattr(closer.bus, "publish", lambda _event: None)
+    monkeypatch.setattr(
+        sandbox_service,
+        "sandbox_close_position",
+        lambda *a, **k: (True, {"status": "success", "message": "closed"}, 200),
+    )
+    broker = SimpleNamespace(close_all_positions=lambda *a: ({"status": "success"}, 200))
+    monkeypatch.setattr(closer, "import_broker_module", lambda _name: broker)
+    venue.orders = [_open_order(status="trigger pending", pricetype="SL-M")]
+    import services.orderbook_service as orderbook_service
+
+    monkeypatch.setattr(
+        orderbook_service,
+        "get_orderbook_with_auth",
+        lambda *a, **k: (True, {"data": {"orders": venue.orders}}, 200),
+    )
+
+    ok, response, _ = closer.close_position_with_auth({}, "token", "zerodha", {"apikey": "k"})
+
+    assert ok
+    assert f"order 9 ({CE} SELL 75 SL-M)" in response["warning"]
+    assert "GTT g1 (OTHER SELL 75)" in response["warning"]
+    assert "Nothing was cancelled" in response["warning"]

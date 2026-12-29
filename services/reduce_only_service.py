@@ -354,7 +354,8 @@ def leftover_stops(
 ) -> str:
     """What still rests on a position that was just closed in full, or "": unfinished LIMIT/SL
     orders and active GTTs, which would open a new position when they fill. Nothing is
-    cancelled, and a book that cannot be read is said so, never passed as clean."""
+    cancelled, and a book that cannot be read is said so, never passed as clean.
+    An empty ``symbol`` means every position was closed: everything resting is named."""
     key = (_text(symbol), _text(exchange), _text(product or "MIS"))
     named, unread = [], []
     try:
@@ -362,11 +363,12 @@ def leftover_stops(
             if (
                 _text(row.get("order_status")).lower() in _DONE
                 or _text(row.get("pricetype")) == "MARKET"
-                or not _on_leg(row, (*key, _text(row.get("action"))))
+                or (key[0] and not _on_leg(row, (*key, _text(row.get("action")))))
             ):
                 continue
+            on = "" if key[0] else f"{_text(row.get('symbol'))} "
             named.append(
-                f"order {_order_id(row)} ({_text(row.get('action'))} {_pending(row):g} "
+                f"order {_order_id(row)} ({on}{_text(row.get('action'))} {_pending(row):g} "
                 f"{_text(row.get('pricetype'))})"
             )
     except Exception:
@@ -375,23 +377,33 @@ def leftover_stops(
     try:
         from services.gtt_orderbook_service import get_gtt_orderbook_with_auth
 
-        ok, response, status = get_gtt_orderbook_with_auth(auth_token, broker, {"apikey": api_key})
+        # No key: the broker's own book. With one, analyze mode reads the sandbox's.
+        sandboxed = analyze and not has_own_paper_venue(broker)
+        ok, response, status = get_gtt_orderbook_with_auth(
+            auth_token, broker, {"apikey": api_key} if sandboxed else None
+        )
         if not ok and status != 501:  # 501: this broker has no GTT
             raise _Unreadable(response.get("message"))
         for gtt in (response.get("data") or []) if ok else []:
             if (
                 _text(gtt.get("status")) != "ACTIVE"
-                or _text(gtt.get("symbol")) != key[0]
-                or _text(gtt.get("exchange")) not in ("", key[1])
+                or (
+                    key[0]
+                    and (
+                        _text(gtt.get("symbol")) != key[0]
+                        or _text(gtt.get("exchange")) not in ("", key[1])
+                    )
+                )
             ):
                 continue
             legs = [
                 f"{_text(leg.get('action'))} {leg.get('quantity')}"
                 for leg in gtt.get("legs") or []
-                if _text(leg.get("product")) in ("", key[2])
+                if not key[0] or _text(leg.get("product")) in ("", key[2])
             ]
             if legs:
-                named.append(f"GTT {gtt.get('trigger_id')} ({' or '.join(legs)})")
+                on = "" if key[0] else f"{_text(gtt.get('symbol'))} "
+                named.append(f"GTT {gtt.get('trigger_id')} ({on}{' or '.join(legs)})")
     except Exception:
         logger.exception("GTT book not read for resting stops")
         unread.append("GTT book")
@@ -399,8 +411,9 @@ def leftover_stops(
     text = ""
     if named:
         text = (
-            f" Still resting on {key[0]}: {', '.join(named)}. Nothing was cancelled, and it can "
-            "open a new position when it fills: cancel it if it belonged to this position."
+            f" Still resting{f' on {key[0]}' if key[0] else ''}: {', '.join(named)}. Nothing was "
+            "cancelled, and it can open a new position when it fills: cancel it if it belonged "
+            f"to {'this position' if key[0] else 'a closed position'}."
         )
     if unread:
         text += f" The {' and '.join(unread)} could not be read: check for a resting stop."

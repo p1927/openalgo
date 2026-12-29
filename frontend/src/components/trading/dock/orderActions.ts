@@ -107,6 +107,7 @@ export async function closeAllDockPositions(ctx: OrderActionContext): Promise<vo
   if (ctx.refuse()) return
   try {
     const res = await tradingApi.closeAllPositions()
+    if (res.warning) showToast.warning(res.warning, 'positions')
     if (res.status !== 'success' && ctx.appMode === 'live') {
       showToast.error(res.message || 'Close all failed', 'orders')
     }
