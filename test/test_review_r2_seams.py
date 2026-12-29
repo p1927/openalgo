@@ -294,7 +294,7 @@ def test_tradingagents_poll_does_not_start_a_second_debate(monkeypatch) -> None:
 
     fake = {
         "trade_integrations.bridge.agent_debate": types.SimpleNamespace(
-            run_agent_debate=run_agent_debate, refuse_debate_in_replay=lambda key: None
+            is_debate_running=lambda key: key in started and not release.is_set(), run_agent_debate_locked=run_agent_debate, refuse_debate_in_replay=lambda key: None
         ),
         "trade_integrations.context.hub": types.SimpleNamespace(
             is_agent_debate_cache_fresh=lambda key: False, load_agent_debate_json=lambda key: None
@@ -326,6 +326,10 @@ def test_tradingagents_poll_does_not_start_a_second_debate(monkeypatch) -> None:
     tool = stub.tools["run_tradingagents_analysis"]
     try:
         first = tool("NIFTY")
+        for _ in range(100):  # the worker registers the run on its own thread
+            if started:
+                break
+            threading.Event().wait(0.01)
         for _ in range(3):
             assert "already running" in tool("NIFTY")  # the reply tells the model to poll; polls must not stack runs
         assert "started" in first
@@ -351,7 +355,8 @@ def test_tradingagents_analysis_is_refused_in_replay_without_claiming_a_run(monk
 
     fake = {
         "trade_integrations.bridge.agent_debate": types.SimpleNamespace(
-            run_agent_debate=lambda key, **_k: started.append(key), refuse_debate_in_replay=refuse
+            run_agent_debate_locked=lambda key, **_k: started.append(key), is_debate_running=lambda key: False,
+            refuse_debate_in_replay=refuse
         ),
         "trade_integrations.context.hub": types.SimpleNamespace(
             is_agent_debate_cache_fresh=lambda key: False, load_agent_debate_json=lambda key: None
@@ -375,4 +380,34 @@ def test_tradingagents_analysis_is_refused_in_replay_without_claiming_a_run(monk
     _load_custom_tools().register(_Stub())
     reply = tools["run_tradingagents_analysis"]("NIFTY")
     assert "during a replay" in reply and "started" not in reply
+    assert started == []
+
+
+def test_tradingagents_analysis_shares_the_process_wide_debate_guard(monkeypatch) -> None:
+    """A debate another entry point is running is "already running" to the MCP tool too: one guard (D306)."""
+    from trade_integrations.bridge import agent_debate
+
+    started: list[str] = []
+    monkeypatch.setattr(agent_debate, "run_agent_debate", lambda key, **_k: started.append(key))
+    monkeypatch.setattr(agent_debate, "refuse_debate_in_replay", lambda _key: None)
+    monkeypatch.setitem(agent_debate._debate_running, "NIFTY", agent_debate._DebateRun())
+    monkeypatch.setitem(sys.modules, "trade_integrations.context.hub", types.SimpleNamespace(
+        is_agent_debate_cache_fresh=lambda key: False, load_agent_debate_json=lambda key: None
+    ))
+    monkeypatch.setitem(sys.modules, "trade_integrations.bridge.hub_context", types.SimpleNamespace(
+        infer_debate_asset_type=lambda key, hint: "stock"
+    ))
+    tools: dict = {}
+
+    class _Stub:
+        TOOL_META: dict = {}
+
+        def openalgo_tool(self, *_a, **_k):
+            return lambda fn: tools.setdefault(fn.__name__, fn)
+
+        def __getattr__(self, _name):
+            return "stub"
+
+    _load_custom_tools().register(_Stub())
+    assert "already running" in tools["run_tradingagents_analysis"]("NIFTY")
     assert started == []
