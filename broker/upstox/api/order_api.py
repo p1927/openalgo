@@ -25,6 +25,7 @@ from utils.broker_backpressure import (
     busy_response,
     cap_server_delay,
 )
+from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
@@ -437,7 +438,7 @@ def place_smartorder_api(data, auth):
 
             if position_size == 0 and current_position == 0 and int(data.get("quantity", 0)) != 0:
                 logger.debug("No existing position and quantity is specified. Placing a new order.")
-                res, response, orderid = place_order_api(data, auth)
+                res, response, orderid = place_exit(place_order_api, data, auth, current_position)
                 # Like every other placement here: the next smart order for this
                 # symbol must not read the book from before this one.
                 _invalidate_position_cache(auth)
@@ -462,7 +463,7 @@ def place_smartorder_api(data, auth):
             order_data["action"] = action
             order_data["quantity"] = str(quantity)
 
-            res, response, orderid = place_order_api(order_data, auth)
+            res, response, orderid = place_exit(place_order_api, order_data, auth, current_position)
             _invalidate_position_cache(auth)
             return res, response, orderid
 
@@ -521,7 +522,7 @@ def close_all_positions(current_api_key, auth):
                 "quantity": str(quantity),
             }
             logger.debug(f"Closing position with payload: {place_order_payload}")
-            res, api_response, orderid = place_order_api(place_order_payload, auth)
+            res, api_response, orderid = place_exit(place_order_api, place_order_payload, auth)
             book.sent(orderid)
             attempted += 1
             if isinstance(res, BusyResponse):

@@ -1,9 +1,9 @@
 import json
 import os
-
-import httpx
 import threading
 import time
+
+import httpx
 
 from broker.samco.mapping.transform_data import (
     map_product_type,
@@ -12,6 +12,7 @@ from broker.samco.mapping.transform_data import (
     transform_modify_order_data,
 )
 from database.token_db import get_br_symbol, get_oa_symbol, get_symbol, get_token
+from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
@@ -283,7 +284,7 @@ def place_smartorder_api(data, auth):
             action = data["action"]
             quantity = data["quantity"]
             logger.debug(f"SmartOrder - No position, placing new order: {action} {quantity}")
-            res, response, orderid = place_order_api(data, auth)
+            res, response, orderid = place_exit(place_order_api, data, auth, current_position)
             _invalidate_position_cache(auth)
             return res, response, orderid
 
@@ -326,7 +327,7 @@ def place_smartorder_api(data, auth):
             order_data["action"] = action
             order_data["quantity"] = str(quantity)
 
-            res, response, orderid = place_order_api(order_data, auth)
+            res, response, orderid = place_exit(place_order_api, order_data, auth, current_position)
             _invalidate_position_cache(auth)
             logger.debug(f"SmartOrder response: {response}")
             logger.debug(f"SmartOrder orderid: {orderid}")
@@ -438,7 +439,7 @@ def close_all_positions(current_api_key, auth):
 
         logger.debug(f"Close position payload: {place_order_payload}")
 
-        res, response, orderid = place_order_api(place_order_payload, auth)
+        res, response, orderid = place_exit(place_order_api, place_order_payload, auth)
         book.sent(orderid)
     if book.held:
         return {"status": "error", "message": book.problem()}, 500

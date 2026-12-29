@@ -27,6 +27,7 @@ from broker.hdfcsky.mapping.transform_data import (
     transform_modify_order_data,
 )
 from database.token_db import get_oa_symbol
+from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
@@ -300,7 +301,7 @@ def place_smartorder_api(data, auth):
                 order_data["action"] = action
                 order_data["quantity"] = str(quantity)
 
-                res, response, orderid = place_order_api(order_data, auth)
+                res, response, orderid = place_exit(place_order_api, order_data, auth, current_position)
                 _invalidate_position_cache(auth)
                 return res, response, orderid
 
@@ -368,7 +369,7 @@ def close_all_positions(current_api_key, auth):
         }
         logger.debug(f"Close position payload: {payload}")
         try:
-            res, api_response, orderid = place_order_api(payload, auth)
+            res, api_response, orderid = place_exit(place_order_api, payload, auth)
             book.sent(orderid)
             logger.debug(f"Close position response: {api_response}")
         except Exception as e:

@@ -12,6 +12,7 @@ from broker.iiflcapital.api.rate_limiter import (
     retry_delay_from_headers,
 )
 from broker.iiflcapital.baseurl import BASE_URL
+from broker.iiflcapital.mapping.order_data import _map_exchange, _resolve_symbol
 from broker.iiflcapital.mapping.transform_data import (
     map_exchange,
     map_product_type,
@@ -21,6 +22,7 @@ from broker.iiflcapital.mapping.transform_data import (
 from database.token_db import get_br_symbol, get_token
 from utils import runtime
 from utils.broker_backpressure import BrokerBusyError, busy_response, cap_server_delay
+from utils.freeze_slices import place_exit, place_native_exit
 from utils.httpx_client import get_httpx_client, request_may_have_been_sent
 from utils.logging import get_logger
 from utils.position_read import (
@@ -510,7 +512,7 @@ def place_smartorder_api(data, auth):
     order_data["action"] = action
     order_data["quantity"] = str(quantity)
 
-    return place_order_api(order_data, auth)
+    return place_exit(place_order_api, order_data, auth, current_position)
 
 
 def close_all_positions(current_api_key, auth):
@@ -552,7 +554,11 @@ def close_all_positions(current_api_key, auth):
             "orderTag": "close_all_positions",
         }
 
-        response, response_data, orderid = place_order_api(order_payload, auth)
+        exchange = _map_exchange(row.get("exchange", ""))
+        response, response_data, orderid = place_native_exit(
+            place_order_api, order_payload, auth, "quantity",
+            symbol=_resolve_symbol(row, exchange), exchange=exchange, action=order_payload["transactionType"],
+        )
         book.sent(orderid)
         if response.status != 200 or not orderid:
             failures += 1

@@ -1,9 +1,9 @@
 import json
 import os
-
-import httpx
 import threading
 import time
+
+import httpx
 
 from broker.dhan_sandbox.api.baseurl import get_url
 from broker.dhan_sandbox.mapping.transform_data import (
@@ -16,6 +16,7 @@ from broker.dhan_sandbox.mapping.transform_data import (
 )
 from database.auth_db import get_auth_token
 from database.token_db import get_br_symbol, get_oa_symbol, get_symbol, get_token
+from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
@@ -320,7 +321,7 @@ def place_smartorder_api(data, auth):
         if position_size == 0 and current_position == 0 and int(data["quantity"]) != 0:
             action = data["action"]
             quantity = data["quantity"]
-            res, response, orderid = place_order_api(data, AUTH_TOKEN)
+            res, response, orderid = place_exit(place_order_api, data, AUTH_TOKEN, current_position)
             _invalidate_position_cache(AUTH_TOKEN)
 
             return res, response, orderid
@@ -363,7 +364,7 @@ def place_smartorder_api(data, auth):
             order_data["quantity"] = str(quantity)
 
             # Place the order
-            res, response, orderid = place_order_api(order_data, AUTH_TOKEN)
+            res, response, orderid = place_exit(place_order_api, order_data, AUTH_TOKEN, current_position)
             _invalidate_position_cache(AUTH_TOKEN)
 
             return res, response, orderid
@@ -426,7 +427,7 @@ def close_all_positions(current_api_key, auth):
             )
 
             # Place the order to close the position
-            _, api_response, orderid = place_order_api(place_order_payload, AUTH_TOKEN)
+            _, api_response, orderid = place_exit(place_order_api, place_order_payload, AUTH_TOKEN)
             book.sent(orderid)
 
             logger.debug(

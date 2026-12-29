@@ -7,6 +7,7 @@ from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, PositionClosedEvent
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
+from utils.freeze_slices import exit_report
 from utils.logging import get_logger
 from utils.sandbox_routing import has_own_paper_venue
 
@@ -147,7 +148,14 @@ def close_position_with_auth(
     try:
         # Use the dynamically imported module's function to close all positions
         api_key = position_data.get("apikey", "")
-        response_code, status_code = broker_module.close_all_positions(api_key, auth_token)
+        with exit_report() as not_closed:
+            response_code, status_code = broker_module.close_all_positions(api_key, auth_token)
+        # Many plugins report success over a refused or partly sent square-off.
+        if not_closed and status_code == 200:
+            status_code = 500
+            response_code = {
+                "message": f"Not every position was closed. {'; '.join(not_closed)}. Check your positions."
+            }
     except BrokerBusyError as e:
         # Refused before it was sent: the broker's request queue was longer
         # than a caller may wait under the gthread worker. Never raised under

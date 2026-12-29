@@ -14,6 +14,7 @@ from broker.mstock.mapping.transform_data import (
 )
 from database.auth_db import get_auth_token
 from database.token_db import get_symbol, get_token
+from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
@@ -350,7 +351,7 @@ def place_smartorder_api(data, auth):
         if position_size == 0 and current_position == 0 and int(data["quantity"]) != 0:
             action = data["action"]
             quantity = data["quantity"]
-            res, response, orderid = place_order_api(data, auth_token)
+            res, response, orderid = place_exit(place_order_api, data, auth_token, current_position)
             _invalidate_position_cache(auth_token)
             return res, response, orderid
 
@@ -392,7 +393,7 @@ def place_smartorder_api(data, auth):
             order_data["quantity"] = str(quantity)
 
             # Place the order
-            res, response, orderid = place_order_api(order_data, auth)
+            res, response, orderid = place_exit(place_order_api, order_data, auth, current_position)
             _invalidate_position_cache(auth_token)
             logger.info(f"Smart order response: {response}")
             logger.info(f"Smart order ID: {orderid}")
@@ -494,7 +495,7 @@ def close_all_positions(current_api_key, auth):
 
             # Place the order to close the position
             try:
-                res, response, orderid = place_order_api(place_order_payload, auth)
+                res, response, orderid = place_exit(place_order_api, place_order_payload, auth)
                 book.sent(orderid)
                 logger.info(f"Position closed - OrderID: {orderid}, Response: {response}")
             except Exception as e:

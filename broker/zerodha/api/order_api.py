@@ -21,6 +21,7 @@ from broker.zerodha.mapping.transform_data import (
 )
 from database.auth_db import get_auth_token
 from database.token_db import get_br_symbol, get_oa_symbol
+from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client, request_may_have_been_sent
 from utils.logging import get_logger
 from utils.position_read import (
@@ -390,7 +391,7 @@ def place_smartorder_api(data, auth):
                 order_data["quantity"] = str(quantity)
 
                 # Place the order
-                res, response, orderid = place_order_api(order_data, AUTH_TOKEN)
+                res, response, orderid = place_exit(place_order_api, order_data, AUTH_TOKEN, current_position)
 
                 # Invalidate cache so next queued order gets fresh position data
                 _invalidate_position_cache(AUTH_TOKEN)
@@ -470,7 +471,7 @@ def close_all_positions(current_api_key, auth):
             logger.debug(f"Close position payload: {place_order_payload}")
 
             # Place the order to close the position
-            res, api_response, order_id = place_order_api(place_order_payload, AUTH_TOKEN)
+            res, api_response, order_id = place_exit(place_order_api, place_order_payload, AUTH_TOKEN)
             book.sent(order_id)
 
             logger.debug(f"Close position response: {api_response}")

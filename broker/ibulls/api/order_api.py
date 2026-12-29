@@ -1,8 +1,8 @@
 import json
 import os
-from tokenize import Token
 import threading
 import time
+from tokenize import Token
 
 import httpx
 
@@ -17,6 +17,7 @@ from broker.ibulls.mapping.transform_data import (
 )
 from database.auth_db import get_auth_token
 from database.token_db import get_br_symbol, get_symbol, get_token
+from utils.freeze_slices import XTS_SEGMENT_EXCHANGE, place_exit, place_xts_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
@@ -30,14 +31,6 @@ from utils.square_off import SquareOff
 logger = get_logger(__name__)
 
 # XTS exchange segment -> OpenAlgo exchange, for orders built from a position.
-_SEGMENT_EXCHANGE = {
-    "NSECM": "NSE",
-    "BSECM": "BSE",
-    "NSEFO": "NFO",
-    "BSEFO": "BFO",
-    "MCXFO": "MCX",
-    "NSECD": "CDS",
-}
 
 
 class _OrderResponse:
@@ -347,7 +340,7 @@ def _place_smartorder_locked_ibulls(data, AUTH_TOKEN, symbol, exchange, product,
         if position_size == 0 and current_position == 0 and quantity != 0:
             order_data = data.copy()
             logger.debug(f"No position, pos_size=0: placing {action} for {quantity}")
-            res, response, orderid = place_order_api(order_data, AUTH_TOKEN)
+            res, response, orderid = place_exit(place_order_api, order_data, AUTH_TOKEN, current_position)
             _invalidate_position_cache(AUTH_TOKEN)
             return res, response, orderid
 
@@ -399,7 +392,7 @@ def _place_smartorder_locked_ibulls(data, AUTH_TOKEN, symbol, exchange, product,
             order_data.update({"action": order_action, "quantity": str(order_quantity)})
 
             logger.debug(f"Placing {order_action} order for {order_quantity} shares of {symbol}")
-            res, response, orderid = place_order_api(order_data, AUTH_TOKEN)
+            res, response, orderid = place_exit(place_order_api, order_data, AUTH_TOKEN, current_position)
             _invalidate_position_cache(AUTH_TOKEN)
 
             if orderid:
@@ -455,7 +448,7 @@ def close_all_positions(current_api_key, auth):
         # protection as one placed through the API. A position whose symbol
         # cannot be resolved goes out as MARKET, as it did before.
         order_type, limit_price = "MARKET", "0"
-        exchange = _SEGMENT_EXCHANGE.get(exchange_segment)
+        exchange = XTS_SEGMENT_EXCHANGE.get(exchange_segment)
         try:
             symbol = get_symbol(str(instrument_id), exchange) if exchange else None
             if symbol:
@@ -483,7 +476,7 @@ def close_all_positions(current_api_key, auth):
         }
 
         # Place the order to close the position
-        res, response, orderid = place_order_api(place_order_payload, auth)
+        res, response, orderid = place_xts_exit(place_order_api, place_order_payload, auth)
         book.sent(orderid)
     if book.held:
         return {"status": "error", "message": book.problem()}, 500
