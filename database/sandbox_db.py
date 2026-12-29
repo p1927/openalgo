@@ -101,6 +101,10 @@ class SandboxOrders(Base):
     # The replay pass that made this row (sandbox/replay_pass.py); NULL = live market time.
     replay_run_id = Column(String(50), nullable=True)
 
+    # Placement on the broker's clock (IST; the replay clock under stock_simulator): the DAY
+    # order's session (sandbox/session_boundary.py). NULL = read order_timestamp.
+    broker_timestamp = Column(DateTime, nullable=True)
+
     order_timestamp = Column(DateTime, nullable=False, default=func.now())
     update_timestamp = Column(DateTime, nullable=False, default=func.now(), onupdate=func.now())
 
@@ -476,6 +480,7 @@ def init_db():
     _migrate_add_order_gtt_leg_id()
     _migrate_add_charge_columns()
     migrate_add_replay_run_id()
+    migrate_add_broker_timestamp()
 
     # Initialize default configuration
     init_default_config()
@@ -596,6 +601,25 @@ def migrate_add_replay_run_id() -> bool:
         return True
     except Exception as e:
         logger.exception(f"Could not add replay_run_id: {e}")
+        return False
+
+
+def migrate_add_broker_timestamp() -> bool:
+    """Add sandbox_orders.broker_timestamp to databases created without it.
+    Run at startup and by upgrade/migrate_broker_timestamp.py."""
+    from sqlalchemy import text
+
+    try:
+        with engine.connect() as conn:
+            existing = _column_names(conn, "sandbox_orders")
+            if existing and "broker_timestamp" not in existing:
+                kind = DateTime().compile(engine.dialect)  # DATETIME, or PostgreSQL's TIMESTAMP
+                conn.execute(text(f"ALTER TABLE sandbox_orders ADD COLUMN broker_timestamp {kind}"))
+                conn.commit()
+                logger.info("Added sandbox_orders.broker_timestamp")
+        return True
+    except Exception as e:
+        logger.exception(f"Could not add sandbox_orders.broker_timestamp: {e}")
         return False
 
 

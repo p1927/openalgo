@@ -535,7 +535,7 @@ def test_a_fill_with_no_funds_row_goes_through_uncharged():
             product="CNC",
             order_status="open",
             pending_quantity=10,
-            order_timestamp=RealDatetime.now(),
+            order_timestamp=RealDatetime.now(pytz.timezone("Asia/Kolkata")),  # the column is IST
         )
     )
     db_session.commit()

@@ -118,6 +118,7 @@ MIGRATIONS = [
     ("migrate_strategy_book_modes.py", "Strategy Book Keeps Live and Sandbox Apart"),
     ("migrate_replay_run_id.py", "Sandbox Replay Ownership Columns"),
     ("migrate_sandbox_average_price.py", "Sandbox Average Price Precision"),
+    ("migrate_broker_timestamp.py", "Sandbox DAY Order Session Column"),
 ]
 
 # Legacy migrations historically used non-zero exits for best-effort warnings,
@@ -145,6 +146,8 @@ REQUIRED_MIGRATIONS = frozenset(
         "migrate_agent_send_places.py",
         # Without its columns every sandbox order is refused.
         "migrate_replay_run_id.py",
+        # Without its column every sandbox order is refused.
+        "migrate_broker_timestamp.py",
         # Not migrate_chart_sync.py: the app creates its tables at startup, and
         # a feature traders without a device never use must not stop an
         # upgrade or a Docker start when its script fails.

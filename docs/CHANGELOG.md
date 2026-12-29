@@ -8,6 +8,15 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Sandbox DAY orders
+
+- **A resting sandbox order now dies when its exchange closes for the day.** A CNC
+  or NRML limit or stop order used to stay open and could fill days later. An
+  order placed after the close belongs to the next trading day. Under a replay
+  the replay's clock decides. Use a GTT for an order that should last longer.
+  Upgrades add one column (`upgrade/migrate_broker_timestamp.py`, also run at
+  startup).
+
 ### Sandbox MIS catch-up square-off
 
 - **A MIS position squared off after a restart is now a real fill.** It closes at

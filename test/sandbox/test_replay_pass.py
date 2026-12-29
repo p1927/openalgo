@@ -662,3 +662,37 @@ def test_a_live_position_is_settled_at_expiry_only_when_no_replay_runs(market, m
     assert replay_pass.may_settle_expired(SandboxPositions(replay_run_id=None)) is settles
     assert replay_pass.may_settle_expired(SandboxPositions(replay_run_id=FALLBACK)) is True
     assert replay_pass.may_settle_expired(SandboxPositions(replay_run_id=RUN)) is False
+
+
+@pytest.mark.parametrize("sweep", [True, False])
+def test_a_resting_day_order_dies_at_its_sessions_close(market, monkeypatch, sweep):
+    """By the sweep, or at the fill when no sweep ran; on the broker's clock, not the wall's."""
+    from datetime import datetime
+
+    from broker.stock_simulator.api import expiry_reference
+    from database.market_calendar_db import ensure_market_calendar_tables_exists
+    from sandbox import squareoff_manager
+    from sandbox.session_boundary import IST
+
+    ensure_market_calendar_tables_exists()  # the close comes from the market calendar
+
+    def clock(day, hour):
+        now = IST.localize(datetime(2026, 3, day, hour, 0))
+        for module in (expiry_reference, squareoff_manager):
+            monkeypatch.setattr(module, "expiry_reference_now", lambda *a: now)
+
+    clock(2, 18)  # Monday evening, Tuesday is Holi: the order is for Wednesday's session
+    resting = market.buy(price_type="LIMIT", price=90)
+    assert resting[0], resting
+    clock(4, 10)
+    SquareOffManager().check_and_square_off()
+    assert _order(resting).order_status == "open"
+
+    clock(5, 10)
+    if sweep:
+        SquareOffManager().check_and_square_off()
+    else:
+        market.ltp = 80
+        ExecutionEngine().check_and_execute_pending_orders()
+    assert _order(resting).order_status == "cancelled"
+    assert _funds().used_margin == 0

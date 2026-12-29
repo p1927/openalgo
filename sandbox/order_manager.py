@@ -31,6 +31,7 @@ from sandbox.fund_manager import FundManager
 from sandbox.position_locks import holds_position_lock
 from sandbox.position_manager import expired_contract_refusal
 from sandbox.replay_pass import FALLBACK, end_previous_pass, gtt_stamp, held_contract_refusal
+from sandbox.session_boundary import IST
 from utils.constants import VALID_EXCHANGES
 from utils.logging import get_logger
 from utils.symbol_utils import is_future, is_option
@@ -191,6 +192,8 @@ class OrderManager:
                         400,
                     )
 
+            from broker.stock_simulator.api.expiry_reference import expiry_reference_now
+
             # Validate MIS orders - reject if after square-off time but before market open
             # Exception: Allow orders that reduce/close existing positions
             if product == "MIS":
@@ -202,8 +205,6 @@ class OrderManager:
                 square_off_time = som.square_off_times.get(exchange)
 
                 if square_off_time:
-                    from broker.stock_simulator.api.expiry_reference import expiry_reference_now
-
                     # The replay clock under stock_simulator, else the wall clock.
                     current_time = expiry_reference_now().time()
 
@@ -635,6 +636,7 @@ class OrderManager:
                     actual_margin_to_block if actual_margin_to_block > 0 else null()
                 ),
                 gtt_leg_id=order_data.get("gtt_leg_id"),
+                broker_timestamp=expiry_reference_now().astimezone(IST),
                 order_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
             )
 
