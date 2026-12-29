@@ -28,6 +28,10 @@ def clean_slate(monkeypatch):
         store.clear_strategy_module_cache()
 
     purge()
+    # The session boundary (03:00 IST by default) is kept 12 hours away, so an order aged by minutes
+    # is never "from an earlier day" because the test ran just after it.
+    boundary = datetime.now(UTC) + timedelta(hours=5, minutes=30) - timedelta(hours=12)
+    monkeypatch.setenv("SESSION_EXPIRY_TIME", boundary.strftime("%H:%M"))
     monkeypatch.setattr(engine, "_api_key_for", lambda _user: "key")
     yield
     purge()
