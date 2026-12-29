@@ -461,11 +461,17 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
-def exchange_always_open(request, monkeypatch):
+def exchange_always_open(request):
     """Paper fills need an open exchange (Trade D686); a test must not depend on the day or hour it runs.
-    ``@pytest.mark.market_clock`` keeps the real calendar."""
+    ``@pytest.mark.market_clock`` keeps the real calendar.
+
+    Its own MonkeyPatch, not the ``monkeypatch`` fixture: an autouse user of that fixture sets it up
+    before every test's other fixtures, so a test's patches outlive their teardown."""
     if request.node.get_closest_marker("market_clock"):
+        yield
         return
     from sandbox import session_boundary
 
-    monkeypatch.setattr(session_boundary, "market_closed", lambda *a: False, raising=False)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(session_boundary, "market_closed", lambda *a: False, raising=False)
+        yield

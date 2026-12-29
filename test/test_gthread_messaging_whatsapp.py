@@ -357,7 +357,7 @@ def test_a_send_is_not_held_up_by_a_running_command(service, monkeypatch):
 def test_commands_run_one_at_a_time_in_order(service, monkeypatch):
     order = []
 
-    def fake_dispatch(wa, chat, sender, text):
+    def fake_dispatch(wa, chat, sender, text, sent_at=None):
         order.append(("start", text))
         time.sleep(0.05)
         order.append(("end", text))
