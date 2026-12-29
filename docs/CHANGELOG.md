@@ -8,6 +8,14 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### A quantity must be a whole number
+
+- **A fraction or `true`/`false` in a quantity, split size, disclosed quantity
+  or smart-order position size is now refused** outside crypto. Options orders
+  used to round a fraction down and send it.
+- **Modifying an order from the app or a Flow now refuses** a zero, negative,
+  fractional or unreadable quantity instead of sending it on.
+
 ### A broker reply that is not a position book, on the Positions page
 
 - **The Positions page and the positions export now refuse it,** and so does a
