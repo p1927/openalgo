@@ -693,10 +693,9 @@ def get_option_chain(
                                 sim_quality_flags = list(sim_chain.get("quality_flags") or [])
 
                                 def _sim_quote(leg: dict[str, Any], side: str) -> dict[str, Any]:
-                                    # 0 is this response's "no value" (as from a broker); only
-                                    # a recorded price gets a bid/ask around it.
+                                    # 0 is this response's "no value" (as from a broker); the
+                                    # broker puts the bid/ask around each recorded price.
                                     ltp = float(leg.get(f"{side}_ltp") or 0)
-                                    spread = max(0.05, ltp * 0.0001)
                                     # An earlier session's close (`ce_stale`) is shown, marked: no market today.
                                     stale = bool(leg.get(f"{side}_stale"))
                                     priced = ltp > 0 and not stale
@@ -710,8 +709,8 @@ def get_option_chain(
                                         "low": 0,
                                         "prev_close": 0,
                                         "volume": int(leg.get(f"{side}_volume") or 0),
-                                        "bid": round(ltp - spread, 2) if priced else 0,
-                                        "ask": round(ltp + spread, 2) if priced else 0,
+                                        "bid": leg.get(f"{side}_bid", 0) if priced else 0,
+                                        "ask": leg.get(f"{side}_ask", 0) if priced else 0,
                                         "bid_qty": 100 if priced else 0,
                                         "ask_qty": 100 if priced else 0,
                                     }
