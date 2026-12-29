@@ -145,9 +145,10 @@ export function useOptionChainPolling(
         // A busy or conflicting refusal (429, 409) carries a sentence written
         // for the trader, such as the broker pacing message; show that. Every
         // other failure keeps the text it always had.
-        // 400 is how the simulator says why it has no chain; keep its message.
+        // 400 is how the simulator says why it has no chain, and 404 how the
+        // chain service says no strike is listed for the expiry; keep those.
         const sentence =
-          response.status === 400
+          response.status === 400 || response.status === 404
             ? ((await response.json().catch(() => null)) as OptionChainResponse | null)?.message
             : await fetchRefusalSentence(response)
         throw new Error(sentence ?? `HTTP error! status: ${response.status}`)

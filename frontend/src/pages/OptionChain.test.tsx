@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { oiProfileApi } from '@/api/oi-profile'
 import { render, screen } from '@/test/test-utils'
 import type { OptionChainResponse, OptionData, OptionStrike } from '@/types/option-chain'
 import OptionChain from './OptionChain'
@@ -110,5 +111,21 @@ describe('Option chain PCR', () => {
 
     expect(screen.getByText('PCR: -')).toBeInTheDocument()
     expect(screen.queryByText('PCR: 0.00')).not.toBeInTheDocument()
+  })
+})
+
+describe('Option chain with no listed expiry', () => {
+  it('says so instead of drawing an empty chain', async () => {
+    vi.mocked(oiProfileApi.getExpiries).mockResolvedValueOnce({ status: 'success', expiries: [] })
+    useOptionChainLive.mockReturnValue({
+      data: null,
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    })
+
+    render(<OptionChain />)
+
+    expect(await screen.findByText(/No option expiry is listed for NIFTY on/)).toBeInTheDocument()
   })
 })
