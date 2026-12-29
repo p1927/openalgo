@@ -116,6 +116,10 @@ def register(mcpserver):
                     "Error: Alpaca is not configured. Set ALPACA_API_KEY and "
                     "ALPACA_API_SECRET in the trade stack .env file."
                 )
+            from trade_integrations.stock_simulator.integration import replay_explicitly_armed
+
+            if replay_explicitly_armed():
+                return "Error: a replay is armed, so today's US prices would be from after its time. No quote."
             clean = symbol.strip().upper()
             quote = fetch_alpaca_quote(clean)
             if quote and quote.get("ltp") is not None:

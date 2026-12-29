@@ -163,16 +163,15 @@ def test_daily_history_aggregates_the_days_minute_bars_and_stops_at_the_sim_cloc
     catalog = mock.Mock()
     catalog.frame.return_value = frame
     data = BrokerData.__new__(BrokerData)
-    data._client = mock.Mock()
-    data._client.status.return_value = {"clock": {"sim_now": "2026-01-06T10:00:00+05:30"}}
-    rows = data._history_daily(catalog, "NIFTY", "NSE_INDEX", "2026-01-05", "2026-01-31")
+    clock = datetime(2026, 1, 6, 10, 0, tzinfo=ist)  # `get_history` reads the sim clock and passes it as `until`
+    rows = data._history_daily(catalog, "NIFTY", "NSE_INDEX", "2026-01-05", "2026-01-31", until=clock)
     assert [r["timestamp"] for r in rows] == ["2026-01-05", "2026-01-06"]
     d1, d2 = rows
     assert (d1["open"], d1["high"], d1["low"], d1["close"], d1["volume"]) == (100.0, 110.0, 90.0, 95.0, 30)
     # the sim clock is 10:00 on the 6th: the 11:00 bar has not happened yet
     assert (d2["open"], d2["high"], d2["low"], d2["close"], d2["volume"]) == (200.0, 220.0, 190.0, 215.0, 5)
-    data._client.status.return_value = {"clock": {"sim_now": "2026-01-01T10:00:00+05:30"}}
-    assert data._history_daily(catalog, "NIFTY", "NSE_INDEX", "2026-01-05", "2026-01-31") == []
+    before = datetime(2026, 1, 1, 10, 0, tzinfo=ist)
+    assert data._history_daily(catalog, "NIFTY", "NSE_INDEX", "2026-01-05", "2026-01-31", until=before) == []
 
 
 def test_streaming_adapter_stale_loop_exits_after_reconnect() -> None:

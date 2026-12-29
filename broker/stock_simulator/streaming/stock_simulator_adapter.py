@@ -100,12 +100,19 @@ class Stock_simulatorWebSocketAdapter(BaseBrokerWebSocketAdapter):
     ) -> dict[str, Any]:
         with self.lock:
             sub_key = f"{exchange}_{symbol}"
+            # The proxy subscribes per (symbol, exchange, mode) and delivers a mode's topic to every lower-mode
+            # client, so publish at the richest mode still wanted: a later LTP subscribe must not downgrade it.
+            modes = self.subscriptions.get(sub_key, {}).get("modes", set()) | {mode}
             self.subscriptions[sub_key] = {
                 "symbol": symbol,
                 "exchange": exchange,
-                "mode": mode,
+                "mode": max(modes),
+                "modes": modes,
                 "depth_level": depth_level,
             }
+            # A new subscriber gets the current quote even if it has not moved (a paused replay).
+            self._last_ltp.pop(sub_key, None)
+            self._last_sim_ts.pop(sub_key, None)
             logger.info("Replay subscribe %s (%s mode=%s)", symbol, exchange, mode)
             return {
                 "status": "success",
@@ -119,6 +126,11 @@ class Stock_simulatorWebSocketAdapter(BaseBrokerWebSocketAdapter):
     def unsubscribe(self, symbol: str, exchange: str, mode: int | None = None) -> dict[str, Any]:
         with self.lock:
             sub_key = f"{exchange}_{symbol}"
+            current = self.subscriptions.get(sub_key)
+            modes = current["modes"] - {mode} if current and mode is not None else set()
+            if modes:  # another mode still has subscribers
+                current.update(mode=max(modes), modes=modes)
+                return {"status": "success", "message": f"Unsubscribed from {symbol}"}
             self.subscriptions.pop(sub_key, None)
             self._last_ltp.pop(sub_key, None)
             self._last_sim_ts.pop(sub_key, None)
