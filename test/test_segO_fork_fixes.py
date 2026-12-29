@@ -183,7 +183,7 @@ def test_yielding_does_not_change_the_result(monkeypatch):
     plain = search._exhaustive(templates, 2, prices, target, ctx)
     monkeypatch.setattr(search, "_YIELD_EVERY", 1)
     eager = search._exhaustive(templates, 2, prices, target, ctx)
-    assert [round(r.score, 9) for r in plain] == [round(r.score, 9) for r in eager]
+    assert [round(s, 9) for s, _ in plain] == [round(s, 9) for s, _ in eager]
 
 
 # --- flow scheduler: daily/weekly workflow times are IST whatever the machine's zone is ------------------------

@@ -21,7 +21,7 @@ from scipy.special import ndtr
 # synthesis request (316 us/score, 43 s for C(100,3) combos). One vectorised ndtr over the grid gives the same CDF.
 def _lognormal_cdf(prices: np.ndarray, mu: float, sigma: float) -> np.ndarray:
     """P(S_T <= price) for each price (0 for price <= 0), vectorised."""
-    out = np.zeros(len(prices), dtype=float)
+    out = np.zeros(prices.shape, dtype=float)
     pos = prices > 0
     out[pos] = ndtr((np.log(prices[pos]) - mu) / sigma)
     return out
@@ -33,7 +33,7 @@ def win_probability(
     spot: float | None,
     iv: float | None,
     years: float | None,
-) -> float:
+) -> float | np.ndarray:
     """
     P(payoff(S_T) > 0) under S_T ~ LogNormal(ln(spot) - 0.5*sigma_T**2, sigma_T),
     sigma_T = iv * sqrt(years) — the standard driftless risk-neutral forward
@@ -50,23 +50,29 @@ def win_probability(
     remaining tail probability mass is attributed to whichever side the
     nearest edge is on rather than requiring the grid to span to price
     extremes.
+
+    `prices`/`payoff` may be one combo (W,) -> float, or many (combos, W) -> array.
     """
-    if not spot or spot <= 0 or not iv or iv <= 0 or not years or years <= 0 or len(prices) < 2:
+    if (
+        not spot
+        or spot <= 0
+        or not iv
+        or iv <= 0
+        or not years
+        or years <= 0
+        or prices.shape[-1] < 2
+    ):
         return 0.5
 
     sigma_t = iv * math.sqrt(years)
     if sigma_t <= 0:
-        mid = payoff[len(payoff) // 2]
-        return 1.0 if mid > 0 else 0.0
-    mu = math.log(spot) - 0.5 * sigma_t**2
-
-    cdf = _lognormal_cdf(np.asarray(prices, dtype=float), mu, sigma_t)
-    segment_is_profit = (payoff[:-1] + payoff[1:]) / 2 > 0
-    profit_mass = float(np.sum((cdf[1:] - cdf[:-1])[segment_is_profit]))
-
-    if payoff[0] > 0:
-        profit_mass += float(cdf[0])
-    if payoff[-1] > 0:
-        profit_mass += 1 - float(cdf[-1])
-
-    return max(0.0, min(1.0, profit_mass))
+        mass = np.where(payoff[..., payoff.shape[-1] // 2] > 0, 1.0, 0.0)
+    else:
+        mu = math.log(spot) - 0.5 * sigma_t**2
+        cdf = _lognormal_cdf(np.asarray(prices, dtype=float), mu, sigma_t)
+        segment_is_profit = (payoff[..., :-1] + payoff[..., 1:]) / 2 > 0
+        mass = np.where(segment_is_profit, np.diff(cdf, axis=-1), 0.0).sum(axis=-1)
+        mass = mass + np.where(payoff[..., 0] > 0, cdf[..., 0], 0.0)
+        mass = mass + np.where(payoff[..., -1] > 0, 1 - cdf[..., -1], 0.0)
+    mass = np.clip(mass, 0.0, 1.0)
+    return float(mass) if mass.ndim == 0 else mass

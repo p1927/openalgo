@@ -22,8 +22,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .objective import ScoredCombo, score_combo
-from .payoff import LegCandidate, SynthesizedLeg
+from .objective import ScoredCombo, score_batch, score_combo
+from .payoff import LegCandidate, SynthesizedLeg, leg_arrays
 
 _MAX_EXHAUSTIVE_COMBINATIONS = 200_000
 _LOCAL_SEARCH_PASSES = 2
@@ -54,24 +54,23 @@ class _ScoringContext:
 
 
 _YIELD_EVERY = 256
+_BATCH = 256  # combos scored per numpy call: about 1 MB per temporary array
 _scored = 0
 
 
-def _score(
-    prices: np.ndarray, target: np.ndarray, legs: list[SynthesizedLeg], ctx: _ScoringContext
-) -> ScoredCombo:
+def _yield(scores: int) -> None:
     # The search is CPU-bound numpy on the request's own thread, and the app serves every route
     # from one eventlet worker: 50 candidates / 3 legs ran 20 s and stalled all of them. A
     # sleep(0) hands the hub back to other requests every few hundred scores (a no-op without
     # eventlet), so the search is as slow as before but no longer blocks the server.
     global _scored
-    _scored += 1
-    if _scored % _YIELD_EVERY == 0:
+    before, _scored = _scored, _scored + scores
+    if _scored // _YIELD_EVERY != before // _YIELD_EVERY:
         time.sleep(0)
-    return score_combo(
-        prices,
-        target,
-        legs,
+
+
+def _weights(ctx: _ScoringContext) -> tuple:
+    return (
         ctx.lot_size,
         ctx.shape_weight,
         ctx.profit_weight,
@@ -86,6 +85,13 @@ def _score(
         ctx.target_max_profit,
         ctx.target_max_loss,
     )
+
+
+def _score(
+    prices: np.ndarray, target: np.ndarray, legs: list[SynthesizedLeg], ctx: _ScoringContext
+) -> ScoredCombo:
+    _yield(1)
+    return score_combo(prices, target, legs, *_weights(ctx))
 
 
 def _templates(candidates: list[LegCandidate], sides: tuple[str, ...]) -> list[SynthesizedLeg]:
@@ -106,11 +112,20 @@ def _exhaustive(
     prices: np.ndarray,
     target: np.ndarray,
     ctx: _ScoringContext,
-) -> list[ScoredCombo]:
-    return [
-        _score(prices, target, list(combo), ctx)
-        for combo in itertools.combinations(templates, leg_count)
-    ]
+) -> list[tuple[float, tuple[SynthesizedLeg, ...]]]:
+    """(score, legs) for every combination, in `itertools.combinations` order, scored a batch at a time."""
+    arrays = leg_arrays(templates)
+    indices = itertools.combinations(range(len(templates)), leg_count)
+    combos = itertools.combinations(templates, leg_count)
+    out: list[tuple[float, tuple[SynthesizedLeg, ...]]] = []
+    while batch := list(itertools.islice(indices, _BATCH)):
+        picked = np.array(batch)
+        scores = score_batch(prices, target, tuple(a[picked] for a in arrays), *_weights(ctx))[
+            "score"
+        ]
+        out.extend(zip(scores.tolist(), itertools.islice(combos, len(batch)), strict=True))
+        _yield(len(batch))
+    return out
 
 
 def _greedy(
@@ -314,7 +329,7 @@ def synthesize(
         target_max_loss=target_max_loss,
     )
 
-    all_results: list[ScoredCombo] = []
+    all_results: list[tuple[float, tuple[SynthesizedLeg, ...] | list[SynthesizedLeg]]] = []
     for leg_count in range(min_legs, max_legs + 1):
         combos_possible = math.comb(len(templates), leg_count) if len(templates) >= leg_count else 0
         if combos_possible == 0:
@@ -322,18 +337,19 @@ def synthesize(
         if combos_possible <= _MAX_EXHAUSTIVE_COMBINATIONS:
             all_results.extend(_exhaustive(templates, leg_count, prices, target, ctx))
         else:
-            all_results.extend(_greedy(templates, leg_count, prices, target, ctx))
+            found = _greedy(templates, leg_count, prices, target, ctx)
+            all_results.extend((r.score, r.legs) for r in found)
 
-    all_results.sort(key=lambda r: r.score, reverse=True)
+    all_results.sort(key=lambda r: r[0], reverse=True)
 
     deduped: list[ScoredCombo] = []
     seen: set[tuple] = set()
-    for result in all_results:
-        key = _dedupe_key(result.legs)
+    for _, legs in all_results:
+        key = _dedupe_key(legs)
         if key in seen:
             continue
         seen.add(key)
-        deduped.append(result)
+        deduped.append(score_combo(prices, target, list(legs), *_weights(ctx)))
         if len(deduped) >= top_n:
             break
 

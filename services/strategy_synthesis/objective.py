@@ -47,7 +47,15 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .payoff import RiskProfile, SynthesizedLeg, combo_payoff, evaluate_risk, risk_grid
+from .payoff import (
+    RiskProfile,
+    SynthesizedLeg,
+    batch_payoff,
+    combo_payoff,
+    evaluate_risk,
+    leg_arrays,
+    risk_grid,
+)
 from .probability import win_probability
 
 
@@ -66,33 +74,30 @@ class ScoredCombo:
     score: float  # final ranking score (base blend minus penalty)
 
 
-def _shape_score(target: np.ndarray, candidate: np.ndarray) -> float:
+def _shape_score(target: np.ndarray, candidates: np.ndarray) -> np.ndarray:
     """
     Shape match invariant to the target's absolute scale — a user drawing a
     curve on screen has no way to know what P&L numbers are realistic for a
     given underlying, so what matters is direction and relative proportions,
     not literal rupee values.
 
-    Finds the best-fit scale `alpha` (least squares) mapping the candidate
-    curve onto the target, then scores by the residual after that
-    rescaling. A negative or ~zero `alpha` means the best "fit" is a flat
-    or mirror-image curve (e.g. matching a drawn profit hump with a loss
-    hump) — that's not a shape match, so it scores 0 rather than being
-    rewarded for accidentally correlating.
+    Finds the best-fit scale `alpha` (least squares) mapping each candidate
+    curve (one row of `candidates`) onto the target, then scores by the
+    residual after that rescaling. A negative or ~zero `alpha` means the best
+    "fit" is a flat or mirror-image curve (e.g. matching a drawn profit hump
+    with a loss hump) — that's not a shape match, so it scores 0 rather than
+    being rewarded for accidentally correlating.
     """
-    denom = float(np.dot(candidate, candidate))
-    if denom < 1e-9:
-        return 0.0
-    alpha = float(np.dot(candidate, target) / denom)
-    if alpha <= 0:
-        return 0.0
-    residual = target - alpha * candidate
+    denom = (candidates * candidates).sum(axis=-1)
+    flat = denom < 1e-9
+    alpha = (candidates * target).sum(axis=-1) / np.where(flat, 1.0, denom)
+    residual = target - alpha[..., None] * candidates
     target_spread = float(np.std(target)) + 1e-9
-    normalized_rmse = float(np.sqrt(np.mean(residual**2))) / target_spread
-    return 1.0 / (1.0 + normalized_rmse)
+    normalized_rmse = np.sqrt(np.mean(residual**2, axis=-1)) / target_spread
+    return np.where(flat | (alpha <= 0), 0.0, 1.0 / (1.0 + normalized_rmse))
 
 
-def _profit_score(risk: RiskProfile, normalization: float) -> float:
+def _profit_score(max_profit: np.ndarray, normalization: float) -> np.ndarray:
     """
     Absolute max profit, normalized to [0, 1] against the chain's
     `normalization` benchmark (computed by the caller from the candidate
@@ -108,15 +113,11 @@ def _profit_score(risk: RiskProfile, normalization: float) -> float:
     P/L ratio.
     """
     if normalization <= 0:
-        return 0.0
-    if risk.max_profit == math.inf:
-        return 1.0
-    if risk.max_profit <= 0 or math.isnan(risk.max_profit):
-        return 0.0
-    return min(risk.max_profit / normalization, 1.0)
+        return np.zeros_like(max_profit)
+    return np.where(max_profit > 0, np.minimum(max_profit / normalization, 1.0), 0.0)
 
 
-def _loss_score(risk: RiskProfile, normalization: float) -> float:
+def _loss_score(max_loss: np.ndarray, normalization: float) -> np.ndarray:
     """
     Absolute max loss, inverted and normalized to [0, 1] (higher = better,
     i.e. smaller loss). `normalization` is the same benchmark used by
@@ -127,26 +128,21 @@ def _loss_score(risk: RiskProfile, normalization: float) -> float:
       payoff stays non-negative across the grid) -> 1.0
     - Anything in between linearly interpolates
 
-    Note: `risk.max_loss` is a non-positive number in practice (it's the
-    min of the payoff curve), so `risk.max_loss / normalization` is
-    negative or zero; we add it to 1.0 to flip the sign.
+    Note: `max_loss` is a non-positive number in practice (it's the min of
+    the payoff curve), so `max_loss / normalization` is negative or zero;
+    we add it to 1.0 to flip the sign.
     """
     if normalization <= 0:
-        return 0.0
-    if risk.max_loss == -math.inf:
-        return 0.0
-    if risk.max_loss >= 0:
-        return 1.0
-    # risk.max_loss is negative here. |loss| / normalization in [0, 1] is
-    # 1 + (risk.max_loss / normalization).
-    return max(0.0, min(1.0, 1.0 + risk.max_loss / normalization))
+        return np.zeros_like(max_loss)
+    return np.where(max_loss >= 0, 1.0, np.clip(1.0 + max_loss / normalization, 0.0, 1.0))
 
 
 def _rupee_score(
-    risk: RiskProfile,
+    max_profit: np.ndarray,
+    max_loss: np.ndarray,
     target_max_profit: float | None,
     target_max_loss: float | None,
-) -> float | None:
+) -> np.ndarray | None:
     """
     Closeness of a combo's actual max profit/loss (per lot — one lot per
     leg, same convention as `RiskProfile.max_profit`/`max_loss`) to rupee
@@ -167,26 +163,100 @@ def _rupee_score(
       |max_loss| <= target scores 1.0, tapering to 0 as the actual loss
       grows to double the target; unlimited loss scores 0.
     """
-    scores: list[float] = []
+    scores = []
     if target_max_profit is not None and target_max_profit > 0:
-        mp = risk.max_profit
-        if mp == math.inf:
-            scores.append(1.0)
-        elif math.isnan(mp) or mp <= 0:
-            scores.append(0.0)
-        else:
-            scores.append(max(0.0, min(1.0, mp / target_max_profit)))
+        scores.append(
+            np.where(max_profit > 0, np.minimum(max_profit / target_max_profit, 1.0), 0.0)
+        )
     if target_max_loss is not None and target_max_loss > 0:
-        ml = risk.max_loss
-        if ml == -math.inf:
-            scores.append(0.0)
-        else:
-            loss_abs = abs(min(0.0, ml))
-            ratio = loss_abs / target_max_loss
-            scores.append(max(0.0, min(1.0, 2.0 - ratio)))
+        ratio = np.abs(np.minimum(max_loss, 0.0)) / target_max_loss
+        scores.append(np.clip(2.0 - ratio, 0.0, 1.0))
     if not scores:
         return None
     return sum(scores) / len(scores)
+
+
+def score_batch(
+    prices: np.ndarray,
+    target: np.ndarray,
+    legs: tuple[np.ndarray, ...],
+    lot_size: int,
+    shape_weight: float,
+    profit_weight: float,
+    loss_weight: float,
+    win_prob_weight: float,
+    leg_count_penalty: float = 0.0,
+    profit_normalization: float = 50_000.0,
+    spot: float | None = None,
+    iv: float | None = None,
+    years: float | None = None,
+    rupee_weight: float = 0.0,
+    target_max_profit: float | None = None,
+    target_max_loss: float | None = None,
+) -> dict[str, np.ndarray | float | None]:
+    """
+    The one scoring implementation (see `score_combo` for the blend), over many
+    combos of the same leg count at once. `legs` is `payoff.leg_arrays` shaped
+    (combos, legs_per_combo). Every returned array has one entry per combo.
+    """
+    strikes, direction, sign, _, qty = legs
+    combos, leg_count = strikes.shape
+    payoff = batch_payoff(prices, legs, lot_size)
+    shape = _shape_score(target, payoff)
+
+    # The points `risk_grid` adds to `prices` (the combo's strikes, 0, two beyond the top strike). Shape stays
+    # on `prices`/`target` because the target curve is only defined there.
+    top = strikes.max(axis=1)
+    step = float(prices[-1] - prices[-2]) if len(prices) >= 2 else 0.0
+    steps = np.full(combos, step) if step > 0 else np.maximum(top * 0.01, 1.0)
+    extra = np.column_stack([strikes, np.zeros(combos), top + steps, top + 2 * steps])
+    extra_payoff = batch_payoff(extra, legs, lot_size)
+    # Past the highest strike only the calls still move, so their net quantity is the right-edge slope.
+    slope = (np.where(direction > 0, sign * qty, 0.0)).sum(axis=1) * lot_size
+    max_profit = np.where(
+        slope > 1e-9, math.inf, np.maximum(payoff.max(axis=1), extra_payoff.max(axis=1))
+    )
+    max_loss = np.where(
+        slope < -1e-9, -math.inf, np.minimum(payoff.min(axis=1), extra_payoff.min(axis=1))
+    )
+
+    win_p = 0.5
+    if spot and spot > 0 and iv and iv > 0 and years and years > 0:
+        # The payoff's sign is constant only beyond the LAST BREAKEVEN, not beyond the drawn grid: a curve narrower
+        # than the breakevens gave the whole tail probability 0 (a long call 24500 at 24250 read 0.00 vs 0.41).
+        # Evaluate over the lognormal's own +/-6 sigma range as well. A repeated price is a zero-width segment.
+        span = 6.0 * iv * math.sqrt(years)
+        shared = np.concatenate(
+            [prices, np.linspace(spot * math.exp(-span), spot * math.exp(span), 241)]
+        )
+        win_prices = np.sort(
+            np.concatenate([np.broadcast_to(shared, (combos, len(shared))), extra], axis=1), axis=1
+        )
+        win_p = win_probability(
+            win_prices, batch_payoff(win_prices, legs, lot_size), spot, iv, years
+        )
+    win_p = np.broadcast_to(win_p, (combos,))
+
+    profit_s = _profit_score(max_profit, profit_normalization)
+    loss_s = _loss_score(max_loss, profit_normalization)
+    rupee_s = _rupee_score(max_profit, max_loss, target_max_profit, target_max_loss)
+    base = (
+        shape_weight * shape
+        + profit_weight * profit_s
+        + loss_weight * loss_s
+        + win_prob_weight * win_p
+        + rupee_weight * (rupee_s if rupee_s is not None else 0.0)
+    )
+    penalty = max(0.0, leg_count_penalty) * max(0, leg_count - 1)
+    return {
+        "shape": shape,
+        "profit": profit_s,
+        "loss": loss_s,
+        "win_probability": win_p,
+        "rupee": rupee_s,
+        "penalty": penalty,
+        "score": np.maximum(0.0, base - penalty),
+    }
 
 
 def score_combo(
@@ -236,47 +306,35 @@ def score_combo(
     targets to matter passes a nonzero `rupee_weight` and should reduce the
     other weights so the total still reflects the intended priority split.
     """
-    payoff = combo_payoff(prices, legs, lot_size)
-    shape = _shape_score(target, payoff)
-
-    # Risk (max profit/loss, breakevens, unboundedness) is evaluated on a
-    # grid extended to the combo's own strikes — see `risk_grid` — so a leg
-    # past the user-drawn price range doesn't get its boundedness judged
-    # from a slope sampled mid-ramp. Shape stays on the original `prices`/
-    # `target`/`payoff` because the target curve is only defined there.
-    risk_prices = risk_grid(prices, legs)
-    risk_payoff = payoff if risk_prices is prices else combo_payoff(risk_prices, legs, lot_size)
-    risk = evaluate_risk(risk_prices, risk_payoff)
-
-    profit_s = _profit_score(risk, profit_normalization)
-    loss_s = _loss_score(risk, profit_normalization)
-    win_prices, win_payoff = risk_prices, risk_payoff
-    if spot and spot > 0 and iv and iv > 0 and years and years > 0:
-        # The payoff's sign is constant only beyond the LAST BREAKEVEN, not beyond the drawn grid: a curve narrower
-        # than the breakevens gave the whole tail probability 0 (a long call 24500 at 24250 read 0.00 vs 0.41).
-        # Evaluate over the lognormal's own +/-6 sigma range as well.
-        span = 6.0 * iv * math.sqrt(years)
-        win_prices = np.unique(np.concatenate([risk_prices, np.linspace(spot * math.exp(-span), spot * math.exp(span), 241)]))
-        win_payoff = combo_payoff(win_prices, legs, lot_size)
-    win_p = win_probability(win_prices, win_payoff, spot, iv, years)
-    rupee_s = _rupee_score(risk, target_max_profit, target_max_loss)
-    base = (
-        shape_weight * shape
-        + profit_weight * profit_s
-        + loss_weight * loss_s
-        + win_prob_weight * win_p
-        + rupee_weight * (rupee_s if rupee_s is not None else 0.0)
+    parts = score_batch(
+        prices,
+        target,
+        tuple(a[None, :] for a in leg_arrays(legs)),
+        lot_size,
+        shape_weight,
+        profit_weight,
+        loss_weight,
+        win_prob_weight,
+        leg_count_penalty,
+        profit_normalization,
+        spot,
+        iv,
+        years,
+        rupee_weight,
+        target_max_profit,
+        target_max_loss,
     )
-    penalty = max(0.0, leg_count_penalty) * max(0, len(legs) - 1)
-    total = max(0.0, base - penalty)
+    # The full profile (breakevens, P/L ratio) is only needed for a combo that is returned, not to rank it.
+    risk_prices = risk_grid(prices, legs)
+    risk = evaluate_risk(risk_prices, combo_payoff(risk_prices, legs, lot_size))
     return ScoredCombo(
         legs=legs,
         risk=risk,
-        shape_score=shape,
-        profit_score=profit_s,
-        loss_score=loss_s,
-        win_probability=win_p,
-        rupee_score=rupee_s,
-        leg_count_penalty=penalty,
-        score=total,
+        shape_score=float(parts["shape"][0]),
+        profit_score=float(parts["profit"][0]),
+        loss_score=float(parts["loss"][0]),
+        win_probability=float(parts["win_probability"][0]),
+        rupee_score=None if parts["rupee"] is None else float(parts["rupee"][0]),
+        leg_count_penalty=parts["penalty"],
+        score=float(parts["score"][0]),
     )

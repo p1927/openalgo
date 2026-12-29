@@ -46,9 +46,31 @@ class RiskProfile:
 
 def intrinsic_value(prices: np.ndarray, strike: float, option_type: OptionType) -> np.ndarray:
     """At-expiry intrinsic value of one option across a price grid."""
-    if option_type == "CE":
-        return np.maximum(prices - strike, 0.0)
-    return np.maximum(strike - prices, 0.0)
+    return np.maximum((1.0 if option_type == "CE" else -1.0) * (prices - strike), 0.0)
+
+
+def leg_arrays(legs: list[SynthesizedLeg]) -> tuple[np.ndarray, ...]:
+    """(strike, call_direction, side_sign, premium, qty), one entry per leg, for `batch_payoff`."""
+    return (
+        np.array([leg.strike for leg in legs], dtype=float),
+        np.array([1.0 if leg.option_type == "CE" else -1.0 for leg in legs]),
+        np.array([1.0 if leg.side == "BUY" else -1.0 for leg in legs]),
+        np.array([leg.premium for leg in legs], dtype=float),
+        np.array([leg.qty for leg in legs], dtype=float),
+    )
+
+
+def batch_payoff(prices: np.ndarray, legs: tuple[np.ndarray, ...], lot_size: int = 1) -> np.ndarray:
+    """
+    At-expiry P&L of many combos at once. `legs` is `leg_arrays` shaped (combos, legs_per_combo);
+    `prices` is one shared grid (W,) or one row per combo (combos, W). Returns (combos, W).
+    """
+    total = None
+    for j in range(legs[0].shape[1]):
+        strike, direction, sign, premium, qty = (a[:, j, None] for a in legs)
+        leg = sign * (np.maximum(direction * (prices - strike), 0.0) - premium) * qty * lot_size
+        total = leg if total is None else total + leg
+    return total
 
 
 def leg_payoff(prices: np.ndarray, leg: SynthesizedLeg, lot_size: int = 1) -> np.ndarray:
@@ -62,10 +84,7 @@ def combo_payoff(prices: np.ndarray, legs: list[SynthesizedLeg], lot_size: int =
     """At-expiry P&L of a full multi-leg combo across a price grid."""
     if not legs:
         return np.zeros_like(prices, dtype=float)
-    total = leg_payoff(prices, legs[0], lot_size)
-    for leg in legs[1:]:
-        total = total + leg_payoff(prices, leg, lot_size)
-    return total
+    return batch_payoff(prices, tuple(a[None, :] for a in leg_arrays(legs)), lot_size)[0]
 
 
 def risk_grid(prices: np.ndarray, legs: list[SynthesizedLeg]) -> np.ndarray:
@@ -110,7 +129,9 @@ def risk_grid(prices: np.ndarray, legs: list[SynthesizedLeg]) -> np.ndarray:
     if step <= 0:
         step = max(max_strike * 0.01, 1.0)
     extra = [leg.strike for leg in legs] + [0.0, max_strike + step, max_strike + 2 * step]
-    return np.unique(np.concatenate([np.asarray(prices, dtype=float), np.asarray(extra, dtype=float)]))
+    return np.unique(
+        np.concatenate([np.asarray(prices, dtype=float), np.asarray(extra, dtype=float)])
+    )
 
 
 def _edge_slope(prices: np.ndarray, payoff: np.ndarray) -> float:
