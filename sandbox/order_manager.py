@@ -132,9 +132,10 @@ class OrderManager:
                 square_off_time = som.square_off_times.get(exchange)
 
                 if square_off_time:
-                    ist = pytz.timezone("Asia/Kolkata")
-                    now = datetime.now(ist)
-                    current_time = now.time()
+                    from broker.stock_simulator.api.expiry_reference import expiry_reference_now
+
+                    # The replay clock under stock_simulator, else the wall clock.
+                    current_time = expiry_reference_now().time()
 
                     # Market opens at 9:00 AM IST
                     market_open_time = dt_time(9, 0)
