@@ -15,6 +15,8 @@ fix, live in [docs/releases](releases/).
   in Sandbox mode fired at once, even when only the quantity was changed.
 - **Two clicks on the chart's position close send one order.** The second used
   to send another and could reverse the position.
+- **An Upstox GTT reports which side its trigger is on**, so the GTT tab keeps
+  an above trigger above even when the price lookup on save fails.
 
 ### Repeating a close that is waiting for a price
 
