@@ -39,6 +39,12 @@ def _client():
     return StockSimulatorClient()
 
 
+def _failed(action: str, exc: Exception):
+    """The service's own refusal keeps its status (a bad speed or day is the caller's 400, not a 500)."""
+    logger.exception("simulator %s failed: %s", action, exc)
+    return jsonify({"status": "error", "message": str(exc)}), getattr(exc, "status_code", None) or 500
+
+
 @simulator_control_bp.route("/api/simulator/status")
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
@@ -49,8 +55,7 @@ def api_simulator_status():
         payload.update(client.mode())
         return jsonify({"status": "success", "simulator": payload})
     except Exception as e:
-        logger.exception("simulator status failed: %s", e)
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return _failed("status", e)
 
 
 @simulator_control_bp.route("/api/simulator/config", methods=["POST"])
@@ -86,8 +91,7 @@ def api_simulator_config():
             payload["master_contract_refresh"] = mc_refresh
         return jsonify(payload)
     except Exception as e:
-        logger.exception("simulator config failed: %s", e)
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return _failed("config", e)
 
 
 @simulator_control_bp.route("/api/simulator/step", methods=["POST"])
@@ -102,5 +106,4 @@ def api_simulator_step():
         sim_now = (status.get("clock") or {}).get("sim_now")
         return jsonify({"status": "success", "sim_now": sim_now, "simulator": status})
     except Exception as e:
-        logger.exception("simulator step failed: %s", e)
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return _failed("step", e)
