@@ -106,6 +106,7 @@ jobs:
             test/test_ci_runner_retry.py \
             test/test_ci_security_scan.py \
             test/test_manual_scripts_not_collected.py \
+            test/test_tests_reach_no_network.py \
             test/test_history_service_source_validation.py \
             test/test_historify_custom_timeframes.py \
             test/test_gthread_historify_writes.py \

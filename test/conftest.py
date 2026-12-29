@@ -18,11 +18,94 @@ below and also available via the TEST_DB_DIR env var during the run.
 """
 
 import atexit
+import errno
+import ipaddress
 import os
 import shutil
+import socket
 import tempfile
 
 import pytest
+
+
+def _is_loopback(host) -> bool:
+    if host is None:
+        return True
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    if host in ("", "localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host.split("%")[0])
+    except ValueError:
+        return False
+    address = getattr(address, "ipv4_mapped", None) or address
+    return address.is_loopback or address.is_unspecified
+
+
+def _refuse_the_network():
+    """No test reaches a host past this machine: a broker's live API answers a real session.
+
+    Installed for the whole process, before anything is imported, so collection
+    and threads a test leaves running are covered too. A proxy would carry a
+    request out through a loopback address, so its settings go.
+
+    ponytail: a child process a test starts is not patched, it only loses the
+    proxy; a sitecustomize on its path would cover it.
+    """
+    for name in list(os.environ):
+        if name.lower() in ("http_proxy", "https_proxy", "all_proxy", "ftp_proxy"):
+            del os.environ[name]
+    real_getaddrinfo = socket.getaddrinfo
+    real_gethostbyname = socket.gethostbyname
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+    own_name = socket.gethostname()
+
+    def allowed(host) -> bool:
+        return host == own_name or _is_loopback(host)
+
+    def refused(host) -> socket.gaierror:
+        return socket.gaierror(socket.EAI_NONAME, f"tests do not reach the network: {host}")
+
+    def getaddrinfo(host, *args, **kwargs):
+        if not allowed(host):
+            raise refused(host)
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    def gethostbyname(host):
+        if not allowed(host):
+            raise refused(host)
+        return real_gethostbyname(host)
+
+    def connect(sock, address):
+        if isinstance(address, tuple) and not allowed(address[0]):
+            raise OSError(errno.ENETUNREACH, f"tests do not reach the network: {address[0]}")
+        return real_connect(sock, address)
+
+    def connect_ex(sock, address):
+        if isinstance(address, tuple) and not allowed(address[0]):
+            return errno.ENETUNREACH
+        return real_connect_ex(sock, address)
+
+    def install() -> None:
+        socket.getaddrinfo = getaddrinfo
+        socket.gethostbyname = gethostbyname
+        socket.socket.connect = connect
+        socket.socket.connect_ex = connect_ex
+
+    install()
+    return install
+
+
+_install_network_refusal = _refuse_the_network()
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_runtest_teardown():
+    """Again after each test: the pytest-socket plugin, where installed, puts the real calls back."""
+    _install_network_refusal()
+
 
 os.environ.setdefault("API_KEY_PEPPER", "0" * 64)
 os.environ.setdefault("APP_KEY", "test-only-app-key")
@@ -216,30 +299,15 @@ def background_starts_not_spaced(monkeypatch):
     monkeypatch.setattr(run_queue, "START_SPACING", timedelta(0))
 
 
-def _is_loopback(host) -> bool:
-    import ipaddress
-
-    if host is None:
-        return True
-    if isinstance(host, bytes):
-        host = host.decode("ascii", "replace")
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host.split("%")[0]).is_loopback
-    except ValueError:
-        return False
-
-
 @pytest.fixture
 def offline(monkeypatch):
-    """No name lookup or connection past loopback; a test that tried one fails.
+    """A test that tried a name lookup or connection past loopback fails.
 
-    A broker's real API answered CI's runners with a Cloudflare 504 a minute
-    late, long enough for a test's rate window to reopen and send an order.
+    Every test is refused the network (:func:`_refuse_the_network`); this one also
+    fails when the code swallowed the refusal. A broker's real API answered CI's
+    runners with a Cloudflare 504 a minute late, long enough for a test's rate
+    window to reopen and send an order.
     """
-    import socket
-
     reached: list[str] = []
     real_getaddrinfo = socket.getaddrinfo
     real_connect = socket.socket.connect
@@ -382,6 +450,8 @@ def _no_module_loaded_under_two_names():
             + ", ".join(f"{dotted} == {bare}" for dotted, bare in pairs),
             pytrace=False,
         )
+
+
 # The OpenScript state files, kept out of the operator's own.
 #
 # Three files under strategies/ say what each deployment runs on, which
