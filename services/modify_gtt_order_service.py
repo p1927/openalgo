@@ -49,7 +49,6 @@ def modify_gtt_order_with_auth(
     api_key = original_data.get("apikey", "")
     trigger_id = order_data.get("trigger_id", "")
 
-    from restx_api.schemas import order_quantity_refusal  # here: importing restx_api imports this module
     # The app's route arrives with no schema loaded, so the quantity is checked here for every caller.
     from restx_api.schemas import order_quantity_refusal  # here: restx_api imports this module
 

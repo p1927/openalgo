@@ -84,7 +84,6 @@ def modify_order_with_auth(
     if "apikey" in order_request_data:
         order_request_data.pop("apikey", None)
 
-    from restx_api.schemas import order_quantity_refusal  # here: importing restx_api imports this module
     # The UI and Flow arrive with no schema loaded, so the quantity is checked here for every caller.
     from restx_api.schemas import order_quantity_refusal  # here: restx_api imports this module
 
