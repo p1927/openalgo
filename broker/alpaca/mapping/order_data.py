@@ -166,7 +166,7 @@ def calculate_portfolio_statistics(holdings):  # noqa: ANN001
         "totalholdingvalue": value,
         "totalinvvalue": cost,
         "totalprofitandloss": pnl,
-        "totalpnlpercentage": pnl / abs(cost) * 100 if cost else 0,
+        "totalpnlpercentage": pnl / abs(cost) * 100 if abs(cost) else 0,
     }
 
 

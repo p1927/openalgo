@@ -112,7 +112,7 @@ jobs:
             test/test_gthread_hosts_historify_jobs.py \
             test/test_rate_limits_simple.py \
             test/test_logout_csrf.py test/test_auth_logout.py \
-            test/test_auth_resume.py test/test_auth_upsert_multisession.py \
+            test/test_auth_resume.py test/test_auth_upsert_multisession.py test/test_auth_broker_post.py \
             test/sandbox/test_execution_backlog.py test/test_event_bus_bounded.py \
             test/test_telegram_api_contract.py test/test_cors_config.py \
             test/test_market_calendar_validation.py \

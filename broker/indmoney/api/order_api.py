@@ -435,9 +435,11 @@ def _position_query_failed(result):
         return False
     if not isinstance(result, dict):
         return True
-    if result.get("status") in ("error", "failure") or result.get("success") is False:
-        return not says_no_positions(result)
-    return False
+    failed = result.get("status") in ("error", "failure") or result.get("success") is False
+    # The only dict that is a book is the older net/day grouping. Any other one
+    # (a 200 carrying {} or a maintenance notice) must not read as flat.
+    grouped = any(isinstance(result.get(k), list) for k in ("net_positions", "day_positions"))
+    return (failed or not grouped) and not says_no_positions(result)
 
 
 def get_holdings(auth):
