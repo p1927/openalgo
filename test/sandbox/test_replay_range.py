@@ -178,17 +178,15 @@ def test_a_bar_later_than_the_replay_clock_does_not_fill(market):
     assert _order(orderid).order_status == "open"
 
 
-def test_an_open_stop_market_fills_on_its_trigger_not_as_a_limit(market):
+def test_an_open_stop_market_is_a_market_order_not_waiting_on_its_trigger_again(market):
     orderid = market.place("SELL", "SL-M", trigger_price=90)
     order = _order(orderid)
-    order.order_status = "open"  # trigger met at placement, the immediate fill failed
+    order.order_status = "open"  # trigger met, nothing to take then
     db_session.commit()
-    market.look()  # first sight of the new status
-    market.bars = [market.bar(PLACED + 660, low=80)]
 
-    market.look()
+    market.look()  # the price is back above the trigger
 
-    assert _order(orderid).average_price == Decimal("89.5")
+    assert _order(orderid).average_price == Decimal("100")
 
 
 def test_resting_orders_fill_in_the_order_their_levels_traded(market, monkeypatch):
