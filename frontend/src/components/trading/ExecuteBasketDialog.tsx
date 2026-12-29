@@ -100,7 +100,7 @@ export function ExecuteBasketDialog({
   const executableLegs = useMemo(() => legs.filter(isLegExecutable), [legs])
   const [product, setProduct] = useState<ProductType>('NRML')
   const [pricetype, setPricetype] = useState<PriceType>('LIMIT')
-  const { submitting, results, submit, reset } = useBasketSubmit()
+  const { submitting, sent, notice, results, submit, reset } = useBasketSubmit()
   const [rows, setRows] = useBasketRows(open, executableLegs, () => {
     reset()
     setProduct('NRML')
@@ -345,6 +345,15 @@ export function ExecuteBasketDialog({
           </div>
         </div>
 
+        {notice && (
+          <div
+            role="alert"
+            className="rounded-lg border border-rose-500/40 bg-rose-500/5 p-3 text-xs text-rose-600"
+          >
+            {notice}
+          </div>
+        )}
+
         <DialogFooter className="sm:items-center sm:justify-between">
           <div className="font-mono text-xs text-text-3 max-sm:text-center">
             {includedRows.length} of {rows.length} legs selected
@@ -356,12 +365,12 @@ export function ExecuteBasketDialog({
               onClick={() => onOpenChange(false)}
               disabled={submitting}
             >
-              {results ? 'Close' : 'Cancel'}
+              {results || sent ? 'Close' : 'Cancel'}
             </Button>
             <Button
               className={SHEET_BUTTON}
               onClick={handleExecute}
-              disabled={!canSubmit || !!results}
+              disabled={!canSubmit || sent || !!results}
             >
               <Send />
               {submitting ? 'Placing…' : `Execute (${includedRows.length})`}

@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { tradingApi } from '@/api/trading'
 import type { StrategyLeg } from '@/lib/strategyMath'
+import { useThemeStore } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
 import { ExecutePlanWizard } from './ExecutePlanWizard'
 
@@ -184,5 +185,18 @@ describe('ExecutePlanWizard unified LIMIT path (D548)', () => {
     await waitFor(() => expect(showToast.error).toHaveBeenCalledWith('no'))
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByRole('button', { name: 'Place basket' })).toBeEnabled()
+  })
+})
+
+describe('ExecutePlanWizard confirm text names the mode', () => {
+  it('promises no real orders in Analyze mode, and a mode change unticks the box', async () => {
+    useThemeStore.setState({ appMode: 'analyzer' })
+    await toConfirm([leg()])
+    expect(screen.getByText(/Analyze mode: no real orders/)).toBeInTheDocument()
+    expect(screen.queryByText(/places real orders/)).toBeNull()
+    act(() => useThemeStore.setState({ appMode: 'live' }))
+    expect(screen.getByRole('checkbox')).not.toBeChecked()
+    expect(screen.getByRole('button', { name: 'Place basket' })).toBeDisabled()
+    expect(screen.getByText(/places real orders/)).toBeInTheDocument()
   })
 })

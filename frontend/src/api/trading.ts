@@ -1,3 +1,4 @@
+import { useThemeStore } from '@/stores/themeStore'
 import type {
   ApiResponse,
   BookMode,
@@ -81,13 +82,37 @@ export interface BasketOrderResult {
   status: 'success' | 'error'
   orderid?: string
   message?: string
+  /** The broker reply was lost or unclear: the leg may be live. */
+  outcome_unknown?: boolean
 }
 
 export interface BasketOrderResponse {
   status: 'success' | 'error'
   message?: string
   results?: BasketOrderResult[]
-  mode?: 'live' | 'analyze'
+  /** `semi_auto`: only queued for approval in Action Center, nothing placed. */
+  mode?: 'live' | 'analyze' | 'semi_auto'
+}
+
+/**
+ * The one send of a new order. A screen in Analyze mode says so to the server, which then refuses
+ * (409) rather than send it live if the mode was switched on another tab or device meanwhile.
+ */
+async function sendConfirmedOrder<T>(path: string, body: Record<string, unknown>): Promise<T> {
+  const paper = useThemeStore.getState().appMode === 'analyzer'
+  try {
+    const response = await apiClient.post<T>(
+      path,
+      paper ? { ...body, require_analyze: true } : body
+    )
+    return response.data
+  } catch (err) {
+    // The screen still says Analyze: bring it up to date so the next confirm is for what it shows.
+    if ((err as { response?: { status?: number } })?.response?.status === 409) {
+      void useThemeStore.getState().syncAppMode()
+    }
+    throw err
+  }
 }
 
 export const tradingApi = {
@@ -225,10 +250,8 @@ export const tradingApi = {
   /**
    * Place order
    */
-  placeOrder: async (order: PlaceOrderRequest): Promise<ApiResponse<{ orderid: string }>> => {
-    const response = await apiClient.post<ApiResponse<{ orderid: string }>>('/placeorder', order)
-    return response.data
-  },
+  placeOrder: async (order: PlaceOrderRequest): Promise<ApiResponse<{ orderid: string }>> =>
+    sendConfirmedOrder<ApiResponse<{ orderid: string }>>('/placeorder', { ...order }),
 
   /**
    * Place a basket of orders in one call. Each item is independent — the
@@ -238,14 +261,8 @@ export const tradingApi = {
     apiKey: string,
     strategy: string,
     orders: BasketOrderItem[]
-  ): Promise<BasketOrderResponse> => {
-    const response = await apiClient.post<BasketOrderResponse>('/basketorder', {
-      apikey: apiKey,
-      strategy,
-      orders,
-    })
-    return response.data
-  },
+  ): Promise<BasketOrderResponse> =>
+    sendConfirmedOrder<BasketOrderResponse>('/basketorder', { apikey: apiKey, strategy, orders }),
 
   /**
    * Modify order (uses session auth with CSRF)

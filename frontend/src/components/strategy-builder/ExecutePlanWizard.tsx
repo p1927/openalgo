@@ -15,6 +15,7 @@ import { hasInvalidLimitPrice, rowFromLeg, useBasketSubmit } from '@/lib/basketE
 import { isLegClosed, isLegExecutable, type StrategyLeg } from '@/lib/strategyMath'
 import { chargeCurrencySymbol } from '@/lib/tradeCharges'
 import { cn } from '@/lib/utils'
+import { type AppMode, useThemeStore } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
 
 export interface PlanImplementationStep {
@@ -100,12 +101,14 @@ export function ExecutePlanWizard({
   const [availableCash, setAvailableCash] = useState<number | null>(null)
   const [fundsLoading, setFundsLoading] = useState(false)
   const [fundsChecked, setFundsChecked] = useState(false)
-  const [confirmed, setConfirmed] = useState(false)
-  const [stockSubmitting, setStockSubmitting] = useState(false)
+  // The box is ticked for one mode: a mode change unticks it.
+  const appMode = useThemeStore((s) => s.appMode)
+  const [confirmedIn, setConfirmedIn] = useState<AppMode | null>(null)
+  const confirmed = confirmedIn === appMode
   const [stockResults, setStockResults] = useState<BasketOrderResult[] | null>(null)
   const basket = useBasketSubmit()
   const resetBasket = basket.reset
-  const submitting = stockSubmitting || basket.submitting
+  const submitting = basket.submitting
   const results = stockResults ?? basket.results
 
   const current = stepOrder[idx] ?? 'preview'
@@ -128,6 +131,12 @@ export function ExecutePlanWizard({
   const basketRows = useMemo(() => activeLegs.map(rowFromLeg), [activeLegs])
   const missingTouchPrice = planKind !== 'stock' && hasInvalidLimitPrice(basketRows, 'LIMIT')
 
+  // What handleExecute sends: the legs as LIMIT, a stock order as the plan says (MARKET by default).
+  const priceNote =
+    planKind === 'stock'
+      ? `${String(executePayload?.pricetype || 'MARKET')} order`
+      : 'LIMIT at the touch price'
+
   const orderNotional = useMemo(() => {
     if (planKind !== 'stock' || !stockOrder) return null
     const px = stockOrder.entry ?? 0
@@ -141,7 +150,7 @@ export function ExecutePlanWizard({
     setMarginChecked(false)
     setAvailableCash(null)
     setFundsChecked(false)
-    setConfirmed(false)
+    setConfirmedIn(null)
     setStockResults(null)
     resetBasket()
   }, [open, planName, planKind, resetBasket])
@@ -219,44 +228,43 @@ export function ExecutePlanWizard({
       return
     }
     const payload = executePayload ?? {}
-    setStockSubmitting(true)
-    try {
-      const res = await tradingApi.placeOrder({
-        apikey: apiKey,
-        strategy: planName,
-        exchange: String(payload.exchange || stockOrder.exchange || 'NSE'),
-        symbol: String(payload.symbol || stockOrder.symbol),
-        action: (payload.action as 'BUY' | 'SELL') || stockOrder.action,
-        quantity: Number(payload.quantity ?? stockOrder.quantity),
-        product: (payload.product as 'CNC' | 'MIS' | 'NRML') || 'CNC',
-        pricetype: (payload.pricetype as 'MARKET' | 'LIMIT') || 'MARKET',
-      })
-      if (res.status !== 'success') {
-        showToast.error(res.message || 'Order failed')
-        setStockResults([
-          {
-            symbol: stockOrder.symbol,
-            status: 'error',
-            message: res.message || 'Order rejected',
-          },
-        ])
-        setIdx(stepOrder.length - 1)
-        return
-      }
+    const action = (payload.action as 'BUY' | 'SELL') || stockOrder.action
+    const res = await basket.sendOnce(
+      () =>
+        tradingApi.placeOrder({
+          apikey: apiKey,
+          strategy: planName,
+          exchange: String(payload.exchange || stockOrder.exchange || 'NSE'),
+          symbol: String(payload.symbol || stockOrder.symbol),
+          action,
+          quantity: Number(payload.quantity ?? stockOrder.quantity),
+          product: (payload.product as 'CNC' | 'MIS' | 'NRML') || 'CNC',
+          pricetype: (payload.pricetype as 'MARKET' | 'LIMIT') || 'MARKET',
+        }),
+      'Order failed'
+    )
+    if (!res) return
+    if (res.status !== 'success') {
+      showToast.error(res.message || 'Order failed')
       setStockResults([
         {
           symbol: stockOrder.symbol,
-          status: 'success',
-          message: res.data?.orderid ? `Order ${res.data.orderid}` : 'Order placed',
+          status: 'error',
+          message: res.message || 'Order rejected',
         },
       ])
-      showToast.success('Stock order submitted')
       setIdx(stepOrder.length - 1)
-    } catch (err) {
-      showToast.error(err instanceof Error ? err.message : 'Order failed')
-    } finally {
-      setStockSubmitting(false)
+      return
     }
+    setStockResults([
+      {
+        symbol: stockOrder.symbol,
+        status: 'success',
+        message: res.data?.orderid ? `Order ${res.data.orderid}` : 'Order placed',
+      },
+    ])
+    showToast.success('Stock order submitted')
+    setIdx(stepOrder.length - 1)
   }
 
   const canNext =
@@ -265,6 +273,7 @@ export function ExecutePlanWizard({
     (current === 'funds' && fundsChecked && !fundsLoading) ||
     (current === 'confirm' &&
       confirmed &&
+      !basket.sent &&
       unresolvedLegs === 0 &&
       !missingTouchPrice &&
       (planKind === 'stock' || activeLegs.length > 0)) ||
@@ -440,17 +449,31 @@ export function ExecutePlanWizard({
               <input
                 type="checkbox"
                 checked={confirmed}
-                onChange={(e) => setConfirmed(e.target.checked)}
+                onChange={(e) => setConfirmedIn(e.target.checked ? appMode : null)}
                 className="mt-1"
               />
               <span>
-                I confirm live execution of <strong>{planName.replace(/_/g, ' ')}</strong>
+                I confirm {appMode === 'analyzer' ? 'paper' : 'live'} execution of{' '}
+                <strong>{planName.replace(/_/g, ' ')}</strong>
                 {planKind === 'stock' && stockOrder
                   ? ` — ${stockOrder.action} ${stockOrder.quantity} ${stockOrder.symbol} on ${stockOrder.exchange}`
                   : ` with ${activeLegs.length} legs on ${exchange}`}
-                . I understand this places real orders (LIMIT at the touch price).
+                .{' '}
+                {appMode === 'analyzer'
+                  ? 'Analyze mode: no real orders'
+                  : 'I understand this places real orders'}{' '}
+                ({priceNote}).
               </span>
             </label>
+          )}
+
+          {basket.notice && (
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-500/40 bg-rose-500/5 p-3 text-xs text-rose-600"
+            >
+              {basket.notice}
+            </div>
           )}
 
           {current === 'execute' && results && (
@@ -487,7 +510,11 @@ export function ExecutePlanWizard({
         </div>
 
         <DialogFooter className="gap-2 sm:justify-between">
-          <Button variant="outline" onClick={goBack} disabled={idx === 0 || submitting}>
+          <Button
+            variant="outline"
+            onClick={goBack}
+            disabled={idx === 0 || submitting || !!results}
+          >
             <ChevronLeft className="mr-1 h-4 w-4" /> Back
           </Button>
           {current !== 'execute' || !results ? (
