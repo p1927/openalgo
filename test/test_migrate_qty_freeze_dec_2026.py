@@ -1,13 +1,13 @@
-"""The 2 November 2026 index freeze limits reach new and existing installs.
+"""The 30 November 2026 index freeze limits reach new and existing installs.
 
 The startup hook seeds qty_freeze from data/qtyfreeze.csv only when the table
 is empty, so a new CSV reaches a new install and nothing else. Without the
-migration an install carrying the 5 October limits would keep sending NIFTY
-orders of up to 3,510 when the exchange now rejects anything above 1,800.
+migration an install carrying the 2 November limits would keep sending BANKNIFTY
+orders of up to 900 when the exchange now rejects anything above 600.
 
-The October migration is not run alongside this one: it treated 1,800 as a
-stale NIFTY limit and raised it, so in migrate_all's list it would undo this
-revision on every upgrade. `test_the_october_migration_is_gone` pins that.
+The October and November migrations are not run alongside this one: in
+migrate_all's list they would undo this revision on every upgrade.
+`test_the_older_revisions_are_gone` pins that.
 """
 
 import csv
@@ -24,7 +24,7 @@ from database.engine_factory import create_db_engine
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "upgrade"))
 
-import migrate_qty_freeze_nov_2026 as migration  # noqa: E402
+import migrate_qty_freeze_dec_2026 as migration  # noqa: E402
 
 #: Rows the migration must never touch, present in every scenario.
 OTHERS = {("NFO", "RELIANCE"): 25000, ("MCX", "CRUDEOIL"): 10000}
@@ -51,11 +51,22 @@ BEFORE_OCTOBER = {
     **OTHERS,
 }
 
-#: NSE/FAOP/77189, as published.
-CIRCULAR = {
+#: An install that applied the 2 November revision.
+NOVEMBER = {
+    ("NFO", "NIFTY"): 1800,
+    ("NFO", "BANKNIFTY"): 900,
+    ("NFO", "FINNIFTY"): 1800,
+    ("NFO", "MIDCPNIFTY"): 2800,
+    ("NFO", "NIFTYNXT50"): 600,
+    ("NFO", "NIFTYFPI"): 8500,
+    **OTHERS,
+}
+
+#: NSE_FO_contract_28122026.csv.gz (MaxTradQty - 1).
+PUBLISHED = {
     "NIFTY": 1800,
-    "BANKNIFTY": 900,
-    "FINNIFTY": 1800,
+    "BANKNIFTY": 600,
+    "FINNIFTY": 1200,
     "MIDCPNIFTY": 2800,
     "NIFTYNXT50": 600,
     "NIFTYFPI": 8500,
@@ -92,23 +103,30 @@ def _migrated(tmp_path, rows):
         engine.dispose()
 
 
-def test_the_revision_is_the_circular():
-    assert NEW == CIRCULAR
+def test_the_revision_is_the_contract_file():
+    assert NEW == PUBLISHED
 
 
 def test_an_install_on_the_october_limits_comes_down(tmp_path):
     rows = _migrated(tmp_path, OCTOBER)
 
-    assert {symbol: rows[("NFO", symbol)] for symbol in CIRCULAR} == CIRCULAR
+    assert {symbol: rows[("NFO", symbol)] for symbol in PUBLISHED} == PUBLISHED
     assert len(rows) == len(OCTOBER)
     for key, qty in OTHERS.items():
         assert rows[key] == qty
 
 
+def test_an_install_on_the_november_limits_comes_down(tmp_path):
+    rows = _migrated(tmp_path, NOVEMBER)
+
+    assert {symbol: rows[("NFO", symbol)] for symbol in PUBLISHED} == PUBLISHED
+    assert len(rows) == len(NOVEMBER)
+
+
 def test_an_install_that_never_took_the_october_limits_lands_in_the_same_place(tmp_path):
     rows = _migrated(tmp_path, BEFORE_OCTOBER)
 
-    assert {symbol: rows[("NFO", symbol)] for symbol in CIRCULAR} == CIRCULAR
+    assert {symbol: rows[("NFO", symbol)] for symbol in PUBLISHED} == PUBLISHED
     # NIFTYFPI never had a row, so it is added; nothing else is.
     assert len(rows) == len(BEFORE_OCTOBER) + 1
 
@@ -116,8 +134,8 @@ def test_an_install_that_never_took_the_october_limits_lands_in_the_same_place(t
 @pytest.mark.parametrize(
     "symbol,published,new",
     [
-        ("BANKNIFTY", 600, 900),  # NSE's limit in most months to September 2026
-        ("FINNIFTY", 1200, 1800),  # the seed OpenAlgo shipped until October
+        ("BANKNIFTY", 900, 600),  # NSE's limit for November 2026
+        ("FINNIFTY", 1800, 1200),  # NSE's limit for November 2026
     ],
 )
 def test_an_earlier_published_limit_moves_too(tmp_path, symbol, published, new):
@@ -202,17 +220,18 @@ def _registered():
 
 
 def test_the_migration_is_registered():
-    assert _registered().count("migrate_qty_freeze_nov_2026.py") == 1
+    assert _registered().count("migrate_qty_freeze_dec_2026.py") == 1
 
 
-def test_the_october_migration_is_gone():
+def test_the_older_revisions_are_gone():
     """PINNED DEFECT. migrate_all runs every script on every upgrade, in order.
-    The October script raised NIFTY from 1,800 to 3,510, so listed before this
-    one it would undo this revision each time, and an upgrade stopped between
-    the two would leave limits the exchange rejects. Run by hand it would do
-    the same, so the file goes too."""
-    assert not [name for name in _registered() if name.startswith("migrate_qty_freeze_oct")]
-    assert not (ROOT / "upgrade" / "migrate_qty_freeze_oct_2026.py").exists()
+    The October script raised NIFTY from 1,800 to 3,510 and the November one
+    raised BANKNIFTY from 600 back to 900, so either left in the list would undo
+    this revision. Run by hand they would do the same, so the files go too."""
+    for month in ("oct", "nov"):
+        script = f"migrate_qty_freeze_{month}_2026.py"
+        assert script not in _registered()
+        assert not (ROOT / "upgrade" / script).exists()
 
 
 def test_niftyfpi_options_resolve_their_own_limit(monkeypatch):

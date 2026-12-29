@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Index freeze limits from 30 November 2026
+
+- **BANKNIFTY is 600 and FINNIFTY 1,200** (NSE's F&O contract file).
+  `upgrade/migrate_qty_freeze_dec_2026.py` replaces the November migration,
+  which put 900 and 1,800 back on every upgrade.
+
 ### Stops and limits inside a replayed bar
 
 - **During a replay a resting stop or limit now fills when a one-minute bar's
