@@ -8,6 +8,13 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Sandbox MIS catch-up square-off
+
+- **A MIS position squared off after a restart is now a real fill.** It closes at
+  the last price before that day's square-off time, shows in the order and trade
+  books on that day, and pays charges. If that price cannot be read it closes at
+  the last price the sandbox saw, as before.
+
 ### Local history during a replay
 
 - **History with `source='db'` is now refused while you replay.** The local

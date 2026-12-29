@@ -774,7 +774,7 @@ class FundManager:
             logger.exception(f"Error crediting sale proceeds for user {self.user_id}: {e}")
             return False, f"Error crediting sale proceeds: {str(e)}"
 
-    def stage_charges(self, amount, description="", log=True):
+    def stage_charges(self, amount, description="", log=True, count_today=True):
         """Take a fill's brokerage and statutory charges out of the balance, WITHOUT committing.
 
         The execution engine stages this inside the transaction that claims the
@@ -797,6 +797,7 @@ class FundManager:
             amount: The charge; never negative.
             description: For the log line.
             log: Log the debit here.
+            count_today: False for a charge of an earlier session (MIS catch-up).
 
         Returns:
             ``(ok, message)``. Nothing is committed.
@@ -815,7 +816,8 @@ class FundManager:
                 {
                     "available_balance": funds["available_balance"] - amount,
                     "total_charges": (funds["total_charges"] or Decimal("0.00")) + amount,
-                    "today_charges": (funds["today_charges"] or Decimal("0.00")) + amount,
+                    "today_charges": (funds["today_charges"] or Decimal("0.00"))
+                    + (amount if count_today else Decimal("0.00")),
                 },
             )
 
