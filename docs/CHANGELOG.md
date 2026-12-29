@@ -8,6 +8,14 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Local history during a replay
+
+- **History with `source='db'` is now refused while you replay.** The local
+  Historify store is not cut at the replay time, so it would show later bars.
+  It is refused when the simulator is your broker, or when a replay was started
+  by hand. Use the default source instead. It was already refused through MCP;
+  the same rule now covers the REST API, Flow and every other caller.
+
 ### Sandbox P&L, exercise STT and average price
 
 - **A sandbox fill updates the unrealized P&L of the position and of the funds

@@ -255,6 +255,39 @@ def get_history_from_db(
         return False, {"status": "error", "message": str(e)}, 500
 
 
+def _local_history_refusal(
+    api_key: str | None, broker: str | None
+) -> tuple[dict[str, Any], int] | None:
+    """Why the Historify store may not be read now, or None. It is not clipped to the replay clock, so it is
+    refused under a replay the caller trades in (stock_simulator is the broker) or that someone armed. A real
+    broker's research is left alone by the simulator's nightly market-closed fallback."""
+    from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
+    from broker.stock_simulator.api.expiry_reference import _broker_is_stock_simulator
+
+    ensure_trade_integrations_path()
+    try:
+        from trade_integrations.stock_simulator import integration
+    except ModuleNotFoundError as exc:
+        if exc.name != "trade_integrations":
+            raise
+        return None  # OpenAlgo on its own: there is no simulator to replay
+    try:
+        if broker == "stock_simulator" or _broker_is_stock_simulator(api_key):
+            replaying = integration.simulator_mode() == "replay"
+        else:
+            replaying = integration.replay_explicitly_armed()
+    except integration.SimulatorModeUnavailable:
+        logger.exception("Cannot tell whether a replay is running")
+        message = "The simulator is not answering, so local history cannot be read. Start it and try again."
+        return {"status": "error", "message": message}, 503
+    if not replaying:
+        return None
+    message = (
+        "A replay is running and local history is not cut at its time. Use source='api' instead."
+    )
+    return {"status": "error", "message": message}, 409
+
+
 def get_history(
     symbol: str,
     exchange: str,
@@ -302,6 +335,8 @@ def get_history(
 
     # Source: 'db' - Fetch from DuckDB/Historify database
     if source == "db":
+        if refusal := _local_history_refusal(api_key, broker):
+            return False, *refusal
         return get_history_from_db(
             symbol=symbol,
             exchange=exchange,

@@ -1,52 +1,76 @@
-"""The MCP history tools must not read the unclipped Historify store while the simulator replays.
+"""``source='db'`` reads the Historify store, which no replay clock clips, so a replaying caller is refused.
 
-(Trade backlog 2026-12-29-mcp-historify-db-history-unclipped-in-replay)
+The one check is in the history service, so REST, MCP, Flow and every other caller meet it.
+(Trade backlog 2026-12-29-replay-leak-leads-left-unreproduced)
 """
 
 from __future__ import annotations
 
-import importlib.util
 import sys
-from datetime import datetime, timezone
-from pathlib import Path
-from types import SimpleNamespace
 
-import pandas as pd
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
 
-MCPSERVER = Path(__file__).resolve().parent.parent / "mcp" / "mcpserver.py"
+from broker.stock_simulator.api import expiry_reference
+from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
+from services import history_service
+
+ARGS = ("NIFTY", "NSE_INDEX", "D", "2026-07-01", "2026-07-31")
 
 
-def test_history_db_source_is_refused_in_replay(monkeypatch):
-    monkeypatch.setenv("OPENALGO_MCP_HTTP_BOOT", "1")
-    spec = importlib.util.spec_from_file_location("_mcpserver_historify_under_test", MCPSERVER)
-    server = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, spec.name, server)
-    spec.loader.exec_module(server)
-    calls: list[str] = []
-
-    def history(**kwargs):
-        calls.append(kwargs["source"])
-        return pd.DataFrame({"close": [1.0]})
-
-    server.client = SimpleNamespace(history=history)
-
-    from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
-
+@pytest.mark.parametrize(
+    "sim_broker,status,refused",
+    [
+        (True, {"mode": "replay", "reason": "explicit"}, True),
+        (True, {"mode": "replay", "reason": "market_closed"}, True),
+        (True, {"mode": "live"}, False),
+        (False, {"mode": "replay", "reason": "explicit"}, True),
+        # A real broker's own research is not part of the simulator's nightly fallback.
+        (False, {"mode": "replay", "reason": "market_closed"}, False),
+    ],
+)
+def test_db_source_is_refused_to_a_replaying_caller(monkeypatch, sim_broker, status, refused):
     ensure_trade_integrations_path()
-    session = SimpleNamespace(as_of_utc=lambda: datetime(2026, 7, 10, 5, 0, tzinfo=timezone.utc))
-    replaying = [session]
     monkeypatch.setattr(
-        "trade_integrations.stock_simulator.replay_session.get_synced_replay_session",
-        lambda markets=("IN",): replaying[0],
+        "trade_integrations.stock_simulator.integration.simulator_status", lambda: status
     )
-    args = ("NIFTY", "NSE_INDEX", "D", "2026-07-01", "2026-07-31")
+    monkeypatch.setattr(expiry_reference, "_broker_is_stock_simulator", lambda key: sim_broker)
+    reads: list[str] = []
+    monkeypatch.setattr(
+        history_service,
+        "get_history_from_db",
+        lambda **kw: reads.append(kw["symbol"]) or (True, {"status": "success", "data": []}, 200),
+    )
 
-    with pytest.raises(ToolError, match="replay is running"):
-        server.get_historical_data(*args, source="db")
-    assert calls == []
-    server._history_df(*args, source="api")
-    replaying[0] = None  # live
-    server._history_df(*args, source="db")
-    assert calls == ["api", "db"]
+    success, response, code = history_service.get_history(*ARGS, api_key="k", source="db")
+
+    assert (success, code, reads) == ((False, 409, []) if refused else (True, 200, ["NIFTY"]))
+    if refused:
+        assert "replay is running" in response["message"]
+
+
+def test_db_source_is_read_by_openalgo_on_its_own(monkeypatch):
+    for name in [n for n in sys.modules if n.split(".")[0] == "trade_integrations"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if not p.endswith("integrations")])
+    monkeypatch.setattr(
+        "broker.stock_simulator.api._trade_path.ensure_trade_integrations_path", lambda: None
+    )
+
+    assert history_service._local_history_refusal("k", None) is None
+
+
+def test_db_source_is_refused_when_the_simulator_cannot_say(monkeypatch):
+    ensure_trade_integrations_path()
+    from trade_integrations.stock_simulator.integration import SimulatorModeUnavailable
+
+    def unavailable():
+        raise SimulatorModeUnavailable("down")
+
+    monkeypatch.setattr(
+        "trade_integrations.stock_simulator.integration.simulator_status", unavailable
+    )
+    monkeypatch.setattr(expiry_reference, "_broker_is_stock_simulator", lambda key: True)
+
+    success, _, code = history_service.get_history(*ARGS, api_key="k", source="db")
+
+    assert (success, code) == (False, 503)
