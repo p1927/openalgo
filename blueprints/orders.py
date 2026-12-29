@@ -20,6 +20,7 @@ from services.tradebook_service import get_tradebook
 from utils import runtime
 from utils.latency_monitor import track_latency
 from utils.logging import get_logger
+from utils.position_read import says_no_positions
 from utils.session import check_session_validity
 
 logger = get_logger(__name__)
@@ -499,7 +500,13 @@ def export_tradebook():
                 return "Error loading broker-specific modules", 500
 
             tradebook_data = api_funcs["get_trade_book"](auth_token)
-            if "status" in tradebook_data and tradebook_data["status"] == "error":
+            if "status" in tradebook_data and (
+                tradebook_data["status"] == "error"
+                or (
+                    tradebook_data["status"] == "failure"
+                    and not says_no_positions(tradebook_data)
+                )
+            ):
                 logger.error("Error in tradebook data response")
                 return redirect(url_for("auth.logout"))
 
@@ -1142,6 +1149,7 @@ def approve_pending_order_route(order_id):
     from database.action_center_db import approve_pending_order
     from extensions import socketio
     from services.pending_order_execution_service import (
+        ALREADY_SUBMITTING_MESSAGE,
         ALREADY_SUBMITTING_STATUS,
         RETURNED_TO_PENDING,
         execute_approved_order,
@@ -1163,7 +1171,7 @@ def approve_pending_order_route(order_id):
         # Execute the order
         exec_success, response_data, status_code = execute_approved_order(order_id)
 
-        if not exec_success and status_code == ALREADY_SUBMITTING_STATUS:
+        if not exec_success and response_data.get("message") == ALREADY_SUBMITTING_MESSAGE:
             # The order is already on its way to the broker from another
             # request, which has announced it. Not an execution failure.
             return jsonify(
@@ -1198,11 +1206,14 @@ def approve_pending_order_route(order_id):
                 }
             )
         else:
+            reason = response_data.get("message")
             return jsonify(
                 {
                     "status": "warning",
-                    "message": "Order approved but execution failed",
-                    "error": response_data.get("message"),
+                    # The page shows only ``message``, and a 409 refusal lands in its error path.
+                    "message": "Order approved but execution failed"
+                    + (f": {reason}" if reason else ""),
+                    "error": reason,
                 }
             ), status_code
     else:
@@ -1282,7 +1293,7 @@ def approve_all_pending_orders():
     from database.action_center_db import approve_pending_order, get_pending_orders
     from extensions import socketio
     from services.pending_order_execution_service import (
-        ALREADY_SUBMITTING_STATUS,
+        ALREADY_SUBMITTING_MESSAGE,
         execute_approved_order,
     )
 
@@ -1321,7 +1332,7 @@ def approve_all_pending_orders():
 
         if exec_success:
             executed_count += 1
-        elif gthread and status_code == ALREADY_SUBMITTING_STATUS:
+        elif gthread and response_data.get("message") == ALREADY_SUBMITTING_MESSAGE:
             already_handled.append(order.id)
         else:
             failed_executions.append(

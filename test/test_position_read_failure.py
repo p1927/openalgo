@@ -1463,3 +1463,69 @@ def test_refusal_decorator_leaves_other_errors_alone():
 
     with pytest.raises(RuntimeError):
         smart({}, "t")
+
+
+# ---------------------------------------------------------------------------
+# Close all never reads a failed position read as a flat account
+# ---------------------------------------------------------------------------
+
+# alpaca and fyers close everything with one broker call, and stock_simulator
+# has no close all, so none of them reads a book first.
+
+
+def _close_all(h):
+    """Run close all, returning (body, status)."""
+    return h.module.close_all_positions("api-key", h.spec.auth)
+
+
+@pytest.mark.parametrize("failure", FAILURES)
+@pytest.mark.parametrize("broker", BROKERS)
+def test_close_all_with_a_failed_read_is_an_error(harness, broker, failure):
+    h = harness(broker, failure)
+
+    body, status = _close_all(h)
+
+    assert status != 200, body
+    assert body["status"] == "error", body
+    assert h.position_reads(), "close all never asked for the position book"
+    assert h.orders == []
+    assert h.other_requests() == []
+
+
+@pytest.mark.parametrize("broker", BROKERS)
+def test_close_all_on_an_empty_book_is_still_flat(harness, broker):
+    h = harness(broker, "empty")
+
+    body, status = _close_all(h)
+
+    assert status == 200, body
+    assert h.orders == []
+    assert h.other_requests() == []
+
+
+def test_groww_close_all_is_an_error_when_the_fno_book_was_not_read(harness):
+    """CASH can be flat while the FNO book is unknown, which is not a flat account."""
+    h = harness("groww", "empty")
+
+    def respond(url):
+        if "segment=FNO" in url:
+            return _groww_fno_fails("http_error")
+        return httpx.Response(200, json={"status": "SUCCESS", "payload": {"positions": []}})
+
+    h.serve(respond)
+
+    body, status = _close_all(h)
+
+    assert status != 200 and body["status"] == "error", body
+    assert h.orders == []
+
+
+def test_definedge_close_all_is_an_error_on_an_unreadable_quantity(harness):
+    h = harness("definedge", "empty")
+    row = {"tradingsymbol": "SBIN-EQ", "exchange": "NSE", "net_quantity": "n/a"}
+    h.serve(lambda url: httpx.Response(200, json={"status": "SUCCESS", "positions": [row]}))
+
+    body, status = _close_all(h)
+
+    assert status != 200 and body["status"] == "error", body
+    assert h.orders == []

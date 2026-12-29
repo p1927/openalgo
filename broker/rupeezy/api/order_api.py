@@ -27,6 +27,7 @@ from utils.broker_backpressure import BrokerBusyError, busy_response
 from utils.freeze_slices import place_exit
 from utils.logging import get_logger
 from utils.position_read import (
+    refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
     refuse_smart_order_on_read_failure,
@@ -194,12 +195,15 @@ def _position_book_ok(payload):
     return isinstance(payload, dict) and payload.get("status") == "success"
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("rupeezy", lambda: get_positions(auth, with_ltp=False), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     return _position_cache.get(
         auth,
-        lambda: read_position_book(
-            "rupeezy", lambda: get_positions(auth, with_ltp=False), _position_book_ok
-        ),
+        lambda: _read_positions(auth),
     )
 
 
@@ -323,6 +327,7 @@ def place_smartorder_api(data, auth):
         return res, {"status": "error", "message": f"Error in place_smartorder_api: {e}"}, orderid
 
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key, auth):
     """Square off every open net position at market.
 
@@ -330,7 +335,7 @@ def close_all_positions(current_api_key, auth):
     an error (not "no positions"), and any square-off Vortex refuses (for
     example the static-IP check) is listed with its reason.
     """
-    payload = get_positions(auth, with_ltp=False)
+    payload = _read_positions(auth)
     if not _position_book_ok(payload):
         message = payload.get("message") if isinstance(payload, dict) else None
         return {

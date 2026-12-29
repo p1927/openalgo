@@ -329,21 +329,23 @@ def test_auto_mode_is_unchanged(venue):
     assert len(venue.sent) == 1
 
 
-def test_flags_are_absent_unless_sent_and_only_basketorder_takes_them():
+def test_flags_are_absent_unless_sent_and_only_the_stop_flag_is_basket_only():
     body = {"apikey": "k", "strategy": "s", "orders": [_exit()]}
     assert not {"stop_loss_exit", "reduce_only"} & set(BasketOrderSchema().load(body))
     for flag in ("stop_loss_exit", "reduce_only"):
         assert flag in BasketOrderSchema().load({**body, flag: True})
-        assert OrderSchema().validate({"apikey": "k", "strategy": "s", **_exit(), flag: True})
+    single = {"apikey": "k", "strategy": "s", **_exit()}
+    assert "reduce_only" not in OrderSchema().load(single)
+    assert OrderSchema().validate({**single, "stop_loss_exit": True})
     assert BasketOrderSchema().validate({**body, "orders": [_exit(stop_loss_exit=True)]})
 
 
 # --- a queued exit approved later ---------------------------------------------------------------
 
 
-def _approve(monkeypatch, data, reply=None):
+def _approve(monkeypatch, data, reply=None, api_type="basketorder"):
     pending = SimpleNamespace(
-        status="approved", order_data=json.dumps(data), api_type="basketorder", user_id="u1"
+        status="approved", order_data=json.dumps(data), api_type=api_type, user_id="u1"
     )
     updates, placed = [], []
     monkeypatch.setattr(execution, "get_pending_order_by_id", lambda _id: pending)
@@ -375,7 +377,37 @@ def _approve(monkeypatch, data, reply=None):
         )
 
     monkeypatch.setattr(basket, "place_basket_order", place)
+    monkeypatch.setattr("services.place_order_service.place_order", place)
     return execution.execute_approved_order(5), updates, placed
+
+
+def test_two_queued_single_closes_cannot_reverse_the_position(venue, monkeypatch):
+    """The chart's close queued twice (a reload forgets the first): the second is not sent."""
+    close = OrderSchema().load(
+        {**_exit(), "apikey": "k", "strategy": "chart", "reduce_only": True}
+    )
+    reply = (True, {"status": "success", "orderid": "77"}, 200)
+    (ok, _, _), _, placed = _approve(monkeypatch, close, reply, "placeorder")
+    assert ok and len(placed) == 1 and placed[0]["order_data"]["require_analyze"] is True
+    (ok, _, status), updates, placed = _approve(monkeypatch, close, reply, "placeorder")
+    assert (ok, status) == (False, 409)
+    assert placed == [] and updates == [(5, None, "blocked")]
+
+
+def test_a_queued_single_order_without_the_flag_is_not_checked(venue, monkeypatch):
+    venue.positions = []
+    reply = (True, {"status": "success", "orderid": "77"}, 200)
+    (ok, _, _), _, placed = _approve(monkeypatch, _exit(), reply, "placeorder")
+    assert ok and len(placed) == 1
+
+
+@pytest.mark.parametrize("quantity", [0.1, 0.2])
+def test_a_fractional_crypto_close_can_be_approved(venue, monkeypatch, quantity):
+    venue.positions = [_position("BTCUSD", 0.3 - 0.1, "NRML", "CRYPTO")]
+    close = {**_exit("BTCUSD", quantity), "exchange": "CRYPTO", "reduce_only": True}
+    reply = (True, {"status": "success", "orderid": "77"}, 200)
+    (ok, _, _), _, placed = _approve(monkeypatch, close, reply, "placeorder")
+    assert ok and len(placed) == 1
 
 
 def test_a_queued_exit_is_refused_when_the_position_is_gone(venue, monkeypatch):

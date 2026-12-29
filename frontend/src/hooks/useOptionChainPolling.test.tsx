@@ -9,7 +9,10 @@ describe('useOptionChainPolling request identity', () => {
   })
 
   it('clears loading when an in-flight request is invalidated and polling is disabled', async () => {
-    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => undefined)))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>(() => undefined))
+    )
 
     const { result, rerender } = renderHook(
       ({ expiry, enabled }) =>
@@ -53,6 +56,12 @@ describe('useOptionChainPolling failure text', () => {
     const { result } = poll(429, JSON.stringify({ status: 'error', message: BROKER_BUSY_SENTENCE }))
     await waitFor(() => expect(result.current.error).toBe(BROKER_BUSY_SENTENCE))
     expect(result.current.isLoading).toBe(false)
+  })
+
+  it('shows why there is no chain when no strike is listed for the expiry', async () => {
+    const message = 'No strikes found for NIFTY expiring 30MAY24.'
+    const { result } = poll(404, JSON.stringify({ status: 'error', message }))
+    await waitFor(() => expect(result.current.error).toBe(message))
   })
 
   it('keeps the text it always had for any other failure', async () => {

@@ -210,34 +210,34 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
             # 2. Skip routing check (because auth_token and broker are present)
             # 3. Execute order with proper authentication
 
-            if api_type == "placeorder":
-                from services.place_order_service import place_order
+            if api_type in ("placeorder", "basketorder"):
+                closing: list[dict[str, Any]] = []
+                if api_type == "placeorder":
+                    from services.place_order_service import place_order
 
-                success, response_data, status_code = place_order(
-                    order_data=order_data, api_key=api_key, auth_token=auth_token, broker=broker
-                )
+                    def send(paper_only: bool = False):
+                        data = {**order_data, "require_analyze": True} if paper_only else order_data
+                        return place_order(
+                            order_data=data, api_key=api_key, auth_token=auth_token, broker=broker
+                        )
 
-            elif api_type == "smartorder":
-                from services.place_smart_order_service import place_smart_order
+                    if order_data.get("reduce_only"):
+                        closing = [order_data]
 
-                success, response_data, status_code = place_smart_order(
-                    order_data=order_data, api_key=api_key, auth_token=auth_token, broker=broker
-                )
+                else:
+                    from services.basket_order_service import place_basket_order
 
-            elif api_type == "basketorder":
-                from services.basket_order_service import place_basket_order
+                    def send(paper_only: bool = False):
+                        data = {**order_data, "require_analyze": True} if paper_only else order_data
+                        return place_basket_order(
+                            basket_data=data, api_key=api_key, auth_token=auth_token, broker=broker
+                        )
 
-                def send(paper_only: bool = False):
-                    data = {**order_data, "require_analyze": True} if paper_only else order_data
-                    return place_basket_order(
-                        basket_data=data, api_key=api_key, auth_token=auth_token, broker=broker
-                    )
-
-                orders = order_data.get("orders") or []
-                if order_data.get("reduce_only") or order_data.get("stop_loss_exit"):
-                    closing = orders
-                else:  # a roll: only its closing legs are flagged
-                    closing = [order for order in orders if order.get("reduce_only") is True]
+                    orders = order_data.get("orders") or []
+                    if order_data.get("reduce_only") or order_data.get("stop_loss_exit"):
+                        closing = orders
+                    else:  # a roll: only its closing legs are flagged
+                        closing = [order for order in orders if order.get("reduce_only") is True]
 
                 if closing:
                     # A close approved late, after the position already closed, would open the
@@ -266,6 +266,13 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                     success, response_data, status_code = result
                 else:
                     success, response_data, status_code = send()
+
+            elif api_type == "smartorder":
+                from services.place_smart_order_service import place_smart_order
+
+                success, response_data, status_code = place_smart_order(
+                    order_data=order_data, api_key=api_key, auth_token=auth_token, broker=broker
+                )
 
             elif api_type == "splitorder":
                 from services.split_order_service import split_order

@@ -15,6 +15,7 @@ from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
+    refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
     refuse_smart_order_on_read_failure,
@@ -122,11 +123,16 @@ def _position_book_ok(positions_data):
     return status is None and isinstance(positions_data.get("data"), list)
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("arrow", lambda: get_positions(auth), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _position_cache.get(
         auth,
-        lambda: read_position_book("arrow", lambda: get_positions(auth), _position_book_ok),
+        lambda: _read_positions(auth),
     )
 
 
@@ -271,9 +277,10 @@ def place_smartorder_api(data, auth):
         return res, response_data, orderid
 
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key, auth):
     """Square off all open positions by firing market orders."""
-    positions_response = get_positions(auth)
+    positions_response = _read_positions(auth)
 
     if not positions_response or not positions_response.get("data"):
         return {"message": "No Open Positions Found"}, 200
@@ -306,7 +313,7 @@ def close_all_positions(current_api_key, auth):
         _, api_response, orderid = place_exit(place_order_api, place_order_payload, auth)
         book.sent(orderid)
         logger.debug(f"Close position response: {api_response}")
-    if book.held:
+    if book.refused:
         return {"status": "error", "message": book.problem()}, 500
 
     return {"status": "success", "message": "All Open Positions SquaredOff"}, 200

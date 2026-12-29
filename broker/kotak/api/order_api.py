@@ -19,7 +19,7 @@ from database.token_db import get_br_symbol, get_symbol, get_token
 from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 from utils.thread_safe_cache import LockedTTLCache
@@ -299,11 +299,16 @@ def _position_book_ok(positions_data):
     return str(positions_data.get("stat", "")).lower() == "ok"
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("kotak", lambda: get_positions(auth), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _POSITION_BOOK.get(
         auth,
-        lambda: read_position_book("kotak", lambda: get_positions(auth), _position_book_ok),
+        lambda: _read_positions(auth),
     )
 
 
@@ -554,15 +559,16 @@ def _place_smartorder_locked_kotak(data, auth_token, symbol, exchange, product):
         return res, response, orderid
 
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key, auth_token):
     # Fetch the current open positions
-    positions_response = get_positions(auth_token)
+    positions_response = _read_positions(auth_token)
     # logger.debug(f"{positions_response}")
     # Check if the positions data is null or empty
-    if positions_response["data"] is None or not positions_response["data"]:
+    if not positions_response.get("data"):
         return {"message": "No Open Positions Found"}, 200
 
-    if positions_response["data"]:
+    if positions_response.get("data"):
         # Loop through each position to close
         book = SquareOff(
             positions_response["data"],
@@ -620,7 +626,7 @@ def close_all_positions(current_api_key, auth_token):
 
             # logger.debug(f"{res}")
             logger.debug(f"{response}")
-        if book.held:
+        if book.refused:
             return {"status": "error", "message": book.problem()}, 500
             # logger.debug(f"{orderid}")
 

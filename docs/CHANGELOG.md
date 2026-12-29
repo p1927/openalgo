@@ -8,6 +8,27 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Charges and books on the money screens
+
+- **Banked profit and Safe to Withdraw are net of charges.** They showed gross
+  profit, so more looked free to take out than the account held.
+- **Win rate, expectancy and Net P&L of strategy performance are after
+  charges,** worked out for each closed trade under the saved charge plan. A
+  trade that made less than it cost is a loss. `total_charges` is new.
+- **Strategy performance no longer adds paper and live trades together.** It
+  follows Analyze mode. A trade recorded before this is counted in the book its
+  position is in, and in both only when that cannot be told.
+- **Strategy Builder Net P&L takes off the charges of closed legs,** entry and
+  exit. A new nullable column, `strategy_closed_trades.mode`, is added at start.
+
+### IndMoney reads and protected prices
+
+- **A trade book or holdings that IndMoney did not answer now says so** instead
+  of showing an empty list.
+- **The protected limit of a market or stop order rounds away from the market
+  price,** a BUY up and a SELL down, for every broker that uses it. Rounding to
+  the nearest tick could remove the whole buffer on a cheap contract.
+
 ### Order actions under the dev server
 
 - **Cancel, modify, close and other actions work under `npm run dev` again.**

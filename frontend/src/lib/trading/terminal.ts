@@ -350,17 +350,19 @@ const READ_TIMEOUT_MS = 30_000
  * orderid", so it is recognised here, while the reply body is still readable.
  * The feed's reads time out; its order sends never do.
  */
-export function orderFeedFetch(isPaper: () => boolean): typeof fetch {
+export function orderFeedFetch(isPaper: () => boolean, closes = false): typeof fetch {
   return async (input, init) => {
     const newOrder = String(input).endsWith('/api/v1/placeorder')
     const read = /\/api\/v1\/(orderbook|analyzer\/)$/.test(String(input))
+    const extra = {
+      ...(isPaper() && { require_analyze: true }),
+      // A queued close is checked against the position again when it is approved.
+      ...(closes && { reduce_only: true }),
+    }
     const res = await fetch(
       input,
-      newOrder && isPaper()
-        ? {
-            ...init,
-            body: JSON.stringify({ ...JSON.parse(String(init?.body)), require_analyze: true }),
-          }
+      newOrder && Object.keys(extra).length
+        ? { ...init, body: JSON.stringify({ ...JSON.parse(String(init?.body)), ...extra }) }
         : read
           ? { ...init, signal: AbortSignal.timeout(READ_TIMEOUT_MS) }
           : init
@@ -1336,6 +1338,7 @@ export class TradingTerminal {
   /** The request whose symbol/interval metadata the current chart was built for. */
   private chartDataKey: string | null = null
   private trade: TradeFeedInstance | null = null
+  private closer: TradeFeedInstance | null = null
   private builder: CandleBuilder | null = null
   /** The expression on the chart, when the pane shows a combination rather than an instrument. */
   private expr: SymbolExpression | null = null
@@ -2385,7 +2388,9 @@ export class TradingTerminal {
       {},
       AbortSignal.timeout(READ_TIMEOUT_MS)
     )
-    return (j.data || []).find(
+    // A 200 with no list is not a flat book: read as one, the line goes and the close says it moved.
+    if (!Array.isArray(j.data)) throw new Error('positionbook reply could not be read')
+    return j.data.find(
       (p) =>
         p.symbol === this.sym!.symbol &&
         p.exchange === this.sym!.exchange &&
@@ -2526,7 +2531,11 @@ export class TradingTerminal {
 
   async exitPosition() {
     if (this.refuseWhileReplaying()) return
-    if (!this.trade || !this.position || !this.sym || this.exiting) return
+    if (!this.trade || !this.closer || !this.position || !this.sym) return
+    if (this.exiting) {
+      this.toast('Still checking the last close, so this click did nothing.', 'err')
+      return
+    }
     const key = `${this.sym.exchange}:${this.sym.symbol}`
     const shown = `${this.position.product}:${this.position.net}`
     // A queued or unanswered close, or a lagging book, leaves the old position on
@@ -2535,12 +2544,18 @@ export class TradingTerminal {
     if (resend && this.resendAsked !== `${key}:${shown}`) {
       this.resendAsked = `${key}:${shown}`
       this.toast(
-        'A close was already sent for this position. Check the order book; close again to send another.',
+        'A close was already sent for this position. Check the order book (in semi-auto, the Action Center); close again to send another.',
         'err'
       )
       return
     }
     this.exiting = true
+    // Another symbol on the chart by the time a read returns: its ticket must not be offered.
+    const moved = () => {
+      if (this.sym?.symbol === symbol && this.sym.exchange === exchange) return false
+      this.toast(`The chart moved off ${symbol}, so no close was sent for it.`, 'err')
+      return true
+    }
     const { net, product: held } = this.position
     const side: OrderSide = net > 0 ? 'SELL' : 'BUY'
     const product = (held || this.product) as 'CNC' | 'NRML' | 'MIS'
@@ -2577,6 +2592,7 @@ export class TradingTerminal {
       try {
         now = await this.readPosition()
       } catch {
+        if (moved()) return
         // Not the Positions page: its closes read the same book and refuse too.
         this.toast(
           `The position could not be read, so no close was sent. Close it in your broker's app, or place a ${side} order from this chart for no more than your broker shows ${net > 0 ? 'you hold' : 'you are short'}.`,
@@ -2584,7 +2600,7 @@ export class TradingTerminal {
         )
         return
       }
-      if (this.sym.symbol !== symbol || this.sym.exchange !== exchange) return
+      if (moved()) return
       this.renderPosition(now)
       if (!now || `${now.product ?? ''}:${Number(now.quantity)}` !== shown) {
         this.toast('The position has changed, so no close was sent.', 'err')
@@ -2597,7 +2613,7 @@ export class TradingTerminal {
       }
       // Square off with a plain market placeorder (opposite side, position qty) —
       // never placesmartorder.
-      await this.trade.place({
+      await this.closer.place({
         symbol,
         exchange,
         side,
@@ -8208,12 +8224,16 @@ export class TradingTerminal {
       },
     })
     this.cachedBars = withBarCache(this.rest, { ttlMs: 10 * 60_000 })
-    this.trade = new OpenAlgoTradeFeed({
-      baseUrl: '',
-      apiKey: this.apiKey,
-      strategy: STRATEGY,
-      fetchImpl: orderFeedFetch(() => this.tradeMode() === 'analyzer'),
-    })
+    const feed = (closes: boolean) =>
+      new OpenAlgoTradeFeed({
+        baseUrl: '',
+        apiKey: this.apiKey,
+        strategy: STRATEGY,
+        fetchImpl: orderFeedFetch(() => this.tradeMode() === 'analyzer', closes),
+      })
+    this.trade = feed(false)
+    // The feed builds the order body itself, so closes go through one that marks them.
+    this.closer = feed(true)
 
     // broker-supported intervals → the timeframe dropdown
     let groups: IntervalGroup[]

@@ -31,6 +31,7 @@ from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
+    refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
     refuse_smart_order_on_read_failure,
@@ -156,11 +157,16 @@ def _position_book_ok(positions_data):
     return positions_data.get("status") == "success"
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("hdfcsky", lambda: get_positions(auth), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _position_cache.get(
         auth,
-        lambda: read_position_book("hdfcsky", lambda: get_positions(auth), _position_book_ok),
+        lambda: _read_positions(auth),
     )
 
 
@@ -320,24 +326,13 @@ def place_smartorder_api(data, auth):
         return res, {"status": "error", "message": error_msg}, orderid
 
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key, auth):
     """Square off every open position with market orders.
 
-    A position book that could not be read is an error, not "no positions",
-    and every square-off HDFC Sky refuses is reported with its reason.
+    Every square-off HDFC Sky refuses is reported with its reason.
     """
-    positions_data = get_positions(auth)
-    if not _position_book_ok(positions_data):
-        reason = None
-        if isinstance(positions_data, dict):
-            reason = positions_data.get("message") or positions_data.get("error")
-        logger.error(f"HDFC Sky position book could not be read for close-all: {reason}")
-        return {
-            "status": "error",
-            "message": f"Could not read positions from HDFC Sky: {reason or 'unknown error'}. "
-            "No position was closed.",
-        }, 502
-
+    positions_data = _read_positions(auth)
     positions = _position_rows(positions_data)
     if not positions:
         return {"message": "No Open Positions Found"}, 200

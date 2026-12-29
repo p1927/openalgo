@@ -67,6 +67,22 @@ _last_order_day = None
 _last_order_seq = -1
 
 
+def exchange_rule_refusal(symbol, exchange, *prices):
+    """Why the exchange would refuse an order on this symbol at these prices (a falsy price is none), else
+    None: an index is not tradable (Trade D686), a price is a multiple of the tick size (Trade D686)."""
+    if str(exchange).upper().endswith("_INDEX"):
+        return f"{symbol} is an index and cannot be traded: order its future or option"
+    info = get_symbol_info(symbol, str(exchange).upper())
+    size = getattr(info, "tick_size", None)
+    tick = Decimal(str(size)) if size and size > 0 else None
+    if tick:
+        for price in prices:
+            # 6 places: float noise from a computed price is not off the tick
+            if price and Decimal(str(round(float(price), 6))) % tick:
+                return f"Price {float(price):g} is not a multiple of the tick size {float(tick):g}"
+    return None
+
+
 def _order_position(manager, order_data, *args, **kwargs):
     """The position an order acts on, or None when the order does not name one."""
     try:
@@ -78,6 +94,42 @@ def _order_position(manager, order_data, *args, **kwargs):
     if not symbol or not isinstance(exchange, str) or not isinstance(product, str):
         return None
     return (manager.user_id, exchange, symbol, product)
+
+
+def _stop_limit_refusal(price_type: str, action: str, trigger, price) -> str | None:
+    """NSE: a stop-limit's limit is at or beyond its trigger (BUY above, SELL below)."""
+    if price_type != "SL":
+        return None
+    trigger, price = Decimal(str(trigger)), Decimal(str(price))
+    if price < trigger if action == "BUY" else price > trigger:
+        side = "at or above" if action == "BUY" else "at or below"
+        return f"A {action} stop-limit's price must be {side} its trigger price {trigger}"
+    return None
+
+
+def _passed_trigger_refusal(symbol, exchange, action: str, trigger, quote=None) -> str | None:
+    """NSE and brokers refuse a stop whose trigger the price has already passed (a BUY's must be above the last
+    price, a SELL's below). With no current print nothing is known and the stop rests."""
+    from sandbox.execution_engine import quote_looks_stale
+
+    if not (quote and quote.get("ltp")):
+        for attempt in range(3):
+            try:
+                from sandbox.execution_engine import ExecutionEngine
+
+                quote = ExecutionEngine()._fetch_quote(symbol, exchange)
+                break
+            except Exception as e:
+                logger.debug(f"Stop trigger check attempt {attempt + 1} failed: {e}")
+                if attempt < 2:
+                    time.sleep(0.3 * (attempt + 1))
+    if not quote or not quote.get("ltp") or quote_looks_stale(quote):
+        return None
+    ltp, trigger = Decimal(str(quote["ltp"])), Decimal(str(trigger))
+    if ltp <= 0 or (trigger > ltp if action == "BUY" else trigger < ltp):
+        return None
+    side = "above" if action == "BUY" else "below"
+    return f"Trigger price for a {action} stop order must be {side} the last price {ltp}"
 
 
 class OrderManager:
@@ -272,7 +324,6 @@ class OrderManager:
             # Determine price for margin calculation based on order type
             margin_calculation_price = None
             cached_quote = None  # Cache quote for reuse in immediate execution
-            trigger_price_met = False  # Set below for SL/SL-M; decides initial order_status
 
             # Check for existing position early (needed for fallback pricing)
             temp_existing_position = SandboxPositions.query.filter_by(
@@ -405,91 +456,9 @@ class OrderManager:
                     f"Using trigger price {margin_calculation_price} for {price_type} order margin calculation"
                 )
 
-                # Fetch current LTP to check if trigger is already met
-                # If so, execute immediately instead of waiting for next tick
-                # Use pre-fetched quote if available, otherwise REST API with retry
-                #
-                # trigger_price_met is tracked separately from cached_quote: on a
-                # real exchange an SL/SL-M order rests in a distinct Stop-Loss
-                # order book until the trigger price is touched, reported back as
-                # order_status "trigger pending" (not "open" - that's reserved for
-                # an order actually resting in the regular/normal book). cached_quote
-                # only gets set when the order is immediately fillable (SL-M: trigger
-                # met; SL: trigger AND limit both met) - trigger_price_met also
-                # covers the case where the trigger fired but the limit didn't, which
-                # should start the order as "open" (live in the book, unfilled)
-                # rather than "trigger pending" (not in the book at all yet).
-                trigger_checked = False
-                trigger_price_met = False
-
-                if prefetched_quote and prefetched_quote.get("ltp"):
-                    try:
-                        current_ltp = Decimal(str(prefetched_quote["ltp"]))
-                        if current_ltp > 0 and not quote_looks_stale(prefetched_quote):
-                            trigger_met = False
-                            if action == "BUY" and current_ltp >= trigger_price:
-                                trigger_met = True
-                            elif action == "SELL" and current_ltp <= trigger_price:
-                                trigger_met = True
-
-                            if trigger_met:
-                                trigger_price_met = True
-                                if price_type == "SL-M":
-                                    cached_quote = prefetched_quote
-                                    logger.info(
-                                        f"SL-M trigger already met (pre-fetched): {action} trigger={trigger_price}, LTP={current_ltp}"
-                                    )
-                                elif price_type == "SL":
-                                    if (action == "BUY" and current_ltp <= price) or (
-                                        action == "SELL" and current_ltp >= price
-                                    ):
-                                        cached_quote = prefetched_quote
-                                        logger.info(
-                                            f"SL trigger+limit already met (pre-fetched): {action} trigger={trigger_price}, limit={price}, LTP={current_ltp}"
-                                        )
-                            trigger_checked = True
-                    except Exception as e:
-                        logger.debug(f"Pre-fetched SL trigger check failed: {e}")
-
-                if not trigger_checked:
-                    for attempt in range(3):
-                        try:
-                            from sandbox.execution_engine import ExecutionEngine
-
-                            engine = ExecutionEngine()
-                            quote = engine._fetch_quote(symbol, exchange)
-                            if quote and quote.get("ltp") and Decimal(str(quote["ltp"])) > 0:
-                                current_ltp = Decimal(str(quote["ltp"]))
-                                trigger_met = False
-                                if quote_looks_stale(quote):
-                                    break  # no recent print: it rests until one arrives
-
-                                if action == "BUY" and current_ltp >= trigger_price:
-                                    trigger_met = True
-                                elif action == "SELL" and current_ltp <= trigger_price:
-                                    trigger_met = True
-
-                                if trigger_met:
-                                    trigger_price_met = True
-                                    if price_type == "SL-M":
-                                        cached_quote = quote
-                                        logger.info(
-                                            f"SL-M order trigger already met: {action} trigger={trigger_price}, LTP={current_ltp}"
-                                        )
-                                    elif price_type == "SL":
-                                        if (action == "BUY" and current_ltp <= price) or (
-                                            action == "SELL" and current_ltp >= price
-                                        ):
-                                            cached_quote = quote
-                                            logger.info(
-                                                f"SL order trigger+limit already met: {action} trigger={trigger_price}, limit={price}, LTP={current_ltp}"
-                                            )
-                                break
-                        except Exception as e:
-                            logger.debug(f"SL trigger check attempt {attempt + 1} failed: {e}")
-
-                        if attempt < 2:
-                            time.sleep(0.3 * (attempt + 1))
+                refusal = _passed_trigger_refusal(symbol, exchange, action, trigger_price, prefetched_quote)
+                if refusal:
+                    return False, {"status": "error", "message": refusal, "mode": "analyze"}, 400
 
             # Validate that we have a valid price for margin calculation
             if not margin_calculation_price or margin_calculation_price <= 0:
@@ -602,13 +571,9 @@ class OrderManager:
             # mirrored here as "trigger pending" rather than "open" (matches the
             # live broker vocabulary in broker/zerodha/streaming/
             # zerodha_order_adapter.py's _STATUS_MAP and docs/api/
-            # websocket-streaming/order-updates.md). An SL/SL-M order whose
-            # trigger was already met at placement time (trigger_price_met) skips
-            # this state entirely, exactly like a real exchange releasing it from
-            # the SL book immediately - it starts "open" same as today.
-            initial_order_status = "open"
-            if price_type in ("SL", "SL-M") and not trigger_price_met:
-                initial_order_status = "trigger pending"
+            # websocket-streaming/order-updates.md). A trigger
+            # the price has already passed was refused above.
+            initial_order_status = "trigger pending" if price_type in ("SL", "SL-M") else "open"
 
             order = SandboxOrders(
                 orderid=orderid,
@@ -653,10 +618,10 @@ class OrderManager:
             self._publish_order_update_event(order, order_status=initial_order_status)
 
             # Execute orders immediately when conditions are already met
-            # MARKET: always immediate, LIMIT: if marketable, SL/SL-M: if trigger already met
+            # MARKET: always immediate, LIMIT: if marketable
             # This must happen BEFORE notifying the WebSocket engine to prevent
             # duplicate execution (WebSocket tick arriving before immediate execution completes)
-            if price_type == "MARKET" or (cached_quote and price_type in ["LIMIT", "SL", "SL-M"]):
+            if price_type == "MARKET" or (cached_quote and price_type == "LIMIT"):
                 try:
                     from sandbox.execution_engine import ExecutionEngine
 
@@ -918,6 +883,20 @@ class OrderManager:
                         400,
                     )
                 changes["trigger_price"] = Decimal(str(new_data["trigger_price"]))
+
+            # Only what this modify sends: a row that predates the rule can still be resized
+            refusal = exchange_rule_refusal(
+                order.symbol, order.exchange, changes.get("price"), changes.get("trigger_price")
+            )
+            if not refusal and order.order_status == "trigger pending" and ("price" in changes or "trigger_price" in changes):
+                trigger = changes.get("trigger_price", order.trigger_price)
+                refusal = _stop_limit_refusal(
+                    order.price_type, order.action, trigger, changes.get("price", order.price)
+                )
+                if not refusal and "trigger_price" in changes:
+                    refusal = _passed_trigger_refusal(order.symbol, order.exchange, order.action, trigger)
+            if refusal:
+                return False, {"status": "error", "message": refusal, "mode": "analyze"}, 400
 
             # Write only what actually changes, as the ORM's flush did, and only
             # while the order still rests: a fill or cancel that landed since it
@@ -1474,6 +1453,27 @@ class OrderManager:
                     return False, "Trigger price must be positive"
             except (ValueError, TypeError):
                 return False, "Invalid trigger_price"
+
+        refusal = _stop_limit_refusal(
+            order_data["price_type"].upper(),
+            order_data["action"].upper(),
+            order_data.get("trigger_price"),
+            order_data.get("price"),
+        )
+        if refusal:
+            return False, refusal
+
+        refusal = exchange_rule_refusal(
+            order_data["symbol"],
+            exchange,
+            *(
+                order_data.get(field)
+                for field, types in (("price", ("LIMIT", "SL")), ("trigger_price", ("SL", "SL-M")))
+                if order_data["price_type"].upper() in types
+            ),
+        )
+        if refusal:
+            return False, refusal
 
         # Validate exchange — use the central VALID_EXCHANGES so adding a new
         # exchange (NCO, GLOBAL_INDEX, ...) is a one-place change in

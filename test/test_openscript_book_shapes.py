@@ -22,8 +22,18 @@ TAG = "openscript_probe"
 
 @pytest.fixture(autouse=True)
 def tagged(monkeypatch):
-    """Every order in these tests belongs to one strategy."""
+    """Every order in these tests belongs to one strategy, which has no legs yet.
+
+    The totals path reads the key and the per strategy book from the database.
+    Stubbed here, or the answer depends on whether an earlier test made those
+    tables.
+    """
+    import database.auth_db as auth_db
+    import database.strategy_book_db as book_db
+
     monkeypatch.setattr(books, "tag_for", lambda script: TAG)
+    monkeypatch.setattr(auth_db, "verify_api_key", lambda key: "trader")
+    monkeypatch.setattr(book_db, "get_counted_legs", lambda *a, **k: ([], 0))
 
 
 def mine(**over):
@@ -138,7 +148,7 @@ def test_the_positionbook_reads_a_bare_list_and_answers_one(monkeypatch):
     assert [row["symbol"] for row in out["data"]] == ["TCS"]
     # And the account's own figure is not carried through as this strategy's.
     # See the test below: that is a different and worse defect.
-    assert "total_pnl" not in out
+    assert out.get("total_pnl") != 0.9
 
 
 def test_the_account_profit_is_never_reported_as_one_deployment_s(monkeypatch):

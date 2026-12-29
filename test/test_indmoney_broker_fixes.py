@@ -89,7 +89,7 @@ def test_a_reused_token_replaces_the_expired_contract():
         session.remove()
 
 
-@pytest.mark.parametrize("action,expected", [("BUY", 123.6), ("SELL", 123.35)])
+@pytest.mark.parametrize("action,expected", [("BUY", 123.6), ("SELL", 123.3)])
 def test_a_market_order_is_priced_on_the_tick(monkeypatch, action, expected):
     class Data:
         def __init__(self, token):

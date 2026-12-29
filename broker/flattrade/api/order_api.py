@@ -25,7 +25,7 @@ from utils.broker_backpressure import BrokerBusyError, BusyResponse, busy_respon
 from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 
@@ -149,11 +149,16 @@ def _position_book_ok(positions_data):
     return isinstance(positions_data, list)
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("flattrade", lambda: get_positions(auth), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _position_cache.get(
         auth,
-        lambda: read_position_book("flattrade", lambda: get_positions(auth), _position_book_ok),
+        lambda: _read_positions(auth),
     )
 
 
@@ -349,14 +354,15 @@ def place_smartorder_api(data, auth):
             return res, response, orderid
 
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key, auth):
     # Fetch the current open positions
     AUTH_TOKEN = auth
 
-    positions_response = get_positions(AUTH_TOKEN)
+    positions_response = _read_positions(AUTH_TOKEN)
 
-    # Check if the positions data is null or empty
-    if positions_response is None or positions_response[0]["stat"] == "Not_Ok":
+    # The read succeeded, so anything but a list of rows is the empty-book answer.
+    if not isinstance(positions_response, list) or not positions_response:
         return {"message": "No Open Positions Found"}, 200
 
     refused = 0
@@ -424,6 +430,8 @@ def close_all_positions(current_api_key, auth):
             ),
         }, 429
 
+    if book.refused:
+        return {"status": "error", "message": book.problem()}, 500
     return {"status": "success", "message": "All Open Positions SquaredOff"}, 200
 
 
