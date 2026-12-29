@@ -691,7 +691,7 @@ class BrokerSymbolCache:
             return (underlying_exact, underlying_starts, symbol_starts, s.symbol)
 
         matches.sort(key=sort_key)
-        return matches[:limit]
+        return only_listed(matches)[:limit]  # D616: gate before the limit
 
     def clear_cache(self):
         """Clear all cached data"""

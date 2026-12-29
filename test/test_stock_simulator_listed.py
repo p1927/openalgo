@@ -49,6 +49,21 @@ def test_search_and_strikes_leave_out_a_contract_until_it_is_listed(_symtoken):
     assert _strikes() == [25000.0, 25500.0]
 
 
+def test_the_loaded_cache_fno_search_is_gated_too(_symtoken):
+    from database.token_db_enhanced import BrokerSymbolCache
+
+    cache = BrokerSymbolCache()
+    assert cache.load_all_symbols("stock_simulator")
+
+    def _search(**kw):
+        return [r.symbol for r in cache.fno_search_symbols(exchange="NFO", underlying="NIFTY", instrumenttype="CE", **kw)]
+
+    assert _search() == ["NIFTY29SEP2625000CE"]
+    _symtoken.add("NIFTY29SEP2625000CE")
+    _symtoken.discard(LATE)
+    assert _search(limit=1) == [LATE]  # gated before the limit
+
+
 def test_an_expiry_with_no_listed_contract_is_not_an_expiry(_symtoken, monkeypatch):
     from datetime import date
 
