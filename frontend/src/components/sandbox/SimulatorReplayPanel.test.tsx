@@ -97,3 +97,13 @@ describe('SimulatorReplayPanel after a stop', () => {
     await waitFor(() => expect(screen.getByLabelText('Replay date')).toHaveValue('2026-09-24'))
   })
 })
+
+describe('SimulatorReplayPanel warning', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('says a day change closes paper positions', () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(ok({ mode: 'replay', clock: {} }))
+    render(<SimulatorReplayPanel />)
+    expect(screen.getByText(/closes open paper positions/)).toBeInTheDocument()
+  })
+})

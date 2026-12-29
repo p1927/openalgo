@@ -266,6 +266,10 @@ export function SimulatorReplayPanel() {
             </Button>
           ) : null}
         </div>
+        <p className="text-text-2 text-xs md:col-span-4">
+          Applying another replay day, or stopping the replay, closes open paper positions at their
+          last price and cancels resting orders and GTTs.
+        </p>
         {simError ? (
           <Alert variant="destructive" className="md:col-span-4">
             <AlertDescription>Simulator status unavailable: {simError}</AlertDescription>

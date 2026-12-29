@@ -146,6 +146,8 @@ def _emit(strategy_id: int, user_id: str, kind: str, message: str, **fields: Any
 #: Bounded by the number of concurrent runs, and an entry is removed as soon as
 #: authorisation returns or the run ends.
 _unactionable_runs: set[int] = set()
+#: run_id -> the IST day it was last said, so a run still unable to act is said again the next day.
+_unactionable_day: dict[int, object] = {}
 
 #: Guards the test-and-add and test-and-remove on ``_unactionable_runs``, so
 #: two stops (or a stop and a tick) racing on one run send its critical alert
@@ -155,11 +157,14 @@ _unactionable_lock = real_threading.Lock()
 
 
 def _claim_unactionable(run_id: int) -> bool:
-    """Record ``run_id`` as unable to act. True only for the caller that added it."""
+    """Record ``run_id`` as unable to act. True only for the caller to say so: the first of the episode,
+    or of a new day."""
+    today = store.ist_day()
     with _unactionable_lock:
-        if run_id in _unactionable_runs:
+        if run_id in _unactionable_runs and _unactionable_day.get(run_id) == today:
             return False
         _unactionable_runs.add(run_id)
+        _unactionable_day[run_id] = today
         return True
 
 
@@ -992,7 +997,7 @@ def _short_still_held(run_id: int) -> bool:
 _OPTION_SYMBOL = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}[\d.]+(CE|PE)$")
 #: (run_id, leg_id, stopping) of hedges already reported as held: a leg's stop fires again on every
 #: tick and a pending stop is retried every few seconds.
-_held_hedges: dict[tuple[int, str, bool], object] = {}
+_held_hedges: dict[tuple[int, str, bool], object] = {}  # the value: the IST day it was last said
 #: (run_id, leg_id) -> why the account's positions held that sale, kept _ACCOUNT_REREAD_S. A breached stop
 #: fires on every tick, and each fire must not be another broker read.
 _ACCOUNT_REREAD_S = 5.0
@@ -1108,10 +1113,12 @@ def report_held_sale(
     message = f"Long on leg {leg['leg_id']} {leg['symbol']} not sold: {reason}"
     stopping = bool((state.get_run_state(run_id) or {}).get("stopping"))
     held_key = (run_id, str(leg["leg_id"]), stopping)
-    first = object()
-    if (
-        _held_hedges.setdefault(held_key, first) is first
-    ):  # one atomic step: said once across threads
+    today = store.ist_day()
+    # Said once a day across threads: a swap is one atomic step, so only one caller sees an older day.
+    with _unactionable_lock:
+        said = _held_hedges.get(held_key) == today
+        _held_hedges[held_key] = today
+    if not said:
         _emit(
             strategy_id,
             user_id,
@@ -1128,6 +1135,52 @@ def sale_released(run_id: int, leg_id: Any) -> None:
     """The leg's sale is going out, so a later hold is news again."""
     for stopping in (False, True):
         _held_hedges.pop((run_id, str(leg_id), stopping), None)
+
+
+#: (run_id, symbol) -> the IST day its missing price was said.
+_blind_said: dict[tuple[int, str], object] = {}
+
+
+def report_blind_stops() -> None:
+    """Say that a stop cannot fire: an open leg it guards has had no price from either source while its
+    exchange is open. Run on the pending-stop job; once per leg's contract and day."""
+    from database.market_calendar_db import is_market_open
+    from services.strategy_module.tick_feed import get_risk_tick_feed
+
+    feed = get_risk_tick_feed()
+    for run_id in state.active_run_ids():
+        snapshot = state.get_run_state(run_id) or {}
+        blind = [
+            leg
+            for leg in state.open_legs(snapshot)
+            if leg.get("entry_status") == "complete"
+            and feed.is_silent(leg["symbol"], leg["exchange"])
+            and is_market_open(leg["exchange"])
+        ]
+        if not blind:
+            continue
+        run = store.get_run(run_id)
+        row = store.get_strategy_unscoped(run.strategy_id) if run and not run.stopped_at else None
+        if row is None:
+            continue
+        overall = row.overall_sl_mtm or row.daily_loss_limit_inr
+        today = store.ist_day()
+        for leg in blind:
+            if not (leg.get("sl_pts") or leg.get("effective_sl") or overall):
+                continue
+            if _blind_said.get((run_id, leg["symbol"])) == today:
+                continue
+            _blind_said[(run_id, leg["symbol"])] = today
+            _emit(
+                row.id,
+                row.user_id,
+                "tick_source_stale",
+                f"No price for {leg['symbol']}: the stop on leg {leg['leg_id']} cannot fire. "
+                "Check the broker session, or close the position yourself",
+                run_id=run_id,
+                leg_id=leg["leg_id"],
+                severity="critical",
+            )
 
 
 def _manage_failed_start(

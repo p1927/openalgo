@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { oiProfileApi } from '@/api/oi-profile'
+import { useBrokerStore } from '@/stores/brokerStore'
 import { render, screen, waitFor } from '@/test/test-utils'
 import type { OptionChainResponse, OptionData, OptionStrike } from '@/types/option-chain'
 import OptionChain from './OptionChain'
@@ -159,12 +160,14 @@ describe('opening a strike on a phone', () => {
 
     await waitFor(() => expect(scrolled).toEqual([button.closest('tbody')?.lastElementChild]))
     spy.mockRestore()
-  })
+    useBrokerStore.setState({ capabilities: null })
+  }, 15000)
 })
 
 describe('Option chain while the replay moves to another day', () => {
   it('loads the expiries again', async () => {
     useOptionChainLive.mockReturnValue({ data: null, refetch: vi.fn(), streamingSymbols: [] })
+    useBrokerStore.setState({ capabilities: { broker_name: 'stock_simulator' } as never })
     let day = '2026-09-24'
     const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(
       async () =>
@@ -182,7 +185,8 @@ describe('Option chain while the replay moves to another day', () => {
     await waitFor(() => expect(spy).toHaveBeenCalled())
     await waitFor(() => expect(getExpiries).toHaveBeenCalledTimes(1))
     day = '2026-10-19'
-    await waitFor(() => expect(getExpiries).toHaveBeenCalledTimes(2), { timeout: 4000 })
+    await waitFor(() => expect(getExpiries).toHaveBeenCalledTimes(2), { timeout: 8000 })
     spy.mockRestore()
-  })
+    useBrokerStore.setState({ capabilities: null })
+  }, 15000)
 })

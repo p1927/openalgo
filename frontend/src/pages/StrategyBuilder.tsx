@@ -73,7 +73,7 @@ import {
   useOptionChainLive,
 } from '@/hooks/useOptionChainLive'
 import { usePlanState } from '@/hooks/usePlanState'
-import { useReplayDayChanges, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
+import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { cloneLegs, useStrikeAdjustment } from '@/hooks/useStrikeAdjustment'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { LG_UP_QUERY, TABLET_UP_QUERY, XL_UP_QUERY } from '@/lib/breakpoints'
@@ -110,7 +110,6 @@ import { normalizeExpiryCode } from '@/lib/templateResolution'
 import { chargeMarketForExchange, legsToChargeInput } from '@/lib/tradeCharges'
 import { cn, makeFormatCurrency } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
-import { useBrokerStore } from '@/stores/brokerStore'
 import { showToast } from '@/utils/toast'
 
 function optionExchangeFor(exchange: string): string {
@@ -716,11 +715,7 @@ export default function StrategyBuilder() {
     }
   }, [selectedExchange, defaultUnderlyings, isHydrating])
 
-  const { status: simStatus } = useSimulatorStatus({
-    pollMs: 5000,
-    enabled: useBrokerStore((s) => s.capabilities?.broker_name === 'stock_simulator'),
-  })
-  const replayDayChanges = useReplayDayChanges(simStatus)
+  const replayDayChanges = useReplayDayChanges()
 
   // Load expiries (options + futures — different calendars on MCX/CDS especially).
   // Expiries are normalised to the OpenAlgo DDMMMYY format at the source so that

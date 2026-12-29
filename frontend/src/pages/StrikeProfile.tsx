@@ -29,6 +29,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import Plot from '@/lib/Plot2D'
 import { PLOT_MONO, type PlotLook, plotAxis, plotFrame, plotLook, withAlpha } from '@/lib/plotLook'
@@ -624,7 +625,10 @@ export default function StrikeProfile() {
     }
   }, [selectedExchange, defaultUnderlyings])
 
+  const replayDayChanges = useReplayDayChanges()
+
   // Fetch expiries when underlying changes; the nearest few are selected
+  // biome-ignore lint/correctness/useExhaustiveDependencies: replayDayChanges re-runs the fetch
   useEffect(() => {
     if (!selectedUnderlying) return
     setExpiries([])
@@ -649,7 +653,7 @@ export default function StrikeProfile() {
     return () => {
       cancelled = true
     }
-  }, [selectedUnderlying, selectedExchange])
+  }, [selectedUnderlying, selectedExchange, replayDayChanges])
 
   const fetchProfile = useCallback(async () => {
     if (selectedExpiries.length === 0) return
