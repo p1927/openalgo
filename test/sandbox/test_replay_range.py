@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +24,7 @@ from sandbox.order_manager import OrderManager
 from sandbox.websocket_execution_engine import WebSocketExecutionEngine
 
 USER = "replay-range-user"
+REAL_BARS = replay_range._bars
 PLACED = 1000.0
 
 
@@ -344,3 +346,18 @@ def test_a_bar_fill_is_not_sized_or_priced_against_the_book_of_now(
     assert (order.order_status, order.filled_quantity) == ("complete", 10)
     assert order.average_price == Decimal(str(filled_at))
     depth_fill.reset()
+
+
+def test_a_bar_of_an_untraded_strike_fills_nothing(market, monkeypatch):
+    """Trade D685: the flat bars of a strike with no day volume are not prints."""
+    market.stale = True
+    bar = market.bar(PLACED + 60, low=80, high=120) | {"untraded": True}
+    monkeypatch.setattr(replay_range, "_bars", REAL_BARS)
+    key = SimpleNamespace(query=SimpleNamespace(first=lambda: SimpleNamespace(api_key_encrypted="k")))
+    monkeypatch.setattr("database.auth_db.ApiKeys", key)
+    monkeypatch.setattr("database.auth_db.decrypt_token", lambda value: value)
+    monkeypatch.setattr("services.history_service.get_history", lambda *a, **k: (True, {"data": [bar]}, 200))
+    orderids = [market.place("BUY", "LIMIT", price=90), market.place("BUY", "SL-M", trigger_price=110)]
+    market.look()
+    statuses = {o.order_status for o in SandboxOrders.query.filter(SandboxOrders.orderid.in_(orderids))}
+    assert statuses == {"open", "trigger pending"}
