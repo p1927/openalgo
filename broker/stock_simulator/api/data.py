@@ -298,11 +298,6 @@ class BrokerData:
         *,
         bar_minutes: int,
     ) -> list[dict[str, Any]]:
-        from trade_integrations.stock_simulator.hf_paths import index_slug
-
-        slug = index_slug(symbol, exchange)
-        if not slug:
-            return []
         frame = catalog.frame(symbol, exchange)
         if frame.empty:
             return []
