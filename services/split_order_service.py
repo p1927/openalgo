@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, OrderFailedEvent, SplitCompletedEvent
+from services.basket_order_service import unknown_mark
 from utils.broker_backpressure import BrokerBusyError
 from utils.constants import (
     REQUIRED_ORDER_FIELDS,
@@ -122,6 +123,7 @@ def place_single_order(
                 "quantity": int(order_data["quantity"]),
                 "status": "success",
                 "orderid": order_id,
+                **unknown_mark(True, res.status, order_id),
             }
         else:
             message = (
@@ -136,6 +138,7 @@ def place_single_order(
                 "quantity": int(order_data["quantity"]),
                 "status": "error",
                 "message": message,
+                **unknown_mark(False, res.status, None),
             }
 
     except BrokerBusyError as e:
@@ -158,6 +161,7 @@ def place_single_order(
             "message": UNANSWERED_ORDER_MESSAGE
             if unanswered
             else "Failed to place order due to internal error",
+            "outcome_unknown": True,
         }
 
 
@@ -319,6 +323,7 @@ def split_order_with_auth(
                         "quantity": split_size,
                         "status": "error",
                         "message": response.get("message", "Order placement failed"),
+                        **unknown_mark(False, status_code, None),
                     }
                 )
 
@@ -355,6 +360,7 @@ def split_order_with_auth(
                         "quantity": remaining_qty,
                         "status": "error",
                         "message": response.get("message", "Order placement failed"),
+                        **unknown_mark(False, status_code, None),
                     }
                 )
 

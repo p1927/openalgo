@@ -43,3 +43,17 @@ def only_listed(rows: list) -> list:
         return rows
     hidden = unlisted_symbols(sorted(own))
     return [r for r in rows if field(r, "symbol") not in hidden or not str(field(r, "token")).startswith("SIM")]
+
+
+def listed_expiries(expiries: list[str], *, exchange: str | None = None, underlying: str | None = None) -> list[str]:
+    """``expiries`` without those whose simulator contracts are all still unlisted at the sim instant."""
+    from database.symbol import SymToken
+
+    query = SymToken.query.filter(SymToken.token.like("SIM%"), SymToken.expiry.in_(expiries))
+    if exchange:
+        query = query.filter(SymToken.exchange == exchange)
+    if underlying:
+        query = query.filter(SymToken.name.ilike(underlying.strip().upper()))
+    rows = query.all()
+    gone = {r.expiry for r in rows} - {r.expiry for r in only_listed(rows)}
+    return [e for e in expiries if e not in gone]

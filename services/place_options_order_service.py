@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, OptionsOrderCompletedEvent
+from services.basket_order_service import unknown_mark
 from services.option_symbol_service import get_option_symbol
 from services.place_order_service import place_order
 from utils.broker_backpressure import BrokerBusyError
@@ -81,6 +82,7 @@ def place_single_split_order(
                 "status": "success",
                 "orderid": order_response.get("orderid"),
                 "mode": order_response.get("mode", "live"),
+                **unknown_mark(True, status_code, order_response.get("orderid")),
             }
         else:
             return {
@@ -88,6 +90,7 @@ def place_single_split_order(
                 "quantity": int(order_data["quantity"]),
                 "status": "error",
                 "message": order_response.get("message", "Failed to place order"),
+                **unknown_mark(False, status_code, None),
             }
     except Exception as e:
         logger.exception(f"Error placing split order {order_num}: {e}")
@@ -96,6 +99,7 @@ def place_single_split_order(
             "quantity": int(order_data["quantity"]),
             "status": "error",
             "message": "Failed to place order due to internal error",
+            "outcome_unknown": True,
         }
 
 

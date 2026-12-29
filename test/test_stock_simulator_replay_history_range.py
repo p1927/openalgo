@@ -53,3 +53,14 @@ def test_a_wall_clock_range_keeps_its_length_and_ends_on_the_sim_day(broker):
     # a chart asks for "the last 5 days" from the real today, months after the replayed day
     frame = broker.get_history("NIFTY", "NSE_INDEX", "D", "2027-03-01", "2027-03-06")
     assert _days(frame) == ["2026-10-09", "2026-10-12", "2026-10-13", "2026-10-14"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("mode", ["live", "off"])
+def test_without_a_running_replay_recorded_bars_are_not_clipped_to_its_clock(broker, mode):
+    # also the fallback after a failed live fetch: the parked replay clock is not "now"
+    broker._client.mode = lambda: {"mode": mode}
+    broker._client.get_history = lambda *args: (_ for _ in ()).throw(RuntimeError("vendor down"))
+    for interval in ("D", "1m"):
+        frame = broker.get_history("NIFTY", "NSE_INDEX", interval, "2026-10-13", "2026-10-15")
+        assert _days(frame) == ["2026-10-13", "2026-10-14", "2026-10-15"]

@@ -6,7 +6,7 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import scoped_session, sessionmaker
 from sqlalchemy.pool import NullPool
 
-from broker.stock_simulator.api.listed import only_listed
+from broker.stock_simulator.api.listed import listed_expiries, only_listed
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -346,7 +346,7 @@ def get_distinct_expiries(
                     return datetime.max
 
         expiries.sort(key=parse_expiry)
-        return expiries
+        return listed_expiries(expiries, exchange=exchange, underlying=underlying)
 
     except Exception as e:
         logger.exception(f"Error fetching distinct expiries: {str(e)}")

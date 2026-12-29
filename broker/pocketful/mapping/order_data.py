@@ -119,6 +119,8 @@ def order_status(order):
         return "complete"
     if "REJECT" in status and ("CANCEL" in status or "MODIF" in status):
         return "open"  # a refused cancel or modify: the order itself is still working
+    if "CANCEL" in status and ("PENDING" in status or "REQUEST" in status):
+        return "open"  # a cancel only asked for
     if "REJECT" in status:
         return "rejected"
     if "CANCEL" in status:

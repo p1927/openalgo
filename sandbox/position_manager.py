@@ -416,6 +416,11 @@ def settle_expired_position(position) -> bool:
         logger.info(f"Expired position {position.symbol} was settled or changed elsewhere")
         return False
 
+    from sandbox.replay_pass import of_current_pass
+
+    if not of_current_pass(position):
+        return False  # a replay's clock does not expire the user's contract
+
     symbol = position.symbol
     try:
         close_position_row(
@@ -545,11 +550,9 @@ class PositionManager:
             import os
             from datetime import datetime
 
-            # Get session expiry time from config (e.g., '03:00'); this is an IST
-            # wall-clock time (broker sessions expire ~3 AM IST), not server-local.
-            from sandbox.replay_pass import end_previous_pass
+            from sandbox.replay_pass import end_previous_pass, of_this_pass
 
-            end_previous_pass()  # before MTM: an ended pass closes at its own last price
+            run_id = end_previous_pass()  # before MTM: an ended pass closes at its own last price
 
             session_expiry_str = os.getenv("SESSION_EXPIRY_TIME", "03:00")
 
@@ -621,11 +624,13 @@ class PositionManager:
                     # For CLOSED positions (qty == 0): only include if actually traded today
                     # Check: today_realized_pnl != 0 (has P&L from today's trades)
                     # This prevents old closed positions with corrupted updated_at from showing
-                    elif position.today_realized_pnl and position.today_realized_pnl != 0:
+                    # A replay's flat row is listed even at zero P&L: agents read it as the close
+                    elif position.today_realized_pnl or position.replay_run_id:
                         positions.append(position)
                     # Skip old closed positions with corrupted updated_at
                 # If position was updated before last session expiry, only include NRML with non-zero quantity
-                elif position.product == "NRML" and position.quantity != 0:
+                # (and a replay's CNC position, which never settles into holdings)
+                elif (position.product == "NRML" or position.replay_run_id) and position.quantity:
                     positions.append(position)
                 # Skip MIS and CNC positions from previous session
 
@@ -633,8 +638,8 @@ class PositionManager:
             # This handles NRML positions where the contract has expired
             positions = self._check_and_close_expired_positions(positions)
 
-            if update_mtm:
-                self._update_positions_mtm(positions)
+            if update_mtm:  # a replay's prices do not reprice the user's positions
+                self._update_positions_mtm([p for p in positions if of_this_pass(p, run_id)])
 
             positions_list = []
             total_unrealized_pnl = Decimal("0.00")  # Only from open positions
