@@ -187,24 +187,25 @@ class BrokerData:
         # replayed (and the catalog is also where the live recorder writes real today's candles). Such a
         # window keeps its length and ends on the simulator's day; a window already in the simulator's
         # past is served as asked, never swapped for the replay day.
-        if self._mode()["mode"] != "live":
-            sim_day = datetime.fromisoformat(self._client.status()["clock"]["sim_now"]).date()
+        # Only a replay has a clock to stop at: live (also after a failed live fetch) and a stopped simulator
+        # serve the recorded bars as they are.
+        until = None
+        if self._mode()["mode"] == "replay":
+            until = datetime.fromisoformat(self._client.status()["clock"]["sim_now"])
+            sim_day = until.date()
             if date.fromisoformat(end) > sim_day:
                 span = date.fromisoformat(end) - date.fromisoformat(start)
                 start, end = (sim_day - span).isoformat(), sim_day.isoformat()
 
         if is_option:
-            # Option candles come from the recorded bars in every mode; in a replay they stop at the sim clock.
-            until = None
-            if self._mode()["mode"] == "replay":
-                until = datetime.fromisoformat(self._client.status()["clock"]["sim_now"])
+            # Option candles come from the recorded bars in every mode.
             rows = self._history_options(symbol, exchange, start, end, interval, until=until)
         elif interval in _INTRADAY_MINUTES:
             rows = self._history_intraday(
-                catalog, symbol, exchange, start, end, bar_minutes=_INTRADAY_MINUTES[interval]
+                catalog, symbol, exchange, start, end, until=until, bar_minutes=_INTRADAY_MINUTES[interval]
             )
         elif interval in {"D", "1d", "1day"}:
-            rows = self._history_daily(catalog, symbol, exchange, start, end)
+            rows = self._history_daily(catalog, symbol, exchange, start, end, until=until)
         else:
             rows = []
 
@@ -248,6 +249,8 @@ class BrokerData:
         exchange: str,
         start: str,
         end: str,
+        *,
+        until: datetime | None,
     ) -> list[dict[str, Any]]:
         # A day's candle is the aggregate of that day's minute bars, clipped to the sim clock like the
         # intraday path. It used to be the single 15:25 minute bar (open ~ close, one minute of volume)
@@ -257,10 +260,9 @@ class BrokerData:
         frame = catalog.frame(symbol, exchange)
         if frame.empty:
             return []
-        sim_now = datetime.fromisoformat(self._client.status()["clock"]["sim_now"])
-        day_frame = clip_forming_bars(
-            frame[(frame["day"] >= start) & (frame["day"] <= end)], ts_column="ts_ist", until=sim_now
-        )
+        day_frame = frame[(frame["day"] >= start) & (frame["day"] <= end)]
+        if until is not None:
+            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until)
         if day_frame.empty:
             return []
         daily = (
@@ -296,6 +298,7 @@ class BrokerData:
         start: str,
         end: str,
         *,
+        until: datetime | None,
         bar_minutes: int,
     ) -> list[dict[str, Any]]:
         frame = catalog.frame(symbol, exchange)
@@ -310,8 +313,8 @@ class BrokerData:
         # "future" candles ahead of where the simulator actually is.
         from trade_integrations.stock_simulator.quotes import clip_forming_bars
 
-        sim_now = datetime.fromisoformat(self._client.status()["clock"]["sim_now"])
-        day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=sim_now)
+        if until is not None:
+            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until)
         if day_frame.empty:
             return []
 

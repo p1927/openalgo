@@ -49,6 +49,29 @@ def test_search_and_strikes_leave_out_a_contract_until_it_is_listed(_symtoken):
     assert _strikes() == [25000.0, 25500.0]
 
 
+def test_an_expiry_with_no_listed_contract_is_not_an_expiry(_symtoken, monkeypatch):
+    from datetime import date
+
+    from broker.stock_simulator.api import expiry_reference
+    from database.symbol import get_distinct_expiries
+    from services.expiry_service import get_expiry_dates
+
+    monkeypatch.setattr(expiry_reference, "expiry_reference_date", lambda api_key: date(2026, 9, 1))
+    later = "NIFTY27OCT2625500CE"
+    row = _row(later, 25500.0, "SIMccc")
+    row.expiry = "27-OCT-26"
+    db_session.add(row)
+    db_session.commit()
+
+    def _expiries():
+        return get_expiry_dates("NIFTY", "NFO", "options")[1]["data"], get_distinct_expiries("NFO", "NIFTY", "options")
+
+    _symtoken.add(later)
+    assert _expiries() == (["29-SEP-26"], ["29-SEP-26"])
+    _symtoken.discard(later)  # its first bar is recorded
+    assert _expiries() == (["29-SEP-26", "27-OCT-26"], ["29-SEP-26", "27-OCT-26"])
+
+
 def test_another_brokers_rows_are_never_asked_about(monkeypatch):
     monkeypatch.setattr(listed, "unlisted_symbols", lambda symbols: pytest.fail("asked the simulator"))
     rows = [{"symbol": LATE, "token": "12345"}]
