@@ -193,3 +193,26 @@ def test_stream_returns_event_stream_response_on_success(client, monkeypatch):
     assert response.status_code == 200
     assert response.mimetype == "text/event-stream"
     assert response.headers["Cache-Control"] == "no-cache"
+
+
+def test_stream_is_refused_at_the_gthread_cap_and_gives_its_place_back(client, monkeypatch):
+    from utils import runtime, stream_registry
+
+    stream_registry._reset_for_tests()
+    monkeypatch.setattr(runtime, "gthread_active", lambda: True)
+    monkeypatch.setattr(scheduler_registry_api, "LOG_STREAM_MAX", 1)
+    monkeypatch.setattr(scheduler_registry_api, "validate_stream_access", lambda *_: (True, ""))
+    monkeypatch.setattr(
+        scheduler_registry_api, "stream_scheduler_run_log", lambda job_id: iter(["data: 1\n\n"])
+    )
+    url = "/scheduler/registry/flow/wf_1/stream?apikey=key"
+
+    held = client.get(url, buffered=False)
+    assert held.status_code == 200
+    assert client.get(url).status_code == 503
+
+    held.close()
+    again = client.get(url)
+    assert again.status_code == 200
+    again.close()
+    stream_registry._reset_for_tests()
