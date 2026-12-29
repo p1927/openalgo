@@ -444,7 +444,29 @@ class FundManager:
             else:
                 paid_in_full = position.quantity > 0 and is_option(position.symbol, position.exchange)
             net += max(pnl, Decimal("0")) if paid_in_full else pnl
-        return max(-net, Decimal("0"))
+        return max(-net, Decimal("0")) + self._unpaid_expiry_elm()
+
+    def _unpaid_expiry_elm(self) -> Decimal:
+        """The expiry-day ELM a short index option carried into today never paid (D677).
+
+        What today's sale would block, less what the position has blocked: a short sold today
+        already holds it, so owes nothing.
+        """
+        owed = Decimal("0")
+        p = SandboxPositions
+        rows = db_session.query(p.symbol, p.exchange, p.quantity, p.margin_blocked).filter(
+            p.user_id == self.user_id, p.quantity < 0
+        )
+        for symbol, exchange, quantity, blocked in rows:
+            # A strike of 1 only asks whether the contract owes any ELM today.
+            if not is_option(symbol, exchange) or not expiry_day_elm(symbol, exchange, 1, 1):
+                continue
+            strike = get_symbol_info(symbol, exchange).strike
+            required = short_option_margin(
+                strike, -quantity, Decimal("0"), get_config("option_sell_notional_leverage", "16")
+            ) + expiry_day_elm(symbol, exchange, strike, -quantity)
+            owed += max(required - Decimal(str(blocked or 0)), Decimal("0"))
+        return owed
 
     def check_margin_available(self, required_margin):
         """Check if user has sufficient margin available"""
@@ -464,7 +486,7 @@ class FundManager:
                 shortage = required_margin - available
                 return (
                     False,
-                    f"Insufficient funds. Required: ₹{required_margin}, Available: ₹{available} (after ₹{loss} of open losses), Shortage: ₹{shortage}",
+                    f"Insufficient funds. Required: ₹{required_margin}, Available: ₹{available} (after ₹{loss} of open losses and unpaid expiry-day margin), Shortage: ₹{shortage}",
                 )
 
         except Exception as e:

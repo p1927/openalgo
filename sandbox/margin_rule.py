@@ -65,8 +65,8 @@ def short_option_margin(strike, quantity: int, premium_value: Decimal, notional_
 def expiry_day_elm(symbol: str, exchange: str, strike, quantity: int) -> Decimal:
     """The extra margin a short index option carries on its expiry day, else zero.
 
-    ponytail: charged when the order is placed; a short carried into its expiry day keeps
-    the margin it was opened with.
+    Blocked when the order is placed; for a short carried into its expiry day it is held back
+    from available margin instead (`FundManager._unpaid_expiry_elm`).
     """
     from broker.stock_simulator.api.expiry_reference import expiry_reference_date
     from sandbox.position_manager import parse_expiry_from_symbol
