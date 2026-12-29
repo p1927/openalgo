@@ -34,7 +34,7 @@ from database.sandbox_db import (
 )
 from database.token_db import get_symbol_info
 from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
-from sandbox.replay_pass import end_previous_pass
+from sandbox.replay_pass import end_previous_pass, of_this_pass
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.logging import get_logger
 
@@ -547,6 +547,10 @@ class ExecutionEngine:
                 f"(trigger={order.trigger_price}) but limit {order.price} not yet "
                 f"satisfiable - now resting open in the regular book"
             )
+            run_id = end_previous_pass()
+            db_session.refresh(order)
+            if order.order_status != "trigger pending" or not of_this_pass(order, run_id):
+                return  # the user's order: a replay's price does not trigger it
             order.order_status = "open"
             order.update_timestamp = datetime.now(pytz.timezone("Asia/Kolkata"))
             db_session.commit()
@@ -560,10 +564,12 @@ class ExecutionEngine:
         # One lock across the check and the fill: two fills must not both count on the same position.
         with self._position_lock:
             try:
-                end_previous_pass()
+                run_id = end_previous_pass()
                 db_session.refresh(order)
                 if order.order_status not in ("open", "trigger pending"):
                     return  # cancelled meanwhile, e.g. it rested from an earlier replay pass
+                if not of_this_pass(order, run_id):
+                    return  # the user's order rests while a replay they started runs
                 refusal = self._true_up_margin(order)
             except Exception:
                 db_session.rollback()
@@ -788,6 +794,7 @@ class ExecutionEngine:
                     pnl_percent=Decimal("0.00"),
                     accumulated_realized_pnl=Decimal("0.00"),
                     margin_blocked=order_margin,  # Store exact margin from order
+                    replay_run_id=getattr(order, "replay_run_id", None),
                     created_at=datetime.now(pytz.timezone("Asia/Kolkata")),
                 )
                 db_session.add(position)
@@ -800,6 +807,12 @@ class ExecutionEngine:
                 old_quantity = position.quantity
                 new_quantity = effective_qty if order.action == "BUY" else -effective_qty
                 final_quantity = old_quantity + new_quantity
+
+                # Reopened from flat: whoever opens it owns it. A fill of the user's own into a
+                # replay's row makes the whole position theirs.
+                stamp = getattr(order, "replay_run_id", None)
+                if old_quantity == 0 or (stamp is None and final_quantity != 0):
+                    position.replay_run_id = stamp
 
                 # Special case: Reopening a closed position (old_quantity = 0)
                 if old_quantity == 0:

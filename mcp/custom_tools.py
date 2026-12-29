@@ -934,6 +934,7 @@ def register(mcpserver):
         symbols: list[str] | None = None,
         label: str | None = None,
         one_shot: bool = False,
+        vibe_session_id: str | None = None,
     ) -> str:
         """
         Create a Nautilus watch bound to an interactive /agent session (owner ws_{session_id}).
@@ -944,6 +945,7 @@ def register(mcpserver):
             symbols: optional symbol list; derived from rules when omitted
             label: optional display label
             one_shot: delete watch after first alert fires
+            vibe_session_id: filled in by the host, do not set
         """
         try:
             watch_spec = _coerce_mcp_dict(watch_spec)
@@ -956,6 +958,7 @@ def register(mcpserver):
                 symbols=symbols,
                 label=label,
                 one_shot=one_shot,
+                vibe_session_id=vibe_session_id,
             )
             return json.dumps(result, indent=2, default=str)
         except json.JSONDecodeError as e:
@@ -969,16 +972,17 @@ def register(mcpserver):
 
 
     @tool('account', title='Delete Watch', write=True, destructive=True, risk=RISK_BROKER_STRUCTURED)
-    def delete_watch(watch_id: str) -> str:
+    def delete_watch(watch_id: str, vibe_session_id: str | None = None) -> str:
         """
         Delete (deactivate) a watch by watch_id from the unified registry.
 
         Args:
             watch_id: w_* id from list_watches or create_session_watch
+            vibe_session_id: filled in by the host, do not set
         """
         try:
             actions = _import_autonomous_agents()
-            result = actions.mcp_delete_watch(watch_id=watch_id)
+            result = actions.mcp_delete_watch(watch_id=watch_id, caller_session_id=vibe_session_id)
             return json.dumps(result, indent=2, default=str)
         except Exception as e:
             logger.exception("delete_watch failed: %s", e)

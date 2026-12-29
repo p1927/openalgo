@@ -77,6 +77,9 @@ def normalize_order_status(status):
             return "open"
         return "rejected"
     if "cancel" in raw.lower():
+        # A cancel only asked for leaves the order working.
+        if "pending" in raw.lower() or "request" in raw.lower():
+            return "open"
         return "cancelled"
     return raw.lower()
 

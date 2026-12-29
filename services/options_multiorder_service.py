@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, MultiOrderCompletedEvent
+from services.basket_order_service import unknown_mark
 from services.option_symbol_service import (
     construct_option_symbol,
     find_option_in_database,
@@ -196,6 +197,7 @@ def place_single_split_order_for_leg(
                 "quantity": int(order_data["quantity"]),
                 "status": "success",
                 "orderid": order_response.get("orderid"),
+                **unknown_mark(True, status_code, order_response.get("orderid")),
             }
         else:
             return {
@@ -203,6 +205,7 @@ def place_single_split_order_for_leg(
                 "quantity": int(order_data["quantity"]),
                 "status": "error",
                 "message": order_response.get("message", "Failed to place order"),
+                **unknown_mark(False, status_code, None),
             }
     except Exception as e:
         logger.exception(f"Error placing split order {order_num} for leg: {e}")
@@ -211,6 +214,7 @@ def place_single_split_order_for_leg(
             "quantity": int(order_data["quantity"]),
             "status": "error",
             "message": "Failed to place order due to internal error",
+            "outcome_unknown": True,
         }
 
 
@@ -375,6 +379,7 @@ def resolve_and_place_leg(
     Returns:
         Result dictionary with leg details and order status
     """
+    sending = False
     try:
         # Step 1: Resolve option symbol (explicit symbol, absolute strike, or
         # offset-based lookup). Use leg-specific expiry_date if provided,
@@ -453,6 +458,7 @@ def resolve_and_place_leg(
             # Look up pre-fetched quote for this resolved option symbol
             prefetched = (leg_quote_cache or {}).get((resolved_symbol, resolved_exchange))
 
+            sending = True
             # Place full-size orders
             for i in range(num_full_orders):
                 if i > 0:
@@ -497,6 +503,11 @@ def resolve_and_place_leg(
                 "total_quantity": total_quantity,
                 "split_size": splitsize,
                 "split_results": split_results,
+                **(
+                    {"outcome_unknown": True}
+                    if any(r.get("outcome_unknown") for r in split_results)
+                    else {}
+                ),
                 "mode": "analyze" if get_analyze_mode() else "live",
             }
 
@@ -521,6 +532,7 @@ def resolve_and_place_leg(
         # A summary event is emitted at the end of all legs
         # Look up pre-fetched quote for this resolved option symbol
         prefetched = (leg_quote_cache or {}).get((resolved_symbol, resolved_exchange))
+        sending = True
         success, order_response, status_code = place_order(
             order_data=order_data,
             api_key=api_key,
@@ -545,6 +557,7 @@ def resolve_and_place_leg(
                 "status": "success",
                 "orderid": order_response.get("orderid"),
                 "mode": order_response.get("mode", "live"),
+                **unknown_mark(True, status_code, order_response.get("orderid")),
             }
 
             # Note: Toast notification is emitted once at the end of multiorder processing
@@ -562,6 +575,7 @@ def resolve_and_place_leg(
                 "action": leg_data.get("action", "").upper(),
                 "status": "error",
                 "message": order_response.get("message", "Order placement failed"),
+                **unknown_mark(False, status_code, None),
             }
 
     except Exception as e:
@@ -573,6 +587,8 @@ def resolve_and_place_leg(
             "action": leg_data.get("action", "").upper(),
             "status": "error",
             "message": f"Internal error: {str(e)}",
+            # Only a failure at or after the send may have reached the broker.
+            **({"outcome_unknown": True} if sending else {}),
         }
 
 

@@ -119,6 +119,13 @@ def refused_by(status: Any) -> bool:
     return isinstance(status, int) and 400 <= status < 500 and status != 408
 
 
+def unknown_mark(sent_ok: bool, status: Any, orderid: Any) -> dict[str, bool]:
+    """``outcome_unknown`` for a leg's result row: it may be at the broker, either because the
+    reply was lost or no clear refusal, or because a success reply carried no order id."""
+    unknown = not orderid if sent_ok else not refused_by(status)
+    return {"outcome_unknown": True} if unknown else {}
+
+
 def place_single_order(
     order_data: dict[str, Any],
     broker_module: Any,
@@ -155,6 +162,7 @@ def place_single_order(
                 "quantity": order_data.get("quantity"),
                 "status": "success",
                 "orderid": order_id,
+                **unknown_mark(True, res.status, order_id),
             }
         else:
             message = (
@@ -162,10 +170,12 @@ def place_single_order(
                 if isinstance(response_data, dict)
                 else "Failed to place order"
             )
-            result = {"symbol": order_data["symbol"], "status": "error", "message": message}
-            if not refused_by(res.status):
-                result["outcome_unknown"] = True
-            return result
+            return {
+                "symbol": order_data["symbol"],
+                "status": "error",
+                "message": message,
+                **unknown_mark(False, res.status, None),
+            }
 
     except Exception as e:
         logger.exception(f"Error placing order for {order_data.get('symbol', 'Unknown')}: {e}")
@@ -296,7 +306,7 @@ def process_basket_order_with_auth(
                         "symbol": order.get("symbol", "Unknown"),
                         "status": "error",
                         "message": response.get("message", "Order placement failed"),
-                        **({} if refused_by(status_code) else {"outcome_unknown": True}),
+                        **unknown_mark(False, status_code, None),
                     }
                 )
 
