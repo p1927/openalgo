@@ -17,7 +17,12 @@ from flask import Flask
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from utils.logging import SENSITIVE_PATTERNS, JSONErrorFormatter, SensitiveDataFilter  # noqa: E402
+from utils.logging import (  # noqa: E402
+    SENSITIVE_PATTERNS,
+    JSONErrorFormatter,
+    SensitiveDataFilter,
+    redact_text,
+)
 from utils.url_redaction import redact_url_credentials  # noqa: E402
 
 SECRET = "SEKRETVALUE"
@@ -249,3 +254,17 @@ def test_callback_credentials_never_reach_the_json_error_sink():
     payload = json.loads(output)
     assert "[REDACTED]" in payload["message"]
     assert "[REDACTED]" in "".join(payload["exception"])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "POST https://api.telegram.org/bot123456789:FAKEsentinelxxxxxxxxxxxxxxxxxxxxxxx/sendMessage",
+        "The token `123456789:FAKEsentinelxxxxxxxxxxxxxxxxxxxxxxx` was rejected by the server.",
+        "could not connect to redis://:FAKEsentinel0secret@127.0.0.1:6379/0",
+        "postgresql://trade:ab@FAKEsentinel0secret@127.0.0.1:5433/db",
+        "secret_key='FAKEsentinel0secret'",
+    ],
+)
+def test_bot_token_url_password_and_secret_key_are_redacted(text):
+    assert "FAKEsentinel" not in redact_text(text)

@@ -25,9 +25,9 @@ class _Clock:
 
 
 @pytest.mark.parametrize("fills_at,filled", [(3.5, True), (3.6, False)])
-def test_a_hedge_filled_after_the_wait_is_not_a_hedge(monkeypatch, fills_at, filled):
+def test_a_hedge_filled_after_the_wait_is_not_a_hedge(module_sleep, fills_at, filled):
     clock = _Clock()
-    monkeypatch.setattr(order_outcome.time, "sleep", clock.sleep)
+    module_sleep(order_outcome, clock.sleep)
 
     read = lambda order_id: "complete" if clock.now >= fills_at else "open"  # noqa: E731
     assert order_outcome.all_filled(["1"], read) is filled
@@ -35,8 +35,8 @@ def test_a_hedge_filled_after_the_wait_is_not_a_hedge(monkeypatch, fills_at, fil
 
 
 @pytest.mark.parametrize("read", [lambda i: "cancelled", lambda i: 1 / 0])
-def test_a_cancelled_or_unreadable_hedge_is_not_a_hedge(monkeypatch, read):
-    monkeypatch.setattr(order_outcome.time, "sleep", lambda s: None)
+def test_a_cancelled_or_unreadable_hedge_is_not_a_hedge(module_sleep, read):
+    module_sleep(order_outcome, lambda s: None)
     assert not order_outcome.all_filled(["1"], read)
 
 
@@ -222,7 +222,7 @@ class _Broker:
 
 
 @pytest.fixture
-def spread(monkeypatch):
+def spread(monkeypatch, module_sleep):
     """A filled long and short, recorded in the store, with a broker that is told what to do."""
     store.db_session.remove()
     store.init_db()
@@ -274,7 +274,7 @@ def spread(monkeypatch):
     monkeypatch.setattr(order_dispatch, "fetch_order_status", broker.status)
     monkeypatch.setattr(engine, "_api_key_for", lambda _user: "key")
     monkeypatch.setattr(engine, "_binding_for", lambda *a: None)
-    monkeypatch.setattr(engine.time, "sleep", lambda s: None)
+    module_sleep(engine, lambda s: None)
     yield run_id, broker
     purge()
 

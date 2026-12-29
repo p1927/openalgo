@@ -349,6 +349,7 @@ export function PlaceOrderDialog({
   const [formProduct, setFormProduct] = useState(initialProduct)
   const [formPrice, setFormPrice] = useState(0)
   const [formTriggerPrice, setFormTriggerPrice] = useState(0)
+  const [formGtt, setFormGtt] = useState(false)
   // The one send path (D306): no second send after a queued or unanswered order.
   const { submitting: isSubmitting, sent, notice, sendOnce, reset } = useBasketSubmit()
   const [isDepthExpanded, setIsDepthExpanded] = useState(false)
@@ -364,6 +365,11 @@ export function PlaceOrderDialog({
 
   // Get available product types based on exchange
   const productTypes = isFnOExchange(exchange_) ? FNO_PRODUCT_TYPES : EQUITY_PRODUCT_TYPES
+
+  // A GTT goes out on the API's own door. A caller with its own route (the chart, which
+  // checks the page's mode and a running replay) is offered none rather than bypassed.
+  const offersGtt = !place
+  const isGtt = offersGtt && formGtt
 
   // Lots are a derivatives concept. Cash equity has no lot size worth showing.
   const usesLots = isFnOExchange(exchange_) && lotSize > 1
@@ -412,6 +418,7 @@ export function PlaceOrderDialog({
       setFormAction(initialAction)
       setFormQuantity(initialQuantity ?? lotSize)
       setFormPriceType(initialPriceType)
+      setFormGtt(false)
       // Set default product based on exchange, validate initialProduct is valid for exchange
       const isFnO = isFnOExchange(exchange)
       const defaultProduct = isFnO ? 'NRML' : 'CNC'
@@ -458,14 +465,23 @@ export function PlaceOrderDialog({
   // render, so the box never shows 0 first; it settles at once because the
   // price it writes is never 0.
   const ltpPrice = mergedData.ltp ? roundToTick(mergedData.ltp, tickSize) : 0
-  if (formPriceType !== 'MARKET' && formPrice === 0 && ltpPrice !== 0) setFormPrice(ltpPrice)
+  // Not for a GTT: a limit filled with today's price would not fill at a trigger away from it.
+  if (!isGtt && formPriceType !== 'MARKET' && formPrice === 0 && ltpPrice !== 0)
+    setFormPrice(ltpPrice)
 
   // Validation - determine which price fields are needed:
   // LIMIT: price only
   // SL-M (Stop Loss Market): trigger price only
   // SL (Stop Loss Limit): both price and trigger price
   const needsPrice = formPriceType === 'LIMIT' || formPriceType === 'SL'
-  const needsTrigger = formPriceType === 'SL-M' || formPriceType === 'SL'
+  const needsTrigger = isGtt || formPriceType === 'SL-M' || formPriceType === 'SL'
+  // Which way the price must move to reach a GTT's trigger. Unknown without a last price.
+  const gttSide =
+    !ltpPrice || formTriggerPrice <= 0 || formTriggerPrice === ltpPrice
+      ? null
+      : formTriggerPrice < ltpPrice
+        ? 'falls'
+        : 'rises'
 
   const isValid = useCallback(() => {
     if (!symbol || !exchange_) return false
@@ -475,6 +491,7 @@ export function PlaceOrderDialog({
     if (formQuantity <= 0) return false
     if (needsPrice && formPrice <= 0) return false
     if (needsTrigger && formTriggerPrice <= 0) return false
+    if (isGtt && !gttSide) return false
     return true
   }, [
     symbol,
@@ -486,6 +503,8 @@ export function PlaceOrderDialog({
     formPrice,
     needsTrigger,
     formTriggerPrice,
+    isGtt,
+    gttSide,
   ])
 
   // Submit order
@@ -517,8 +536,39 @@ export function PlaceOrderDialog({
     }
 
     const report = (message: string) => {
-      showToast.error(message, 'orders')
+      showToast.refusal(symbol, message, 'orders')
       onError?.(message)
+    }
+
+    if (isGtt) {
+      const placed = await sendOnce(
+        () =>
+          tradingApi.placeGttOrder({
+            apikey: apiKey as string,
+            strategy,
+            trigger_type: 'SINGLE',
+            exchange: exchange_,
+            symbol,
+            action: formAction,
+            product: formProduct as 'NRML' | 'CNC',
+            quantity: formQuantity,
+            pricetype: formPriceType as 'MARKET' | 'LIMIT',
+            price: needsPrice ? formPrice : 0,
+            ...(gttSide === 'falls'
+              ? { triggerprice_sl: formTriggerPrice }
+              : { triggerprice_tg: formTriggerPrice }),
+          }),
+        'GTT placement failed',
+        report
+      )
+      if (!placed) return
+      if (placed.status === 'success' && placed.trigger_id) {
+        showToast.gttPlaced(symbol, placed.trigger_id, 'orders')
+        onOpenChange(false)
+      } else {
+        report(placed.message || 'GTT placement failed')
+      }
+      return
     }
     const response = await sendOnce<{
       status: string
@@ -612,6 +662,33 @@ export function PlaceOrderDialog({
       </Button>
     )
   }
+
+  // A GTT is CNC or NRML and places a Market or Limit order, so the ticket moves to
+  // those. Market by default: a stop must still fill when the price gaps past it.
+  const chooseGtt = (on: boolean) => {
+    setFormGtt(on)
+    if (!on) return
+    setFormPriceType('MARKET')
+    setFormPrice(0)
+    if (formProduct === 'MIS') setFormProduct(isFnOExchange(exchange_) ? 'NRML' : 'CNC')
+  }
+
+  const validityButton = (gtt: boolean, label: string) => (
+    <Button
+      type="button"
+      variant="outline"
+      size="lg"
+      aria-pressed={isGtt === gtt}
+      className={cn(
+        CONTROL_HEIGHT,
+        'flex-1 text-sm',
+        isGtt === gtt ? 'bg-raised text-foreground' : 'text-text-2'
+      )}
+      onClick={() => chooseGtt(gtt)}
+    >
+      {label}
+    </Button>
+  )
 
   // The Lots / Units switch sits on the overlay, so the chosen half is the
   // lighter of the two grounds in every look.
@@ -852,6 +929,24 @@ export function PlaceOrderDialog({
             )}
           </div>
 
+          {offersGtt && (
+            <Field label="Validity">
+              <div className="flex gap-2">
+                {validityButton(false, 'Day')}
+                {validityButton(true, 'GTT')}
+              </div>
+              {isGtt && (
+                <output className="text-xs leading-4 text-text-3">
+                  {!ltpPrice
+                    ? 'No last price yet, so a GTT cannot be placed. Wait for the price to load.'
+                    : gttSide
+                      ? `Waits over nights until the price ${gttSide} to ${formTriggerPrice}, then places this order. Change or cancel it under GTT in the Order Book.`
+                      : 'Set a trigger price away from the last price.'}
+                </output>
+              )}
+            </Field>
+          )}
+
           {/* Price Type and Product in row */}
           {/* Side by side from the small breakpoint; a phone stacks them, or
               "NRML · Overnight" loses its word to the chevron. */}
@@ -865,7 +960,9 @@ export function PlaceOrderDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {PRICE_TYPES.map((pt) => (
+                  {PRICE_TYPES.filter(
+                    (pt) => !isGtt || pt.value === 'MARKET' || pt.value === 'LIMIT'
+                  ).map((pt) => (
                     <SelectItem key={pt.value} value={pt.value} className={OPTION}>
                       {pt.label}
                     </SelectItem>
@@ -883,13 +980,15 @@ export function PlaceOrderDialog({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {productTypes.map((pt) => (
-                      <SelectItem key={pt.value} value={pt.value} className={OPTION}>
-                        <span className="font-mono font-medium">{pt.label}</span>
-                        <span className="text-text-3">·</span>
-                        <span className="text-text-2">{pt.word}</span>
-                      </SelectItem>
-                    ))}
+                    {productTypes
+                      .filter((pt) => !isGtt || pt.value !== 'MIS')
+                      .map((pt) => (
+                        <SelectItem key={pt.value} value={pt.value} className={OPTION}>
+                          <span className="font-mono font-medium">{pt.label}</span>
+                          <span className="text-text-3">·</span>
+                          <span className="text-text-2">{pt.word}</span>
+                        </SelectItem>
+                      ))}
                   </SelectContent>
                 </Select>
               </Field>
@@ -938,7 +1037,7 @@ export function PlaceOrderDialog({
             disabled={!isValid() || isSubmitting || sent}
             className={cn(CONTROL_HEIGHT, 'flex-1')}
           >
-            {isSubmitting ? 'Placing...' : `Place ${formAction} Order`}
+            {isSubmitting ? 'Placing...' : `Place ${formAction} ${isGtt ? 'GTT' : 'Order'}`}
           </Button>
         </DialogFooter>
       </DialogContent>
