@@ -225,9 +225,9 @@ def test_a_database_error_while_checking_never_sends(venue, monkeypatch):
 
 def test_an_unreadable_order_mode_never_sends(venue):
     venue.mode = None
-    with pytest.raises(RuntimeError):
-        _send(_exit(), stop_loss_exit=True)
-    assert venue.sent == []
+    ok, response, status = _send(_exit(), stop_loss_exit=True)
+    assert (ok, status) == (False, 409) and "not sent" in response["message"]
+    assert venue.sent == [] and venue.queued == []
 
 
 def test_live_mode_reads_the_brokers_book(venue, monkeypatch):

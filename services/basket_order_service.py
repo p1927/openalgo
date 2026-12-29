@@ -418,11 +418,12 @@ def place_basket_order(
     # Case 1: API-based authentication
     if api_key and not (auth_token and broker):
         # Check if order should be routed to Action Center (semi-auto mode)
-        from services.order_router_service import queue_order, should_route_to_pending
+        from services.order_router_service import is_semi_auto_user, queue_order, should_route_to_pending
 
         needs_approval = should_route_to_pending(api_key, "basketorder")
-        # Semi-auto queues everything except a stop-loss exit that is proven reduce-only below.
-        stop_loss = needs_approval and basket_data.get("stop_loss_exit") is True
+        # Semi-auto queues everything except a stop-loss exit that is proven reduce-only below. An unreadable
+        # order mode is not semi-auto: it goes to `queue_order`, which refuses it as not sent.
+        stop_loss = needs_approval and basket_data.get("stop_loss_exit") is True and is_semi_auto_user(api_key)
         if needs_approval and not stop_loss:
             return queue_order(api_key, original_data, "basketorder")
 
