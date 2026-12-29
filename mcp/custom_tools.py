@@ -658,6 +658,67 @@ def register(mcpserver):
             return json.dumps({"status": "error", "error": str(e)}, indent=2)
 
 
+    @tool('account', title='Draft Custom Strategy', risk=RISK_BROKER_STRUCTURED)
+    def draft_custom_strategy(agent_id: str, underlying: str | None = None) -> str:
+        """
+        Suggest a first-cut legs list from the research ranker's top options strategy.
+
+        Nothing is saved. Change strikes or lots if needed, then pass the legs to
+        build_custom_strategy.
+
+        Args:
+            agent_id: aa_* agent id
+            underlying: optional, defaults to the agent's primary symbol
+        """
+        try:
+            actions = _import_autonomous_agents()
+            result = actions.mcp_draft_custom_strategy(agent_id=agent_id, underlying=underlying)
+            return json.dumps(result, indent=2, default=str)
+        except Exception as e:
+            logger.exception("draft_custom_strategy failed: %s", e)
+            return json.dumps({"status": "error", "error": str(e)}, indent=2)
+
+
+    @tool('account', title='Build Custom Strategy', risk=RISK_BROKER_STRUCTURED)
+    def build_custom_strategy(
+        agent_id: str,
+        legs: list[dict] | str,
+        rationale: str,
+        name: str = "custom",
+        underlying: str | None = None,
+    ) -> str:
+        """
+        Build an options trade-plan widget from your own legs. Places no order.
+
+        Use when a ready plan does not fit, e.g. after a budget_exceeded refusal: build a smaller
+        position (fewer lots, or a hedged spread that needs less margin), then call
+        execute_autonomous_basket with the NEW widget_id. A changed plan needs approval again (automatic
+        only for a simulation agent).
+
+        Args:
+            agent_id: aa_* agent id
+            legs: JSON array of {"option_type": "CE"|"PE", "strike": number, "side": "BUY"|"SELL",
+                "lots": int}; strikes must exist in the live chain
+            rationale: why these legs
+            name: short strategy name
+            underlying: optional, defaults to the agent's primary symbol
+
+        Returns:
+            JSON ``trade_plan.widget`` with its widget_id.
+        """
+        try:
+            if isinstance(legs, str):
+                legs = json.loads(legs)
+            actions = _import_autonomous_agents()
+            result = actions.mcp_build_custom_strategy(
+                agent_id=agent_id, legs=legs, rationale=rationale, name=name, underlying=underlying
+            )
+            return json.dumps(result.get("widget") or result, indent=2, default=str)
+        except Exception as e:
+            logger.exception("build_custom_strategy failed: %s", e)
+            return json.dumps({"status": "error", "error": str(e)}, indent=2)
+
+
     @tool('account', title='Propose Autonomous Agent', write=True, destructive=True, risk=RISK_BROKER_STRUCTURED)
     def propose_autonomous_agent(
         symbols: list[str],
