@@ -58,11 +58,88 @@ class QtyFreeze(Base):
     __table_args__ = (Index("idx_exchange_symbol", "exchange", "symbol", unique=True),)
 
 
+class QtyFreezeSeed(Base):
+    """The date of the newest shipped seed already applied to each exchange"""
+
+    __tablename__ = "qty_freeze_seed"
+
+    exchange = Column(String(10), primary_key=True)
+    seed_date = Column(String(10), nullable=False)
+
+
+# Shipped seeds that have been refreshed since first release: exchange -> (seed date, shipped CSV,
+# every value shipped before it). A refresh bumps the date and appends the replaced values to the
+# superseded CSV, so a row nobody edited can be told apart from an admin's.
+SEED_REFRESHES = {"NFO": ("2026-12-28", "qtyfreeze.csv", "qtyfreeze_superseded.csv")}
+
+
 def init_db():
     """Initialize the qty_freeze database table"""
     from database.db_init_helper import init_db_with_logging
 
     init_db_with_logging(Base, engine, "Qty Freeze DB", logger)
+
+
+def _read_freeze_csv(csv_path: str) -> list[tuple[str, int]]:
+    """(symbol, freeze_qty) rows of a freeze quantity CSV"""
+    rows = []
+    with open(csv_path) as f:
+        for row in csv.DictReader(f):
+            # Handle column names with trailing spaces (CSV may have 'SYMBOL    ' instead of 'SYMBOL')
+            symbol = None
+            freeze_qty_str = None
+
+            for key in row.keys():
+                key_upper = key.upper().strip()
+                if key_upper == "SYMBOL":
+                    symbol = row[key].strip()
+                elif "FRZ" in key_upper or key_upper == "VOL_FRZ_QTY":
+                    freeze_qty_str = row[key].strip()
+
+            if symbol and freeze_qty_str:
+                try:
+                    rows.append((symbol, int(freeze_qty_str)))
+                except ValueError:
+                    logger.warning(f"Invalid freeze qty for {symbol}: {freeze_qty_str}")
+    return rows
+
+
+def refresh_freeze_qty_seed(exchange: str) -> None:
+    """
+    Bring a loaded exchange up to the shipped seed, once per seed date.
+
+    A row is replaced or removed only while it still holds a value an earlier seed shipped, so an
+    admin's other values and deletions stay. Limit: there is no edit marker on a row, so an admin
+    value equal to an earlier shipped one is treated as unedited.
+    """
+    seed_date, name, superseded_name = SEED_REFRESHES[exchange]
+    applied = db_session.get(QtyFreezeSeed, exchange)
+    if applied and applied.seed_date >= seed_date:
+        return
+
+    data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
+    seed = dict(_read_freeze_csv(os.path.join(data_dir, name)))
+    superseded = set(_read_freeze_csv(os.path.join(data_dir, superseded_name)))
+    shipped_before = {symbol for symbol, _ in superseded}
+
+    rows = {r.symbol: r for r in QtyFreeze.query.filter(QtyFreeze.exchange == exchange)}
+    changed = 0
+    for symbol, row in rows.items():
+        if (symbol, row.freeze_qty) not in superseded or seed.get(symbol) == row.freeze_qty:
+            continue
+        if symbol in seed:
+            row.freeze_qty = seed[symbol]
+        else:
+            db_session.delete(row)
+        changed += 1
+    # Only symbols no earlier seed had: a missing older one was deleted by an admin
+    for symbol in seed.keys() - shipped_before - rows.keys():
+        db_session.add(QtyFreeze(exchange=exchange, symbol=symbol, freeze_qty=seed[symbol]))
+        changed += 1
+
+    db_session.merge(QtyFreezeSeed(exchange=exchange, seed_date=seed_date))
+    db_session.commit()
+    logger.info(f"Qty Freeze DB: applied the {seed_date} {exchange} seed ({changed} rows changed)")
 
 
 def load_freeze_qty_from_csv(csv_path: str, exchange: str = "NFO") -> bool:
@@ -85,38 +162,17 @@ def load_freeze_qty_from_csv(csv_path: str, exchange: str = "NFO") -> bool:
         QtyFreeze.query.filter(QtyFreeze.exchange == exchange).delete()
         db_session.commit()
 
-        # Read and insert CSV data
-        with open(csv_path) as f:
-            reader = csv.DictReader(f)
-            count = 0
+        count = 0
+        for symbol, freeze_qty in _read_freeze_csv(csv_path):
+            db_session.add(QtyFreeze(exchange=exchange, symbol=symbol, freeze_qty=freeze_qty))
+            count += 1
 
-            for row in reader:
-                # Handle column names with trailing spaces (CSV may have 'SYMBOL    ' instead of 'SYMBOL')
-                symbol = None
-                freeze_qty_str = None
+        db_session.commit()
+        logger.info(f"Loaded {count} freeze quantities for {exchange}")
 
-                for key in row.keys():
-                    key_upper = key.upper().strip()
-                    if key_upper == "SYMBOL":
-                        symbol = row[key].strip()
-                    elif "FRZ" in key_upper or key_upper == "VOL_FRZ_QTY":
-                        freeze_qty_str = row[key].strip()
-
-                if symbol and freeze_qty_str:
-                    try:
-                        freeze_qty = int(freeze_qty_str)
-                        entry = QtyFreeze(exchange=exchange, symbol=symbol, freeze_qty=freeze_qty)
-                        db_session.add(entry)
-                        count += 1
-                    except ValueError:
-                        logger.warning(f"Invalid freeze qty for {symbol}: {freeze_qty_str}")
-
-            db_session.commit()
-            logger.info(f"Loaded {count} freeze quantities for {exchange}")
-
-            # Reload cache after loading
-            load_freeze_qty_cache()
-            return True
+        # Reload cache after loading
+        load_freeze_qty_cache()
+        return True
 
     except Exception as e:
         db_session.rollback()
@@ -258,7 +314,8 @@ def ensure_qty_freeze_tables_exists():
     """Wrapper function for parallel initialization"""
     init_db()
 
-    # Auto-load each exchange's shipped CSV while it has no rows (the admin page's edits are never overwritten)
+    # Auto-load each exchange's shipped CSV while it has no rows, then apply any newer seed to
+    # the loaded rows (the admin page's edits are never overwritten)
     for exchange, name in (("NFO", "qtyfreeze.csv"), ("BFO", "qtyfreeze_bfo.csv")):
         try:
             if QtyFreeze.query.filter(QtyFreeze.exchange == exchange).count() == 0:
@@ -268,8 +325,11 @@ def ensure_qty_freeze_tables_exists():
                     load_freeze_qty_from_csv(csv_path, exchange)
                 else:
                     logger.debug(f"Qty Freeze DB: No CSV file for {exchange}")
-        except Exception as e:
-            logger.debug(f"Qty Freeze DB: Auto-load may have race condition: {e}")
+            if exchange in SEED_REFRESHES:
+                refresh_freeze_qty_seed(exchange)
+        except Exception:
+            db_session.rollback()
+            logger.exception(f"Qty Freeze DB: seeding {exchange} failed")
 
     # Load cache at startup
     load_freeze_qty_cache()

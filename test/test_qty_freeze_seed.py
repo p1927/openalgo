@@ -32,3 +32,30 @@ def test_the_nfo_seed_carries_nse_contract_file_limits():
         db.QtyFreeze.query.delete()
         db.db_session.commit()
         db.load_freeze_qty_cache()
+
+
+def test_a_loaded_database_gets_the_newer_seed_once_and_keeps_admin_edits():
+    db.init_db()
+    db.QtyFreeze.query.delete()
+    db.QtyFreezeSeed.query.delete()
+    # Seeded by the previous file (ABB 5000, RELIANCE 15000, CYIENT since dropped); SBIN edited by
+    # an admin, and the admin deleted AXISBANK.
+    for symbol, qty in (("ABB", 5000), ("RELIANCE", 15000), ("CYIENT", 21250), ("SBIN", 111)):
+        db.db_session.add(db.QtyFreeze(exchange="NFO", symbol=symbol, freeze_qty=qty))
+    db.db_session.commit()
+    try:
+        db.ensure_qty_freeze_tables_exists()
+        got = db.get_all_freeze_qty("NFO")
+        assert (got["ABB"], got["RELIANCE"], got["SBIN"], got["NIFTYFPI"]) == (3750, 20000, 111, 8500)
+        assert "CYIENT" not in got and "AXISBANK" not in got
+
+        # Applied once: a later edit back to an old shipped value survives the next restart
+        db.QtyFreeze.query.filter_by(exchange="NFO", symbol="ABB").update({"freeze_qty": 5000})
+        db.db_session.commit()
+        db.ensure_qty_freeze_tables_exists()
+        assert db.get_freeze_qty("ABB", "NFO") == 5000
+    finally:
+        db.QtyFreeze.query.delete()
+        db.QtyFreezeSeed.query.delete()
+        db.db_session.commit()
+        db.load_freeze_qty_cache()
