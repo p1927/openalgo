@@ -984,6 +984,31 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
     expect(place).toHaveBeenCalledTimes(2)
   })
 
+  it.each([
+    [75, []],
+    [25, [25]],
+  ])('leaves out a close already waiting to fill (%s waiting)', async (waiting, sent) => {
+    const place = vi.fn(async () => {})
+    const order = { symbol: 'BHEL', exchange: 'NSE', product: 'MIS', side: 'SELL', type: 'MARKET' }
+    const page = Object.assign(Object.create(TradingTerminal.prototype), {
+      refuseWhileReplaying: () => false,
+      tradeMode: () => 'live',
+      pollBook: async () => {},
+      cb: { onToast: () => {} },
+      closeSent: new Map(),
+      position: { net: sent.length ? waiting + sent[0] : waiting, avg: 100, product: 'MIS' },
+      sym: { symbol: 'BHEL', exchange: 'NSE' },
+      trade: {
+        place,
+        getOrders: async () => [{ ...order, qty: waiting, filledQty: 0, status: 'working' }],
+      },
+    })
+    await page.exitPosition()
+    expect(place.mock.calls.map((call) => (call as unknown as [{ qty: number }])[0].qty)).toEqual(
+      sent
+    )
+  })
+
   it('sends one close for a double click, and the next close after it', async () => {
     const place = vi.fn(async () => {})
     const page = Object.assign(Object.create(TradingTerminal.prototype), {
