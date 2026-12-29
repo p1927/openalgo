@@ -77,6 +77,7 @@ REPORT_TITLES: dict[str, str] = {
     "sign_in": "Bot Needs A Sign-In",
     "failed": "Routine Could Not Run",
     "engine": "Engine Safety Test",
+    "trade": "Trade Alert",
 }
 DEFAULT_REPORT_TITLE = "Needs You"
 REPORT_ORIGINS: dict[str, str] = {
@@ -84,6 +85,7 @@ REPORT_ORIGINS: dict[str, str] = {
     "routine": "Routine",
     "watch": "Watch",
     "engine": "Engine safety test",
+    "trade": "Trade agents",
 }
 #: The origin of a report about an engine, which no bot sent and nobody asked for.
 ENGINE_REPORT_ORIGIN = "engine"
@@ -185,7 +187,8 @@ def report_message(report: dict[str, Any], now: datetime | None = None) -> Alert
     if report.get("text"):
         label, text = "Reason" if kind == "failed" else "Details", str(report["text"])
         lines.append(f"{label}:\n{text}" if "\n" in text else f"{label}: {text}")
-    lines.append("Open the Inbox in OpenAlgo.")
+    if origin != "trade":  # a Trade alert opens no Inbox item
+        lines.append("Open the Inbox in OpenAlgo.")
     lines.append(time_line)
     return AlertMessage(title=REPORT_TITLES.get(kind, DEFAULT_REPORT_TITLE), lines=tuple(lines))
 
