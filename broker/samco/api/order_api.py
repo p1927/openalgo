@@ -16,6 +16,7 @@ from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
     EMPTY_BOOK_MESSAGE_FIELDS,
+    carries_book,
     read_position_book,
     refuse_smart_order_on_read_failure,
     says_no_positions,
@@ -164,7 +165,10 @@ def _position_book_ok(positions_data):
     """
     if not isinstance(positions_data, dict):
         return False
-    return str(positions_data.get("status", "")).lower() == "success"
+    return (
+        carries_book(positions_data, "positionDetails")
+        and str(positions_data.get("status", "")).lower() == "success"
+    )
 
 
 def _get_cached_positions(auth):

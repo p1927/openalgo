@@ -28,6 +28,7 @@ from utils.broker_backpressure import (
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
+    carries_book,
     refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
@@ -216,7 +217,7 @@ def _get_symbol_lock(symbol, exchange, product):
 
 def _position_book_ok(positions_data):
     """Upstox wraps a position book it read as {"status": "success", ...}."""
-    return isinstance(positions_data, dict) and positions_data.get("status") == "success"
+    return carries_book(positions_data, "data") and isinstance(positions_data, dict) and positions_data.get("status") == "success"
 
 
 def _read_positions(auth):

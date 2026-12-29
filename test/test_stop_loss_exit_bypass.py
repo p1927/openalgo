@@ -873,3 +873,47 @@ def test_close_all_names_everything_left_resting(venue, monkeypatch, analyze):
     assert f"order 9 ({CE} SELL 75 SL-M)" in response["warning"]
     assert "GTT g1 (OTHER SELL 75)" in response["warning"]
     assert "Nothing was cancelled" in response["warning"]
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_failed_close_all_names_the_stops_left_resting(venue, monkeypatch, raises):
+    """A close all can flatten some positions and then fail: their stops are still resting."""
+    import services.close_position_service as closer
+    import services.orderbook_service as orderbook_service
+
+    def close_all(*_args):
+        if raises:
+            raise RuntimeError("socket dropped after the first exit")
+        return {"status": "error", "message": "1 position(s) could not be squared off"}, 500
+
+    monkeypatch.setattr(closer, "get_analyze_mode", lambda: False)
+    monkeypatch.setattr(closer.bus, "publish", lambda _event: None)
+    broker = SimpleNamespace(close_all_positions=close_all)
+    monkeypatch.setattr(closer, "import_broker_module", lambda _name: broker)
+    venue.orders = [_open_order(status="trigger pending", pricetype="SL-M")]
+    monkeypatch.setattr(
+        orderbook_service,
+        "get_orderbook_with_auth",
+        lambda *a, **k: (True, {"data": {"orders": venue.orders}}, 200),
+    )
+    monkeypatch.setattr(
+        "services.gtt_orderbook_service.get_gtt_orderbook_with_auth",
+        lambda *a, **k: (True, {"data": []}, 200),
+    )
+
+    ok, response, status = closer.close_position_with_auth({}, "token", "zerodha", {"apikey": "k"})
+
+    assert not ok and status == 500
+    assert response["message"].startswith("Failed to" if raises else "1 position(s)")
+    assert f"order 9 ({CE} SELL 75 SL-M)" in response["message"]
+
+
+def test_leftover_stops_stays_short_enough_to_send(venue, monkeypatch):
+    """Telegram refuses over 4096 characters, which would lose the whole warning."""
+    monkeypatch.setattr(
+        "services.gtt_orderbook_service.get_gtt_orderbook_with_auth",
+        lambda *a, **k: (True, {"data": []}, 200),
+    )
+    venue.orders = [_open_order(orderid=str(n), pricetype="LIMIT") for n in range(200)]
+    text = reduce_only.leftover_stops("k", "token", "zerodha", True, "", "", "")
+    assert len(text) < 4096 and "and 180 more" in text

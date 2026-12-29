@@ -25,6 +25,7 @@ from utils.httpx_client import get_httpx_client, request_may_have_been_sent
 from utils.logging import get_logger
 from utils.position_read import (
     PositionReadError,
+    carries_book,
     read_position_book,
     refuse_smart_order_on_read_failure,
 )
@@ -393,7 +394,11 @@ def _position_book_ok(positions_data):
     """
     if isinstance(positions_data, list):
         return True
-    return isinstance(positions_data, dict) and _ok(positions_data)
+    return (
+        isinstance(positions_data, dict)
+        and _ok(positions_data)
+        and any(carries_book(positions_data, k) for k in ("result", "data", "positions"))
+    )
 
 
 def get_open_position(tradingsymbol, exchange, producttype, auth):

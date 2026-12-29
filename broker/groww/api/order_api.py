@@ -341,6 +341,10 @@ def _fno_read_failure(response):
     return f"FNO segment: HTTP {response.status_code}, {str(shown)[:200]}"
 
 
+def _is_groww_failure(body):
+    return isinstance(body, dict) and body.get("status") == "FAILURE"
+
+
 # The query segment that holds each exchange's positions.
 _SEGMENT_BY_EXCHANGE = {"NSE": "CASH", "BSE": "CASH", "NFO": "FNO", "BFO": "FNO"}
 
@@ -512,25 +516,28 @@ def get_positions(auth, strict=False, include_ltp=None):
             cash.status_code == 200
             and isinstance(cash_body, dict)
             and cash_body.get("status") == "SUCCESS"
+            and "payload" in cash_body
         ):
             for position in (cash_body.get("payload") or {}).get("positions") or []:
                 rows.append(_position_row(position, SEGMENT_CASH))
         elif not says_no_positions(cash_body):
             reason = _groww_error_message(cash_body, f"HTTP {cash.status_code}")
-            if strict:
-                logger.error(f"Groww position book incomplete: CASH segment: {reason}")
-                return {"status": "error", "message": f"CASH segment: {reason}", "data": []}, 502
-            logger.warning(f"Groww CASH positions could not be read: {reason}")
+            logger.error(f"Groww position book incomplete: CASH segment: {reason}")
+            return {"status": "error", "message": f"CASH segment: {reason}", "data": []}, 502
 
         fno_failure = None
+        fno_body = None
         try:
             fno = groww_request(
                 client, "GET", positions_url, "non_trading",
                 params={"segment": SEGMENT_FNO}, headers=headers, timeout=30,
             )
             fno_failure = _fno_read_failure(fno)
-            if fno_failure is None and fno.status_code == 200:
+            try:
                 fno_body = fno.json()
+            except ValueError:
+                fno_body = None
+            if fno_failure is None and fno.status_code == 200:
                 if fno_body.get("status") == "SUCCESS":
                     for position in (fno_body.get("payload") or {}).get("positions") or []:
                         rows.append(_position_row(position, SEGMENT_FNO))
@@ -548,6 +555,10 @@ def get_positions(auth, strict=False, include_ltp=None):
             "message": f"Retrieved {len(rows)} positions",
             "data": rows,
         }
+        # A FAILURE envelope is how Groww answers an account without F&O, so the
+        # position book still shows the cash rows; any other junk is no book.
+        if fno_failure and not strict and not _is_groww_failure(fno_body):
+            return {"status": "error", "message": fno_failure, "data": []}, 502
         if strict and fno_failure:
             logger.warning(f"Groww FNO positions not read: {fno_failure}")
             response["failed_segments"] = ["FNO"]

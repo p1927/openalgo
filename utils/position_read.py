@@ -194,6 +194,14 @@ def position_read_failed_message(broker: str) -> str:
     )
 
 
+def positions_unreadable_message(broker: str) -> str:
+    """Return the sentence a trader reads when the position book cannot be shown."""
+    return (
+        f"OpenAlgo could not read your positions from {broker_display_name(broker)}. "
+        "Check them in your broker's app and try again."
+    )
+
+
 def _as_text(response: Any) -> str:
     if isinstance(response, str):
         return response
@@ -250,6 +258,14 @@ def says_no_positions(response: Any, fields: tuple[str, ...] = MESSAGE_FIELDS) -
         if any(marker in text for marker in _EMPTY_BOOK_MARKERS):
             return True
     return False
+
+
+def carries_book(response: Any, key: str) -> bool:
+    """True when a success answer holds the rows field, or says there are none.
+
+    A bare ``{"status": "success"}`` carries no book, so it must not read as flat.
+    """
+    return isinstance(response, dict) and (key in response or says_no_positions(response))
 
 
 def _empty_book_check(broker: str) -> Callable[[Any], bool] | None:

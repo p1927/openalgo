@@ -54,6 +54,7 @@ _KEEP_SECONDS = 86400.0
 
 _DONE = {"complete", "completed", "filled", "traded", "rejected", "cancelled", "canceled"}
 _FAILED = {"rejected", "cancelled", "canceled"}
+MAX_NAMED_STOPS = 20
 
 
 @dataclass
@@ -412,6 +413,10 @@ def leftover_stops(
 
     text = ""
     if named:
+        # A long book must still fit one Telegram message and a toast.
+        if len(named) > MAX_NAMED_STOPS:
+            more = len(named) - MAX_NAMED_STOPS
+            named[MAX_NAMED_STOPS:] = [f"and {more} more in the Order Book and GTT tab"]
         text = (
             f" Still resting{f' on {key[0]}' if key[0] else ''}: {', '.join(named)}. Nothing was "
             "cancelled, and it can open a new position when it fills: cancel it if it belonged "

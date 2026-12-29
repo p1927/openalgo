@@ -361,3 +361,23 @@ def test_the_strategy_book_books_a_part_fill(market, monkeypatch):
         )
 
     assert [(b["filled_quantity"], b["completes_order"]) for b in booked] == [(7, False)]
+
+
+def test_a_square_off_with_no_usable_quote_rests_once_instead_of_being_replaced_every_sweep(market, monkeypatch):
+    from sandbox.squareoff_manager import SquareOffManager
+
+    market["set"](None)
+    _place(quantity=10)
+    market["now"] = datetime(2026, 9, 22, 15, 16, tzinfo=IST)
+    stale = {**QUOTE, "ltp": 80.0}  # outside its own day range: no recent print
+    monkeypatch.setattr(ExecutionEngine, "_fetch_quote", lambda *a: stale)
+
+    manager = SquareOffManager()
+    manager._check_and_square_off()
+    manager._check_and_square_off()
+
+    exits = SandboxOrders.query.filter_by(user_id=USER, strategy="AUTO_SQUARE_OFF").all()
+    assert [o.order_status for o in exits] == ["open"]
+    assert _tick(_order(exits[0].orderid)).order_status == "complete"
+    assert _position().quantity == 0
+    _assert_margin_consistent()
