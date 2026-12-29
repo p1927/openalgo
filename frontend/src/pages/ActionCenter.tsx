@@ -442,6 +442,8 @@ export default function ActionCenterPage() {
         fetchData()
       } else {
         showToast.error(response.data.message || 'Failed to approve all orders', 'actionCenter')
+        // Every one failed, but each has left the queue: the list on screen is stale.
+        fetchData()
       }
     } catch (error: unknown) {
       const err = error as { response?: { data?: { message?: string } } }

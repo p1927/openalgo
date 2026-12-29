@@ -1559,12 +1559,11 @@ def approve_all_pending_orders():
             "from another screen and not sent again"
         )
 
-    # The page shows only ``message``: a refused close says why, and what to cancel, only here.
-    for failed in failed_executions:
-        if str(failed["error"]).startswith(
-            ("Exit not sent:", "Left pending:", "Expired:", "Not sent:")
-        ):
-            message += f". Order {failed['order_id']}: {failed['error']}"
+    # The page shows only ``message``, so every failure says why here; a long batch is capped.
+    for failed in failed_executions[:5]:
+        message += f". Order {failed['order_id']}: {str(failed['error']).rstrip('.')}"
+    if len(failed_executions) > 5:
+        message += f". {len(failed_executions) - 5} more failed: see each order in the Action Center"
 
     result = {
         "status": status,
