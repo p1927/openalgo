@@ -542,14 +542,26 @@ export default function Scalping() {
       seen.add(k)
       list.push({ symbol, exchange })
     }
-    if (optionsMode && underlyingSym && underlyingExch) add(underlyingSym, underlyingExch)
+    // Wait for the chain to name the underlying's quote exchange: the render-time fallback is the
+    // derivatives segment, which asked for "NIFTY on NFO" and drew a 400 on every load.
+    if (optionsMode && chainResp?.underlying_exchange) add(underlyingSym, underlyingExch)
     if (ceLeg) add(ceLeg.symbol, ceLeg.exchange)
     if (peLeg) add(peLeg.symbol, peLeg.exchange)
     if (singleLeg) add(singleLeg.symbol, singleLeg.exchange)
     for (const p of positions) add(p.symbol, p.exchange)
     for (const t of trades) add(t.symbol, t.exchange)
     return list
-  }, [optionsMode, underlyingSym, underlyingExch, ceLeg, peLeg, singleLeg, positions, trades])
+  }, [
+    optionsMode,
+    chainResp,
+    underlyingSym,
+    underlyingExch,
+    ceLeg,
+    peLeg,
+    singleLeg,
+    positions,
+    trades,
+  ])
 
   const {
     data: marketData,
