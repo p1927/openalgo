@@ -81,6 +81,8 @@ export interface Order {
   orderid: string
   order_status: 'complete' | 'rejected' | 'cancelled' | 'open' | 'pending' | 'trigger pending'
   timestamp: string
+  /** The broker's clock: the replayed instant under the stock simulator. */
+  broker_timestamp?: string
   rejection_reason?: string
 }
 
@@ -94,6 +96,7 @@ export interface Trade {
   product: string
   orderid: string
   timestamp: string
+  broker_timestamp?: string
 }
 
 export interface Holding {

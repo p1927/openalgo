@@ -131,12 +131,15 @@ def test_a_long_option_pays_exercise_stt_of_its_day(monkeypatch, day, stt):
     assert day_rates.stt_sell == (Decimal("0.1") if day < "2026-04-01" else Decimal("0.15"))
 
 
-@pytest.mark.parametrize("quantity, reason", [(-75, "short"), (75, "replay wrap")])
-def test_no_exercise_stt_without_an_exercise(quantity, reason):
+@pytest.mark.parametrize(
+    "quantity, expiry, action, prefix",
+    [(-75, True, "BUY", "EXPIRY-"), (75, False, "SELL", "REPLAYEND-")],
+)
+def test_a_close_with_no_exercise_writes_a_row_with_no_charges(quantity, expiry, action, prefix):
     position = _expired_option(quantity)
-    if reason == "short":
-        cm.stage_exercise_stt(position, quantity, Decimal("200"))
-    else:
-        pm.close_position_row(position, Decimal("200"), reason)
+    cm.stage_close_trade(position, quantity, Decimal("200"), expiry=expiry)
     db_session.commit()
-    assert SandboxTrades.query.filter_by(user_id=USER).count() == 0
+
+    trade = SandboxTrades.query.filter_by(user_id=USER).one()
+    assert (trade.action, trade.quantity, trade.price, trade.total_charges) == (action, 75, 200, 0)
+    assert trade.tradeid == trade.orderid and trade.tradeid.startswith(prefix)

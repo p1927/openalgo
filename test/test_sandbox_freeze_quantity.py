@@ -185,3 +185,30 @@ def test_a_contract_with_no_lot_data_is_still_closed(monkeypatch):
     (success, _, _), sent = _close(monkeypatch, 3900)
 
     assert success and sent == [("SELL", 3900)]
+
+
+@pytest.mark.parametrize("stuck", [(), ("B",)])
+def test_a_paper_close_all_that_leaves_a_position_open_is_not_a_success(monkeypatch, stuck):
+    class Manager:
+        def __init__(self, user_id):
+            pass
+
+        def get_open_positions(self):
+            return True, {"data": [{"symbol": s, "exchange": "NFO", "product": "NRML", "quantity": 65} for s in "AB"]}, 200
+
+        def close_position(self, symbol, exchange, product):
+            if symbol in stuck:
+                return False, {"status": "error", "message": "no quote"}, 400
+            return True, {"status": "success"}, 200
+
+        def short_covered_by(self, *_position):
+            return False
+
+    monkeypatch.setattr(sandbox_service, "get_user_id_from_apikey", lambda key: "u")
+    monkeypatch.setattr(sandbox_service, "PositionManager", Manager)
+
+    success, response, status = sandbox_service.sandbox_close_position({}, "key", {})
+
+    assert (success, response["status"], status) == ((False, "error", 500) if stuck else (True, "success", 200))
+    assert response["failed_closures"] == len(stuck)
+    assert not stuck or "B: no quote" in response["message"]

@@ -68,6 +68,14 @@ _last_order_day = None
 _last_order_seq = -1
 
 
+def margin_unchanged(held):
+    """The order's margin is still the one read. Within a paisa: an older row may hold more places
+    than the column reads back."""
+    if held is None:
+        return SandboxOrders.margin_blocked.is_(None)
+    return func.abs(SandboxOrders.margin_blocked - held) < 0.01
+
+
 def exchange_rule_refusal(symbol, exchange, *prices):
     """Why the exchange would refuse an order on this symbol at these prices (a falsy price is none), else
     None: an index is not tradable (Trade D686), a price is a multiple of the tick size (Trade D686)."""
@@ -131,6 +139,10 @@ def _passed_trigger_refusal(symbol, exchange, action: str, trigger, quote=None) 
         return None
     side = "above" if action == "BUY" else "below"
     return f"Trigger price for a {action} stop order must be {side} the last price {ltp}"
+
+
+def _broker_stamp(stamp) -> str:
+    return stamp.strftime("%Y-%m-%d %H:%M:%S")
 
 
 class OrderManager:
@@ -489,6 +501,7 @@ class OrderManager:
                     # ordering again. Rejections are audited via the order's own
                     # strategy/rejection_reason instead.
                     order_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
+                    broker_timestamp=expiry_reference_now().astimezone(IST),
                 )
 
                 db_session.add(order)
@@ -974,7 +987,7 @@ class OrderManager:
                         db_session.rollback()
                         return False, {"status": "error", "message": message, "mode": "analyze"}, 400
                     # A concurrent modify that already moved the margin wins.
-                    unchanged.append(SandboxOrders.margin_blocked == held)
+                    unchanged.append(margin_unchanged(held))
                     values["margin_blocked"] = margin if margin > 0 else null()
 
             values["update_timestamp"] = datetime.now(pytz.timezone("Asia/Kolkata"))
@@ -1174,6 +1187,8 @@ class OrderManager:
                     SandboxOrders.id == order.id,
                     SandboxOrders.order_status.in_(_PENDING_STATUSES),
                     func.coalesce(SandboxOrders.filled_quantity, 0) == filled,
+                    # A modify since the read moved the margin: release what is held now
+                    margin_unchanged(recorded_amount),
                 )
                 .values(
                     order_status="cancelled",
@@ -1185,8 +1200,9 @@ class OrderManager:
             if cancelled.rowcount != 1:
                 db_session.rollback()
                 db_session.refresh(order)
-                if order.order_status in _PENDING_STATUSES and (order.filled_quantity or 0) != filled:
-                    return self.cancel_order(orderid, reason)  # part-filled meanwhile: cancel what is left
+                if order.order_status in _PENDING_STATUSES:
+                    # part-filled or modified meanwhile: cancel what is there now
+                    return self.cancel_order(orderid, reason)
                 return (
                     False,
                     {
@@ -1341,6 +1357,7 @@ class OrderManager:
                         "rejection_reason": order.rejection_reason
                         or "",  # Include rejection reason
                         "timestamp": order.order_timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                        "broker_timestamp": _broker_stamp(order.broker_timestamp or order.order_timestamp),
                         "strategy": order.strategy or "",
                     }
                 )
@@ -1401,6 +1418,7 @@ class OrderManager:
                         "filled_quantity": order.filled_quantity,
                         "pending_quantity": order.pending_quantity,
                         "timestamp": order.order_timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                        "broker_timestamp": _broker_stamp(order.broker_timestamp or order.order_timestamp),
                         "strategy": order.strategy or "",
                     },
                     "mode": "analyze",

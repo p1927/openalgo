@@ -8,7 +8,33 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Paper: trade book charges
+
+- **Each paper trade book row states `total_charges`**, what the funds were
+  debited for that fill.
+
+### Close All order
+
+- **Paper Close All, the MIS square-off and Scalping's Close All buy shorts
+  back before they sell longs**, as live Close All does. Every position is
+  still sent.
+
 ### Paper: order faults
+
+- **Resetting the sandbox also removes GTTs**: they stayed armed, holding
+  margin the fresh account no longer had.
+
+- **A rejection that meets a modify no longer releases the old margin**: the
+  order is decided again at the next price.
+
+- **The scheduled fund reset cancels resting orders and GTTs first**: they were
+  left open on margin the reset had dropped, and could not be cancelled.
+
+- **Cancelling an order while it is being modified releases that order's
+  margin only**, not margin reserved by your other orders.
+
+- **An order whose margin had more than two decimals can be modified again**
+  (short options often do): it answered "Cannot modify order in open status".
 
 - **Two resting delivery (CNC) sells of the same shares no longer both fill**:
   the second is rejected when its price comes, instead of leaving a delivery
@@ -25,6 +51,8 @@ fix, live in [docs/releases](releases/).
 - **Approve All gives the reason for each order that failed.**
 - **A paper position close above the freeze quantity goes in whole-lot orders**
   (Close All, row close and square-off), as live exits do.
+- **A paper Close All that leaves a position open answers an error** naming each
+  one and why, as live does.
 - **A part close names a resting stop or limit order larger than what is left**
   (approved or stop-loss closes, smart orders to a smaller size), and the
   scalping row's Close names what rests on the position. Nothing is cancelled.

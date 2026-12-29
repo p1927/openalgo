@@ -134,11 +134,16 @@ MODE_CHANGE_SLOW_MESSAGE = (
 )
 
 
-def _write_analyze_mode_only(requested: bool) -> bool:
+def _write_analyze_mode_only(requested: bool, warnings: list[str] | None = None) -> bool:
     """The Telegram mode buttons outside gthread: write the mode and nothing else."""
     from database.settings_db import set_analyze_mode
+    from services.analyzer_service import warn_live_left_behind, was_analyze_mode
 
+    was_analyze = was_analyze_mode()
     set_analyze_mode(requested)
+    if requested and not was_analyze and (warning := warn_live_left_behind()):
+        if warnings is not None:
+            warnings.append(warning)
     return requested
 
 
@@ -3347,9 +3352,12 @@ Once paired, any other message goes to your bot.
                 change = (
                     apply_analyze_mode if runtime.gthread_active() else _write_analyze_mode_only
                 )
+                warnings: list[str] = []
                 try:
                     new_mode = await self._in_app_world(
-                        change, requested, timeout=MODE_CHANGE_TIMEOUT_SECONDS
+                        functools.partial(change, warnings=warnings),
+                        requested,
+                        timeout=MODE_CHANGE_TIMEOUT_SECONDS,
                     )
                 except LockBusy:
                     await query.edit_message_text(MODE_BUSY_MESSAGE)
@@ -3372,10 +3380,16 @@ Once paired, any other message goes to your bot.
                     pass
 
                 mode_label = "Analyze Mode" if new_mode else "Live Mode"
-                await query.edit_message_text(
-                    f"*Mode Changed*\n━━━━━━━━━━━━━━━\n\nNow in: {mode_label}",
-                    parse_mode=ParseMode.MARKDOWN,
-                )
+                if warnings:
+                    # No Markdown: a symbol may hold its characters.
+                    await query.edit_message_text(
+                        f"Mode Changed\n\nNow in: {mode_label}\n\n{warnings[0]}"
+                    )
+                else:
+                    await query.edit_message_text(
+                        f"*Mode Changed*\n━━━━━━━━━━━━━━━\n\nNow in: {mode_label}",
+                        parse_mode=ParseMode.MARKDOWN,
+                    )
             except Exception as e:
                 logger.exception(f"Error toggling mode: {e}")
                 await query.edit_message_text("Failed to change mode. Check server logs.")

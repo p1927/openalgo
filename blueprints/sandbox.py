@@ -17,6 +17,8 @@ from flask import (
 
 from database.sandbox_db import (
     SandboxFunds,
+    SandboxGTT,
+    SandboxGTTLeg,
     SandboxHoldings,
     SandboxOrders,
     SandboxPositions,
@@ -468,6 +470,14 @@ def _wipe_sandbox_account(user_id, starting_capital_value):
 
         deleted_daily_pnl = SandboxDailyPnL.query.filter_by(user_id=user_id).delete()
         logger.info(f"Deleted {deleted_daily_pnl} daily P&L records for user {user_id}")
+
+        # GTTs hold margin too: left behind they fire into the fresh account
+        gtt_ids = db_session.query(SandboxGTT.gtt_id).filter_by(user_id=user_id)
+        SandboxGTTLeg.query.filter(SandboxGTTLeg.gtt_id.in_(gtt_ids)).delete(
+            synchronize_session=False
+        )
+        deleted_gtts = SandboxGTT.query.filter_by(user_id=user_id).delete()
+        logger.info(f"Deleted {deleted_gtts} sandbox GTTs for user {user_id}")
 
         # Reset funds to starting capital
         from datetime import datetime

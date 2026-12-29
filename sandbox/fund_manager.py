@@ -363,8 +363,25 @@ class FundManager:
         except Exception as e:
             logger.exception(f"Error checking fund reset for user {self.user_id}: {e}")
 
+    def _cancel_resting_for_reset(self):
+        """Nothing resting outlives the account it reserved margin from (Trade D739)."""
+        from database.sandbox_db import SandboxGTT, SandboxOrders
+        from sandbox.gtt_manager import GTTManager
+        from sandbox.order_manager import OrderManager
+
+        orders = SandboxOrders.query.filter(
+            SandboxOrders.user_id == self.user_id,
+            SandboxOrders.order_status.in_(["open", "trigger pending"]),
+        ).all()
+        gtts = SandboxGTT.query.filter_by(user_id=self.user_id, gtt_status="active").all()
+        for orderid in [order.orderid for order in orders]:
+            OrderManager(self.user_id).cancel_order(orderid, "Cancelled: the sandbox funds were reset")
+        for gtt_id in [gtt.gtt_id for gtt in gtts]:
+            GTTManager(self.user_id).cancel_gtt(gtt_id)
+
     def _reset_funds(self, funds):
         """Reset funds to starting capital"""
+        self._cancel_resting_for_reset()
         with self._lock:
             try:
                 logger.info(f"Resetting funds for user {self.user_id}")
@@ -971,7 +988,8 @@ class FundManager:
                 f"Margin for {symbol} {exchange} {product} {action}: ₹{margin} (Trade value: ₹{trade_value}, Leverage: {leverage}x)"
             )
 
-            return margin, "Margin calculated successfully"
+            # Money is two places, as the column reads back: a margin kept longer never matched itself
+            return margin.quantize(Decimal("0.01")), "Margin calculated successfully"
 
         except MarginRuleError as e:
             logger.error(f"Margin cannot be priced for {symbol} {exchange}: {e}")
