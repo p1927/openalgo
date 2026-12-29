@@ -828,6 +828,30 @@ class FundManager:
             logger.info(f"Debited ₹{amount} charges for user {self.user_id}. {description}")
         return ok, message
 
+    def stage_unrealized_pnl(self) -> None:
+        """Set unrealized and total P&L from the open positions, WITHOUT committing.
+
+        For a fill or a settlement, which must land the closed quantity's P&L in the
+        same commit: left to the next positionbook read, funds count it twice.
+        """
+        db_session.flush()  # the session does not autoflush: the sum must see the caller's row
+        rows = db_session.query(SandboxPositions.pnl).filter(
+            SandboxPositions.user_id == self.user_id, SandboxPositions.quantity != 0
+        )
+        unrealized = sum((Decimal(str(pnl or 0)) for (pnl,) in rows), Decimal("0.00"))
+
+        def compute(funds):
+            return (
+                True,
+                "Unrealized P&L updated",
+                {"unrealized_pnl": unrealized, "total_pnl": funds["realized_pnl"] + unrealized},
+            )
+
+        # No ensure: creating a funds row commits the caller's half-built change.
+        ok, message = apply_funds_change(self.user_id, compute)
+        if not ok:
+            logger.error(f"Unrealized P&L not updated for user {self.user_id}: {message}")
+
     def update_unrealized_pnl(self, unrealized_pnl):
         """Update unrealized P&L from open positions"""
         try:

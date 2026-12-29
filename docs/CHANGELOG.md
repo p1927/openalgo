@@ -8,6 +8,21 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Sandbox P&L, exercise STT and average price
+
+- **A sandbox fill updates the unrealized P&L of the position and of the funds
+  at once.** A closed quantity is no longer counted as both realized and
+  unrealized until the next position book read, and a closed position shows no
+  unrealized P&L.
+- **A long option that expires in the money pays exercise STT.** It is taken
+  from the balance and listed in the trade book and the cost report as a sell at
+  the settlement price.
+- **STT and exchange charges follow the date of the market**, so a replayed day
+  is charged what it cost then.
+- **Average price keeps 6 decimals**, so a position built at two prices books
+  the exact P&L.
+- **Upgrade from 2.0.4.4:** run `cd upgrade && uv run migrate_all.py`.
+
 ### The charting page is now Charts, at `/charts`
 
 - **Charts replaces Trading** as the page's name in the side rail, the top bar,

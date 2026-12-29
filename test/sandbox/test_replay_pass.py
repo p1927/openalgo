@@ -358,10 +358,17 @@ def test_the_closed_book_is_committed_under_the_funds_lock(market, monkeypatch):
     assert market.buy()[0]
 
     free = []
+    releasing = []
     real_commit = db_session.commit
+    real_release = FundManager.stage_release_margin
+
+    def release(self, *args, **kwargs):
+        releasing.append(True)
+        return real_release(self, *args, **kwargs)
 
     def commit():
-        if any(isinstance(row, SandboxPositions) for row in db_session.dirty):
+        if releasing:
+            releasing.clear()
 
             def probe():
                 got = FundManager._lock.acquire(blocking=False)
@@ -375,6 +382,7 @@ def test_the_closed_book_is_committed_under_the_funds_lock(market, monkeypatch):
         real_commit()
 
     monkeypatch.setattr(db_session, "commit", commit)
+    monkeypatch.setattr(FundManager, "stage_release_margin", release)
     market.run = NEXT
     replay_pass.end_previous_pass()
 

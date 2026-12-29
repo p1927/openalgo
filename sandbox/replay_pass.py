@@ -25,7 +25,6 @@ Called by everything that places, fills, reads or squares off the book.
 from __future__ import annotations
 
 import threading
-from decimal import Decimal
 
 from sqlalchemy import or_
 
@@ -181,7 +180,6 @@ def _cancel_resting(orders, gtts) -> None:
 def _close(position) -> None:
     """Close one replay position, booking its P&L into the funds; the flat row stays."""
     from sandbox.position_manager import (
-        PositionManager,
         _notify_position_feed_closed,
         claim_position_for_settlement,
         close_position_row,
@@ -197,11 +195,9 @@ def _close(position) -> None:
     feed = (position.user_id, position.symbol, position.exchange)
     db_session.commit()
 
-    open_rows = SandboxPositions.query.filter_by(user_id=feed[0]).filter(
-        SandboxPositions.quantity != 0
-    )
-    PositionManager(feed[0]).fund_manager.update_unrealized_pnl(
-        sum((p.pnl or Decimal("0") for p in open_rows), Decimal("0"))
-    )
-    if not open_rows.filter_by(symbol=feed[1], exchange=feed[2]).count():
+    if not (
+        SandboxPositions.query.filter_by(user_id=feed[0], symbol=feed[1], exchange=feed[2])
+        .filter(SandboxPositions.quantity != 0)
+        .count()
+    ):
         _notify_position_feed_closed(*feed)

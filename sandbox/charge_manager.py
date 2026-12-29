@@ -9,8 +9,10 @@ off the trades for the report.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
 import pytz
 from sqlalchemy import case, func, or_
@@ -25,6 +27,7 @@ from sandbox.charges import (
     SEGMENTS_BY_KEY,
     STATUTORY_SCHEDULE_AS_OF,
     Charges,
+    Segment,
     brokerage_flat_key,
     brokerage_percent_key,
     classify_segment,
@@ -35,6 +38,7 @@ from sandbox.charges import (
     describe_brokerage,
     estimate_round_trip,
     exchanges_of,
+    exercise_charges,
     is_enabled,
     paisa,
     plain,
@@ -43,6 +47,7 @@ from sandbox.charges import (
     to_decimal,
     validate_brokerage,
 )
+from sandbox.fund_manager import FundManager
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -98,6 +103,108 @@ def brokerage_plan(segment_key: str) -> tuple[bool, Decimal, Decimal]:
     )
 
 
+#: Segments whose STT and exchange rates are dated in broker_charges/presets.json.
+_PRESET_KEYS = {
+    "fno_options": "nse_options",
+    "fno_futures": "nse_futures",
+    "equity_delivery": "nse_equity",
+    "equity_intraday": "nse_equity",
+}
+
+
+def rates_in_force(segment_key: str, exchange: str, symbol: str) -> Segment:
+    """The segment at the STT and exchange rates of the market's day, so a replayed
+    day is charged what it cost then (Trade's presets.json rate_history).
+
+    Falls back to the schedule in sandbox/charges.py where there is no dated rate:
+    another segment, BSE equity, or a standalone install without trade_integrations.
+    """
+    segment = SEGMENTS_BY_KEY[segment_key]
+    preset_key = _PRESET_KEYS.get(segment_key)
+    exchange = (exchange or "").upper()
+    if preset_key is None or (preset_key == "nse_equity" and exchange != "NSE"):
+        return segment
+    try:
+        from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
+        from broker.stock_simulator.api.expiry_reference import expiry_reference_date
+
+        ensure_trade_integrations_path()
+        from trade_integrations.dataflows.broker_charges.calculate import dated_rates
+
+        rates = dated_rates(
+            preset_key,
+            exchange=exchange,
+            # The calculator names no contract: price its BSE card as the Sensex.
+            symbol=symbol or ("SENSEX" if exchange == "BFO" else ""),
+            as_of=expiry_reference_date(None),
+        )
+    except Exception:
+        logger.warning(
+            f"No dated statutory rates for {symbol or segment_key}; charging the current schedule",
+            exc_info=True,
+        )
+        return segment
+
+    def percent(name: str) -> Decimal:
+        return Decimal(str(rates[name])) * 100
+
+    txn = percent("exchange_rate")
+    changes = {"exchange_txn": {**segment.exchange_txn, exchange: txn}}
+    if txn != segment.exchange_txn.get(exchange):
+        changes["ipft"] = {}  # the levy split is only known for the current rate
+    if preset_key != "nse_equity":  # delivery and intraday STT have not moved
+        changes["stt_sell"] = percent("stt_sell_rate")
+    if preset_key == "nse_options":
+        changes["stt_exercise"] = percent("stt_exercise_rate")
+    return replace(segment, **changes)
+
+
+def stage_exercise_stt(position, quantity: int, price: Decimal) -> None:
+    """Charge the exercise of a long option at expiry, in the settlement's commit.
+
+    The STT leaves the balance and is recorded on a SELL trade at the settlement
+    price, which is where the tradebook and the cost report read charges from.
+    Nothing is committed here.
+
+    ponytail: "in the money" is a settlement price above zero; an option settled at
+    its last LTP just out of the money rounds to no STT at any real size.
+    """
+    if quantity <= 0 or price <= 0:
+        return
+    if classify_segment(position.exchange, position.product, position.symbol) != "fno_options":
+        return
+    if not brokerage_plan("fno_options")[0]:
+        return
+    charges = exercise_charges(
+        rates_in_force("fno_options", position.exchange, position.symbol),
+        _trade_value(position.symbol, position.exchange, quantity, price),
+    )
+    if not charges.total:
+        return
+    debited, reason = FundManager(position.user_id).stage_charges(
+        charges.total, f"Exercise STT: {position.symbol}"
+    )
+    if not debited:
+        raise RuntimeError(reason)  # the settlement rolls back and is retried
+    reference = f"EXPIRY-{uuid4().hex[:16]}"
+    db_session.add(
+        SandboxTrades(
+            tradeid=reference,
+            orderid=reference,
+            user_id=position.user_id,
+            symbol=position.symbol,
+            exchange=position.exchange,
+            action="SELL",
+            quantity=quantity,
+            price=price,
+            product=position.product,
+            strategy="",
+            trade_timestamp=datetime.now(IST),
+            **charges.as_columns(),
+        )
+    )
+
+
 def charges_for_fill(symbol, exchange, product, action, quantity, price) -> Charges:
     """What a fill of this order at this price is charged under the saved plan.
 
@@ -120,7 +227,8 @@ def charges_for_fill(symbol, exchange, product, action, quantity, price) -> Char
     if not enabled:
         return NO_CHARGES
     trade_value = _trade_value(symbol, exchange, quantity, price)
-    return compute_charges(segment_key, exchange, action, trade_value, flat, percent)
+    rates = rates_in_force(segment_key, exchange, symbol)
+    return compute_charges(segment_key, exchange, action, trade_value, flat, percent, rates)
 
 
 def _trade_value(symbol, exchange, quantity, price) -> Decimal:
@@ -152,7 +260,8 @@ def order_charges(symbol, exchange, product, action, quantity, price) -> dict | 
         return None
     _enabled, flat, percent = brokerage_plan(segment_key)
     trade_value = _trade_value(symbol, exchange, quantity, price)
-    charges = compute_charges(segment_key, exchange, action, trade_value, flat, percent)
+    rates = rates_in_force(segment_key, exchange, symbol)
+    charges = compute_charges(segment_key, exchange, action, trade_value, flat, percent, rates)
     transaction, ipft = split_exchange_charges(
         segment_key, exchange, trade_value, charges.exchange_charges
     )
@@ -347,7 +456,14 @@ def estimate(payload, market=None) -> tuple[bool, dict | str]:
         _enabled, flat, percent = brokerage_plan(segment_key)
 
     result = estimate_round_trip(
-        segment_key, exchange, buy_price, sell_price, quantity, flat, percent
+        segment_key,
+        exchange,
+        buy_price,
+        sell_price,
+        quantity,
+        flat,
+        percent,
+        rates_in_force(segment_key, exchange, ""),
     )
     return True, {
         "segment": segment_key,

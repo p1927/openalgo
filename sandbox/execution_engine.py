@@ -1213,6 +1213,7 @@ class ExecutionEngine:
                         f"Partial close: {order.symbol}, New qty: {final_quantity}, Realized P&L: ₹{realized_pnl}"
                     )
 
+            self._mark_to_fill(order, position, execution_price)
             db_session.commit()
 
             # Event-driven MTM: keep the WS engine's position-feed refs in
@@ -1243,6 +1244,25 @@ class ExecutionEngine:
             self._position_lock.release()
             if feed_change is not None:
                 self._apply_position_feed_change(order, *feed_change)
+
+    @staticmethod
+    def _mark_to_fill(order, position, execution_price):
+        """Value what the fill left open at the fill price, and the funds row with it,
+        so neither keeps the old quantity's P&L. Nothing is committed here."""
+        from sandbox.position_manager import PositionManager
+
+        positions = PositionManager(order.user_id)
+        if position.quantity:
+            position.pnl = positions._calculate_position_pnl(
+                position.quantity,
+                position.average_price,
+                execution_price,
+                contract_value=positions._get_contract_value(position.symbol, position.exchange),
+            )
+            position.pnl_percent = positions._calculate_pnl_percent(
+                position.average_price, execution_price, position.quantity
+            )
+        positions.fund_manager.stage_unrealized_pnl()
 
     @staticmethod
     def _position_feed_change(order):

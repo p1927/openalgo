@@ -97,8 +97,11 @@ each order. Set either to 0 to leave it out.
 STT or CTT, exchange transaction charges, SEBI fees, stamp duty and GST are added
 at the published rates. They are the same at every broker and cannot be changed.
 
-Not charged: depository (DP) charges on a delivery sell, and STT on an option
-that is held to expiry and exercised. Trades made before charges were introduced
+A long option that expires in the money pays STT on its settlement value,
+listed as a sell at that price. STT and exchange charges are those in force on
+the market's day, a replayed day included.
+
+Not charged: depository (DP) charges on a delivery sell. Trades made before charges were introduced
 are not charged after the fact.
 
 ## Resetting Sandbox Data
