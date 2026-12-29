@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -665,6 +666,9 @@ def test_documented_tools_exist(fastmcp_tools):
     }
     missing = sorted(documented - set(fastmcp_tools))
     assert not missing, f"documented but not registered: {missing}"
+    # A hard-coded tool count in the README goes stale with every new tool (it said 37; 82 were registered).
+    readme = (PROJECT_ROOT / "mcp" / "README.md").read_text(encoding="utf-8")
+    assert not re.search(r"advertises \d+ ", readme)
 
 
 def test_raw_order_tools_refuse_an_autonomous_agent_session(server, fastmcp_tools, monkeypatch):
