@@ -989,8 +989,9 @@ def _short_still_held(run_id: int) -> bool:
 
 
 _OPTION_SYMBOL = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}[\d.]+(CE|PE)$")
-#: (run_id, leg_id) of hedges already reported as held: a leg's stop fires again on every tick.
-_held_hedges: set[tuple[int, str]] = set()
+#: (run_id, leg_id, stopping) of hedges already reported as held: a leg's stop fires again on every
+#: tick and a pending stop is retried every few seconds.
+_held_hedges: set[tuple[int, str, bool]] = set()
 
 
 def _cover_group(leg: dict[str, Any]) -> tuple[str, str, str] | None:
@@ -1469,7 +1470,6 @@ def _exit_legs(
     targets.sort(key=lambda target: 0 if target[0]["position"] == "S" else 1)
     stopping = bool((state.get_run_state(run_id) or {}).get("stopping"))
     bought_back = False
-    held_reported = False
     outcomes: list[dict[str, Any]] = []
     for leg, exit_owner in targets:
         if leg["position"] == "B" and leg["exchange"] in DERIVATIVE_EXCHANGES:
@@ -1489,10 +1489,8 @@ def _exit_legs(
                     f"Long on leg {leg['leg_id']} {leg['symbol']} not sold: a short is not yet "
                     "confirmed bought back" + ("" if stopping else ". Close the short first, or stop the run")
                 )
-                held_key = (run_id, str(leg["leg_id"]))
-                report = (bought_back and not held_reported) if stopping else held_key not in _held_hedges
-                if report:  # once, not on every retry
-                    held_reported = True
+                held_key = (run_id, str(leg["leg_id"]), stopping)
+                if held_key not in _held_hedges:  # once, not on every retry
                     _held_hedges.add(held_key)
                     _emit(
                         strategy["id"],
@@ -1514,7 +1512,9 @@ def _exit_legs(
                     }
                 )
                 continue
-        _held_hedges.discard((run_id, str(leg["leg_id"])))
+        _held_hedges.difference_update(
+            {(run_id, str(leg["leg_id"]), False), (run_id, str(leg["leg_id"]), True)}
+        )
         bought_back = bought_back or leg["position"] == "S"
         quantity = leg.get("qty") or leg.get("quantity")
         action = order_dispatch.exit_action(leg["position"])

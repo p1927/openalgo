@@ -742,3 +742,32 @@ def test_a_contract_reopened_in_the_same_book_keeps_the_days_profit(market, open
     assert market.buy()[0]
     (row,) = _rows(market)
     assert (row["today_realized_pnl"], row["replay_run_id"]) == (100, RUN if opened_in == RUN else None)
+
+
+@pytest.mark.parametrize("close_at", [110, 0])
+def test_a_close_with_no_order_ends_the_strategys_leg(market, close_at):
+    """A replay pass end (and an expiry, at any price down to 0) sends no order to book."""
+    from database import strategy_book_db as book
+
+    book.init_strategy_book_db()
+    book.reset_strategy(USER, "replayed")
+    market.run = RUN
+    ok, response, _ = market.buy()
+    assert ok
+    book.record_order_tag(
+        response["orderid"], USER, "replayed", "ZEEL", "NSE", "CNC", mode=book.SANDBOX
+    )
+    book.apply_fill(response["orderid"], 10, 100, "BUY", mode=book.SANDBOX, completes_order=True)
+
+    if close_at:
+        position = _position()
+        position.ltp = Decimal(close_at)
+        db_session.commit()
+        market.run = NEXT
+        replay_pass.end_previous_pass()
+    else:
+        book.end_position(USER, "ZEEL", "NSE", "CNC", 10, 0.0, mode=book.SANDBOX)
+
+    legs = book.get_strategy_legs(book.SANDBOX, USER, "replayed")
+    assert [(leg["quantity"], leg["realized_pnl"]) for leg in legs] == [(0, 10 * (close_at - 100))]
+    book.reset_strategy(USER, "replayed")
