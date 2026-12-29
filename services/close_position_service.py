@@ -5,6 +5,7 @@ from typing import Any, Dict, Optional, Tuple
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, PositionClosedEvent
+from services.reduce_only_service import add_leftover_stops
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.logging import get_logger
@@ -63,26 +64,6 @@ def import_broker_module(broker_name: str) -> Any | None:
         return None
 
 
-def _add_leftover_stops(
-    response: dict[str, Any],
-    api_key: str | None,
-    auth_token: str,
-    broker: str,
-    analyze: bool,
-    symbol: str | None = None,
-    exchange: str | None = None,
-    product: str | None = None,
-) -> None:
-    """Name the stops, targets and GTTs a close left resting, in ``warning`` (D696)."""
-    from services.reduce_only_service import leftover_stops
-
-    warning = leftover_stops(
-        api_key, auth_token, broker, analyze, symbol or "", exchange or "", product or ""
-    )
-    if warning:
-        response["warning"] = warning.strip()
-
-
 def close_position_with_auth(
     position_data: dict[str, Any], auth_token: str, broker: str, original_data: dict[str, Any]
 ) -> tuple[bool, dict[str, Any], int]:
@@ -133,7 +114,7 @@ def close_position_with_auth(
 
         success, response, status_code = sandbox_close_position(close_data, api_key, original_data)
         if success:
-            _add_leftover_stops(
+            add_leftover_stops(
                 response,
                 api_key,
                 auth_token,
@@ -219,7 +200,7 @@ def close_position_with_auth(
     if status_code == 200:
         response_data = {"status": "success", "message": "All Open Positions Squared Off"}
         # The plugins flatten the whole account, whatever position_data names.
-        _add_leftover_stops(response_data, original_data.get("apikey"), auth_token, broker, analyze)
+        add_leftover_stops(response_data, original_data.get("apikey"), auth_token, broker, analyze)
         bus.publish(PositionClosedEvent(
             mode="live", api_type=API_TYPE,
             symbol=position_data.get("symbol", ""), exchange=position_data.get("exchange", ""),

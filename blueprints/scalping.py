@@ -905,6 +905,7 @@ def close_all():
     monitor = get_scalping_risk_monitor()
     legs = [Leg(t["symbol"], t["exchange"], t["product"]) for t in tracked]
     results = []
+    closed_legs = []
     closed = 0
     is_shown = True
     with monitor.closing(legs, mode) as closes:
@@ -947,6 +948,8 @@ def close_all():
             }
         )
         closed += ok2 and answer.has_sent
+        if ok2 and answer.has_sent:
+            closed_legs.append((leg.symbol, leg.exchange, leg.product))
         is_shown = is_shown and (ok2 or answer.is_shown_in_analyze)
 
     failed = [r for r in results if r["status"] == "error"]
@@ -970,6 +973,12 @@ def close_all():
         )
     is_shown = is_shown and not problem and not left_out
     body = {"status": status, "message": message, "results": results, "left_out": left_out}
+    if closed_legs:
+        from services.reduce_only_service import add_leftover_stops
+
+        add_leftover_stops(
+            body, api_key, auth_token, broker, mode == "analyze", legs=closed_legs
+        )
     return jsonify({**body, "is_shown": is_shown}), code
 
 

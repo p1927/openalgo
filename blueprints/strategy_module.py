@@ -1598,13 +1598,36 @@ def _stop_run_for(sid: int, reason: str, event: str | None = None):
             },
         )
 
-    return _ok(
+    body = {
+        "run_id": run_id,
+        "stop_pending": result.get("stop_pending", False),
+        "exits": result.get("exits", []),
+    }
+    _name_leftovers(body, sid, run_id, username)
+    return _ok(body)
+
+
+def _name_leftovers(body, sid: int, run_id: int, username: str, leg_id=None) -> None:
+    """``warning`` naming stops and GTTs still resting on what a manual exit closed (D696)."""
+    from services.reduce_only_service import add_leftover_stops
+    from services.strategy_module import engine, order_dispatch
+
+    legs = sorted(
         {
-            "run_id": run_id,
-            "stop_pending": result.get("stop_pending", False),
-            "exits": result.get("exits", []),
+            (row["symbol"], row["exchange"], row["product"])
+            for row in store.list_orders_for_strategy(sid, run_id=run_id)
+            if leg_id is None or str(row["leg_id"]) == str(leg_id)
         }
     )
+    run = store.get_run(run_id)
+    api_key = engine._api_key_for(username)
+    if not (legs and run and api_key):
+        return
+    auth_token, broker, error = order_dispatch.resolve_live_auth(api_key)
+    if error:
+        body["warning"] = "Check for a resting stop or GTT: the books could not be read."
+        return
+    add_leftover_stops(body, api_key, auth_token, broker, str(run.mode) == "sandbox", legs=legs)
 
 
 @strategy_module_bp.route("/api/strategies/<int:sid>/legs/<leg_id>/close", methods=["POST"])
@@ -1631,14 +1654,14 @@ def close_one_leg(sid, leg_id):
     if not result.get("ok"):
         return _error(result.get("error") or "Could not close that leg", 409)
 
-    return _ok(
-        {
-            "run_id": run_id,
-            "leg_id": leg_id,
-            "run_stopped": result.get("run_stopped", False),
-            "exits": result.get("exits", []),
-        }
-    )
+    body = {
+        "run_id": run_id,
+        "leg_id": leg_id,
+        "run_stopped": result.get("run_stopped", False),
+        "exits": result.get("exits", []),
+    }
+    _name_leftovers(body, sid, run_id, username, leg_id)
+    return _ok(body)
 
 
 @strategy_module_bp.route("/api/strategies/<int:sid>/unlock_webhook", methods=["POST"])

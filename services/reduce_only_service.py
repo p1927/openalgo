@@ -351,22 +351,31 @@ def leftover_stops(
     symbol: str,
     exchange: str,
     product: str,
+    legs: list[tuple[str, str, str]] | None = None,
 ) -> str:
     """What still rests on a position that was just closed in full, or "": unfinished LIMIT/SL
     orders and active GTTs, which would open a new position when they fill. Nothing is
     cancelled, and a book that cannot be read is said so, never passed as clean.
-    An empty ``symbol`` means every position was closed: everything resting is named."""
-    key = (_text(symbol), _text(exchange), _text(product or "MIS"))
+    An empty ``symbol`` means every position was closed: everything resting is named.
+    ``legs`` names several closed (symbol, exchange, product) at once, from one read."""
+    keys = [
+        (_text(s), _text(e), _text(p or "MIS"))
+        for s, e, p in (legs if legs is not None else [(symbol, exchange, product)])
+        if _text(s)
+    ]
+    if legs is not None and not keys:
+        return ""
+    one = keys[0][0] if len({k[0] for k in keys}) == 1 else ""
     named, unread = [], []
     try:
         for row in _orders(api_key, auth_token, broker, analyze):
             if (
                 _text(row.get("order_status")).lower() in _DONE
                 or _text(row.get("pricetype")) == "MARKET"
-                or (key[0] and not _on_leg(row, (*key, _text(row.get("action")))))
+                or (keys and not any(_on_leg(row, (*k, _text(row.get("action")))) for k in keys))
             ):
                 continue
-            on = "" if key[0] else f"{_text(row.get('symbol'))} "
+            on = "" if one else f"{_text(row.get('symbol'))} "
             named.append(
                 f"order {_order_id(row)} ({on}{_text(row.get('action'))} {_pending(row):g} "
                 f"{_text(row.get('pricetype'))})"
@@ -385,25 +394,21 @@ def leftover_stops(
         if not ok and status != 501:  # 501: this broker has no GTT
             raise _Unreadable(response.get("message"))
         for gtt in (response.get("data") or []) if ok else []:
-            if (
-                _text(gtt.get("status")) != "ACTIVE"
-                or (
-                    key[0]
-                    and (
-                        _text(gtt.get("symbol")) != key[0]
-                        or _text(gtt.get("exchange")) not in ("", key[1])
-                    )
-                )
-            ):
+            on_keys = [
+                k
+                for k in keys
+                if _text(gtt.get("symbol")) == k[0] and _text(gtt.get("exchange")) in ("", k[1])
+            ]
+            if _text(gtt.get("status")) != "ACTIVE" or (keys and not on_keys):
                 continue
-            legs = [
+            sides = [
                 f"{_text(leg.get('action'))} {leg.get('quantity')}"
                 for leg in gtt.get("legs") or []
-                if not key[0] or _text(leg.get("product")) in ("", key[2])
+                if not keys or _text(leg.get("product")) in ("", *(k[2] for k in on_keys))
             ]
-            if legs:
-                on = "" if key[0] else f"{_text(gtt.get('symbol'))} "
-                named.append(f"GTT {gtt.get('trigger_id')} ({on}{' or '.join(legs)})")
+            if sides:
+                on = "" if one else f"{_text(gtt.get('symbol'))} "
+                named.append(f"GTT {gtt.get('trigger_id')} ({on}{' or '.join(sides)})")
     except Exception:
         logger.exception("GTT book not read for resting stops")
         unread.append("GTT book")
@@ -411,13 +416,32 @@ def leftover_stops(
     text = ""
     if named:
         text = (
-            f" Still resting{f' on {key[0]}' if key[0] else ''}: {', '.join(named)}. Nothing was "
+            f" Still resting{f' on {one}' if one else ''}: {', '.join(named)}. Nothing was "
             "cancelled, and it can open a new position when it fills: cancel it if it belonged "
-            f"to {'this position' if key[0] else 'a closed position'}."
+            f"to {'this position' if one else 'a closed position'}."
         )
     if unread:
         text += f" The {' and '.join(unread)} could not be read: check for a resting stop."
     return text
+
+
+def add_leftover_stops(
+    response: dict[str, Any],
+    api_key: str | None,
+    auth_token: str,
+    broker: str,
+    analyze: bool,
+    symbol: str = "",
+    exchange: str = "",
+    product: str = "",
+    legs: list[tuple[str, str, str]] | None = None,
+) -> None:
+    """Name the stops, targets and GTTs a close left resting, in ``warning`` (D696)."""
+    warning = leftover_stops(
+        api_key, auth_token, broker, analyze, symbol, exchange, product, legs=legs
+    )
+    if warning:
+        response["warning"] = warning.strip()
 
 
 def refusal(
