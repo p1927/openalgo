@@ -1,5 +1,5 @@
 """A short never goes out ahead of its hedge, and a hedge is never sold ahead of the buy-back
-(Trade D704): acceptance is not a fill, and a lost reply is not a refusal."""
+(Trade D713): acceptance is not a fill, and a lost reply is not a refusal."""
 
 from types import SimpleNamespace
 
