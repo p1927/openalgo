@@ -636,6 +636,22 @@ def reset_all_user_funds():
         logger.exception(f"Error in scheduled auto-reset: {e}")
 
 
+def reserved_margin(user_id):
+    """Everything that holds used_margin: open positions, resting orders and active GTTs.
+
+    Leave one out and reconcile_margin(auto_fix=True) credits its margin back after any fill.
+    """
+    from database.sandbox_db import SandboxGTT, SandboxOrders
+
+    held = [p for p in SandboxPositions.query.filter_by(user_id=user_id).all() if p.quantity != 0]
+    held += SandboxOrders.query.filter(
+        SandboxOrders.user_id == user_id,
+        SandboxOrders.order_status.in_(["open", "trigger pending"]),
+    ).all()
+    held += SandboxGTT.query.filter_by(user_id=user_id, gtt_status="active").all()
+    return sum((Decimal(str(row.margin_blocked or 0)) for row in held), Decimal("0"))
+
+
 def reconcile_margin(user_id, auto_fix=True):
     """
     Reconcile used_margin in funds with actual margin blocked in positions.
@@ -651,35 +667,14 @@ def reconcile_margin(user_id, auto_fix=True):
         tuple: (has_discrepancy: bool, discrepancy_amount: Decimal, message: str)
     """
     try:
-        # Calculate total margin blocked across all open positions
-        positions = SandboxPositions.query.filter_by(user_id=user_id).all()
-        total_position_margin = sum(
-            Decimal(str(pos.margin_blocked or 0))
-            for pos in positions
-            if pos.quantity != 0  # Only count open positions
-        )
-
-        # Active GTTs hold margin too. Without counting them a resting GTT looks
-        # exactly like a leaked reservation, and with auto_fix on that would
-        # release the very margin the GTT needs to place its order when it
-        # fires.
         try:
-            from database.sandbox_db import SandboxGTT
-
-            total_gtt_margin = sum(
-                Decimal(str(gtt.margin_blocked or 0))
-                for gtt in SandboxGTT.query.filter_by(
-                    user_id=user_id, gtt_status="active"
-                ).all()
-            )
+            total_position_margin = reserved_margin(user_id)
         except Exception:
             logger.exception(
-                "Could not total active GTT margin during reconciliation; "
+                "Could not total reserved margin during reconciliation; "
                 "skipping reconciliation rather than risk releasing it"
             )
-            return False, Decimal("0"), "GTT margin unavailable; reconciliation skipped"
-
-        total_position_margin += total_gtt_margin
+            return False, Decimal("0"), "Reserved margin unavailable; reconciliation skipped"
 
         # Get current used_margin from funds
         funds = SandboxFunds.query.filter_by(user_id=user_id).first()
@@ -782,13 +777,7 @@ def validate_margin_consistency(user_id):
         tuple: (is_consistent: bool, discrepancy: Decimal)
     """
     try:
-        # Calculate total margin blocked across all open positions
-        positions = SandboxPositions.query.filter_by(user_id=user_id).all()
-        total_position_margin = sum(
-            Decimal(str(pos.margin_blocked or 0))
-            for pos in positions
-            if pos.quantity != 0  # Only count open positions
-        )
+        total_position_margin = reserved_margin(user_id)
 
         # Get current used_margin from funds
         funds = SandboxFunds.query.filter_by(user_id=user_id).first()
