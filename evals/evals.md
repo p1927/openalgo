@@ -638,7 +638,6 @@ reason. Known failures, each a product bug reported to be fixed in its own PR:
 | case | where | cause |
 |---|---|---|
 | tick-rounding-below-paise, protected-price-property-below-paise | `utils/mpp_slab.py:169` | rounds to 2 decimals after snapping, so a 0.0025 tick lands off the grid and a protected limit can cross the LTP |
-| splitorder-whole-lots, optionsorder-split-whole-lots, multiorder-leg-split-whole-lots | split, options and multi-leg services | split by units, so a split of 150 by 100 with a lot of 75 sends 100 and 50 |
 | pnl-tracker (#975) | `blueprints/pnltracker.py:604` | a partial exit overwrites the open MTM; a flip drops the excess |
 | fill-vwap (#1987) | `services/orderstatus_service.py:232` | the first fill's price, not the VWAP |
 | sandbox-margin-contract-value | `sandbox/fund_manager.py:914` | margin ignores the contract value |

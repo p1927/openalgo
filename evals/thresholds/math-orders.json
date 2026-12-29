@@ -30,22 +30,5 @@
       "abs": 0,
       "reason": "Any branch that guesses paise from a price's size is the bug class behind #1958 and #2172."
     }
-  ],
-  "known_failures": [
-    {
-      "id": "splitorder-whole-lots",
-      "issue": "no issue yet: services/split_order_service.py:204-205 split by units with no lot size",
-      "reason": "Two lots (150) with a split size of 100 send 100 and 50, neither a whole lot of 75, so the exchange rejects both."
-    },
-    {
-      "id": "optionsorder-split-whole-lots",
-      "issue": "no issue yet: services/place_options_order_service.py:234-235 split by units with no lot size",
-      "reason": "The options order splits 150 into 100 and 50 for a lot of 75."
-    },
-    {
-      "id": "multiorder-leg-split-whole-lots",
-      "issue": "no issue yet: services/options_multiorder_service.py:391-392 split by units with no lot size",
-      "reason": "A multi-order leg splits 150 into 100 and 50 for a lot of 75."
-    }
   ]
 }
