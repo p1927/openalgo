@@ -89,6 +89,8 @@ export interface UseLiveQuoteResult {
   dataSource: 'websocket' | 'rest' | 'none'
   /** Manually refresh REST data */
   refresh: () => Promise<void>
+  /** Why there is no price: what the server said about the last REST read, or null */
+  error: string | null
 }
 
 /**
@@ -133,6 +135,7 @@ export function useLiveQuote(
   const [restQuotes, setRestQuotes] = useState<QuotesData | null>(null)
   const [restDepth, setRestDepth] = useState<DepthData | null>(null)
   const [isLoadingRest, setIsLoadingRest] = useState(false)
+  const [restError, setRestError] = useState<string | null>(null)
 
   // Track last fetch time
   const lastFetchRef = useRef<number>(0)
@@ -181,6 +184,12 @@ export function useLiveQuote(
     if (!apiKey || !hasSymbol) return
 
     setIsLoadingRest(true)
+    let failure: string | null = null
+    const noteFailure = (reason: unknown) => {
+      const message = (reason as { response?: { data?: { message?: unknown } } })?.response?.data
+        ?.message
+      if (typeof message === 'string') failure = message
+    }
     try {
       // Fetch quotes and depth in parallel
       const promises: Promise<void>[] = []
@@ -194,7 +203,7 @@ export function useLiveQuote(
                 setRestQuotes(response.data)
               }
             })
-            .catch(() => {})
+            .catch(noteFailure)
         )
       }
 
@@ -207,11 +216,12 @@ export function useLiveQuote(
                 setRestDepth(response.data)
               }
             })
-            .catch(() => {})
+            .catch(noteFailure)
         )
       }
 
       await Promise.all(promises)
+      setRestError(failure)
       lastFetchRef.current = Date.now()
     } finally {
       setIsLoadingRest(false)
@@ -258,6 +268,7 @@ export function useLiveQuote(
     setQuotedFor({ symbol, exchange })
     setRestQuotes(null)
     setRestDepth(null)
+    setRestError(null)
   }
 
   // Convert REST depth format to normalized format
@@ -343,6 +354,7 @@ export function useLiveQuote(
   }, [hasWsData, restQuotes, restDepth])
 
   return {
+    error: dataWithChange.ltp ? null : restError,
     data: dataWithChange,
     isLive,
     isConnected: wsConnected,
