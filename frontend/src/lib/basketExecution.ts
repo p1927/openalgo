@@ -192,7 +192,7 @@ function refused(err: unknown): boolean {
   return status !== undefined && status >= 400 && status < 500 && status !== 408
 }
 
-const UNKNOWN_CHANGE_NOTICE =
+export const UNKNOWN_CHANGE_NOTICE =
   'No clear answer from the server: the request may have gone through. Check the order book and positions before sending it again.'
 
 /**

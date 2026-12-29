@@ -91,6 +91,7 @@ import {
   type WorkspacePane,
 } from 'openalgo-charts/workspace'
 import { API_BASE_URL } from '@/api/basePath'
+import { UNKNOWN_CHANGE_NOTICE } from '@/lib/basketExecution'
 import { deliverAlert, deliveryOf, readySound } from './alertDelivery'
 import { reportFire } from './alertLog'
 import type { AlertFacts } from './alertMessage'
@@ -226,7 +227,7 @@ export interface DrawStats {
 }
 
 import type { AgentChartCommand } from '@/lib/agent/stream'
-import type { AppMode, ThemeMode } from '@/stores/themeStore'
+import { type AppMode, type ThemeMode, useThemeStore } from '@/stores/themeStore'
 import {
   type AlertChart,
   type AlertDrawings,
@@ -340,21 +341,47 @@ export type ToastKind = 'ok' | 'err' | ''
 export class OrderQueued extends Error {}
 
 /**
- * The trade feed's `fetch`. A Semi-Auto reply has no orderid, which the feed reports only as
- * "placeorder returned no orderid", so it is recognised here, while the reply body is still readable.
+ * The trade feed's `fetch`. An Analyze screen says so on every new order, as `sendConfirmedOrder`
+ * does, so the server refuses (409) rather than send it live if the mode was switched elsewhere.
+ * A Semi-Auto reply has no orderid, which the feed reports only as "placeorder returned no
+ * orderid", so it is recognised here, while the reply body is still readable.
  */
-export const queueAwareFetch: typeof fetch = async (input, init) => {
-  const res = await fetch(input, init)
-  if (res.ok && String(input).endsWith('/api/v1/placeorder')) {
-    const body = await res
-      .clone()
-      .json()
-      .catch(() => null)
-    if (body?.status === 'success' && body.mode === 'semi_auto') {
-      throw new OrderQueued(body.message || 'Order queued for approval in Action Center')
+export function orderFeedFetch(isPaper: () => boolean): typeof fetch {
+  return async (input, init) => {
+    const newOrder = String(input).endsWith('/api/v1/placeorder')
+    const res = await fetch(
+      input,
+      newOrder && isPaper()
+        ? {
+            ...init,
+            body: JSON.stringify({ ...JSON.parse(String(init?.body)), require_analyze: true }),
+          }
+        : init
+    )
+    if (newOrder && res.status === 409) void useThemeStore.getState().syncAppMode()
+    if (newOrder && res.ok) {
+      const body = await res
+        .clone()
+        .json()
+        .catch(() => null)
+      if (body?.status === 'success' && body.mode === 'semi_auto') {
+        throw new OrderQueued(body.message || 'Order queued for approval in Action Center')
+      }
     }
+    return res
   }
-  return res
+}
+
+/**
+ * A lost reply, a 408/5xx, or a reply without an orderid may have reached the server; the trade
+ * feed's other throws refused before or at the server.
+ */
+function outcomeUnknown(e: unknown): boolean {
+  const raw = String((e as Error)?.message ?? e)
+  return (
+    !raw.startsWith('openalgo-charts:') ||
+    /returned no orderid|(placeorder|modifyorder|cancelorder) failed \((408|5\d\d)\)/.test(raw)
+  )
 }
 
 /** Broker order shape stored per on-chart line (subset shared by book + WS). */
@@ -1823,6 +1850,14 @@ export class TradingTerminal {
     this.cb.onToast(msg, kind)
   }
 
+  /** A failed order, modify or cancel from the chart, never worded as failed when it may not have. */
+  private toastSendError(e: unknown) {
+    if (e instanceof OrderQueued) return this.toast(this.cleanError(e))
+    const said = this.cleanError(e)
+    this.toast(outcomeUnknown(e) ? UNKNOWN_CHANGE_NOTICE : said, 'err')
+    this.pollBook()
+  }
+
   private tradeMode(): AppMode {
     return this.getTheme().appMode
   }
@@ -2420,7 +2455,7 @@ export class TradingTerminal {
       this.toast(`placed ${summary} (id ${r.orderId})`, 'ok')
       this.pollBook()
     } catch (e) {
-      this.toast(this.cleanError(e), e instanceof OrderQueued ? '' : 'err')
+      this.toastSendError(e)
     }
   }
 
@@ -2453,13 +2488,7 @@ export class TradingTerminal {
       return { orderId: r.orderId }
     } catch (e) {
       if (e instanceof OrderQueued) return { mode: 'semi_auto' }
-      // A lost reply, a 408/5xx, or a reply without an orderid may have
-      // reached the server; the feed's other throws refused before or at the server.
-      const raw = String((e as Error)?.message ?? e)
-      const outcomeUnknown =
-        !raw.startsWith('openalgo-charts:') ||
-        /returned no orderid|placeorder failed \((408|5\d\d)\)/.test(raw)
-      throw Object.assign(new Error(this.cleanError(e)), { outcomeUnknown })
+      throw Object.assign(new Error(this.cleanError(e)), { outcomeUnknown: outcomeUnknown(e) })
     }
   }
 
@@ -2483,7 +2512,7 @@ export class TradingTerminal {
       this.toast('position closed', 'ok')
       this.pollBook()
     } catch (e) {
-      this.toast(this.cleanError(e), e instanceof OrderQueued ? '' : 'err')
+      this.toastSendError(e)
     }
   }
 
@@ -2887,10 +2916,7 @@ export class TradingTerminal {
         const stop = rec.order.type === 'SL' || rec.order.type === 'SL-M'
         this.trade!.modify(oid, stop ? { triggerPrice: px } : { price: px })
           .then(() => this.pollBook())
-          .catch((e) => {
-            this.toast(this.cleanError(e), 'err')
-            this.pollBook()
-          })
+          .catch((e) => this.toastSendError(e))
       }
     )
     this.chart.subscribeClick((id) => {
@@ -2905,7 +2931,7 @@ export class TradingTerminal {
             this.toast(`order ${oid} cancelled`, 'ok')
             this.pollBook()
           })
-          .catch((e) => this.toast(this.cleanError(e), 'err'))
+          .catch((e) => this.toastSendError(e))
       }
     })
     if (this.cb.onContextMenu) {
@@ -8084,7 +8110,7 @@ export class TradingTerminal {
       baseUrl: '',
       apiKey: this.apiKey,
       strategy: STRATEGY,
-      fetchImpl: queueAwareFetch,
+      fetchImpl: orderFeedFetch(() => this.tradeMode() === 'analyzer'),
     })
 
     // broker-supported intervals → the timeframe dropdown
