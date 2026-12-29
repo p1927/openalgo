@@ -398,8 +398,15 @@ class GTTManager:
 
     # -- modify / cancel / list -------------------------------------------
 
-    def modify_gtt(self, trigger_id: str, gtt_data: dict) -> tuple[bool, dict, int]:
-        """Re-price an active GTT, reconciling the margin difference."""
+    def modify_gtt(
+        self, trigger_id: str, gtt_data: dict, last_price: float = 0
+    ) -> tuple[bool, dict, int]:
+        """Re-price an active GTT, reconciling the margin difference.
+
+        ``last_price`` is the current LTP, 0 when unknown. A SINGLE trigger that
+        is moved takes its side from it, as a broker comparing with the last
+        price would; otherwise a trigger moved across the market fires at once.
+        """
         try:
             gtt = self._get_active_gtt(trigger_id)
             if gtt is None:
@@ -436,6 +443,13 @@ class GTTManager:
                 if margin is None:
                     return False, {"status": "error", "mode": "analyze", "message": error}, 400
                 leg["margin"] = margin
+
+            # An unmoved trigger keeps its side: it may be crossed and waiting to fire.
+            if gtt.trigger_type == "single" and last_price:
+                moved, price = legs[0], Decimal(str(legs[0]["trigger_price"]))
+                ltp = Decimal(str(last_price))
+                if price != gtt.legs[0].trigger_price and price != ltp:
+                    moved["direction"] = "above" if price > ltp else "below"
 
             margins = [leg["margin"] for leg in legs]
             if gtt.trigger_type == "two-leg" and _oco_margin_mode() == "max":

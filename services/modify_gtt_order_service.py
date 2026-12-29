@@ -50,10 +50,14 @@ def modify_gtt_order_with_auth(
     trigger_id = order_data.get("trigger_id", "")
 
     if get_analyze_mode():
+        from services.place_gtt_order_service import _fetch_last_price_for_sandbox
         from services.sandbox_service import sandbox_modify_gtt_order
 
+        last_price = _fetch_last_price_for_sandbox(
+            order_data.get("symbol", ""), order_data.get("exchange", ""), api_key
+        )
         success, response, status_code = sandbox_modify_gtt_order(
-            trigger_id, order_data, api_key
+            trigger_id, order_data, api_key, last_price
         )
         if success:
             bus.publish(GTTModifiedEvent(

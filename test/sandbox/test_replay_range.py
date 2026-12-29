@@ -15,10 +15,12 @@ from database.sandbox_db import (
     db_session,
 )
 from sandbox import replay_range
+from sandbox.catch_up_processor import catch_up_gtts
 from sandbox.execution_engine import ExecutionEngine
 from sandbox.fund_manager import FundManager
 from sandbox.gtt_manager import GTTManager
 from sandbox.order_manager import OrderManager
+from sandbox.websocket_execution_engine import WebSocketExecutionEngine
 
 USER = "replay-range-user"
 PLACED = 1000.0
@@ -26,6 +28,7 @@ PLACED = 1000.0
 
 def _wipe():
     replay_range._since.clear()
+    replay_range._swept_minute = None
     ids = [g.gtt_id for g in SandboxGTT.query.filter_by(user_id=USER)]
     SandboxGTTLeg.query.filter(SandboxGTTLeg.gtt_id.in_(ids)).delete()
     for model in (SandboxGTT, SandboxOrders, SandboxTrades, SandboxFunds, SandboxPositions):
@@ -41,9 +44,17 @@ def market(monkeypatch):
         now = PLACED
         bars: list = []
         ltp = 100
+        stale = False
 
         def quote(self, *args, **kwargs):
-            return {"ltp": self.ltp, "bid": 0, "ask": 0, "high": 101, "low": 80}
+            return {
+                "ltp": self.ltp,
+                "bid": 0,
+                "ask": 0,
+                "high": 120,
+                "low": 80,
+                "stale": self.stale,
+            }
 
         def bar(self, ts, open_=100, high=101, low=99):
             return {"timestamp": ts, "open": open_, "high": high, "low": low, "close": 100}
@@ -261,6 +272,41 @@ def test_an_oco_fires_the_leg_a_bar_reached_first(market):
     market.look()
 
     assert [level for _child, level in _fired(gtt_id)] == [110.0]
+
+
+def test_a_tick_is_judged_after_the_bars_completed_before_it(market):
+    gtt_id = _gtt(market, triggerprice_sl=90, stoploss=95, triggerprice_tg=110, target=111)
+    market.bars = [market.bar(PLACED + 60, low=89), market.bar(PLACED + 120, high=111)]
+    market.now = PLACED + 180
+    engine = WebSocketExecutionEngine()
+    engine._running = True
+    with engine._lock:
+        engine._pending_gtt_index["NSE:ZEEL"] = [
+            leg.id for leg in SandboxGTT.query.filter_by(gtt_id=gtt_id).one().legs
+        ]
+
+    engine._on_market_data({"symbol": "ZEEL", "exchange": "NSE", "data": {"ltp": 111}})
+
+    assert [level for _child, level in _fired(gtt_id)] == [90.0]
+
+
+def test_catch_up_fires_no_gtt_on_a_stale_price(market):
+    gtt_id = _gtt(market, triggerprice_sl=90, stoploss=95, triggerprice_tg=110, target=111)
+    market.ltp, market.stale = 112, True
+
+    catch_up_gtts()
+
+    assert _fired(gtt_id) == []
+
+
+def test_catch_up_fills_the_leg_a_bar_reached_before_the_quote(market):
+    gtt_id = _gtt(market, triggerprice_sl=90, stoploss=95, triggerprice_tg=110, target=111)
+    market.bars = [market.bar(PLACED + 60, low=89)]
+    market.now, market.ltp = PLACED + 180, 112
+
+    catch_up_gtts()
+
+    assert [level for _child, level in _fired(gtt_id)] == [90.0]
 
 
 def test_a_refused_gtt_fire_is_not_retried_from_the_same_bar(market, monkeypatch):

@@ -12,6 +12,7 @@ the first price that touched it.
 from __future__ import annotations
 
 import heapq
+import threading
 from datetime import datetime
 from decimal import Decimal
 
@@ -27,6 +28,11 @@ IST = pytz.timezone("Asia/Kolkata")
 
 #: orderid, or "gtt:<leg id>" -> (terms, replay epoch from which bars may fill it)
 _since: dict[str, tuple[tuple, float]] = {}
+
+# One sweep at a time: a tick must not be judged while another thread's sweep is still filling.
+_sweep_lock = threading.RLock()
+#: the replay minute the last finished sweep read the bars up to
+_swept_minute: int | None = None
 
 
 def replay_now() -> float | None:
@@ -147,6 +153,24 @@ def _book(price: Decimal) -> tuple[float, float]:
 
 def sweep(engine) -> None:
     """Fill or trigger the resting orders and GTTs whose level traded inside a replayed bar."""
+    with _sweep_lock:
+        _sweep(engine)
+
+
+def sweep_new_bar(engine) -> None:
+    """Call before judging a price: sweep if a bar has completed since the last sweep.
+
+    A tick or quote shows only where the price is now, so a level an earlier bar reached must fill
+    first. Within the forming bar the clipped range is the path the ticks walk.
+    """
+    with _sweep_lock:
+        now = replay_now()
+        if now is not None and int(now // 60) != _swept_minute:
+            _sweep(engine)
+
+
+def _sweep(engine) -> None:
+    global _swept_minute
     from sandbox import gtt_manager
     from sandbox.replay_pass import end_previous_pass, of_this_pass
     from sandbox.squareoff_manager import SquareOffManager
@@ -225,6 +249,7 @@ def sweep(engine) -> None:
         if order.order_status != waiting:  # an SL released: its limit waits for later bars
             _since[order.orderid] = (_terms(order), start)
         queue_next(turn, order, start)
+    _swept_minute = int(now // 60)
 
 
 def _first_gtt_touch(rows: list, now: float, bars_by_symbol: dict) -> tuple | None:

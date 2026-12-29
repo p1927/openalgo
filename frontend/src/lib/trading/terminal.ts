@@ -1450,6 +1450,8 @@ export class TradingTerminal {
   private lastFireAt = 0
   /** A position close is on its way; a second click would reverse the position. */
   private exiting = false
+  /** `exchange:symbol` to the `product:net` a close was sent for, while the book still shows it. */
+  private closeSent = new Map<string, string>()
   /** The theme the live chart was built with; the trade buttons derive from it. */
   private chartTheme: ChartTheme | null = null
 
@@ -2292,6 +2294,11 @@ export class TradingTerminal {
       this.chart.removePrimitive(this.posLine)
       this.posLine = null
     }
+    if (this.sym) {
+      const key = `${this.sym.exchange}:${this.sym.symbol}`
+      const shown = pos && `${pos.product ?? ''}:${Number(pos.quantity)}`
+      if (this.closeSent.get(key) !== shown) this.closeSent.delete(key)
+    }
     this.position = pos
       ? {
           net: Number(pos.quantity),
@@ -2497,6 +2504,18 @@ export class TradingTerminal {
   async exitPosition() {
     if (this.refuseWhileReplaying()) return
     if (!this.trade || !this.position || !this.sym || this.exiting) return
+    const key = `${this.sym.exchange}:${this.sym.symbol}`
+    const shown = `${this.position.product}:${this.position.net}`
+    // A queued or unanswered close, or a lagging book, leaves the old position on
+    // screen: say so first, and send another only on the click after.
+    if (this.closeSent.get(key) === shown) {
+      this.closeSent.delete(key)
+      this.toast(
+        'A close was already sent for this position. Check the order book; close again to send another.',
+        'err'
+      )
+      return
+    }
     this.exiting = true
     const qty = Math.abs(this.position.net)
     const side: OrderSide = this.position.net > 0 ? 'SELL' : 'BUY'
@@ -2512,10 +2531,12 @@ export class TradingTerminal {
         product: (this.position.product || this.product) as 'CNC' | 'NRML' | 'MIS',
         mode: this.tradeMode(),
       })
+      this.closeSent.set(key, shown)
       this.toast('position closed', 'ok')
       // Held until the book is re-read, so the next click sees the closed position.
       await this.pollBook()
     } catch (e) {
+      if (e instanceof OrderQueued || outcomeUnknown(e)) this.closeSent.set(key, shown)
       this.toastSendError(e)
     } finally {
       this.exiting = false

@@ -8,6 +8,14 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Replayed GTT triggers
+
+- **In a replay, a live tick no longer fires ahead of an earlier bar.** The
+  default WebSocket engine could fire an OCO's target although the stop had
+  traded first.
+- **The login and restart catch-up fires no GTT on a stale price,** which could
+  cancel the other leg of an OCO.
+
 ### Changing a GTT, and closing a position from the chart
 
 - **Saving a single-trigger GTT keeps its trigger on the side it was on.** The
