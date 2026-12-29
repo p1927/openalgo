@@ -216,6 +216,7 @@ EVENT_KINDS = (
     "leg_close_manual",
     "leg_expiry_fallback",
     "order_ack_unrecorded",
+    "order_lost_reply_resolved",
     # Per-leg risk
     "leg_sl_hit",
     "leg_target_hit",

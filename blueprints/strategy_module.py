@@ -1641,6 +1641,40 @@ def close_one_leg(sid, leg_id):
     )
 
 
+@strategy_module_bp.route(
+    "/api/strategies/<int:sid>/orders/<int:order_id>/resolve", methods=["POST"]
+)
+@check_session_validity
+@_api_limit
+def resolve_lost_order(sid, order_id):
+    """Settle an order whose broker reply was lost (Trade D714).
+
+    Body: ``{"outcome": "filled"|"not_sent", "broker_order_id"?, "average_price"?,
+    "confirm_earlier_day"?}``. Nothing is ever sent to the broker.
+    """
+    username, _row, error = _resolve(sid)
+    if error:
+        return error
+    payload, error = _json_body()
+    if error:
+        return error
+
+    from services.strategy_module import lost_reply
+
+    result = lost_reply.resolve(
+        sid,
+        order_id,
+        username,
+        outcome=str(payload.get("outcome") or ""),
+        broker_order_id=str(payload.get("broker_order_id") or "") or None,
+        average_price=payload.get("average_price"),
+        confirm_earlier_day=payload.get("confirm_earlier_day") is True,
+    )
+    if not result["ok"]:
+        return _error(result["error"], 409)
+    return _ok({"order_id": order_id, "order_status": result["status"]})
+
+
 @strategy_module_bp.route("/api/strategies/<int:sid>/unlock_webhook", methods=["POST"])
 @check_session_validity
 @_api_limit
