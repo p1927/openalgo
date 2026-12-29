@@ -345,8 +345,11 @@ class FundManager:
                 logger.exception(f"Error blocking margin for user {self.user_id}: {e}")
                 return False, f"Error blocking margin: {str(e)}"
 
-    def release_margin(self, amount, realized_pnl=0, description=""):
-        """Release blocked margin and update P&L"""
+    def release_margin(self, amount, realized_pnl=0, description="", commit=True):
+        """Release blocked margin and update P&L.
+
+        ``commit=False`` leaves the change in the caller's transaction (and lets errors raise), so a
+        fill's funds, trade and position land together or not at all."""
         with self._lock:
             try:
                 funds = self._ensure_funds_initialized()
@@ -393,7 +396,8 @@ class FundManager:
                 ) + realized_pnl
                 funds.total_pnl = funds.realized_pnl + funds.unrealized_pnl
 
-                db_session.commit()
+                if commit:
+                    db_session.commit()
 
                 logger.info(
                     f"Released ₹{amount} margin for user {self.user_id}. Realized P&L: ₹{realized_pnl}. {description}"
@@ -401,6 +405,8 @@ class FundManager:
                 return True, f"Margin released: ₹{amount}, P&L: ₹{realized_pnl}"
 
             except Exception as e:
+                if not commit:
+                    raise
                 db_session.rollback()
                 logger.exception(f"Error releasing margin for user {self.user_id}: {e}")
                 return False, f"Error releasing margin: {str(e)}"
