@@ -463,17 +463,15 @@ class ExecutionEngine:
                     execution_price = order.price  # Fill at limit price
 
             elif order.price_type == "SL":
-                # Stop Loss Limit order
-                # SL BUY: When LTP >= trigger price, order activates. Execute at LTP if LTP <= limit price
-                # SL SELL: When LTP <= trigger price, order activates. Execute at LTP if LTP >= limit price
-                if order.action == "BUY" and ltp >= order.trigger_price:
-                    if ltp <= order.price:
-                        should_execute = True
-                        execution_price = ltp  # Execute at current market price (LTP)
-                elif order.action == "SELL" and ltp <= order.trigger_price:
-                    if ltp >= order.price:
-                        should_execute = True
-                        execution_price = ltp  # Execute at current market price (LTP)
+                # Stop Loss Limit order. An "open" SL order has already triggered (an untriggered one
+                # rests as "trigger pending"), so it is a resting limit order: it fills at its limit
+                # whenever the market crosses it, even after the price has gone back past the trigger.
+                if order.action == "BUY" and ltp <= order.price:
+                    should_execute = True
+                    execution_price = order.price
+                elif order.action == "SELL" and ltp >= order.price:
+                    should_execute = True
+                    execution_price = order.price
 
             elif order.price_type == "SL-M":
                 # Stop Loss Market order
@@ -507,10 +505,8 @@ class ExecutionEngine:
         simultaneous trigger+limit match as an instant fill rather than an
         observable middle state). Otherwise it transitions to "open" - now
         resting live in the regular order book, unfilled - and the unmodified
-        SL branch in _process_order picks it up on subsequent ticks exactly
-        like any other open SL order (re-checking the trigger condition there
-        is safe: once crossed, BUY prices staying at/above trigger, or SELL
-        prices staying at/below it, keep satisfying the same comparison).
+        SL branch in _process_order picks it up on subsequent ticks
+        like a resting limit order: the trigger is not checked again.
         """
         try:
             trigger_met = False
