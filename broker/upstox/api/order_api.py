@@ -33,6 +33,7 @@ from utils.position_read import (
     refuse_smart_order_on_read_failure,
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -489,7 +490,12 @@ def close_all_positions(current_api_key, auth):
 
         refused = 0
         attempted = 0
-        for position in positions_response["data"]:
+        book = SquareOff(
+            positions_response["data"],
+            lambda p: p.get("quantity"),
+            lambda p: p.get("exchange"),
+        )
+        for position in book:
             if int(position.get("quantity", 0)) == 0:
                 continue
 
@@ -501,6 +507,7 @@ def close_all_positions(current_api_key, auth):
                 logger.warning(
                     f"Could not find symbol for instrument token {position['instrument_token']}. Skipping position."
                 )
+                book.sent(False)
                 continue
 
             place_order_payload = {
@@ -514,11 +521,14 @@ def close_all_positions(current_api_key, auth):
                 "quantity": str(quantity),
             }
             logger.debug(f"Closing position with payload: {place_order_payload}")
-            res, api_response, _ = place_order_api(place_order_payload, auth)
+            res, api_response, orderid = place_order_api(place_order_payload, auth)
+            book.sent(orderid)
             attempted += 1
             if isinstance(res, BusyResponse):
                 refused += 1
             logger.debug(f"Close position response for {symbol}: {api_response}")
+        if book.held:
+            return {"status": "error", "message": book.problem()}, 500
 
         if refused:
             # Only under the gthread worker, where the order window refuses a
@@ -535,6 +545,8 @@ def close_all_positions(current_api_key, auth):
             }, 429
 
         logger.debug("Successfully initiated closing of all open positions.")
+        if book.refused:
+            return {"status": "error", "message": book.problem()}, 500
         return {"status": "success", "message": "All Open Positions SquaredOff"}, 200
 
     except BrokerBusyError:

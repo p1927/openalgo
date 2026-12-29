@@ -58,6 +58,7 @@ from utils.position_read import (
     says_no_positions,
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -1398,7 +1399,12 @@ def close_all_positions(token=None, auth=None):
         failure_count = 0
         detailed_results = []
 
-        for position in positions:
+        book = SquareOff(
+            positions,
+            lambda p: _num(p.get("net_quantity", p.get("quantity", 0))),
+            lambda p: p.get("exchange"),
+        )
+        for position in book:
             try:
                 net_qty = int(_num(position.get("net_quantity", position.get("quantity", 0))))
                 if net_qty == 0:
@@ -1430,6 +1436,7 @@ def close_all_positions(token=None, auth=None):
 
                 # Place the order
                 res, api_response, order_id = place_order_api(place_order_payload, auth)
+                book.sent(order_id)
                 logger.debug(f"Square-off response: {api_response}, order_id: {order_id}")
 
                 # Enhanced logging for detailed tracking
@@ -1471,11 +1478,14 @@ def close_all_positions(token=None, auth=None):
             except BrokerBusyError:
                 raise
             except Exception as e:
+                book.sent(False)
                 logger.exception(f"Error processing position {position}: {str(e)}")
                 failure_count += 1
                 detailed_results.append(
                     {"symbol": trading_symbol, "status": "error", "error_message": str(e)}
                 )
+        if book.refused:
+            return {"status": "error", "message": book.problem()}, 500
 
         msg = f"Squared off {success_count} positions. Failed: {failure_count}"
         logger.debug(msg)

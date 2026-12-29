@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from database.auth_db import get_auth_token_broker
 from services.broker_busy import BrokerBusyError, broker_busy_result
 from utils.logging import get_logger
-from utils.position_read import PositionBookUnreadable
+from utils.position_read import PositionBookUnreadable, says_no_positions
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -125,12 +125,18 @@ def get_positionbook_with_auth(
         # Get positions data using broker's implementation
         positions_data = broker_funcs["get_positions"](auth_token)
 
-        if "status" in positions_data and positions_data["status"] == "error":
+        failed = "status" in positions_data and (
+            positions_data["status"] == "error"
+            or (positions_data["status"] == "failure" and not says_no_positions(positions_data))
+        )
+        if failed:
             return (
                 False,
                 {
                     "status": "error",
-                    "message": positions_data.get("message", "Error fetching positions data"),
+                    "message": positions_data.get("message")
+                    or (positions_data.get("error") or {}).get("msg")
+                    or "Error fetching positions data",
                 },
                 500,
             )

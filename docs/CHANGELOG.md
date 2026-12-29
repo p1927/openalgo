@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Order actions under the dev server
+
+- **Cancel, modify, close and other actions work under `npm run dev` again.**
+  The dev server forwarded a list of routes and these were not on it, so they
+  failed with "not found". A built install was not affected.
+
 ### Replayed GTT triggers
 
 - **In a replay, a live tick no longer fires ahead of an earlier bar.** The

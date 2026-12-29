@@ -933,6 +933,8 @@ describe('a Semi-Auto queued order on the chart', () => {
 describe('a chart order sent from an Analyze screen, or left unanswered', () => {
   afterEach(() => vi.unstubAllGlobals())
 
+  const held = async () => ({ quantity: 1, average_price: 100, product: 'MIS' })
+
   const exit = async (mode: 'live' | 'analyzer', reply: () => Promise<Response>) => {
     const send = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) =>
       String(input).endsWith('/analyzer/')
@@ -945,6 +947,7 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
       refuseWhileReplaying: () => false,
       tradeMode: () => mode,
       pollBook: () => {},
+      readPosition: held,
       cb: { onToast: (message: string, kind: string) => toasts.push([message, kind]) },
       closeSent: new Map(),
       position: { net: 1, avg: 100, product: 'MIS' },
@@ -971,6 +974,7 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
       refuseWhileReplaying: () => false,
       tradeMode: () => 'live',
       pollBook: async () => {},
+      readPosition: held,
       cb: { onToast: () => {} },
       closeSent: new Map(),
       position: { net: 1, avg: 100, product: 'MIS' },
@@ -984,12 +988,164 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
     expect(place).toHaveBeenCalledTimes(2)
   })
 
+  it.each([
+    [75, []],
+    [25, [25]],
+  ])('leaves out a close already waiting to fill (%s waiting)', async (waiting, sent) => {
+    const place = vi.fn(async () => {})
+    const order = { symbol: 'BHEL', exchange: 'NSE', product: 'MIS', side: 'SELL', type: 'MARKET' }
+    const page = Object.assign(Object.create(TradingTerminal.prototype), {
+      refuseWhileReplaying: () => false,
+      tradeMode: () => 'live',
+      pollBook: async () => {},
+      readPosition: async () => ({ quantity: page.position.net, product: 'MIS' }),
+      cb: { onToast: () => {} },
+      closeSent: new Map(),
+      position: { net: sent.length ? waiting + sent[0] : waiting, avg: 100, product: 'MIS' },
+      sym: { symbol: 'BHEL', exchange: 'NSE' },
+      trade: {
+        place,
+        getOrders: async () => [{ ...order, qty: waiting, filledQty: 0, status: 'working' }],
+      },
+    })
+    await page.exitPosition()
+    expect(place.mock.calls.map((call) => (call as unknown as [{ qty: number }])[0].qty)).toEqual(
+      sent
+    )
+  })
+
+  it('sends nothing when the order book never answers, and frees the button', async () => {
+    const timer = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timer.signal)
+    const send = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+        })
+    )
+    vi.stubGlobal('fetch', send)
+    const toasts: string[] = []
+    const page = Object.assign(Object.create(TradingTerminal.prototype), {
+      refuseWhileReplaying: () => false,
+      tradeMode: () => 'live',
+      pollBook: async () => {},
+      readPosition: held,
+      cb: { onToast: (message: string) => toasts.push(message) },
+      closeSent: new Map(),
+      position: { net: 1, avg: 100, product: 'MIS' },
+      sym: { symbol: 'BHEL', exchange: 'NSE' },
+      trade: new OpenAlgoTradeFeed({
+        baseUrl: '',
+        apiKey: 'k',
+        fetchImpl: orderFeedFetch(() => false),
+      }),
+    })
+    const exiting = page.exitPosition()
+    await vi.waitFor(() => expect(send).toHaveBeenCalled())
+    timer.abort(new DOMException('timed out', 'TimeoutError'))
+    await exiting
+    timeout.mockRestore()
+    expect(send.mock.calls.map(([input]) => String(input))).toEqual(['/api/v1/orderbook'])
+    expect(toasts).toEqual([expect.stringContaining('no close was sent')])
+    expect(page.exiting).toBe(false)
+  })
+
+  // A 200 whose body is not the JSON reply: a dropped connection or a proxy page.
+  const unreadable = async () => new Response('<html>', { status: 200 })
+
+  it('keeps the position line when the position book reply cannot be read', async () => {
+    vi.stubGlobal('fetch', vi.fn(unreadable))
+    const position = { net: 1, avg: 100, product: 'MIS' }
+    const page = Object.assign(Object.create(TradingTerminal.prototype), {
+      chart: {},
+      position,
+      sym: { symbol: 'BHEL', exchange: 'NSE' },
+      trade: { getOrders: async () => [] },
+      orderLines: new Map(),
+      closeSent: new Map(),
+    })
+    await page.pollBook()
+    expect(page.position).toBe(position)
+  })
+
+  const bookOf = (quantity: number) => async () =>
+    Response.json({
+      status: 'success',
+      data: quantity ? [{ symbol: 'BHEL', exchange: 'NSE', product: 'MIS', quantity }] : [],
+    })
+
+  it.each([
+    ['cannot be read', unreadable, "Close it in your broker's app, or place a SELL order"],
+    ['says it is flat', bookOf(0), 'has changed'],
+    ['shows another size', bookOf(2), 'has changed'],
+  ])('sends no close on a stale line when the position book %s', async (_name, book, said) => {
+    vi.stubGlobal('fetch', vi.fn(book))
+    const place = vi.fn(async () => {})
+    const toasts: string[] = []
+    const page = Object.assign(Object.create(TradingTerminal.prototype), {
+      refuseWhileReplaying: () => false,
+      tradeMode: () => 'live',
+      pollBook: async () => {},
+      cb: { onToast: (message: string) => toasts.push(message) },
+      closeSent: new Map(),
+      position: { net: 1, avg: 100, product: 'MIS' },
+      sym: { symbol: 'BHEL', exchange: 'NSE' },
+      trade: { place },
+    })
+    await page.exitPosition()
+    expect(place).not.toHaveBeenCalled()
+    expect(toasts).toEqual([expect.stringContaining(said)])
+    expect(page.exiting).toBe(false)
+  })
+
+  it.each([
+    ['cannot be read', unreadable],
+    ['says it is flat', bookOf(0)],
+  ])('sends no second close when the position book %s', async (_name, book) => {
+    vi.stubGlobal('fetch', vi.fn(book).mockImplementationOnce(bookOf(1)))
+    const place = vi.fn(async () => {})
+    const page = Object.assign(Object.create(TradingTerminal.prototype), {
+      refuseWhileReplaying: () => false,
+      tradeMode: () => 'live',
+      pollBook: async () => {},
+      cb: { onToast: () => {} },
+      closeSent: new Map(),
+      position: { net: 1, avg: 100, product: 'MIS' },
+      sym: { symbol: 'BHEL', exchange: 'NSE' },
+      trade: { place },
+    })
+    await page.exitPosition() // sent; the re-read fails, so the line stays
+    await page.exitPosition() // warned
+    await page.exitPosition() // confirmed
+    await page.exitPosition()
+    expect(place).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends nothing when the chart moves to another symbol while the position is read', async () => {
+    const place = vi.fn(async () => {})
+    const page = Object.assign(Object.create(TradingTerminal.prototype), {
+      refuseWhileReplaying: () => false,
+      readPosition: async () => {
+        page.sym = { symbol: 'SBIN', exchange: 'NSE' }
+        return held()
+      },
+      closeSent: new Map(),
+      position: { net: 1, avg: 100, product: 'MIS' },
+      sym: { symbol: 'BHEL', exchange: 'NSE' },
+      trade: { place },
+    })
+    await page.exitPosition()
+    expect(place).not.toHaveBeenCalled()
+    expect(page.exiting).toBe(false)
+  })
+
   it('sends one close for a double click, and the next close after it', async () => {
     const place = vi.fn(async () => {})
     const page = Object.assign(Object.create(TradingTerminal.prototype), {
       refuseWhileReplaying: () => false,
       tradeMode: () => 'live',
       pollBook: async () => {},
+      readPosition: async () => ({ quantity: page.position.net, product: 'MIS' }),
       cb: { onToast: () => {} },
       closeSent: new Map(),
       position: { net: 1, avg: 100, product: 'MIS' },

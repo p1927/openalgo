@@ -923,6 +923,16 @@ class TestModifyImmutability:
         assert mgr.modify_gtt(trigger_id, payload)[0] is True
 
 
+class TestPlaceAcrossTheMarket:
+    def test_a_single_trigger_takes_the_side_of_the_price(self, clean_gtt_user):
+        """triggerprice_sl above the market used to read "below" and fire at once; modify already takes the price side."""
+        from database.sandbox_db import SandboxGTTLeg
+
+        ok, response, _ = GTTManager(GTT_TEST_USER).place_gtt(_single_gtt(trigger=110.0, price=110.0), last_price=100)
+        assert ok, response
+        assert SandboxGTTLeg.query.filter_by(gtt_id=response["trigger_id"]).one().trigger_direction == "above"
+
+
 class TestModifyAcrossTheMarket:
     @pytest.mark.parametrize(
         "trigger,ltp,direction",
@@ -940,6 +950,24 @@ class TestModifyAcrossTheMarket:
         assert mgr.modify_gtt(trigger_id, _single_gtt(trigger=trigger), last_price=ltp)[0]
         leg = SandboxGTTLeg.query.filter_by(gtt_id=trigger_id).one()
         assert leg.trigger_direction == direction
+
+    def test_the_modify_service_hands_the_quote_to_the_sandbox(self, monkeypatch):
+        from services import modify_gtt_order_service as service
+        from services import place_gtt_order_service, sandbox_service
+
+        seen = []
+        monkeypatch.setattr(service, "get_analyze_mode", lambda: True)
+        monkeypatch.setattr(service.bus, "publish", lambda event: None)
+        monkeypatch.setattr(
+            place_gtt_order_service, "_fetch_last_price_for_sandbox", lambda *a: 100.0
+        )
+        monkeypatch.setattr(
+            sandbox_service,
+            "sandbox_modify_gtt_order",
+            lambda *args: seen.append(args[-1]) or (True, {"status": "success"}, 200),
+        )
+        service.modify_gtt_order_with_auth({"trigger_id": "t"}, "", "", {"apikey": "k"})
+        assert seen == [100.0]
 
 
 class TestTimezoneAwareExpiry:
