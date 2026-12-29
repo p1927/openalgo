@@ -462,7 +462,7 @@ def pytest_configure(config):
 
 @pytest.fixture(autouse=True)
 def exchange_always_open(request, monkeypatch):
-    """Paper fills need an open exchange (Trade D679); a test must not depend on the day or hour it runs.
+    """Paper fills need an open exchange (Trade D686); a test must not depend on the day or hour it runs.
     ``@pytest.mark.market_clock`` keeps the real calendar."""
     if request.node.get_closest_marker("market_clock"):
         return

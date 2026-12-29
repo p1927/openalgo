@@ -45,7 +45,7 @@ def day_order_lapsed(order, now):
 
 def market_closed(symbol, exchange, now):
     """Is this contract's market shut at ``now``, the broker clock? No exchange trades outside its
-    session, so paper fills nothing then: the order rests until it opens (Trade D679). An exchange the
+    session, so paper fills nothing then: the order rests until it opens (Trade D686). An exchange the
     calendar does not cover is never shut.
     """
     from database.market_calendar_db import CRYPTO_EXCHANGES, SUPPORTED_EXCHANGES

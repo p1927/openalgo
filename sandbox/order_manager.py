@@ -69,7 +69,7 @@ _last_order_seq = -1
 
 def exchange_rule_refusal(symbol, exchange, *prices):
     """Why the exchange would refuse an order on this symbol at these prices (a falsy price is none), else
-    None: an index is not tradable (Trade D679), a price is a multiple of the tick size (Trade D679)."""
+    None: an index is not tradable (Trade D686), a price is a multiple of the tick size (Trade D686)."""
     if str(exchange).upper().endswith("_INDEX"):
         return f"{symbol} is an index and cannot be traded: order its future or option"
     info = get_symbol_info(symbol, str(exchange).upper())

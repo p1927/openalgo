@@ -1,4 +1,4 @@
-"""Paper refuses or holds what the exchange would (Trade D679): no fill while the market is closed, no
+"""Paper refuses or holds what the exchange would (Trade D686): no fill while the market is closed, no
 order on an index, no price off the tick."""
 
 from datetime import datetime
