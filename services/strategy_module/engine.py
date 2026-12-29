@@ -1813,7 +1813,7 @@ def _exit_legs(
                 f"Exit {action} {quantity} {leg['symbol']} placed ({kind})"
                 if result.ok
                 else f"Reply lost on the exit for leg {leg['leg_id']}: it may be at the broker. "
-                "Check the order book; it is not re-sent."
+                f"Check the order book; it is not re-sent. {result.error or ''}".rstrip()
                 if result.unknown is True
                 else f"Exit rejected on leg {leg['leg_id']}: {result.error}"
             ),

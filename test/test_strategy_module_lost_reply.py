@@ -189,3 +189,25 @@ def test_a_lost_reply_that_cannot_be_written_leaves_no_unbindable_witness(lost, 
     )
 
     assert store.list_order_ack_events(lost.run_id) == []
+
+
+def test_a_sliced_exit_is_held_and_resolved_from_every_slice(lost, monkeypatch):
+    """Several freeze-slice order ids: never followed by the first alone (it would exit again)."""
+    result = order_dispatch._normalise(True, {"orderid": "A", "orderids": ["A", "B"]})
+    assert not result.ok and result.unknown and result.broker_order_id is None
+    assert "A, B" in result.error
+
+    monkeypatch.setattr(engine, "apply_fill", lambda *a, **k: None)
+    half = {"quantity": 30, "filled_quantity": 30}
+    rest = {"quantity": 45, "filled_quantity": 45, "average_price": 100.0}
+    _book(monkeypatch, [_entry("A", **half), _entry("B", "open", quantity=45)])
+    assert not _resolve(lost, outcome="filled", broker_order_id="A, B")["ok"]
+
+    _book(monkeypatch, [_entry("A", **half), _entry("B", **rest)])
+    assert _resolve(lost, outcome="filled", broker_order_id="A, B") == {
+        "ok": True,
+        "status": "complete",
+    }
+    assert _row(lost)["broker_order_id"] == "A"
+    assert _row(lost)["filled_qty"] == 75
+    assert _row(lost)["avg_fill_price"] == pytest.approx((30 * 101.5 + 45 * 100.0) / 75)

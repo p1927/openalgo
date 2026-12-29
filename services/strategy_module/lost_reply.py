@@ -43,6 +43,46 @@ def _same_contract(entry: dict[str, Any], row: Any) -> bool:
     )
 
 
+def _sliced_entry(
+    book: list[dict[str, Any]], row: Any, ids: list[str]
+) -> tuple[dict[str, Any] | None, str]:
+    """One broker fact for an exit that went in freeze slices: their fills summed, at the average
+    price. Refused until every slice is listed and done, so nothing still working is retried."""
+    if len(set(ids)) != len(ids):
+        return None, "An order id is listed twice"
+    total = filled = 0
+    notional = 0.0
+    unpriced = False
+    for order_id in ids:
+        entry = next((e for e in book if _text(e.get("orderid")) == order_id), None)
+        if entry is None:
+            return None, f"The broker's order book does not list order {order_id}"
+        owner = store.get_order_by_broker_id(order_id)
+        if not _same_contract(entry, row) or (owner is not None and owner.id != row.id):
+            return None, f"Order {order_id} is for a different contract, side or order row"
+        status = order_events._normalise(entry.get("order_status"))
+        if status not in order_events._FILLED | order_events._DEAD:
+            return None, f"Order {order_id} is still working. Wait for it or cancel it first"
+        quantity = order_events._whole_qty(entry.get("quantity")) or 0
+        done = order_events._whole_qty(
+            entry.get("filled_quantity", entry.get("filledqty"))
+        ) or (quantity if status in order_events._FILLED else 0)
+        price = order_events._usable_price(entry.get("average_price", entry.get("averageprice")))
+        total += quantity
+        filled += done
+        notional += done * (price or 0)
+        unpriced = unpriced or bool(done and price is None)
+    if not 0 < total <= int(row.qty):
+        return None, f"Those orders add up to {total}, not at most {int(row.qty)}"
+    return {
+        "orderid": ids[0],
+        "quantity": int(row.qty),
+        "order_status": "complete" if filled == int(row.qty) else "cancelled",
+        "filled_quantity": filled,
+        "average_price": notional / filled if filled and not unpriced else 0,
+    }, ""
+
+
 def _from_earlier_session(placed_at: datetime) -> bool:
     """Whether the order predates the broker's current order book."""
     from sandbox.session_boundary import IST, last_session_expiry_local
@@ -132,13 +172,20 @@ def resolve(
         order_id = _text(broker_order_id)
         if not order_id:
             return _refuse("The broker order id is required")
-        entry = next((e for e in book if _text(e.get("orderid")) == order_id), None)
+        ids = [part for part in (_text(p) for p in order_id.split(",")) if part]
+        order_id = ids[0]
+        slices = None
+        if len(ids) > 1:
+            slices, error = _sliced_entry(book, row, ids)
+            if slices is None:
+                return _refuse(error)
+        entry = slices or next((e for e in book if _text(e.get("orderid")) == order_id), None)
         if entry is None:
             price = order_events._usable_price(average_price)
             if not earlier or price is None:
                 return _refuse(f"The broker's order book does not list order {order_id}")
             entry = {"order_status": "complete", "average_price": price, "quantity": row.qty}
-        else:
+        elif slices is None:
             try:
                 same_qty = int(float(entry.get("quantity"))) == int(row.qty)
             except (TypeError, ValueError):

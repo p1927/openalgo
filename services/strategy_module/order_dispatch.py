@@ -630,6 +630,20 @@ def _dispatch_live(
 def _normalise(ok: bool, response: Any) -> DispatchResult:
     """One shape out of either pipe."""
     payload = response if isinstance(response, dict) else {}
+    slices = payload.get("orderids")
+    if ok and slices and len(slices) > 1:
+        # A freeze-sliced exit (Trade D676) is several broker orders and a row tracks one: following
+        # the first alone would read its fill as a part fill and exit the other slices again. So it
+        # is held like a lost reply (D714) until the owner links every id (D716).
+        return DispatchResult(
+            ok=False,
+            response=payload,
+            error=(
+                f"Sent in {len(slices)} freeze slices, order ids {', '.join(map(str, slices))}. "
+                "Once they are all done, resolve this order with those ids, comma separated"
+            ),
+            unknown=True,
+        )
     if ok:
         return DispatchResult(
             ok=True,
