@@ -6,7 +6,9 @@ from typing import Any
 from database.action_center_db import create_pending_order
 from database.auth_db import get_order_mode, verify_api_key
 from database.order_mode import OrderMode
+from events.agent_events import NeedsYouEvent
 from extensions import emit_from_any_thread
+from utils.event_bus import bus
 from utils.logging import get_logger
 
 # Initialize logger
@@ -119,6 +121,23 @@ def refuse_unless_auto(
     return False, refusal, status
 
 
+def _ping_approval(user_id: str, pending_order_id: int, order: dict[str, Any], api_type: str) -> None:
+    """Tell the trader's alert channels an order waits: the Action Center event only reaches an open page."""
+    try:
+        legs = order.get("orders") or [order]
+        bus.publish(NeedsYouEvent(
+            username=user_id,
+            bot=str(order.get("strategy") or "An API order"),
+            kind="approval",
+            subject=f"Order #{pending_order_id} waits for your approval",
+            text="; ".join(
+                f"{leg.get('action', '')} {leg.get('quantity', '')} {leg.get('symbol', '')}".strip() for leg in legs
+            ) or api_type,
+        ))
+    except Exception:
+        logger.exception(f"Pending order {pending_order_id} was queued, but its alert failed")
+
+
 def queue_order(
     api_key: str, order_data: dict[str, Any], api_type: str
 ) -> tuple[bool, dict[str, Any], int]:
@@ -175,6 +194,8 @@ def queue_order(
                 logger.exception(
                     f"Pending order {pending_order_id} was queued, but its Socket.IO notification failed"
                 )
+
+            _ping_approval(user_id, pending_order_id, order_data_clean, api_type)
 
             return (
                 True,
