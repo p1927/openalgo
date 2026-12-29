@@ -467,10 +467,11 @@ class FundManager:
                 logger.exception(f"Error transferring margin to holdings for user {self.user_id}: {e}")
                 return False, f"Error transferring margin to holdings: {str(e)}"
 
-    def credit_sale_proceeds(self, amount, description=""):
+    def credit_sale_proceeds(self, amount, description="", realized_pnl=0, commit=True):
         """
         Credit sale proceeds from selling CNC holdings
-        Increases available_balance when holdings are sold
+        Increases available_balance when holdings are sold. ``realized_pnl`` is recorded only (the
+        proceeds already carry it); ``commit=False`` as in release_margin.
         """
         with self._lock:
             try:
@@ -489,7 +490,14 @@ class FundManager:
                 # Credit sale proceeds to available balance
                 funds.available_balance += amount
 
-                db_session.commit()
+                realized_pnl = Decimal(str(realized_pnl))
+                if realized_pnl:
+                    funds.realized_pnl += realized_pnl
+                    funds.today_realized_pnl = (funds.today_realized_pnl or 0) + realized_pnl
+                    funds.total_pnl = funds.realized_pnl + funds.unrealized_pnl
+
+                if commit:
+                    db_session.commit()
 
                 logger.info(
                     f"Credited ₹{amount} sale proceeds for user {self.user_id}. {description}"

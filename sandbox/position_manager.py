@@ -310,6 +310,48 @@ def get_expiry_settlement_price(position):
     return avg
 
 
+def close_position_row(position, price, reason) -> None:
+    """Close an open position at ``price`` with no order: book its P&L, release its margin, zero it.
+
+    The one close body (expiry settlement, end of a replay pass). The caller holds the locks or has
+    them taken here, and commits, so funds and position land together.
+    """
+    from sandbox.execution_engine import ExecutionEngine
+
+    with ExecutionEngine._position_lock, FundManager._lock:
+        quantity = position.quantity
+        avg_price = Decimal(str(position.average_price))
+        margin_blocked = Decimal(str(position.margin_blocked or 0))
+        price = Decimal(str(price))
+
+        positions = PositionManager(position.user_id)
+        close_pnl = positions._calculate_position_pnl(
+            quantity,
+            avg_price,
+            price,
+            contract_value=positions._get_contract_value(position.symbol, position.exchange),
+        )
+        total_realized_pnl = Decimal(str(position.accumulated_realized_pnl or 0)) + close_pnl
+
+        logger.info(
+            f"{reason}: {position.symbol} qty={quantity}, avg={avg_price}, price={price}, "
+            f"close_pnl={close_pnl}, total_realized={total_realized_pnl}, "
+            f"margin_to_release={margin_blocked}"
+        )
+
+        positions.fund_manager.release_margin(
+            amount=margin_blocked,
+            realized_pnl=close_pnl,
+            description=f"{reason}: {position.symbol}",
+            commit=False,
+        )
+        position.quantity = 0
+        position.ltp = price
+        position.pnl = total_realized_pnl
+        position.accumulated_realized_pnl = total_realized_pnl
+        position.margin_blocked = Decimal("0")
+
+
 def settle_expired_position(position) -> bool:
     """Settle one expired position: book its P&L, release its margin, close it, hide it.
 
@@ -330,37 +372,9 @@ def settle_expired_position(position) -> bool:
             return False
 
         symbol = position.symbol
-        quantity = position.quantity
-        avg_price = Decimal(str(position.average_price))
-        margin_blocked = Decimal(str(position.margin_blocked or 0))
-        settlement_price = get_expiry_settlement_price(position)
-
-        positions = PositionManager(position.user_id)
-        close_pnl = positions._calculate_position_pnl(
-            quantity,
-            avg_price,
-            settlement_price,
-            contract_value=positions._get_contract_value(symbol, position.exchange),
+        close_position_row(
+            position, get_expiry_settlement_price(position), "Expired contract settlement"
         )
-        total_realized_pnl = Decimal(str(position.accumulated_realized_pnl or 0)) + close_pnl
-
-        logger.info(
-            f"Settling expired {symbol}: qty={quantity}, avg={avg_price}, "
-            f"settlement={settlement_price}, close_pnl={close_pnl}, "
-            f"total_realized={total_realized_pnl}, margin_to_release={margin_blocked}"
-        )
-
-        positions.fund_manager.release_margin(
-            amount=margin_blocked,
-            realized_pnl=close_pnl,
-            description=f"Expired contract settlement: {symbol}",
-            commit=False,
-        )
-        position.quantity = 0
-        position.ltp = settlement_price
-        position.pnl = total_realized_pnl
-        position.accumulated_realized_pnl = total_realized_pnl
-        position.margin_blocked = Decimal("0")
         db_session.commit()
 
         # Set updated_at to the expiry date AFTER the commit, to bypass the onupdate trigger:
@@ -480,6 +494,10 @@ class PositionManager:
         try:
             import os
             from datetime import datetime
+
+            from sandbox.replay_pass import end_previous_pass
+
+            end_previous_pass()  # before MTM: an ended pass closes at its own last price
 
             # Get session expiry time from config (e.g., '03:00'); this is an IST
             # wall-clock time (broker sessions expire ~3 AM IST), not server-local.
