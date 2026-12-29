@@ -27,7 +27,7 @@ def test_square_off_closes_only_when_the_replay_clock_is_past(monkeypatch):
         query=SimpleNamespace(filter_by=lambda **k: query), quantity=0))
     monkeypatch.setattr("sandbox.position_manager.cleanup_expired_contracts", lambda: None)
     som = so.SquareOffManager()
-    monkeypatch.setattr(som, "_cancel_open_mis_orders", lambda t: 0)
+    monkeypatch.setattr(som, "_cancel_lapsed_orders", lambda t: 0)
     monkeypatch.setattr(som, "_cancel_expired_contract_orders", lambda: 0)
     closed = []
     monkeypatch.setattr(som, "_square_off_positions", closed.extend)
@@ -48,7 +48,7 @@ def test_square_off_window_passed_between_two_checks_still_closes(monkeypatch):
         query=SimpleNamespace(filter_by=lambda **k: query), quantity=0))
     monkeypatch.setattr("sandbox.position_manager.cleanup_expired_contracts", lambda: None)
     som = so.SquareOffManager()
-    monkeypatch.setattr(som, "_cancel_open_mis_orders", lambda t: 0)
+    monkeypatch.setattr(som, "_cancel_lapsed_orders", lambda t: 0)
     monkeypatch.setattr(som, "_cancel_expired_contract_orders", lambda: 0)
     closed = []
     monkeypatch.setattr(som, "_square_off_positions", closed.extend)
@@ -69,7 +69,7 @@ def test_a_stuck_close_does_not_square_off_later_positions_early(monkeypatch):
         query=SimpleNamespace(filter_by=lambda **k: query), quantity=0))
     monkeypatch.setattr("sandbox.position_manager.cleanup_expired_contracts", lambda: None)
     som = so.SquareOffManager()
-    monkeypatch.setattr(som, "_cancel_open_mis_orders", lambda t: 0)
+    monkeypatch.setattr(som, "_cancel_lapsed_orders", lambda t: 0)
     monkeypatch.setattr(som, "_cancel_expired_contract_orders", lambda: 0)
     tried = []
     monkeypatch.setattr(som, "_square_off_positions", lambda ps: tried.append([p.id for p in ps]) or {1} & set(tried[-1]))

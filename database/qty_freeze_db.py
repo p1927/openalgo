@@ -82,7 +82,7 @@ class QtyFreezeSeed(Base):
 # Shipped seeds that have been refreshed since first release: exchange -> (seed date, shipped CSV,
 # every value shipped before it). A refresh bumps the date and appends the replaced values to the
 # superseded CSV, so a row nobody edited can be told apart from an admin's.
-SEED_REFRESHES = {"NFO": ("2026-12-28", "qtyfreeze.csv", "qtyfreeze_superseded.csv")}
+SEED_REFRESHES = {"NFO": ("2026-12-29", "qtyfreeze.csv", "qtyfreeze_superseded.csv")}
 
 
 def init_db():

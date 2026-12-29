@@ -180,6 +180,40 @@ def test_an_open_stop_market_fills_on_its_trigger_not_as_a_limit(market):
     assert _order(orderid).average_price == Decimal("89.5")
 
 
+def test_resting_orders_fill_in_the_order_their_levels_traded(market, monkeypatch):
+    """A stop and a target met between two looks fill by bar time, not by table order."""
+    target = market.place("BUY", "LIMIT", price=90)
+    stop = market.place("BUY", "SL-M", trigger_price=110)
+    market.look()
+    seen = []
+    real = ExecutionEngine._process_order
+
+    def record(self, order, quote):
+        seen.append(order.orderid)
+        return real(self, order, quote)
+
+    monkeypatch.setattr(ExecutionEngine, "_process_order", record)
+    market.bars = [
+        market.bar(market.now + 60, high=111),
+        market.bar(market.now + 120, low=89),
+    ]
+    market.look()
+
+    assert [o for o in seen if o in (stop, target)][:2] == [stop, target]
+
+
+def test_mis_order_does_not_fill_from_a_bar_past_square_off(market):
+    market.now = replay_range.IST.localize(datetime(2026, 8, 18, 15, 5)).timestamp()
+    orderid = market.place("BUY", "LIMIT", price=90)
+    market.look()
+    cut = replay_range.IST.localize(datetime(2026, 8, 18, 15, 15)).timestamp()
+    market.bars = [market.bar(cut, low=89)]
+    market.now = cut
+    market.look()
+
+    assert _order(orderid).order_status == "open"
+
+
 def _gtt(market, **levels):
     """A BUY GTT on ZEEL (a BUY needs no holdings)."""
     data = {"symbol": "ZEEL", "exchange": "NSE", "action": "BUY", "product": "CNC", "quantity": 10}

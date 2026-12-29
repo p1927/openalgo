@@ -11,6 +11,7 @@ the first price that touched it.
 
 from __future__ import annotations
 
+import heapq
 from datetime import datetime
 from decimal import Decimal
 
@@ -148,6 +149,7 @@ def sweep(engine) -> None:
     """Fill or trigger the resting orders and GTTs whose level traded inside a replayed bar."""
     from sandbox import gtt_manager
     from sandbox.replay_pass import end_previous_pass, of_this_pass
+    from sandbox.squareoff_manager import SquareOffManager
 
     run_id = end_previous_pass()
     orders = SandboxOrders.query.filter(
@@ -165,7 +167,23 @@ def sweep(engine) -> None:
         _since.pop(orderid, None)
 
     bars_by_symbol: dict[tuple[str, str], list[dict]] = {}
-    for order in orders:
+    cuts = SquareOffManager().square_off_times
+    queue: list[tuple[float, int, SandboxOrders, dict]] = []
+
+    def queue_next(turn: int, order, since: float) -> None:
+        """Queue the first bar after `since` whose range reaches the order."""
+        cut = cuts.get(order.exchange) if order.product == "MIS" else None
+        for bar in bars_by_symbol[order.symbol, order.exchange]:
+            start = bar["timestamp"]
+            if not since < start <= now:  # before it rested, or not replayed yet
+                continue
+            if cut and datetime.fromtimestamp(start, IST).time() >= cut:
+                return  # squared off by then: the square-off job cancels the order
+            if _touch(order, bar) is not None:
+                heapq.heappush(queue, (start, turn, order, bar))
+                return
+
+    for turn, order in enumerate(orders):
         if not of_this_pass(order, run_id):
             continue  # the user's order rests while a replay runs
         terms, since = _since.get(order.orderid, (None, now))
@@ -175,39 +193,47 @@ def sweep(engine) -> None:
         contract = (order.symbol, order.exchange)
         if contract not in bars_by_symbol:
             bars_by_symbol[contract] = _bars(*contract)
-        for bar in bars_by_symbol[contract]:
-            if not since < bar["timestamp"] <= now:  # before it rested, or not replayed yet
-                continue
-            price = _touch(order, bar)
-            if price is None:
-                continue
-            waiting = order.order_status
-            bid, ask = _book(price)
-            engine._process_order(order, {"ltp": price, "bid": bid, "ask": ask})
-            db_session.refresh(order)
-            if order.order_status not in ("open", "trigger pending"):
-                break
-            if order.order_status != waiting:  # an SL released: its limit waits for later bars
-                _since[order.orderid] = (_terms(order), bar["timestamp"])
-                since = bar["timestamp"]
+        queue_next(turn, order, since)
 
     gtts: dict[str, list] = {}
     for leg, gtt in legs:
         if of_this_pass(gtt, run_id):
             gtts.setdefault(gtt.gtt_id, []).append((leg, gtt))
-    for rows in gtts.values():
-        _sweep_gtt(rows, now, bars_by_symbol)
+    for turn, rows in enumerate(gtts.values(), start=len(orders)):
+        touch = _first_gtt_touch(rows, now, bars_by_symbol)
+        if touch is not None:
+            start, leg_id, price = touch
+            heapq.heappush(queue, (start, turn, None, (leg_id, price)))
+
+    while queue:  # by bar time: two levels met between looks fill in the order they traded
+        start, turn, order, bar = heapq.heappop(queue)
+        if order is None:  # a GTT leg: fire it, then its child waits like any order
+            child = _fire_leg(*bar, start)
+            if child is not None:
+                queue_next(turn, child, start)
+            continue
+        db_session.refresh(order)
+        waiting = order.order_status
+        if waiting not in ("open", "trigger pending"):
+            continue
+        price = _touch(order, bar)
+        bid, ask = _book(price)
+        engine._process_order(order, {"ltp": price, "bid": bid, "ask": ask})
+        db_session.refresh(order)
+        if order.order_status not in ("open", "trigger pending"):
+            continue
+        if order.order_status != waiting:  # an SL released: its limit waits for later bars
+            _since[order.orderid] = (_terms(order), start)
+        queue_next(turn, order, start)
 
 
-def _sweep_gtt(rows: list, now: float, bars_by_symbol: dict) -> None:
-    """Fire the leg of one GTT whose trigger a replayed bar reached first.
+def _first_gtt_touch(rows: list, now: float, bars_by_symbol: dict) -> tuple | None:
+    """(bar time, leg id, price) of the leg of one GTT whose trigger a replayed bar reached first.
 
     Bar by bar, so an OCO's stop and target take the one that traded earlier. When one bar holds
     both, a leg the bar opened past goes first, then the one that fills worse (a SELL's lower
     trigger, a BUY's upper one).
     """
-    from sandbox import gtt_manager
-
     resting = []
     for leg, gtt in rows:
         key = f"gtt:{leg.id}"
@@ -217,7 +243,7 @@ def _sweep_gtt(rows: list, now: float, bars_by_symbol: dict) -> None:
             continue
         resting.append((leg, gtt, since))
     if not resting:
-        return
+        return None
 
     contract = (resting[0][1].symbol, resting[0][1].exchange)
     if contract not in bars_by_symbol:
@@ -233,20 +259,24 @@ def _sweep_gtt(rows: list, now: float, bars_by_symbol: dict) -> None:
                 gapped = price != leg.trigger_price
                 is_stop = rising == (leg.action == "BUY")
                 touched.append((not gapped, not is_stop, leg.id, price))
-        if not touched:
-            continue
-        _gap, _target, leg_id, price = min(touched)
-        bid, ask = _book(price)
-        quote = {"ltp": price, "bid": bid, "ask": ask}
-        if gtt_manager.try_claim_trigger(leg_id) and gtt_manager.fire_leg(
-            leg_id, execution_price=price, quote=quote
-        ):
-            _rest_child_from(leg_id, bar["timestamp"])
-        return  # fired, or left pending for the next look
+        if touched:
+            _gap, _target, leg_id, price = min(touched)
+            return bar["timestamp"], leg_id, price
+    return None
 
 
-def _rest_child_from(leg_id: int, since: float) -> None:
-    """A fired leg's limit that did not fill may be filled by the bars after the trigger's."""
+def _fire_leg(leg_id: int, price: Decimal, start: float) -> SandboxOrders | None:
+    """Fire a leg against the touched price. Returns its child order if that is left resting."""
+    from sandbox import gtt_manager
+
+    bid, ask = _book(price)
+    quote = {"ltp": price, "bid": bid, "ask": ask}
+    if not (
+        gtt_manager.try_claim_trigger(leg_id)
+        and gtt_manager.fire_leg(leg_id, execution_price=price, quote=quote)
+    ):
+        return None
     child = SandboxOrders.query.filter_by(gtt_leg_id=leg_id, order_status="open").first()
-    if child is not None:
-        _since[child.orderid] = (_terms(child), since)
+    if child is not None:  # a limit the touched price did not fill: later bars may
+        _since[child.orderid] = (_terms(child), start)
+    return child

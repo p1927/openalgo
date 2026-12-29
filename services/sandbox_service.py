@@ -12,6 +12,7 @@ from typing import Any
 from database.auth_db import verify_api_key
 from database.qty_freeze_db import get_freeze_qty_for_option
 from database.settings_db import get_analyze_mode
+from database.token_db import get_symbol_info
 from sandbox.fund_manager import FundManager, get_user_funds
 from sandbox.holdings_manager import HoldingsManager
 
@@ -49,6 +50,25 @@ def _freeze_refusal(order_data: dict[str, Any], quantity: Any):
         return None
     message = f"Quantity {quantity:g} is above the exchange freeze quantity {freeze}: split the order"
     return False, {"status": "error", "message": message, "mode": "analyze"}, 400
+
+
+def _lot_size(symbol: str, exchange: str) -> int:
+    info = get_symbol_info(symbol, exchange)
+    return int(getattr(info, "lotsize", 0) or 1)
+
+
+def _exit_slices(symbol: str, exchange: str, quantity: int) -> list[int]:
+    """Fork (Trade D667): an order that only reduces a position is never held back by the freeze quantity; it goes
+    in whole-lot slices, each within it. A limit below one lot leaves it whole, for the refusal to report."""
+    freeze = get_freeze_qty_for_option(str(symbol or ""), str(exchange or ""))
+    if not 0 < freeze < quantity:
+        return [quantity]
+    lot = _lot_size(symbol, exchange)
+    size = int(freeze) // lot * lot
+    if size < 1:
+        return [quantity]
+    full, rest = divmod(quantity, size)
+    return [size] * full + ([rest] if rest else [])
 
 
 def sandbox_place_order(
@@ -551,28 +571,41 @@ def _place_smart_order_locked(
             action = "SELL"
             quantity = abs(quantity_diff)
 
-    refusal = _freeze_refusal(order_data, quantity)
-    if refusal:
-        return refusal
+    reducing = quantity <= abs(current_quantity) and (action == "SELL") == (current_quantity > 0)
+    slices = _exit_slices(symbol, exchange, int(quantity)) if reducing else [quantity]
+    for size in slices:
+        refusal = _freeze_refusal(order_data, size)
+        if refusal:
+            return refusal
 
     # Place the order to reach target position
-    sandbox_order_data = {
-        "symbol": symbol,
-        "exchange": exchange,
-        "action": action,
-        "quantity": quantity,
-        "price": order_data.get("price", 0),
-        "trigger_price": order_data.get("trigger_price", 0),
-        "price_type": order_data.get("price_type", "MARKET"),
-        "product": product,
-        "strategy": order_data.get("strategy", ""),
-    }
+    orderids: list[Any] = []
+    closed = 0
+    for size in slices:
+        sandbox_order_data = {
+            "symbol": symbol,
+            "exchange": exchange,
+            "action": action,
+            "quantity": size,
+            "price": order_data.get("price", 0),
+            "trigger_price": order_data.get("trigger_price", 0),
+            "price_type": order_data.get("price_type", "MARKET"),
+            "product": product,
+            "strategy": order_data.get("strategy", ""),
+        }
+        success, response, status_code = order_manager.place_order(sandbox_order_data)
+        if not success:
+            if closed:
+                response = {**response, "closed_quantity": closed, "orderids": orderids}
+            return success, response, status_code
+        closed += size
+        orderids.append(response.get("orderid"))
 
-    success, response, status_code = order_manager.place_order(sandbox_order_data)
-    if success:
-        # The side and size come from the position, not from the request: say what was sent, so the
-        # order alert does not repeat the request's placeholder ("BUY, Qty: 0" for an exit).
-        response = {**response, "action": action, "quantity": quantity}
+    # The side and size come from the position, not from the request: say what was sent, so the
+    # order alert does not repeat the request's placeholder ("BUY, Qty: 0" for an exit).
+    response = {**response, "action": action, "quantity": quantity}
+    if len(slices) > 1:
+        response["orderids"] = orderids
 
     return success, response, status_code
 

@@ -23,6 +23,7 @@ from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 from database.sandbox_db import SandboxPositions, db_session, get_config
 from sandbox.position_manager import PositionManager
 from sandbox.replay_pass import of_this_pass
+from sandbox.session_boundary import day_order_lapsed
 from utils.logging import get_logger
 from utils.runtime import gthread_active
 
@@ -117,8 +118,8 @@ class SquareOffManager:
             # The broker's own "now": the replay clock under stock_simulator, else the wall clock.
             now = expiry_reference_now()
 
-            # Step 1: Cancel all open MIS orders past square-off time
-            cancelled_count = self._cancel_open_mis_orders(now)
+            # Step 1: Cancel MIS orders past square-off time and orders whose day has closed
+            cancelled_count = self._cancel_lapsed_orders(now)
 
             # Step 1b: Cancel open orders on expired F&O contracts. Expired
             # POSITIONS are settled by position_manager, but an unfilled
@@ -271,8 +272,9 @@ class SquareOffManager:
 
         return cancelled_count
 
-    def _cancel_open_mis_orders(self, now):
-        """Cancel all open MIS orders past their exchange's square-off time.
+    def _cancel_lapsed_orders(self, now):
+        """Cancel open orders that are over: MIS past its exchange's square-off time, and any
+        product once its day's session has closed (day_order_lapsed).
 
         Returns the number of orders successfully cancelled, so the caller
         can decide whether to emit a UI-refresh event.
@@ -282,11 +284,9 @@ class SquareOffManager:
             from database.sandbox_db import SandboxOrders
             from sandbox.order_manager import OrderManager
 
-            # Get all open MIS orders - "open" and "trigger pending" (SL/SL-M
-            # still resting in the Stop-Loss book) both need square-off
+            # "open" and "trigger pending" (SL/SL-M still resting in the Stop-Loss book)
             open_orders = SandboxOrders.query.filter(
-                SandboxOrders.product == "MIS",
-                SandboxOrders.order_status.in_(["open", "trigger pending"]),
+                SandboxOrders.order_status.in_(["open", "trigger pending"])
             ).all()
 
             if not open_orders:
@@ -295,31 +295,32 @@ class SquareOffManager:
             for order in open_orders:
                 exchange = order.exchange
 
-                if self._due(exchange, now) and of_this_pass(order, self._run_id):
+                due = order.product == "MIS" and self._due(exchange, now)
+                if of_this_pass(order, self._run_id) and (due or day_order_lapsed(order, now)):
                     try:
                         order_manager = OrderManager(order.user_id)
                         success, response, status_code = order_manager.cancel_order(order.orderid)
 
                         if success:
                             logger.info(
-                                f"Auto-cancelled MIS order {order.orderid} for {order.symbol} past square-off time"
+                                f"Auto-cancelled {order.product} order {order.orderid} for {order.symbol}: its session is over"
                             )
                             cancelled_count += 1
                         else:
                             logger.error(
-                                f"Failed to cancel MIS order {order.orderid}: {response.get('message', 'Unknown error')}"
+                                f"Failed to cancel lapsed order {order.orderid}: {response.get('message', 'Unknown error')}"
                             )
 
                     except Exception as e:
-                        logger.exception(f"Error cancelling MIS order {order.orderid}: {e}")
+                        logger.exception(f"Error cancelling lapsed order {order.orderid}: {e}")
 
             if cancelled_count > 0:
                 logger.info(
-                    f"Auto-cancelled {cancelled_count} open MIS orders past square-off time"
+                    f"Auto-cancelled {cancelled_count} open orders whose session is over"
                 )
 
         except Exception as e:
-            logger.exception(f"Error in _cancel_open_mis_orders: {e}")
+            logger.exception(f"Error in _cancel_lapsed_orders: {e}")
 
         return cancelled_count
 
