@@ -11,10 +11,13 @@ fix, live in [docs/releases](releases/).
 ### Charges and books on the money screens
 
 - **Banked profit and Safe to Withdraw are net of charges.** They showed gross
-  profit, so more looked free to take out than the account held. The strategy
-  performance figures (win rate, expectancy) are still before charges.
+  profit, so more looked free to take out than the account held.
+- **Win rate, expectancy and Net P&L of strategy performance are after
+  charges,** worked out for each closed trade under the saved charge plan. A
+  trade that made less than it cost is a loss. `total_charges` is new.
 - **Strategy performance no longer adds paper and live trades together.** It
-  follows Analyze mode. Trades recorded before this count in both.
+  follows Analyze mode. A trade recorded before this is counted in the book its
+  position is in, and in both only when that cannot be told.
 - **Strategy Builder Net P&L takes off the charges of closed legs,** entry and
   exit. A new nullable column, `strategy_closed_trades.mode`, is added at start.
 

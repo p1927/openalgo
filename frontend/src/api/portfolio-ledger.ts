@@ -47,6 +47,7 @@ export interface StrategyPerformance {
   gross_profit: number
   gross_loss: number
   net_pnl: number
+  total_charges: number
 }
 
 export interface StrategyPerformanceResponse extends Partial<StrategyPerformance> {
