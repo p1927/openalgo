@@ -38,3 +38,24 @@ def test_square_off_closes_only_when_the_replay_clock_is_past(monkeypatch):
     monkeypatch.setattr(so, "expiry_reference_now", lambda *a: datetime(2026, 3, 2, 15, 20, tzinfo=IST))
     som.check_and_square_off()
     assert closed == [position]
+
+
+def test_square_off_window_passed_between_two_checks_still_closes(monkeypatch):
+    # above 15x the 15:15-15:30 window fits between two checks: the next one is already on the next sim morning
+    position = SimpleNamespace(exchange="NFO", symbol="X")
+    query = SimpleNamespace(filter=lambda *a: SimpleNamespace(all=lambda: [position]))
+    monkeypatch.setattr(so, "SandboxPositions", SimpleNamespace(
+        query=SimpleNamespace(filter_by=lambda **k: query), quantity=0))
+    monkeypatch.setattr("sandbox.position_manager.cleanup_expired_contracts", lambda: None)
+    som = so.SquareOffManager()
+    monkeypatch.setattr(som, "_cancel_open_mis_orders", lambda t: 0)
+    monkeypatch.setattr(som, "_cancel_expired_contract_orders", lambda: 0)
+    closed = []
+    monkeypatch.setattr(som, "_square_off_positions", closed.extend)
+
+    for day, hour in ((2, 14), (3, 10)):
+        monkeypatch.setattr(so, "expiry_reference_now", lambda *a, d=day, h=hour: datetime(2026, 3, d, h, 0, tzinfo=IST))
+        som.check_and_square_off()
+    assert closed == [position]
+    som.check_and_square_off()  # the new day's own positions wait for its 15:15
+    assert closed == [position]

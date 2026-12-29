@@ -42,6 +42,18 @@ class SquareOffManager:
             "MCX": self._parse_time(get_config("mcx_square_off_time", "23:30")),
             "NCDEX": self._parse_time(get_config("ncdex_square_off_time", "17:00")),
         }
+        # The broker clock at the last completed check: a replay can cross a whole square-off window between two.
+        self._last_checked = None
+
+    def _due(self, exchange, now):
+        """Is `exchange`'s MIS due at `now`: past today's square-off time, or an earlier day's passed unchecked."""
+        square_off_time = self.square_off_times.get(exchange)
+        if not square_off_time:
+            return False
+        last = self._last_checked
+        return now.time() >= square_off_time or (
+            last is not None and last.date() < now.date() and last.time() < square_off_time
+        )
 
     def _parse_time(self, time_str):
         """Parse time string (HH:MM) to time object"""
@@ -60,10 +72,9 @@ class SquareOffManager:
         try:
             # The broker's own "now": the replay clock under stock_simulator, else the wall clock.
             now = expiry_reference_now()
-            current_time = now.time()
 
             # Step 1: Cancel all open MIS orders past square-off time
-            cancelled_count = self._cancel_open_mis_orders(current_time)
+            cancelled_count = self._cancel_open_mis_orders(now)
 
             # Step 1b: Cancel open orders on expired F&O contracts. Expired
             # POSITIONS are settled by position_manager, but an unfilled
@@ -99,23 +110,24 @@ class SquareOffManager:
                 # Check each position against its exchange's square-off time
                 for position in mis_positions:
                     exchange = position.exchange
-                    square_off_time = self.square_off_times.get(exchange)
 
-                    if not square_off_time:
+                    if not self.square_off_times.get(exchange):
                         logger.warning(f"No square-off time configured for exchange {exchange}")
                         continue
 
-                    # Check if current time has passed square-off time
-                    if current_time >= square_off_time:
+                    if self._due(exchange, now):
                         positions_to_close.append(position)
             else:
                 logger.debug("No MIS positions to square-off")
 
+            failed = 0
             if positions_to_close:
                 logger.info(f"Found {len(positions_to_close)} MIS positions to square-off")
-                self._square_off_positions(positions_to_close)
+                failed = self._square_off_positions(positions_to_close)
             else:
-                logger.debug(f"No positions due for square-off at {current_time.strftime('%H:%M')}")
+                logger.debug(f"No positions due for square-off at {now.strftime('%H:%M')}")
+            if not failed:  # a failed close stays due on the next check
+                self._last_checked = now
 
             # Notify UI if anything changed. The per-position close goes through
             # _execute_order (already publishes SandboxOrderFilledEvent), so
@@ -200,7 +212,7 @@ class SquareOffManager:
 
         return cancelled_count
 
-    def _cancel_open_mis_orders(self, current_time):
+    def _cancel_open_mis_orders(self, now):
         """Cancel all open MIS orders past their exchange's square-off time.
 
         Returns the number of orders successfully cancelled, so the caller
@@ -223,13 +235,8 @@ class SquareOffManager:
 
             for order in open_orders:
                 exchange = order.exchange
-                square_off_time = self.square_off_times.get(exchange)
 
-                if not square_off_time:
-                    continue
-
-                # Check if current time has passed square-off time for this exchange
-                if current_time >= square_off_time:
+                if self._due(exchange, now):
                     try:
                         order_manager = OrderManager(order.user_id)
                         success, response, status_code = order_manager.cancel_order(order.orderid)
@@ -287,6 +294,7 @@ class SquareOffManager:
                 error_count += 1
 
         logger.info(f"Square-off completed: {success_count} successful, {error_count} failed")
+        return error_count
 
     def force_square_off_all_mis(self):
         """Force square-off all MIS positions immediately"""
