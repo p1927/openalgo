@@ -401,6 +401,10 @@ def calculate_margin_required(self, symbol, exchange, price, quantity, product, 
     return margin_required.quantize(Decimal('0.01'))
 ```
 
+Two further rules (Trade D677): an order is checked against `available_balance` less the net
+mark-to-market loss on open shorts, futures and MIS equity (`FundManager.open_loss`), and a short
+index option sold on its expiry day blocks 2% of strike notional more (`expiry_day_elm`).
+
 #### Margin Block/Release Flow
 
 ```python

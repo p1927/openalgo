@@ -396,6 +396,7 @@ jobs:
             test/sandbox/test_expiry_settled_once.py \
             test/sandbox/test_failed_fill.py \
             test/sandbox/test_fill_margin.py \
+            test/sandbox/test_margin_open_loss.py \
             test/sandbox/test_fill_price_realism.py \
             test/sandbox/test_margin_one_rule.py \
             test/sandbox/test_margin_reconcile_race.py \
