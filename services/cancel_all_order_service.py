@@ -8,6 +8,7 @@ from events import AnalyzerErrorEvent, AllOrdersCancelledEvent, OrderFailedEvent
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.logging import get_logger
+from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -84,8 +85,11 @@ def cancel_all_orders_with_auth(
     if "apikey" in order_request_data:
         order_request_data.pop("apikey", None)
 
+    # Alpaca US: analyze mode means its own paper account, not the sandbox
+    analyze = get_analyze_mode()
+
     # If in analyze mode, route to sandbox for sandbox trading
-    if get_analyze_mode():
+    if analyze and not has_own_paper_venue(broker):
         from services.sandbox_service import sandbox_cancel_all_orders
 
         api_key = original_data.get("apikey")
@@ -117,7 +121,7 @@ def cancel_all_orders_with_auth(
         return success, response_data, status_code
 
     # On the branch that picks the live pipe, so a toggle after the caller's check cannot reach the broker (D582).
-    if order_data.get("require_analyze"):
+    if order_data.get("require_analyze") and not analyze:
         return False, {"status": "error", "message": "Order mode is now LIVE; this cancel-all was sent as paper. Nothing was sent."}, 409
 
     broker_module = import_broker_module(broker)

@@ -8,6 +8,7 @@ from events import AnalyzerErrorEvent, PositionClosedEvent
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.logging import get_logger
+from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -84,8 +85,11 @@ def close_position_with_auth(
     if "apikey" in position_request_data:
         position_request_data.pop("apikey", None)
 
+    # Alpaca US: analyze mode means its own paper account, not the sandbox
+    analyze = get_analyze_mode()
+
     # If in analyze mode, route to sandbox for real position closing
-    if get_analyze_mode():
+    if analyze and not has_own_paper_venue(broker):
         from services.sandbox_service import sandbox_close_position
 
         api_key = original_data.get("apikey")
@@ -124,7 +128,7 @@ def close_position_with_auth(
         return success, response, status_code
 
     # On the branch that picks the live pipe, so a toggle after the caller's check cannot reach the broker (D582).
-    if position_data.get("require_analyze"):
+    if position_data.get("require_analyze") and not analyze:
         return False, {"status": "error", "message": "Order mode is now LIVE; this close-all was sent as paper. Nothing was sent."}, 409
 
     broker_module = import_broker_module(broker)
