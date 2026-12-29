@@ -34,7 +34,7 @@ from database.sandbox_db import (
 )
 from database.token_db import get_symbol_info
 from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
-from sandbox.replay_pass import end_previous_pass, of_this_pass
+from sandbox.replay_pass import end_previous_pass, held_contract_refusal, of_this_pass
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.logging import get_logger
 
@@ -569,7 +569,13 @@ class ExecutionEngine:
                 if order.order_status not in ("open", "trigger pending"):
                     return  # cancelled meanwhile, e.g. it rested from an earlier replay pass
                 if not of_this_pass(order, run_id):
-                    return  # the user's order rests while a replay they started runs
+                    return  # the user's order rests while a replay runs
+                if run_id is None:
+                    order.replay_run_id = None  # filled in live market time: a live row from here
+                elif held_contract_refusal(
+                    run_id, order.user_id, order.symbol, order.exchange, order.product
+                ):
+                    return  # rested since before the user came to hold it: it waits
                 refusal = self._true_up_margin(order)
             except Exception:
                 db_session.rollback()

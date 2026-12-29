@@ -45,7 +45,7 @@ class HoldingsManager:
             tuple: (success: bool, response: dict, status_code: int)
         """
         try:
-            from sandbox.replay_pass import end_previous_pass
+            from sandbox.replay_pass import end_previous_pass, of_this_pass
 
             run_id = end_previous_pass()
 
@@ -56,8 +56,8 @@ class HoldingsManager:
                 .all()
             )
 
-            if update_mtm and run_id is None:  # holdings are the user's: not repriced by a replay
-                self._update_holdings_mtm(holdings)
+            if update_mtm:  # a replay reprices only what it made
+                self._update_holdings_mtm([h for h in holdings if of_this_pass(h, run_id)])
 
             holdings_list = []
             total_pnl = Decimal("0.00")
@@ -133,6 +133,8 @@ class HoldingsManager:
         (default: the start of today).
         """
         try:
+            from sandbox.replay_pass import FALLBACK
+
             ist = pytz.timezone("Asia/Kolkata")
             today = datetime.now(ist).date()
             settlement_cutoff = cutoff or datetime.combine(today, datetime.min.time())
@@ -141,9 +143,13 @@ class HoldingsManager:
             cnc_positions = (
                 SandboxPositions.query.filter_by(user_id=self.user_id, product="CNC")
                 .filter(SandboxPositions.created_at < settlement_cutoff)
-                # A replay's open position never becomes a holding (holdings carry no stamp)
+                # An explicit replay's open position never becomes a holding
                 .filter(
-                    or_(SandboxPositions.replay_run_id.is_(None), SandboxPositions.quantity == 0)
+                    or_(
+                        SandboxPositions.replay_run_id.is_(None),
+                        SandboxPositions.replay_run_id == FALLBACK,
+                        SandboxPositions.quantity == 0,
+                    )
                 )
                 .all()
             )
@@ -214,6 +220,8 @@ class HoldingsManager:
                             f"Reduced holding: {position.symbol}, Qty: {holding.quantity}, Sale proceeds: ₹{sale_proceeds}"
                         )
 
+                    if position.replay_run_id is None:
+                        holding.replay_run_id = None  # anything live in it makes it live
                     holding.ltp = position.ltp
                     holding.updated_at = datetime.now(ist)
 
@@ -234,6 +242,7 @@ class HoldingsManager:
                         pnl=Decimal("0.00"),
                         pnl_percent=Decimal("0.00"),
                         settlement_date=today,
+                        replay_run_id=position.replay_run_id,
                         created_at=datetime.now(ist),
                     )
                     db_session.add(holding)

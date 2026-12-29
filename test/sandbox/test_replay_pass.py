@@ -1,8 +1,8 @@
 """A replay the user started cancels and closes only what it created (sandbox/replay_pass.py).
 
-Live market time and the market-closed fallback both leave a row unstamped (run id None): it is
-the user's, survives every replay, and an explicit replay neither fills, triggers, squares off
-nor reprices it.
+Live market time leaves a row unstamped (None), the market-closed fallback marks it FALLBACK. Both
+are the user's: an explicit replay never cancels, sells, fills, triggers or reprices them. The
+fallback leaves live-made rows alone and works its own as before.
 """
 
 import threading
@@ -31,6 +31,7 @@ from sandbox.position_manager import PositionManager
 from sandbox.squareoff_manager import SquareOffManager
 
 USER = "replay-pass-user"
+FALLBACK = "fallback"
 RUN = "sim_a_e1"
 NEXT = "sim_a_e2"
 
@@ -47,7 +48,7 @@ def _wipe():
 
 @pytest.fixture
 def market(monkeypatch):
-    """``market.run``: the explicit replay's run id (None: live or fallback); ``market.ltp``."""
+    """``market.run``: None (live), FALLBACK or an explicit replay's run id; ``market.ltp``."""
 
     class Market:
         run = None
@@ -90,11 +91,12 @@ def _funds():
     return SandboxFunds.query.filter_by(user_id=USER).first()
 
 
-@pytest.mark.parametrize("opened_in", ["live", "fallback"])
+@pytest.mark.parametrize("opened_in", [None, FALLBACK])
 def test_a_position_opened_outside_an_explicit_replay_is_never_closed_or_repriced(market, opened_in):
-    # Live market time and the market-closed fallback are the same here: no explicit run id.
+    market.run = opened_in
     assert market.buy()[0]
-    assert _position().replay_run_id is None
+    assert _position().replay_run_id == opened_in
+    market.run = None
     used = _funds().used_margin
 
     for market.run, market.ltp in ((RUN, 50), (NEXT, 60), (None, 100)):
@@ -285,7 +287,7 @@ def test_a_replay_does_not_square_off_the_users_mis(market, monkeypatch):
 
     market.run = RUN
     som.check_and_square_off()
-    assert closed == [] and som._last_checked is None
+    assert closed == []
     market.run = None
     som.check_and_square_off()
     assert [p.quantity for p in closed] == [10]
@@ -308,8 +310,8 @@ def test_an_unreachable_simulator_fills_nothing(market, monkeypatch):
     "status,expected",
     [
         ({"mode": "live", "reason": "market_open"}, None),
-        ({"mode": "off", "reason": "replay_stopped"}, None),
-        ({"mode": "replay", "reason": "market_closed_fallback", "clock": {}}, None),
+        ({"mode": "off", "reason": "replay_stopped"}, FALLBACK),
+        ({"mode": "replay", "reason": "market_closed_fallback", "clock": {}}, FALLBACK),
         (
             {"mode": "replay", "reason": "explicit",
              "clock": {"week_dates": ["2026-01-05"], "simulation_epoch": 3}},
@@ -334,7 +336,7 @@ def test_an_existing_database_gains_the_column_and_keeps_its_rows(monkeypatch, t
     from database import sandbox_db
 
     old = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
-    tables = ("sandbox_orders", "sandbox_positions", "sandbox_gtt")
+    tables = ("sandbox_orders", "sandbox_positions", "sandbox_gtt", "sandbox_holdings")
     with old.begin() as conn:
         for table in tables:
             conn.execute(text(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)"))
@@ -377,3 +379,172 @@ def test_the_closed_book_is_committed_under_the_funds_lock(market, monkeypatch):
     replay_pass.end_previous_pass()
 
     assert free == [False]
+
+
+# -- MIS square-off window, remembered per pass ------------------------------------------------
+
+
+def _mis(stamp=None):
+    db_session.add(
+        SandboxPositions(
+            user_id=USER, symbol="ZEEL", exchange="NSE", product="MIS", quantity=10,
+            average_price=Decimal("100"), ltp=Decimal("100"), margin_blocked=Decimal("0"),
+            replay_run_id=stamp,
+        )
+    )
+    db_session.commit()
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Sets the broker's "now" for square-off checks; ``closed`` collects what they close."""
+
+    class Clock:
+        closed = []
+        now = None
+
+        def check(self, when):
+            self.now = datetime.fromisoformat(when)
+            self.som.check_and_square_off()
+            return [p.replay_run_id for p in self.closed]
+
+    c = Clock()
+    monkeypatch.setattr("sandbox.squareoff_manager.expiry_reference_now", lambda: c.now)
+    monkeypatch.setattr("sandbox.position_manager.cleanup_expired_contracts", lambda: None)
+    monkeypatch.setattr(
+        SquareOffManager, "_square_off_positions", lambda self, rows: c.closed.extend(rows)
+    )
+    c.som = SquareOffManager()
+    return c
+
+
+def test_a_fast_replay_cannot_skip_the_square_off_window(market, clock):
+    market.run = RUN
+    _mis(RUN)
+    assert clock.check("2026-01-05T10:00") == []
+    assert clock.check("2026-01-06T10:00") == [RUN]  # 15:15 on the 5th passed between the two
+
+
+def test_a_fallback_check_leaves_no_clock_behind_for_live(market, clock):
+    _mis()
+    market.run = FALLBACK
+    assert clock.check("2026-01-05T10:00") == []
+    market.run = None
+    assert clock.check("2026-03-02T10:00") == []
+
+
+def test_the_fallback_squares_off_its_own_mis_only(market, clock):
+    _mis()
+    market.run = FALLBACK
+    assert clock.check("2026-01-05T15:20") == []
+    _wipe()
+    _mis(FALLBACK)
+    assert clock.check("2026-01-05T15:20") == [FALLBACK]
+
+
+# -- the market-closed fallback leaves live-made rows alone ------------------------------------
+
+
+def test_the_fallback_does_not_fill_or_trigger_the_users_live_orders(market):
+    limit = market.buy(price_type="LIMIT", price=90)
+    stop = market.buy(price_type="SL", price=120, trigger_price=110)
+    gtt = GTTManager(USER).place_gtt(_gtt(), 100)
+
+    market.run = FALLBACK
+    for market.ltp in (80, 130):
+        ExecutionEngine().check_and_execute_pending_orders()
+    assert _order(limit).order_status == "open"
+    assert _order(stop).order_status == "trigger pending"
+    assert not try_claim_trigger(_leg(gtt))
+    assert _position() is None
+
+
+def test_the_fallback_cannot_trade_into_a_live_position(market):
+    assert market.buy()[0]
+    market.run, market.ltp = FALLBACK, 50
+    for ok, response, _status in (
+        market.buy(action="SELL"),
+        PositionManager(USER).close_position("ZEEL", "NSE", "CNC"),
+        GTTManager(USER).place_gtt(_gtt(), 100),
+    ):
+        assert not ok and "live market" in response["message"]
+    assert (_position().quantity, _position().replay_run_id) == (10, None)
+
+
+def test_a_resting_fallback_order_does_not_fill_into_a_later_live_position(market):
+    market.run = FALLBACK
+    resting = market.buy(price_type="LIMIT", price=90)
+    gtt = GTTManager(USER).place_gtt(_gtt(), 100)
+    market.run = None
+    assert market.buy()[0]
+    market.run, market.ltp = FALLBACK, 80
+    ExecutionEngine().check_and_execute_pending_orders()
+    assert _order(resting).order_status == "open"
+    assert not try_claim_trigger(_leg(gtt))
+    assert _position().quantity == 10
+
+
+def test_rows_made_in_the_fallback_work_there_and_in_live_time(market):
+    market.run = FALLBACK
+    assert market.buy()[0]
+    resting = market.buy(price_type="LIMIT", price=90)
+    market.ltp = 120
+    PositionManager(USER).get_open_positions(update_mtm=False)
+    assert PositionManager(USER).close_position("ZEEL", "NSE", "CNC")[0]
+    assert _position().quantity == 0
+
+    market.run, market.ltp = None, 80
+    ExecutionEngine().check_and_execute_pending_orders()
+    assert _order(resting).order_status == "complete"
+    assert _position().replay_run_id is None  # filled in live market time: live-made
+
+
+def test_an_explicit_replay_leaves_fallback_rows_alone(market):
+    market.run = FALLBACK
+    assert market.buy()[0]
+    resting = market.buy(price_type="LIMIT", price=90)
+    gtt = GTTManager(USER).place_gtt(_gtt(), 100)
+
+    market.run, market.ltp = RUN, 80
+    ExecutionEngine().check_and_execute_pending_orders()
+    ok, response, _ = market.buy(action="SELL")
+    assert not ok and "You already hold ZEEL" in response["message"]
+    assert not try_claim_trigger(_leg(gtt))
+    market.run = NEXT
+    replay_pass.end_previous_pass()
+    assert _order(resting).order_status == "open"
+    assert _position().quantity == 10
+
+
+def test_the_fallback_reprices_only_its_own_holdings(market, monkeypatch):
+    repriced = []
+    monkeypatch.setattr(
+        HoldingsManager, "_update_holdings_mtm", lambda self, rows: repriced.extend(rows)
+    )
+    _holding()
+    market.run = FALLBACK
+    HoldingsManager(USER).get_holdings()
+    assert repriced == []
+    ok, response, _ = market.buy(action="SELL", product="CNC")
+    assert not ok and "live market" in response["message"]
+
+    _wipe()
+    FundManager(USER).initialize_funds()
+    assert market.buy()[0]
+    ok, message = HoldingsManager(USER).process_t1_settlement(cutoff=datetime.max)
+    assert ok, message
+    HoldingsManager(USER).get_holdings()
+    assert [h.replay_run_id for h in repriced] == [FALLBACK]
+    assert market.buy(action="SELL", product="CNC")[0]
+
+
+# -- reading then ordering ---------------------------------------------------------------------
+
+
+def test_closing_a_position_of_an_ended_pass_does_not_open_a_reverse_one(market):
+    market.run = RUN
+    assert market.buy()[0]
+    market.run = NEXT
+    ok, response, status = PositionManager(USER).close_position("ZEEL", "NSE", "CNC")
+    assert not ok and status == 404
+    assert _position().quantity == 0

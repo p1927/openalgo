@@ -373,7 +373,7 @@ def settle_expired_position(position) -> bool:
         from sandbox.replay_pass import of_current_pass
 
         if not of_current_pass(position):
-            return False  # a replay's clock does not expire the user's contract
+            return False  # a replay's clock does not expire what it did not make
 
         symbol = position.symbol
         close_position_row(
@@ -499,7 +499,7 @@ class PositionManager:
             import os
             from datetime import datetime
 
-            from sandbox.replay_pass import end_previous_pass, of_this_pass
+            from sandbox.replay_pass import end_previous_pass, is_explicit, of_this_pass
 
             run_id = end_previous_pass()  # before MTM: an ended pass closes at its own last price
 
@@ -578,12 +578,12 @@ class PositionManager:
                     # Check: today_realized_pnl != 0 (has P&L from today's trades)
                     # This prevents old closed positions with corrupted updated_at from showing
                     # A replay's flat row is listed even at zero P&L: agents read it as the close
-                    elif position.today_realized_pnl or position.replay_run_id:
+                    elif position.today_realized_pnl or is_explicit(position.replay_run_id):
                         positions.append(position)
                     # Skip old closed positions with corrupted updated_at
                 # If position was updated before last session expiry, only include NRML with non-zero quantity
                 # (and a replay's CNC position, which never settles into holdings)
-                elif (position.product == "NRML" or position.replay_run_id) and position.quantity:
+                elif (position.product == "NRML" or is_explicit(position.replay_run_id)) and position.quantity:
                     positions.append(position)
                 # Skip MIS and CNC positions from previous session
 
@@ -591,7 +591,7 @@ class PositionManager:
             # This handles NRML positions where the contract has expired
             positions = self._check_and_close_expired_positions(positions)
 
-            if update_mtm:  # a replay's prices do not reprice the user's positions
+            if update_mtm:  # a replay reprices only what it made
                 self._update_positions_mtm([p for p in positions if of_this_pass(p, run_id)])
 
             positions_list = []
@@ -1026,11 +1026,16 @@ class PositionManager:
         Creates a reverse order to close the position
         """
         try:
+            from sandbox.replay_pass import end_previous_pass
+
+            # Before the read: ending a pass inside place_order would flatten the row read here,
+            # and the "closing" order would open the reverse position.
+            end_previous_pass()
             position = SandboxPositions.query.filter_by(
                 user_id=self.user_id, symbol=symbol, exchange=exchange, product=product
             ).first()
 
-            if not position:
+            if not position or not position.quantity:
                 return (
                     False,
                     {

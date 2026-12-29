@@ -47,9 +47,10 @@ class SquareOffManager:
             "MCX": self._parse_time(get_config("mcx_square_off_time", "23:30")),
             "NCDEX": self._parse_time(get_config("ncdex_square_off_time", "17:00")),
         }
-        # The broker clock at the last completed check: a replay can cross a whole square-off window between two.
-        self._last_checked = None
-        self._run_id = None  # the explicit replay running at the current check
+        # The broker clock at the last completed check, per pass: a replay can cross a whole square-off
+        # window between two, and its clock says nothing about live time or another pass.
+        self._last_checked = {}
+        self._run_id = None  # the pass running at the current check
         self._overdue = set()  # ids of positions whose close failed: due again at the next check
 
     def _due(self, exchange, now):
@@ -57,7 +58,7 @@ class SquareOffManager:
         square_off_time = self.square_off_times.get(exchange)
         if not square_off_time:
             return False
-        last = self._last_checked
+        last = self._last_checked.get(self._run_id)
         return now.time() >= square_off_time or (
             last is not None and last.date() < now.date() and last.time() < square_off_time
         )
@@ -132,7 +133,7 @@ class SquareOffManager:
                         continue
 
                     if not of_this_pass(position, run_id):
-                        continue  # the user's: a replay's clock does not square it off
+                        continue  # not this replay's: its clock does not square it off
                     if position.id in self._overdue or self._due(exchange, now):
                         positions_to_close.append(position)
             else:
@@ -145,9 +146,8 @@ class SquareOffManager:
             else:
                 logger.debug(f"No positions due for square-off at {now.strftime('%H:%M')}")
             self._overdue = failed or set()
-            # always: a stuck close must not leave later days' new positions "missed". Not a replay's
-            # clock: the jump back to the present would read as a missed square-off of the user's MIS.
-            self._last_checked = None if run_id else now
+            # always: a stuck close must not leave later days' new positions "missed"
+            self._last_checked[run_id] = now
 
             # Notify UI if anything changed. The per-position close goes through
             # _execute_order (already publishes SandboxOrderFilledEvent), so

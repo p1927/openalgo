@@ -210,10 +210,9 @@ class GTTManager:
             trigger_type = "two-leg" if len(legs) == 2 else "single"
 
             run_id = end_previous_pass()  # before anything is staged: it commits
-            if run_id is not None:
-                refusal = held_contract_refusal(self.user_id, symbol, exchange)
-                if refusal:
-                    return False, {"status": "error", "mode": "analyze", "message": refusal}, 400
+            refusal = held_contract_refusal(run_id, self.user_id, symbol, exchange, product)
+            if refusal:
+                return False, {"status": "error", "mode": "analyze", "message": refusal}, 400
 
             # Price each leg, then decide what the GTT as a whole must reserve.
             for leg in legs:
@@ -738,6 +737,16 @@ def try_claim_trigger(leg_id: int) -> bool:
         # A GTT of an earlier replay pass is cancelled here; the user's own GTT is not triggered
         # by a replay's prices.
         run_id = end_previous_pass()
+        gtt = (
+            db_session.query(SandboxGTT)
+            .join(SandboxGTTLeg, SandboxGTTLeg.gtt_id == SandboxGTT.gtt_id)
+            .filter(SandboxGTTLeg.id == leg_id)
+            .first()
+        )
+        # A claim spends the leg, so not while its order would be refused (held from live time).
+        product = db_session.query(SandboxGTTLeg.product).filter(SandboxGTTLeg.id == leg_id).scalar()
+        if gtt and held_contract_refusal(run_id, gtt.user_id, gtt.symbol, gtt.exchange, product):
+            return False
 
         # Exclusivity is per GTT, not per leg. Claiming only on
         # leg_status='pending' lets both legs of an OCO be claimed at once by
