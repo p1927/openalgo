@@ -32,6 +32,7 @@ from services.option_symbol_service import no_underlying_future_message, resolve
 from utils.latency_monitor import track_latency
 from utils.logging import get_logger
 from utils.session import check_session_validity
+from utils.square_off import SquareOff
 
 # Note: order/close/cancel services are imported lazily inside their routes to
 # avoid a circular import at module load (mirrors blueprints/orders.py).
@@ -942,7 +943,8 @@ def close_all():
                 monitor.call_off(leg, mode)
 
     left_out = [leg.symbol for leg in closes.left_out]
-    for leg, netqty in open_legs:
+    # Buy-backs first (Trade D714). sent() is not called, so nothing is held back.
+    for leg, netqty in SquareOff(open_legs, lambda o: o[1], lambda o: o[0].exchange):
         answer = monitor.close_after_read(leg, mode, netqty, read, auth)
         if answer is None:
             left_out.append(leg.symbol)

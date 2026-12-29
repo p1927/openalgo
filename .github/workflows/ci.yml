@@ -423,6 +423,7 @@ jobs:
             test/sandbox/test_price_bands.py \
             test/test_basket_hedge_first.py \
             test/test_close_all_square_off.py \
+            test/test_paper_and_scalping_buy_backs_first.py \
             test/test_close_event_carries_warning.py \
             test/test_fractional_order_size.py \
             test/test_hedge_refused_replies.py \

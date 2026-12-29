@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Close All order
+
+- **Paper Close All, the MIS square-off and Scalping's Close All buy shorts
+  back before they sell longs**, as live Close All does. Every position is
+  still sent.
+
 ### Paper: order faults
 
 - **The scheduled fund reset cancels resting orders and GTTs first**: they were
