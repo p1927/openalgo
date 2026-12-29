@@ -1,12 +1,14 @@
-"""Two orders on one paper position, or two writers on one order, met together."""
+"""Two orders on one paper position, two writers on one order, or a reset under resting orders."""
 
 import threading
 from decimal import Decimal
 
 import pytest
 
-from database.sandbox_db import SandboxOrders, db_session, set_configs
+from database.sandbox_db import SandboxFunds, SandboxGTT, SandboxOrders, db_session, set_configs
 from sandbox import order_manager
+from sandbox.fund_manager import FundManager
+from sandbox.gtt_manager import GTTManager
 from sandbox.order_manager import OrderManager
 from test_depth_part_fill import (  # noqa: F401
     USER,
@@ -84,3 +86,29 @@ def test_a_cancel_releases_what_a_modify_that_raced_it_left_on_the_order(
     assert ok and modified[1][0], (response, modified)
     assert _order(order.orderid).order_status == "cancelled"
     assert _funds().used_margin == _order(other.orderid).margin_blocked
+
+
+def test_the_scheduled_reset_leaves_nothing_resting_on_the_margin_it_dropped(market):
+    order = _place("BUY", "LIMIT", 10, price=95.0)
+    ok, response, _ = GTTManager(USER).place_gtt(
+        {
+            "trigger_type": "single",
+            "symbol": "ZEEL",
+            "exchange": "NSE",
+            "action": "BUY",
+            "product": "CNC",
+            "quantity": 5,
+            "triggerprice_sl": 90.0,
+            "stoploss": 90.0,
+            "pricetype": "LIMIT",
+        },
+        last_price=100.0,
+    )
+    assert ok, response
+
+    FundManager(USER)._reset_funds(SandboxFunds.query.filter_by(user_id=USER).one())
+
+    assert _order(order.orderid).order_status == "cancelled"
+    assert not SandboxGTT.query.filter_by(user_id=USER, gtt_status="active").count()
+    assert _funds().used_margin == 0
+    assert _funds().available_balance == _funds().total_capital
