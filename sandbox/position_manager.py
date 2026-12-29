@@ -436,9 +436,9 @@ def settle_expired_position(position) -> bool:
         logger.info(f"Expired position {position.symbol} was settled or changed elsewhere")
         return False
 
-    from sandbox.replay_pass import of_current_pass
+    from sandbox.replay_pass import may_settle_expired
 
-    if not of_current_pass(position):
+    if not may_settle_expired(position):
         db_session.rollback()  # release the claim's write lock
         return False  # a replay's clock does not expire what it did not make
 
