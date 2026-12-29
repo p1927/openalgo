@@ -24,6 +24,7 @@ from services.option_symbol_service import NO_SPOT_EXCHANGES, find_option_contra
 from services.strategy_chart_service import (
     _cap_last_n_trading_dates,
     _resolve_trading_window,
+    _today,
 )
 from utils import runtime
 from utils.constants import CRYPTO_EXCHANGES, INSTRUMENT_PERPFUT
@@ -163,8 +164,9 @@ def _fetch_daily_oi_changes(
     Returns:
         Dict mapping symbol -> previous_day_oi
     """
-    end = datetime.now().strftime("%Y-%m-%d")
-    start = (datetime.now() - timedelta(days=14)).strftime("%Y-%m-%d")
+    today = _today(pytz.timezone("Asia/Kolkata"))  # the simulator's day under a replay
+    end = today.strftime("%Y-%m-%d")
+    start = (today - timedelta(days=14)).strftime("%Y-%m-%d")
 
     results = {}
 
