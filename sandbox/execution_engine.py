@@ -659,9 +659,11 @@ class ExecutionEngine:
                     f"SL-M order {order.orderid} triggered at LTP {ltp} "
                     f"(trigger={order.trigger_price}) - executing at market"
                 )
-                # Nobody on the other side: it stays pending and is tried again on the next quote
                 if market_price is not None:
                     self._execute_order(order, market_price)
+                else:
+                    # Nobody on the other side: a market order now, tried again on the next quote
+                    self._release_stop(order)
                 return
 
             # SL: triggered - it enters the book now, so it takes the other side if its limit allows

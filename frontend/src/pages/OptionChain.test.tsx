@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { oiProfileApi } from '@/api/oi-profile'
-import { render, screen } from '@/test/test-utils'
+import { render, screen, waitFor } from '@/test/test-utils'
 import type { OptionChainResponse, OptionData, OptionStrike } from '@/types/option-chain'
 import OptionChain from './OptionChain'
 
@@ -140,5 +140,24 @@ describe('a leg priced from an earlier session (replay)', () => {
       (await screen.findAllByTitle("Earlier session's close: not traded on this day"))[0]
     ).toHaveTextContent('143')
     expect(screen.getByText(/that contract has not traded on this day/i)).toBeInTheDocument()
+  })
+})
+
+describe('opening a strike on a phone', () => {
+  it('brings the detail row with its B and S into view', async () => {
+    const scrolled: Element[] = []
+    const spy = vi
+      .spyOn(window.HTMLElement.prototype, 'scrollIntoView')
+      .mockImplementation(function (this: HTMLElement) {
+        scrolled.push(this)
+      })
+    serve([strike(25700, 1, 1)])
+    render(<OptionChain />)
+
+    const button = await screen.findByRole('button', { name: '25700' })
+    button.focus()
+
+    await waitFor(() => expect(scrolled).toEqual([button.closest('tbody')?.lastElementChild]))
+    spy.mockRestore()
   })
 })
