@@ -469,7 +469,7 @@ def settle_expired_position(position) -> bool:
         db_session.rollback()  # release the claim's write lock
         return False  # a replay's clock does not expire what it did not make
 
-    from sandbox.charge_manager import stage_exercise_stt
+    from sandbox.charge_manager import stage_close_trade
 
     symbol = position.symbol
     quantity = position.quantity
@@ -477,7 +477,7 @@ def settle_expired_position(position) -> bool:
         price = close_position_row(
             position, get_expiry_settlement_price(position), "Expired contract settlement"
         )
-        stage_exercise_stt(position, quantity, price)
+        stage_close_trade(position, quantity, price, expiry=True)
     except Exception:
         db_session.rollback()
         logger.exception(f"Could not settle expired {symbol}; it is settled on the next pass")
