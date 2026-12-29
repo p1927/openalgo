@@ -91,12 +91,12 @@ def test_a_refusal_the_broker_answers_with_200_is_not_a_success(monkeypatch):
 
 def test_close_all_slices_each_position_and_goes_on_past_a_failed_one(monkeypatch):
     sent = _broker(monkeypatch, 0, ["ok", "refused", "ok"])
-    rows = [{"security_id": "1", "net_qty": 3900}, {"security_id": "2", "net_qty": -65}]
+    rows = [{"security_id": "1", "net_qty": 3900}, {"security_id": "2", "net_qty": 65}]
     monkeypatch.setattr(order_api, "get_positions", lambda *a, **k: rows)
     monkeypatch.setattr(order_api, "get_symbol", lambda token, exchange: SYMBOL)
     monkeypatch.setattr(order_api, "_position_exchange", lambda position: "NFO")
 
     response, status = order_api.close_all_positions("key", "auth")
 
-    assert sent == [("SELL", 1755), ("SELL", 1755), ("BUY", 65)]
+    assert sent == [("SELL", 1755), ("SELL", 1755), ("SELL", 65)]
     assert status == 500 and "1755 of 3900" in response["message"]

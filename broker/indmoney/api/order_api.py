@@ -20,6 +20,7 @@ from broker.indmoney.mapping.transform_data import (
 )
 from database.token_db import get_br_symbol, get_symbol, get_token
 from utils.broker_backpressure import BrokerBusyError, BusyResponse, busy_response
+from utils.constants import FNO_EXCHANGES
 from utils.freeze_slices import exit_slices, send_exit_slices
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
@@ -877,9 +878,17 @@ def close_all_positions(current_api_key, auth):
     refused = 0
     attempted = 0
     failed = []  # positions still open (or unknown), with why
+    uncovered = False  # a derivative buy-back was not accepted: its hedge must stay
     if all_positions:
-        # Loop through each position to close
-        for position in all_positions:
+        # Derivative buy-backs (short positions) first: selling a hedge first can leave a naked short.
+        for position in sorted(
+            all_positions,
+            key=lambda p: not (
+                isinstance(p, dict)
+                and int(p.get("net_qty", p.get("net_quantity", 0)) or 0) < 0
+                and _position_exchange(p) in FNO_EXCHANGES
+            ),
+        ):
             if not isinstance(position, dict):
                 continue
 
@@ -893,6 +902,7 @@ def close_all_positions(current_api_key, auth):
             quantity = abs(int(net_qty))
 
             exchange = _position_exchange(position)
+            buy_back = action == "BUY" and exchange in FNO_EXCHANGES
 
             # get openalgo symbol to send to placeorder function
             symbol = get_symbol(position["security_id"], exchange)
@@ -902,8 +912,18 @@ def close_all_positions(current_api_key, auth):
                     "symbol not found in the master contract; skipping"
                 )
                 failed.append(f"{position.get('security_id')} on {exchange}: unknown symbol.")
+                uncovered = uncovered or buy_back
                 continue
             logger.debug(f"The Symbol is {symbol}")
+            if (
+                action == "SELL"
+                and exchange in FNO_EXCHANGES
+                and (uncovered or _SEGMENT_BY_EXCHANGE.get(exchange) in unread)
+            ):
+                failed.append(
+                    f"{symbol}: not sold, a short it may cover was not bought back."
+                )
+                continue
 
             # Determine product type. get_positions() tags each item with the
             # query_product it was fetched under (cnc/intraday/margin); fall back
@@ -929,14 +949,21 @@ def close_all_positions(current_api_key, auth):
             # Place the order to close the position. One failure must not stop the others.
             attempted += 1
             try:
-                res, api_response, _ = send_exit_slices(
+                res, api_response, orderid = send_exit_slices(
                     place_order_api, place_order_payload, AUTH_TOKEN,
                     exit_slices(symbol, exchange, quantity),
                 )
             except Exception as exc:
                 logger.exception(f"Close position order for {symbol} got no answer")
                 failed.append(f"{symbol}: no answer ({exc}), the order may have been placed.")
+                uncovered = uncovered or buy_back
                 continue
+            if buy_back and not (
+                orderid
+                and isinstance(api_response, dict)
+                and api_response.get("status") == "success"
+            ):
+                uncovered = True
             if isinstance(res, BusyResponse):
                 refused += 1
             elif not (isinstance(api_response, dict) and api_response.get("status") == "success"):

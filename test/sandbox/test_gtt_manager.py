@@ -923,6 +923,16 @@ class TestModifyImmutability:
         assert mgr.modify_gtt(trigger_id, payload)[0] is True
 
 
+class TestPlaceAcrossTheMarket:
+    def test_a_single_trigger_takes_the_side_of_the_price(self, clean_gtt_user):
+        """triggerprice_sl above the market used to read "below" and fire at once; modify already takes the price side."""
+        from database.sandbox_db import SandboxGTTLeg
+
+        ok, response, _ = GTTManager(GTT_TEST_USER).place_gtt(_single_gtt(trigger=110.0, price=110.0), last_price=100)
+        assert ok, response
+        assert SandboxGTTLeg.query.filter_by(gtt_id=response["trigger_id"]).one().trigger_direction == "above"
+
+
 class TestModifyAcrossTheMarket:
     @pytest.mark.parametrize(
         "trigger,ltp,direction",
