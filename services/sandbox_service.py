@@ -144,6 +144,10 @@ def sandbox_modify_order(
         if "trigger_price" in order_data:
             new_data["trigger_price"] = order_data["trigger_price"]
 
+        refusal = _freeze_refusal(order_data, new_data.get("quantity"))
+        if refusal:
+            return refusal
+
         success, response, status_code = order_manager.modify_order(orderid, new_data)
 
         # Side-effects (logging, socketio, telegram) handled by calling service via event bus
