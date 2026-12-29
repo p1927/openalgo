@@ -122,7 +122,7 @@ def calculate_order_statistics(order_data):
                 elif "COMPLETE" in status:
                     total_completed_orders += 1
                     counted = True
-                elif "REJECTED" in status:
+                elif "REJECTED" in status and not _change_refused(status):
                     total_rejected_orders += 1
                     counted = True
 
@@ -133,6 +133,7 @@ def calculate_order_statistics(order_data):
                 or "PENDING" in (status or "")
                 or "SUBMIT" in (status or "")
                 or "MODIFY" in (status or "")
+                or _change_refused(status or "")
                 or mode == "NEW"
             ):
                 total_open_orders += 1
@@ -146,6 +147,11 @@ def calculate_order_statistics(order_data):
         "total_rejected_orders": total_rejected_orders,
         "total_cancelled_orders": total_cancelled_orders,
     }
+
+
+def _change_refused(status):
+    """A refused cancel or modify (upper-cased status): the order itself is still working."""
+    return "REJECTED" in status and ("CANCEL" in status or "MODIF" in status)
 
 
 def transform_order_data(orders):
@@ -196,6 +202,8 @@ def transform_order_data(orders):
             order_status = "cancelled"
         elif "COMPLETE" in status:
             order_status = "complete"
+        elif _change_refused(status):
+            order_status = "open"
         elif "REJECTED" in status:
             order_status = "rejected"
         elif "TRIGGER PENDING" in status:

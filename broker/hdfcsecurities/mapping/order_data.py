@@ -47,8 +47,9 @@ _STATUS_MAP = {
     "COMPLETED": "complete",
     "FULLY EXECUTED": "complete",
     "REJECTED": "rejected",
-    "CANCEL REJECTED": "rejected",
-    "MODIFY REJECTED": "rejected",
+    # The cancel or modify was refused, not the order: it is still working.
+    "CANCEL REJECTED": "open",
+    "MODIFY REJECTED": "open",
     "CANCELLED": "cancelled",
     "CANCELED": "cancelled",
     "CANCEL CONFIRMED": "cancelled",

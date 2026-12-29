@@ -27,8 +27,9 @@ logger = get_logger(__name__)
 _STATUS_MAP = {
     "COMPLETE": "complete",
     "REJECTED": "rejected",
-    "MODIFY_REJECTED": "rejected",
-    "CANCEL_REJECTED": "rejected",
+    # The modify or cancel was refused, not the order: it is still working.
+    "MODIFY_REJECTED": "open",
+    "CANCEL_REJECTED": "open",
     "BRACKET_ORDER_REJECTED": "rejected",
     "CANCELLED": "cancelled",
     "CANCEL_CONFIRMED": "cancelled",
