@@ -63,11 +63,9 @@ def should_route_to_pending(api_key: str, api_type: str | None = None) -> bool:
 
         # Get order mode for user
         order_mode = get_order_mode(user_id)
-        if order_mode is None:
-            raise RuntimeError("Could not read the order mode; order not sent")
-
-        # Route to pending if semi_auto mode
-        is_semi_auto = order_mode == "semi_auto"
+        # Route to pending unless the mode is known to be auto: `queue_order` refuses an unreadable one with a
+        # "not sent" answer (a raise here became HTTP 500, which a client must read as "maybe placed").
+        is_semi_auto = order_mode != "auto"
 
         if is_semi_auto:
             logger.debug(
@@ -80,6 +78,11 @@ def should_route_to_pending(api_key: str, api_type: str | None = None) -> bool:
         logger.exception(f"Error checking order routing: {e}")
         # Never fall through to immediate execution: a semi-auto order needs approval
         raise
+
+
+def is_semi_auto_user(api_key: str) -> bool:
+    """True only when the order mode is known to be semi-auto (an unreadable one is not)."""
+    return get_order_mode(verify_api_key(api_key)) == "semi_auto"
 
 
 def queue_order(
@@ -105,6 +108,9 @@ def queue_order(
         if not user_id:
             logger.warning("Invalid API key for queuing order")
             return False, {"status": "error", "message": "Invalid API key"}, 403
+
+        if get_order_mode(user_id) is None:
+            return False, {"status": "error", "message": "Could not read the order mode; order not sent"}, 409
 
         # Create a copy of order data without apikey for storage
         order_data_clean = order_data.copy()

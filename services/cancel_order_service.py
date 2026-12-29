@@ -229,7 +229,7 @@ def cancel_order(
             user_id = verify_api_key(api_key)
             if user_id:
                 order_mode = get_order_mode(user_id)
-                if order_mode == "semi_auto":
+                if order_mode != "auto":  # an unreadable mode (None) refuses too
                     error_response = {
                         "status": "error",
                         "message": "Cancel order operation is not allowed in Semi-Auto mode. Please switch to Auto mode to cancel orders.",
