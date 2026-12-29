@@ -2281,35 +2281,18 @@ def enrich_and_save_metadata(symbols: list[dict[str, str]]) -> tuple[bool, dict[
     from database.historify_db import upsert_symbol_metadata
 
     try:
-        from database.token_db_enhanced import get_symbol_from_cache
-
         enriched = []
         for sym in symbols:
+            entry = {"symbol": sym["symbol"].upper(), "exchange": sym["exchange"].upper()}
             try:
-                # Try to get metadata from master contract cache
-                cached = get_symbol_from_cache(sym["symbol"].upper(), sym["exchange"].upper())
-                if cached:
-                    enriched.append(
-                        {
-                            "symbol": cached.get("symbol"),
-                            "exchange": cached.get("exchange"),
-                            "name": cached.get("name"),
-                            "expiry": cached.get("expiry"),
-                            "strike": cached.get("strike"),
-                            "lotsize": cached.get("lotsize"),
-                            "instrumenttype": cached.get("instrumenttype"),
-                            "tick_size": cached.get("tick_size"),
-                        }
-                    )
-                else:
-                    # Just save basic info
-                    enriched.append(
-                        {"symbol": sym["symbol"].upper(), "exchange": sym["exchange"].upper()}
-                    )
+                # Metadata from the master contract; a symbol it lacks is saved bare.
+                info = get_symbol_info(entry["symbol"], entry["exchange"])
+                if info:
+                    fields = ("name", "expiry", "strike", "lotsize", "instrumenttype", "tick_size")
+                    entry.update({field: getattr(info, field) for field in fields})
             except Exception:
-                enriched.append(
-                    {"symbol": sym["symbol"].upper(), "exchange": sym["exchange"].upper()}
-                )
+                logger.exception(f"No metadata for {entry['symbol']}:{entry['exchange']}")
+            enriched.append(entry)
 
         # Save to database
         count = upsert_symbol_metadata(enriched)
