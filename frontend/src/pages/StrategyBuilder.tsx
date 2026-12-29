@@ -73,6 +73,7 @@ import {
   useOptionChainLive,
 } from '@/hooks/useOptionChainLive'
 import { usePlanState } from '@/hooks/usePlanState'
+import { useReplayDayChanges, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
 import { cloneLegs, useStrikeAdjustment } from '@/hooks/useStrikeAdjustment'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { LG_UP_QUERY, TABLET_UP_QUERY, XL_UP_QUERY } from '@/lib/breakpoints'
@@ -109,6 +110,7 @@ import { normalizeExpiryCode } from '@/lib/templateResolution'
 import { chargeMarketForExchange, legsToChargeInput } from '@/lib/tradeCharges'
 import { cn, makeFormatCurrency } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
+import { useBrokerStore } from '@/stores/brokerStore'
 import { showToast } from '@/utils/toast'
 
 function optionExchangeFor(exchange: string): string {
@@ -714,11 +716,18 @@ export default function StrategyBuilder() {
     }
   }, [selectedExchange, defaultUnderlyings, isHydrating])
 
+  const { status: simStatus } = useSimulatorStatus({
+    pollMs: 5000,
+    enabled: useBrokerStore((s) => s.capabilities?.broker_name === 'stock_simulator'),
+  })
+  const replayDayChanges = useReplayDayChanges(simStatus)
+
   // Load expiries (options + futures — different calendars on MCX/CDS especially).
   // Expiries are normalised to the OpenAlgo DDMMMYY format at the source so that
   // every downstream component (header, dialogs, symbol builders) sees a single
   // consistent string — otherwise the Edit dialog can't match leg.expiry
   // ("21APR26") against the raw API value ("21-APR-2026") and the field blanks.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: replayDayChanges re-runs the fetch
   useEffect(() => {
     if (isHydrating || !selectedUnderlying) return
     // IMPORTANT: clear expiries + selectedExpiry + chainData synchronously
@@ -795,7 +804,7 @@ export default function StrategyBuilder() {
     return () => {
       cancelled = true
     }
-  }, [selectedUnderlying, selectedExchange, isHydrating])
+  }, [selectedUnderlying, selectedExchange, isHydrating, replayDayChanges])
 
   // Derived: ATM strike, lot size, spot
   const spotPrice = activeChain?.underlying_ltp ?? null
@@ -1366,7 +1375,9 @@ export default function StrategyBuilder() {
     })
   }, [legs, spotPrice, selectedExchange])
   const spotRef = useRef(0)
-  spotRef.current = spotPrice ?? 0
+  useEffect(() => {
+    spotRef.current = spotPrice ?? 0
+  }, [spotPrice])
   const hasNoLegs = legs.length === 0
 
   // Live per-leg charges from the server only (no client calculator); a loading state shows until it answers.

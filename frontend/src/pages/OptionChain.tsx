@@ -47,7 +47,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/co
 import { Table, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useOptionChainLive } from '@/hooks/useOptionChainLive'
 import { useOptionChainPreferences } from '@/hooks/useOptionChainPreferences'
-import { useSimulatorStatus } from '@/hooks/useSimulatorStatus'
+import { useReplayDayChanges, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { putCallRatio } from '@/lib/putCallRatio'
 import { serverSentence } from '@/lib/serverSentence'
@@ -156,6 +156,7 @@ export default function OptionChain() {
     capabilities?.broker_name === 'stock_simulator' ||
     (simStatusAvailable && simStatus?.mode === 'replay')
   const chainPollInterval = isSimulatorReplay ? 1000 : 30000
+  const replayDayChanges = useReplayDayChanges(simStatus)
 
   useEffect(() => {
     if (!isLoaded) {
@@ -268,7 +269,8 @@ export default function OptionChain() {
     }
   }, [selectedExchange, exchangeDefaults, setSelectedUnderlying])
 
-  // Fetch expiries when underlying changes
+  // Fetch expiries when underlying changes, or the replay moves to another day
+  // biome-ignore lint/correctness/useExhaustiveDependencies: replayDayChanges re-runs the fetch
   useEffect(() => {
     if (!selectedUnderlying) return
     setExpiries([])
@@ -297,7 +299,7 @@ export default function OptionChain() {
     return () => {
       cancelled = true
     }
-  }, [selectedUnderlying, selectedExchange])
+  }, [selectedUnderlying, selectedExchange, replayDayChanges])
 
   // Update previous data ref after render (for flash animation)
   // Using useEffect to update AFTER the current data is rendered

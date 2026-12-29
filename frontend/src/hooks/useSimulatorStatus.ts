@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { API_BASE_URL } from '@/api/basePath'
 
 export interface SimulatorClock {
@@ -73,6 +73,20 @@ export function useSimulatorStatus(options: UseSimulatorStatusOptions = {}) {
   }, [enabled, pollMs])
 
   return { status, setStatus, available, error, clock: status?.clock ?? null }
+}
+
+/** Bumps when the replayed day moves to another one, so a page holding that day's expiry list
+ * loads it again. The first status seen is not a change. */
+export function useReplayDayChanges(status: SimulatorStatus | null): number {
+  const [changes, setChanges] = useState(0)
+  const seen = useRef('')
+  const day = status?.mode === 'replay' ? String(status.clock?.replay_date ?? '') : ''
+  useEffect(() => {
+    if (!day) return
+    if (seen.current && seen.current !== day) setChanges((n) => n + 1)
+    seen.current = day
+  }, [day])
+  return changes
 }
 
 /** `clock.sim_now` (ISO, IST) as epoch seconds, for feeding TradingTerminal's
