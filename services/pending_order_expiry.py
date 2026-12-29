@@ -7,8 +7,8 @@ or protect something, or when that cannot be ruled out because the account canno
 * a leg or the request says it only closes (``reduce_only`` and friends), or is a stop order;
 * a CNC sell (delivery cannot be sold short, so it closes holdings);
 * a leg buys back a short, or sells a long, that the account holds;
-* it buys on an underlying the account is short, or that a sell still works at the broker, waits
-  to be sent, or waits for approval. A stale sell-only entry is withdrawn before its hedge is.
+* it buys on an underlying the account is short, or that a sell still works at the broker (or
+  filled and is not in the position book yet), waits to be sent, or waits for approval. A stale sell-only entry is withdrawn before its hedge is.
 """
 
 import json
@@ -139,16 +139,20 @@ def _positions_of(data: dict, user_id: str) -> list[tuple[str, str, float]]:
 
 
 def _working_sells(data: dict, user_id: str) -> list[dict]:
-    """SELL orders still unfinished at the broker: the position book does not show them yet. Raises
-    when unread."""
-    from services.reduce_only_service import _DONE, _orders
+    """SELL orders the position book does not show yet: unfinished at the broker, or filled with no
+    position row for the contract (the books are read apart). Raises when unread."""
+    from services.reduce_only_service import _DONE, _FAILED, _orders
 
-    return [
-        r
-        for r in _orders(*_venue(data, user_id))
-        if _side(r) == "SELL"
-        and str(r.get("order_status") or r.get("status") or "").lower() not in _DONE
-    ]
+    listed = {(symbol, exchange) for symbol, exchange, _q in _positions_of(data, user_id)}
+
+    def unshown(row: dict) -> bool:
+        status = str(row.get("order_status") or row.get("status") or "").lower()
+        if status not in _DONE:
+            return True
+        key = (str(row.get("symbol") or "").upper(), str(row.get("exchange") or "").upper())
+        return status not in _FAILED and key not in listed
+
+    return [r for r in _orders(*_venue(data, user_id)) if _side(r) == "SELL" and unshown(r)]
 
 
 def _queued_sellers(user_id: str) -> list[PendingOrder]:
