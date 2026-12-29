@@ -744,6 +744,8 @@ class TestOrderbookContract:
 
         assert isinstance(entry["trigger_prices"], list)
         assert entry["trigger_prices"] == [95.0, 110.0]
+        # The GTT tab keeps each trigger on the side the book says it is on.
+        assert [leg["direction"] for leg in entry["legs"]] == ["below", "above"]
 
     def test_cancelled_gtts_are_hidden_by_default(self, clean_gtt_user):
         mgr = GTTManager(GTT_TEST_USER)
