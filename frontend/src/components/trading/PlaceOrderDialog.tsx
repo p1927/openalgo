@@ -262,7 +262,7 @@ export interface PlaceOrderDialogProps {
    * mode against the server before anything is sent; a ticket must not be
    * the one order route that decides on the server's global switch.
    */
-  place?: (order: TicketOrder) => Promise<{ orderId: string }>
+  place?: (order: TicketOrder) => Promise<{ orderId?: string; mode?: 'semi_auto' }>
   /**
    * The element the dialog is portalled into, for a caller that is the
    * fullscreen element: nothing outside it paints, so a dialog on body would
@@ -532,7 +532,7 @@ export function PlaceOrderDialog({
         if (place) {
           try {
             const placed = await place(order)
-            return { status: 'success', orderid: placed.orderId }
+            return { status: 'success', orderid: placed.orderId, mode: placed.mode }
           } catch (e) {
             throw Object.assign(e as Error, {
               outcomeUnknown: (e as { outcomeUnknown?: boolean }).outcomeUnknown ?? false,

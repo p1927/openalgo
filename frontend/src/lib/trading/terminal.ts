@@ -336,6 +336,27 @@ export type OrderSide = 'BUY' | 'SELL'
 export type OrderType = 'MARKET' | 'LIMIT' | 'SL' | 'SL-M'
 export type ToastKind = 'ok' | 'err' | ''
 
+/** Semi-Auto took the order into Action Center: nothing is placed and nothing failed. */
+export class OrderQueued extends Error {}
+
+/**
+ * The trade feed's `fetch`. A Semi-Auto reply has no orderid, which the feed reports only as
+ * "placeorder returned no orderid", so it is recognised here, while the reply body is still readable.
+ */
+export const queueAwareFetch: typeof fetch = async (input, init) => {
+  const res = await fetch(input, init)
+  if (res.ok && String(input).endsWith('/api/v1/placeorder')) {
+    const body = await res
+      .clone()
+      .json()
+      .catch(() => null)
+    if (body?.status === 'success' && body.mode === 'semi_auto') {
+      throw new OrderQueued(body.message || 'Order queued for approval in Action Center')
+    }
+  }
+  return res
+}
+
 /** Broker order shape stored per on-chart line (subset shared by book + WS). */
 interface LineOrder {
   id: string
@@ -2399,7 +2420,7 @@ export class TradingTerminal {
       this.toast(`placed ${summary} (id ${r.orderId})`, 'ok')
       this.pollBook()
     } catch (e) {
-      this.toast(this.cleanError(e), 'err')
+      this.toast(this.cleanError(e), e instanceof OrderQueued ? '' : 'err')
     }
   }
 
@@ -2410,7 +2431,7 @@ export class TradingTerminal {
    * the badge says live and the server has been switched to analyzer. The
    * caller is the ticket dialog, which shows the thrown message.
    */
-  async placeTicket(order: ConfirmedOrder): Promise<{ orderId: string }> {
+  async placeTicket(order: ConfirmedOrder): Promise<{ orderId?: string; mode?: 'semi_auto' }> {
     // The ticket was refused before it opened; this covers a replay started
     // while it stood open. No toast here: the dialog shows the reason.
     if (this.tradingLocked()) throw new Error(this.tradingLockMessage())
@@ -2431,7 +2452,8 @@ export class TradingTerminal {
       this.pollBook()
       return { orderId: r.orderId }
     } catch (e) {
-      // A lost reply, a 408/5xx, or a reply without an orderid (Semi-Auto queues it) may have
+      if (e instanceof OrderQueued) return { mode: 'semi_auto' }
+      // A lost reply, a 408/5xx, or a reply without an orderid may have
       // reached the server; the feed's other throws refused before or at the server.
       const raw = String((e as Error)?.message ?? e)
       const outcomeUnknown =
@@ -2461,7 +2483,7 @@ export class TradingTerminal {
       this.toast('position closed', 'ok')
       this.pollBook()
     } catch (e) {
-      this.toast(this.cleanError(e), 'err')
+      this.toast(this.cleanError(e), e instanceof OrderQueued ? '' : 'err')
     }
   }
 
@@ -8058,7 +8080,12 @@ export class TradingTerminal {
       },
     })
     this.cachedBars = withBarCache(this.rest, { ttlMs: 10 * 60_000 })
-    this.trade = new OpenAlgoTradeFeed({ baseUrl: '', apiKey: this.apiKey, strategy: STRATEGY })
+    this.trade = new OpenAlgoTradeFeed({
+      baseUrl: '',
+      apiKey: this.apiKey,
+      strategy: STRATEGY,
+      fetchImpl: queueAwareFetch,
+    })
 
     // broker-supported intervals → the timeframe dropdown
     let groups: IntervalGroup[]
