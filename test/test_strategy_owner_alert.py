@@ -1,4 +1,5 @@
 """A blocked strategy stop reaches the trader's alert channels (Trade D700, D712)."""
+# ruff: noqa: F811  (pytest fixtures imported from the engine suite)
 
 from datetime import date
 from unittest.mock import patch
@@ -10,7 +11,7 @@ import restx_api  # noqa: F401
 from database import strategy_module_db as store
 from services.strategy_module import engine, state
 from services.strategy_module.tick_feed import get_risk_tick_feed
-from test.test_strategy_module_engine import (  # noqa: F401
+from test.test_strategy_module_engine import (  # noqa: F401, F811
     _config,
     _make,
     _start,
