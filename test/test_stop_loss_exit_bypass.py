@@ -543,3 +543,55 @@ def test_an_exit_landing_between_the_two_reads_does_not_prove_ours_has(venue, mo
     monkeypatch.setattr(sandbox_service, "sandbox_get_positions", positions)
 
     assert not _send(_exit(quantity=150), stop_loss_exit=True)[0]
+
+
+# --- part-filled exits ---------------------------------------------------------------------------
+
+
+def test_the_filled_part_of_our_resting_exit_counts_while_the_position_lags(venue):
+    assert _send(_exit(quantity=50), stop_loss_exit=True)[0]
+    venue.orders = [_open_order(50, orderid="o10", filled_quantity=40)]  # positions still show 75
+
+    assert "already exiting" in _send(_exit(quantity=65), stop_loss_exit=True)[1]["message"]
+    assert _send(_exit(quantity=25), stop_loss_exit=True)[0]
+
+
+@pytest.mark.parametrize("extra", [{"filled_quantity": 40}, {}])
+def test_the_filled_part_of_our_cancelled_exit_counts_while_the_position_lags(venue, extra):
+    assert _send(_exit(quantity=50), stop_loss_exit=True)[0]
+    venue.orders = [_open_order(50, status="cancelled", orderid="o10", **extra)]
+
+    assert not _send(_exit(), stop_loss_exit=True)[0]
+
+
+def test_a_part_filled_exit_the_position_shows_is_not_counted_twice(venue):
+    venue.positions = [_position(quantity=150)]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.positions = [_position(quantity=110)]
+    venue.orders = [_open_order(orderid="o10", filled_quantity=40)]
+
+    assert _send(_exit(), stop_loss_exit=True)[0]
+
+
+def test_a_part_fill_by_somebody_else_between_the_reads_does_not_prove_ours_has_landed(
+    venue, monkeypatch
+):
+    """A broker book with no fill fields: an order placed after the first read is still "open",
+    so any part of it may be what the position fell by."""
+    venue.positions = [_position(quantity=150)]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.orders = [_done("o10")]  # ours is complete, the position does not show it yet
+
+    def positions(key, data):
+        venue.orders = [_done("o10"), _open_order()]  # 50 of these 75 have traded
+        return True, {"data": [_position(quantity=100)]}, 200
+
+    monkeypatch.setattr(sandbox_service, "sandbox_get_positions", positions)
+
+    assert not _send(_exit(), stop_loss_exit=True)[0]  # only 25 are really left
+    assert len(venue.sent) == 1
+
+
+def test_an_unfinished_order_reporting_no_pending_quantity_still_counts(venue):
+    venue.orders = [_open_order(pending_quantity=0, filled_quantity=0)]
+    assert "already exiting" in _refused(venue, _send(_exit(), stop_loss_exit=True))

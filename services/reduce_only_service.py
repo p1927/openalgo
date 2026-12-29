@@ -10,8 +10,8 @@ ask this module first:
 The client flag is a request, never proof. Every checked leg must be opposite to the live
 position of the same symbol, exchange and product, and no bigger than that position less the
 exits already in flight; without a person's approval it must also be a MARKET order. An exit
-this process sent moments ago is in flight until the position book has visibly taken it off:
-counting a filled one again would refuse the next stop. Anything
+this process sent moments ago, filled part included, is in flight until the position book has
+visibly taken it off: counting a filled one again would refuse the next stop. Anything
 that cannot be read is a refusal, so nothing can grow or flip a position.
 
 The check and the send run under :data:`LOCK` (:func:`send_reduce_only`), so two exits cannot
@@ -147,13 +147,31 @@ def _on_leg(row: dict[str, Any], key: tuple[str, str, str, str]) -> bool:
 
 
 def _pending(row: dict[str, Any]) -> float:
+    """What an unfinished order may still trade."""
+    pending = _number(row.get("quantity"), "order quantity") - _number(
+        row.get("filled_quantity") or 0, "filled quantity"
+    )
+    # Some brokers report 0 pending for a field they do not send: take the larger.
     if row.get("pending_quantity") not in (None, ""):
-        pending = _number(row.get("pending_quantity"), "pending quantity")
-    else:
-        pending = _number(row.get("quantity"), "order quantity") - _number(
-            row.get("filled_quantity") or 0, "filled quantity"
-        )
+        pending = max(pending, _number(row.get("pending_quantity"), "pending quantity"))
     return max(pending, 0.0)
+
+
+def _outside_resting(
+    row: dict[str, Any] | None, quantity: float, orderid: str, resting: dict[str, float]
+) -> float:
+    """At most how much of an order can have traded or be on its way, beyond what the first book
+    read already counted as resting. ``row`` None: the book does not list it (yet)."""
+    if row is not None:
+        status = _text(row.get("order_status")).lower()
+        filled = row.get("filled_quantity")
+        if status == "rejected":
+            return 0.0
+        if status in _FAILED and filled not in (None, ""):
+            quantity = _number(filled, "filled quantity")
+        else:
+            quantity = _number(row.get("quantity"), "order quantity")
+    return max(quantity - resting.get(orderid, 0.0), 0.0)
 
 
 def _in_flight(
@@ -165,45 +183,49 @@ def _in_flight(
     reread: Callable[[], list[dict[str, Any]]],
 ) -> tuple[float, float, frozenset[str]]:
     """``(resting, sent, resting_ids)``: quantity on its way out on this leg as unfinished orders
-    in the book, and in exits sent moments ago that neither the book nor the position may show
-    yet."""
+    in the book, and in exits sent moments ago (the traded part of a resting or cancelled one
+    included) that the position may not show yet."""
     total = 0.0
-    counted: set[str] = set()
-    failed: set[str] = set()
+    resting: dict[str, float] = {}
     for row in rows:
-        status = _text(row.get("order_status")).lower()
-        if status in _FAILED:
-            failed.add(_order_id(row))
-        if status in _DONE or not _on_leg(row, key):
+        if _text(row.get("order_status")).lower() in _DONE or not _on_leg(row, key):
             continue
-        total += _pending(row)
-        counted.add(_order_id(row))
-    resting = frozenset(counted)
+        pending = _pending(row)
+        total += pending
+        if orderid := _order_id(row):
+            resting[orderid] = resting.get(orderid, 0.0) + pending
+    resting_ids = frozenset(resting)
 
     cutoff = time.monotonic() - RECENT_SEND_SECONDS
     mine = [s for s in _recent if s.user_id == user_id and s.key == key]
-    unseen = [
-        s
-        for s in mine
-        if s.at >= cutoff and not (s.orderid and (s.orderid in counted or s.orderid in failed))
-    ]
+    listed = {_order_id(row): row for row in rows if _order_id(row)}
+    unseen = []
+    quantity = 0.0
+    for s in mine:
+        if s.at < cutoff:
+            continue
+        part = _outside_resting(listed.get(s.orderid), s.quantity, s.orderid, resting)
+        if part > 0:
+            unseen.append(s)
+            quantity += part
     if not unseen:
-        return total, 0.0, resting
-    quantity = sum(s.quantity for s in unseen)
+        return total, 0.0, resting_ids
     # A second read, taken after the positions: an exit that landed between the first two reads
     # must not pass for one of ours.
-    not_landed = _not_landed(reread(), mine, unseen[0], open_quantity, analyze)
-    return total, min(quantity, not_landed), resting
+    not_landed = _not_landed(reread(), mine, unseen[0], resting, open_quantity, analyze)
+    return total, min(quantity, not_landed), resting_ids
 
 
 def _not_landed(
     rows: list[dict[str, Any]],
     mine: list[_Sent],
     oldest: _Sent,
+    resting: dict[str, float],
     open_quantity: float,
     analyze: bool,
 ) -> float:
-    """At most how much of our own exits the position book has not taken off yet.
+    """At most how much of our own exits the position book has not taken off yet, beyond their
+    ``resting`` part.
 
     Every exit the position could still have shown when ``oldest`` was measured is owed to it.
     It has fallen ``oldest.held - open_quantity`` since; what somebody else's exits cannot
@@ -212,15 +234,11 @@ def _not_landed(
     ponytail: assumes the order book never trails the position book on somebody else's exit,
     and that no position is converted between products inside the window."""
     key = oldest.key
-    rejected = {
-        _order_id(row) for row in rows if _text(row.get("order_status")).lower() == "rejected"
-    }
-    owed = [
-        s
-        for s in mine
-        if s.at >= oldest.at - RECENT_SEND_SECONDS and not (s.orderid and s.orderid in rejected)
-    ]
-    total = sum(s.quantity for s in owed)
+    listed = {_order_id(row): row for row in rows if _order_id(row)}
+    owed = [s for s in mine if s.at >= oldest.at - RECENT_SEND_SECONDS]
+    total = sum(
+        _outside_resting(listed.get(s.orderid), s.quantity, s.orderid, resting) for s in owed
+    )
     if any(s.analyze != analyze for s in owed):
         return total  # the other venue's position: its fall proves nothing
     owed_ids = {s.orderid for s in owed} - {""}
@@ -229,19 +247,14 @@ def _not_landed(
     older_ids = {s.orderid for s in mine} - owed_ids - oldest.resting - {""}
     others = 0.0
     for row in rows:
-        status = _text(row.get("order_status")).lower()
         orderid = _order_id(row)
-        if status == "rejected" or orderid in owed_ids or not _on_leg(row, key):
+        if orderid in owed_ids or not _on_leg(row, key):
             continue
         if orderid in older_ids and _text(row.get("pricetype")) == "MARKET":
             continue
-        filled = row.get("filled_quantity")
-        if status in _FAILED and filled not in (None, ""):
-            others += _number(filled, "filled quantity")
-        elif status in _DONE:
-            others += _number(row.get("quantity"), "order quantity")
-        else:  # the filled part; the rest is counted as resting
-            others += _number(row.get("quantity"), "order quantity") - _pending(row)
+        # Its whole size less what is counted as resting: with no fill fields an unfinished order
+        # may have traded any part of itself.
+        others += _outside_resting(row, 0.0, orderid, resting)
     landed = max(oldest.held - open_quantity - others, 0.0)
     return max(total - landed, 0.0)
 
