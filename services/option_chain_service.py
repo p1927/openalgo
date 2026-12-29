@@ -681,6 +681,8 @@ def get_option_chain(
                                     if "simulated" in sim_chain
                                     else {}
                                 )
+                                if sim_chain.get("synthetic"):  # model prices, not recorded ones
+                                    sim_label["synthetic"] = True
 
                                 def _sim_quote(ltp: float, oi: int) -> dict[str, Any]:
                                     spread = max(0.05, ltp * 0.0001)
@@ -868,6 +870,8 @@ def get_option_chain(
         # be read back as live. Brokers that declare nothing get no key.
         declared_sim = [q["simulated"] for q in quotes_map.values() if isinstance(q, dict) and "simulated" in q]
         sim_flag = {"simulated": any(declared_sim)} if declared_sim else {}
+        if any(isinstance(q, dict) and q.get("synthetic") for q in quotes_map.values()):
+            sim_flag["synthetic"] = True
 
         return (
             True,
