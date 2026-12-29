@@ -228,6 +228,8 @@ class BasketOrderSchema(IdempotencyKeyMixin, Schema):
     )  # List of order details
     # The caller confirmed a paper order: refuse rather than send live if the mode changed since.
     require_analyze = fields.Bool(load_default=False)
+    # Fork: the caller confirmed a live order: refuse rather than send to the sandbox if the mode changed since.
+    require_live = fields.Bool()
     # Fork (both absent by default). stop_loss_exit asks semi-auto to send without approval;
     # reduce_only asks that a queued order still only close something when it is approved.
     # Neither is trusted: services/reduce_only_service.py proves it against the live position.

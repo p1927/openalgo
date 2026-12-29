@@ -936,3 +936,20 @@ def test_a_direct_order_that_does_not_ask_for_proof_is_sent_as_before(venue):
     venue.mode, venue.positions = "auto", []
     assert _send(_exit(reduce_only=True))[0]
     assert BasketOrderSchema().load({"apikey": "k", "strategy": "s", "orders": [_exit()], "require_reduce_only": True})
+
+
+# --- a basket confirmed as live is never sent to the sandbox (require_live, Trade D729) --------------
+
+
+@pytest.mark.parametrize("mode", ["auto", "semi_auto"])
+@pytest.mark.parametrize("flags", [{}, {"require_reduce_only": True}])
+def test_a_basket_confirmed_live_is_refused_once_analyze_is_on(venue, mode, flags):
+    venue.mode = mode  # venue.analyze is True: switched after the caller checked
+    order = _exit(reduce_only=True) if flags else _exit()
+    ok, response, status = _send(order, require_live=True, **flags)
+    assert (ok, status) == (False, 409) and "nothing was sent" in response["message"], response
+    assert venue.sent == [] and venue.queued == []
+
+
+def test_the_basket_schema_takes_require_live():
+    assert BasketOrderSchema().load({"apikey": "k", "strategy": "s", "orders": [_exit()], "require_live": True})
