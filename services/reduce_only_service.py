@@ -39,6 +39,7 @@ from utils.freeze_slices import exit_slices, partly_sent, send_exit_slices
 from utils.logging import get_logger
 from utils.order_outcome import send_order
 from utils.sandbox_routing import has_own_paper_venue
+from utils.square_off import option_group
 
 logger = get_logger(__name__)
 
@@ -513,13 +514,29 @@ def add_leftover_stops(
         response["warning"] = warning.strip()
 
 
-_OPTION = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}[\d.]+(CE|PE)$")
-
-
-def _option_group(symbol: str, exchange: str) -> tuple[str, str, str] | None:
-    """``(underlying, exchange, CE|PE)`` of an option symbol, or None."""
-    match = _OPTION.match(symbol)
-    return (match[1], exchange, match[2]) if match else None
+def hedge_uncovered_by(
+    symbol: str, exchange: str, product: str, api_key: str | None, auth_token: str, broker: str, analyze: bool
+) -> str | None:
+    """Why closing this one position would sell a long that covers a held short, or None (Trade D741, counted
+    over the account's position book as D703 counts it). An unreadable book holds. Never holds a buy-back."""
+    symbol, exchange, product = _text(symbol), _text(exchange), _text(product or "MIS")
+    if option_group(symbol, exchange) is None:
+        return None
+    try:
+        rows = _positions(api_key, auth_token, broker, analyze)
+        held = _held(rows, symbol, exchange, product)
+        if held <= 0 or not _uncovers(rows, {(symbol, exchange, product, "SELL"): held}):
+            return None
+    except Exception:
+        logger.exception("Could not read the positions to check a hedge sale")
+        return (
+            f"{symbol} was not sold: the positions could not be read, so it may be covering a short. "
+            "Nothing was sent. Try again in a moment."
+        )
+    return (
+        f"{symbol} was not sold: it covers a short {symbol[-2:]} you still hold. Nothing was sent. "
+        "Buy the short back first, or close all positions."
+    )
 
 
 def _uncovers(
@@ -532,12 +549,12 @@ def _uncovers(
     ponytail: longs cover shorts one for one across expiries, strikes and products; a future or
     the holding behind a covered call is not counted as cover, nor are exits still in flight on
     another symbol. Ask the broker's margin calculator if one of these ever matters."""
-    groups = {_option_group(key[0], key[1]) for key in need if key[3] == "SELL"} - {None}
+    groups = {option_group(key[0], key[1]) for key in need if key[3] == "SELL"} - {None}
     for group in groups:
         net: dict[tuple[str, str], float] = {}
         for row in positions:
             symbol = _text(row.get("symbol"))
-            if _option_group(symbol, _text(row.get("exchange"))) != group:
+            if option_group(symbol, _text(row.get("exchange"))) != group:
                 continue
             leg = (symbol, _text(row.get("product")))
             net[leg] = net.get(leg, 0.0) + _number(row.get("quantity"), "position quantity")
@@ -545,7 +562,7 @@ def _uncovers(
         long = sum(q for q in net.values() if q > 0)
         sold = bought = 0.0
         for (symbol, exchange, _, action), quantity in need.items():
-            if _option_group(symbol, exchange) == group:
+            if option_group(symbol, exchange) == group:
                 if action == "SELL":
                     sold += quantity
                 else:

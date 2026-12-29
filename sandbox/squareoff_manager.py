@@ -26,7 +26,7 @@ from sandbox.replay_pass import of_this_pass
 from sandbox.session_boundary import LAPSED_REASON, day_order_lapsed
 from utils.logging import get_logger
 from utils.runtime import gthread_active
-from utils.square_off import SquareOff
+from utils.square_off import SquareOff, hedge_held_message
 
 logger = get_logger(__name__)
 
@@ -209,7 +209,7 @@ class SquareOffManager:
                             mode="analyze",
                             api_type="sandbox.auto_squareoff",
                             cancelled_orders=cancelled_count,
-                            closed_positions=len(positions_to_close),
+                            closed_positions=len(positions_to_close) - len(failed or ()),
                             unfilled=unfilled,
                         )
                     )
@@ -358,10 +358,15 @@ class SquareOffManager:
         success_count = 0
         failed = set()
 
-        # Buy-backs first (Trade D714). sent() is not called, so nothing is held back.
+        # Buy-backs first (Trade D714), and no hedge is sold over a short still open (D741): the long is
+        # due again at the next check, once the buy-back shows filled.
         for position in SquareOff(positions, lambda p: p.quantity, lambda p: p.exchange):
             try:
                 pm = PositionManager(position.user_id)
+                if pm.short_covered_by(position.symbol, position.exchange, "MIS"):
+                    logger.warning(f"Auto square-off: {hedge_held_message(position.symbol)}")
+                    failed.add(position.id)
+                    continue
                 success, response, status_code = pm.close_position(
                     position.symbol, position.exchange, position.product
                 )

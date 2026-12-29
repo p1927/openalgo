@@ -45,6 +45,7 @@ from services.market_data_service import get_market_data_service
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.freeze_slices import exit_slices, place_paper_slices
 from utils.logging import get_logger
+from utils.square_off import option_group
 
 logger = get_logger(__name__)
 
@@ -1150,6 +1151,19 @@ class PositionManager:
             logger.debug(f"Exception in multiquotes fetch: {str(e)}")
 
         return quote_cache
+
+    def short_covered_by(self, symbol, exchange, product=None) -> bool:
+        """Fork (Trade D741): whether this option is held long while a short it covers (same underlying and
+        CE/PE) is still open: its buy-back was refused, rests or is only part filled."""
+        group = option_group(symbol, exchange)
+        if group is None:
+            return False
+        query = SandboxPositions.query.filter_by(user_id=self.user_id, exchange=exchange)
+        if product:
+            query = query.filter_by(product=product)
+        rows = [p for p in query.populate_existing().all() if option_group(p.symbol, p.exchange) == group]
+        held = sum(p.quantity for p in rows if p.symbol == symbol)
+        return held > 0 and any(p.quantity < 0 for p in rows)
 
     # Held across the read and the closing order, so a second closer (the
     # square-off job, a smart order, the user) sees this close before deciding.
