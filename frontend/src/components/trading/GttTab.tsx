@@ -216,6 +216,14 @@ export default function GttTab({ refuse, onRows }: GttTabProps = {}) {
 
   const openModify = (gtt: GttOrder) => {
     if (refuse?.()) return
+    // A modify sends one order type for every leg, so saving would re-type one of these.
+    if (new Set(gtt.legs.map((l) => l.pricetype)).size > 1) {
+      showToast.error(
+        "This GTT mixes Market and Limit legs. Change it in your broker's app.",
+        'orders'
+      )
+      return
+    }
     setModifyingGtt(gtt)
 
     const isOco = gtt.trigger_type === 'two-leg'

@@ -72,6 +72,19 @@ describe('GttTab under a refusing host', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('does not open the modify dialog for legs of two order types', async () => {
+    const mixed: GttOrder = {
+      ...gtt,
+      trigger_type: 'two-leg',
+      trigger_prices: [700, 900],
+      legs: [gtt.legs[0], { ...gtt.legs[0], pricetype: 'MARKET' }],
+    }
+    getGttOrderbook.mockResolvedValue({ status: 'success', data: [mixed] } as never)
+    render(<GttTab />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Modify GTT T1' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
   it('cancels as before once the host allows it', async () => {
     cancelGttOrder.mockResolvedValue({ status: 'success', data: { trigger_id: 'T1' } } as never)
     render(<GttTab refuse={() => false} />)
