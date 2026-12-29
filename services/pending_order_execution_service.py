@@ -13,6 +13,7 @@ from database.action_center_db import (
 )
 from database.auth_db import get_api_key_for_tradingview, get_auth_token
 from database.settings_db import analyze_mode_pinned, get_analyze_mode
+from services.pending_order_expiry import refuse_if_barred
 from utils.broker_backpressure import BrokerBusyError, RefusalRecorder
 from utils.logging import get_logger
 
@@ -183,6 +184,12 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
         order_data = json.loads(pending_order.order_data)
         api_type = pending_order.api_type
         user_id = pending_order.user_id
+
+        # Fork: the agent was stopped or halted while this approval raced Trade's withdraw.
+        barred = refuse_if_barred(pending_order_id, order_data, user_id)
+        if barred:
+            update_broker_status(pending_order_id, None, "blocked")
+            return False, {"status": "error", "message": f"Not sent: {barred}"}, 409
 
         # An approval keeps the destination its request had. Rows queued before the mode was
         # recorded carry none and follow the current mode, as they always did.

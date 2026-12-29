@@ -336,6 +336,8 @@ def get_multiquotes_with_auth(
     except BrokerBusyError as e:
         return broker_busy_result(e, f"Multi-quote request for {len(valid_symbols)} symbols")
     except Exception as e:
+        if getattr(e, "status_code", None) == 404:  # the simulator is off or has no bar
+            return False, {"status": "error", "message": str(e)}, 404
         # Check if this is a permission error
         error_msg = str(e)
         if "permission" in error_msg.lower() or "insufficient" in error_msg.lower():
