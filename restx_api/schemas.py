@@ -167,6 +167,9 @@ class BasketOrderItemSchema(Schema):
         missing=0,
         validate=validate.Range(min=0, error="Disclosed quantity must be a non-negative integer."),
     )
+    # Fork (absent by default): this leg closes something. Checked when a queued basket is
+    # approved (services/reduce_only_service.py); it never skips approval.
+    reduce_only = fields.Bool()
 
     @post_load
     def coerce_quantity(self, data, **kwargs):

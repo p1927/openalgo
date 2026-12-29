@@ -4,12 +4,13 @@ Two order paths may act on a position without a fresh human decision about its s
 ask this module first:
 
 * a stop-loss exit in semi-auto mode (``stop_loss_exit``) skips the Action Center, and
-* a queued exit (``reduce_only``) approved later is executed only if it still closes something.
+* a queued close approved later (``reduce_only`` on the basket, or on the closing legs of a
+  basket that also opens something) is executed only if it still closes something.
 
-The client flag is a request, never proof. Every leg must be a MARKET order, opposite to the
-live position of the same symbol, exchange and product, and no bigger than that position less
-the exits already in flight. Anything that cannot be read is a refusal, so nothing can grow or
-flip a position.
+The client flag is a request, never proof. Every checked leg must be opposite to the live
+position of the same symbol, exchange and product, and no bigger than that position less the
+exits already in flight; without a person's approval it must also be a MARKET order. Anything
+that cannot be read is a refusal, so nothing can grow or flip a position.
 
 The check and the send run under :data:`LOCK` (:func:`send_reduce_only`), so two exits cannot
 both be measured against the same open quantity.
@@ -160,8 +161,11 @@ def refusal(
     auth_token: str,
     broker: str,
     analyze: bool,
+    market_only: bool = True,
 ) -> str | None:
-    """Why this basket is not provably reduce-only, or None when it is. Call under :data:`LOCK`."""
+    """Why these orders are not provably reduce-only, or None when they are. Call under :data:`LOCK`.
+
+    ``market_only`` is False for an order a person approved: they chose a resting price."""
     try:
         if not orders:
             return "no orders"
@@ -171,15 +175,17 @@ def refusal(
             if not key[0] or not key[1] or key[3] not in ("BUY", "SELL"):
                 return f"order without a symbol, exchange or side: {key}"
             # A resting LIMIT or SL order could fill after the position is gone and reverse it.
-            if _text(order.get("pricetype") or "MARKET") != "MARKET":
+            if market_only and _text(order.get("pricetype") or "MARKET") != "MARKET":
                 return f"{key[0]}: only a MARKET order can be proven to reduce the position"
             quantity = _number(order.get("quantity"), "order quantity")
             if quantity <= 0 or quantity != int(quantity):
                 return f"{key[0]}: quantity must be a positive whole number"
             need[key] = need.get(key, 0.0) + quantity
 
-        positions = _positions(api_key, auth_token, broker, analyze)
+        # Order book first: an exit that fills between the two reads then shows as in flight and
+        # as already gone from the position (refused), never as neither (sent twice).
         book = _orders(api_key, auth_token, broker, analyze)
+        positions = _positions(api_key, auth_token, broker, analyze)
         for key, quantity in need.items():
             symbol, exchange, product, action = key
             held = _held(positions, symbol, exchange, product)
@@ -226,6 +232,7 @@ def send_reduce_only(
     auth_token: str,
     broker: str,
     send: Callable[[bool], tuple[bool, dict[str, Any], int]],
+    market_only: bool = True,
 ) -> tuple[str | None, tuple[bool, dict[str, Any], int] | None]:
     """``(refusal, None)`` when not provably reduce-only and nothing was sent, else
     ``(None, send(analyze))``. One lock covers the check and the send.
@@ -235,7 +242,7 @@ def send_reduce_only(
     a paper position."""
     with LOCK:
         analyze = bool(get_analyze_mode())
-        reason = refusal(orders, user_id, api_key, auth_token, broker, analyze)
+        reason = refusal(orders, user_id, api_key, auth_token, broker, analyze, market_only)
         if reason:
             return reason, None
         try:

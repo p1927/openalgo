@@ -331,13 +331,13 @@ def test_flags_are_absent_unless_sent_and_only_basketorder_takes_them():
     for flag in ("stop_loss_exit", "reduce_only"):
         assert flag in BasketOrderSchema().load({**body, flag: True})
         assert OrderSchema().validate({"apikey": "k", "strategy": "s", **_exit(), flag: True})
-        assert BasketOrderSchema().validate({**body, "orders": [_exit(**{flag: True})]})
+    assert BasketOrderSchema().validate({**body, "orders": [_exit(stop_loss_exit=True)]})
 
 
 # --- a queued exit approved later ---------------------------------------------------------------
 
 
-def _approve(monkeypatch, data):
+def _approve(monkeypatch, data, reply=None):
     pending = SimpleNamespace(
         status="approved", order_data=json.dumps(data), api_type="basketorder", user_id="u1"
     )
@@ -358,7 +358,7 @@ def _approve(monkeypatch, data):
 
     def place(**kwargs):
         placed.append(kwargs)
-        return (
+        return reply or (
             True,
             {
                 "status": "success",
@@ -394,3 +394,74 @@ def test_a_queued_entry_is_approved_without_any_position_check(venue, monkeypatc
         monkeypatch, {"strategy": "s", "orders": [_exit(action="BUY")]}
     )
     assert ok and len(placed) == 1
+
+
+# --- found in review ----------------------------------------------------------------------------
+
+
+def test_an_exit_filling_between_the_two_reads_is_not_lost(venue, monkeypatch):
+    """A resting exit fills while the proof is reading: it must show in the order book or in the
+    positions, never in neither."""
+    filled = []
+
+    def positions(key, data):
+        held = 0 if filled else 75
+        filled.append(True)
+        return True, {"data": [_position(quantity=held)]}, 200
+
+    def orderbook(key, data):
+        status = "complete" if filled else "open"
+        filled.append(True)
+        return True, {"data": {"orders": [_open_order(status=status)]}}, 200
+
+    monkeypatch.setattr(sandbox_service, "sandbox_get_positions", positions)
+    monkeypatch.setattr(sandbox_service, "sandbox_get_orderbook", orderbook)
+    _refused(venue, _send(_exit(), stop_loss_exit=True))
+
+
+def test_a_queued_roll_is_refused_when_its_closing_leg_no_longer_closes(venue, monkeypatch):
+    """A stop-loss closed the position while the roll waited: approving it must not open a short."""
+    venue.positions = []
+    roll = [_exit(reduce_only=True), _exit(symbol=PE, action="BUY")]
+    (ok, _, status), updates, placed = _approve(monkeypatch, {"strategy": "s", "orders": roll})
+    assert (ok, status) == (False, 409)
+    assert placed == [] and updates == [(5, None, "blocked")]
+
+
+def test_a_queued_roll_that_still_closes_is_sent_whole(venue, monkeypatch):
+    roll = [_exit(reduce_only=True), _exit(symbol=PE, action="BUY")]
+    (ok, _, _), _, placed = _approve(monkeypatch, {"strategy": "s", "orders": roll})
+    assert ok and len(placed[0]["basket_data"]["orders"]) == 2
+
+
+def test_the_schema_takes_the_per_leg_flag(venue):
+    body = {"apikey": "k", "strategy": "s", "orders": [_exit(reduce_only=True)]}
+    assert BasketOrderSchema().load(body)["orders"][0]["reduce_only"] is True
+    assert "reduce_only" not in BasketOrderSchema().load({**body, "orders": [_exit()]})["orders"][0]
+
+
+def test_a_per_leg_flag_does_not_skip_approval(venue):
+    assert _send(_exit(reduce_only=True))[1]["mode"] == "semi_auto"
+    assert venue.sent == []
+
+
+def test_an_approved_limit_close_is_not_blocked_for_being_a_limit_order(venue, monkeypatch):
+    """A person approved it knowing it rests; only the no-approval path needs MARKET."""
+    close = _exit(pricetype="LIMIT", price=10)
+    (ok, _, _), _, placed = _approve(
+        monkeypatch, {"strategy": "s", "orders": [close], "reduce_only": True}
+    )
+    assert ok and len(placed) == 1
+
+
+@pytest.mark.parametrize("results", [[{"symbol": CE, "status": "error", "message": "margin"}], []])
+def test_a_basket_the_broker_took_nothing_of_is_told_apart_from_a_failed_send(
+    venue, monkeypatch, results
+):
+    """A caller that books from the position book on an unknown outcome must not do so here."""
+    reply = (True, {"status": "success", "results": results}, 200)
+    (ok, _, status), updates, _ = _approve(
+        monkeypatch, {"strategy": "s", "orders": [_exit(action="BUY")]}, reply=reply
+    )
+    assert (ok, status) == (False, 502)
+    assert updates == [(5, None, "no_orders")]
