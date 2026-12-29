@@ -361,3 +361,19 @@ def test_the_strategy_book_books_a_part_fill(market, monkeypatch):
         )
 
     assert [(b["filled_quantity"], b["completes_order"]) for b in booked] == [(7, False)]
+
+
+def test_an_engine_holding_the_order_from_before_the_part_fill_does_not_complete_it(market):
+    market["set"](_book())
+    market["set"](_book(bids=[(99, 500)]))  # nothing offered yet
+    order = _place(quantity=10)
+    db_session.expunge(order)  # the second engine's copy: nothing filled
+    market["set"](_book(asks=[(101, 7)]))
+    _tick(_order(order.orderid))
+
+    ExecutionEngine()._process_order(order, dict(QUOTE))
+
+    order = _order(order.orderid)
+    assert (order.order_status, order.filled_quantity, order.pending_quantity) == ("open", 7, 3)
+    assert _trades() == [(7, 101.0)]
+    _assert_margin_consistent()

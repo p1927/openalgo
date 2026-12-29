@@ -499,10 +499,16 @@ class ExecutionEngine:
                 # Update order status to complete if it's still open (race condition cleanup)
                 if order.order_status == "open":
                     # Conditional, so two engines that both find the orphan
-                    # trade complete the order (and announce the fill) once.
+                    # trade complete the order (and announce the fill) once. A part-filled
+                    # order is also "open" with a trade (Trade D679): this engine's copy may
+                    # predate the part, so the row itself must show nothing filled.
                     cleaned = db_session.execute(
                         update(SandboxOrders)
-                        .where(SandboxOrders.id == order.id, SandboxOrders.order_status == "open")
+                        .where(
+                            SandboxOrders.id == order.id,
+                            SandboxOrders.order_status == "open",
+                            func.coalesce(SandboxOrders.filled_quantity, 0) == 0,
+                        )
                         .values(
                             order_status="complete",
                             average_price=existing_trade.price,
