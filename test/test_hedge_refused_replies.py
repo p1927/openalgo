@@ -11,6 +11,7 @@ import services.basket_order_service as basket
 import services.options_multiorder_service as multi
 import services.place_order_service as single
 import services.split_order_service as split
+from utils import freeze_slices
 from utils.freeze_slices import send_exit_slices
 
 REFUSAL = {"status": "failure", "error": {"msg": "margin shortfall"}}
@@ -106,7 +107,7 @@ def test_close_all_buys_back_first_and_keeps_the_hedge(monkeypatch, buy_back_acc
     monkeypatch.setattr(oa, "_position_exchange", lambda position: "NFO")
     monkeypatch.setattr(oa, "get_symbol", lambda token, exchange: token)
     monkeypatch.setattr(oa, "place_order_api", place)
-    monkeypatch.setattr(oa, "exit_slices", lambda symbol, exchange, quantity: [quantity])
+    monkeypatch.setattr(freeze_slices, "get_freeze_qty_for_option", lambda symbol, exchange: 0)
 
     answer, status = oa.close_all_positions("key", "token")
 
