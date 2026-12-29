@@ -390,7 +390,7 @@ export default function Positions() {
       )
       if (response.status === 'success') {
         showToast.success(response.message || `Position closed for ${position.symbol}`, 'positions')
-        if (response.warning) showToast.warning(response.warning, 'positions')
+        showToast.leftover(response.warning)
         fetchPositions(true)
       } else {
         showToast.error(response.message || 'Failed to close position', 'positions')
@@ -431,7 +431,7 @@ export default function Positions() {
       const response = await tradingApi.closeAllPositions(meantFor)
       if (response.status === 'success') {
         // Toast handled by close_position_event socket
-        if (response.warning) showToast.warning(response.warning, 'positions')
+        showToast.leftover(response.warning)
         fetchPositions(true)
       } else {
         showToast.error(response.message || 'Failed to close all positions', 'positions')
