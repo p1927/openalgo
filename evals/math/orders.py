@@ -81,30 +81,30 @@ def _property_points(ticks: Sequence[float]) -> Iterator[tuple[float, float, str
 
 
 def protected_price_property(ticks: Sequence[float]) -> Callable[[Check], None]:
-    """Whatever the price, tick and slab: a tick multiple, the nearest one, and never on the wrong side of the LTP."""
+    """Whatever the price, tick and slab: a tick multiple, the first one at or past the slab price, and never on the wrong side of the LTP."""
 
     def body(check: Check) -> None:
         from utils.mpp_slab import calculate_protected_price, get_mpp_percentage
 
-        off_tick = wrong_side = not_nearest = 0
+        off_tick = wrong_side = not_outward = 0
         for ltp, tick, kind, action in _property_points(ticks):
             got = calculate_protected_price(ltp, action, instrument_type=kind, tick_size=tick)
             share = Decimal(repr(get_mpp_percentage(ltp, kind))) / 100
             target = Decimal(repr(ltp)) * (1 + share if action == "BUY" else 1 - share)
-            nearest = reference.nearest_tick(float(target), tick)
+            expected = reference.outward_tick(float(target), tick, action == "BUY")
             if not _is_tick_multiple(got, tick):
                 off_tick += 1
             if (action == "BUY" and got < ltp) or (action == "SELL" and got > ltp):
                 wrong_side += 1
-            if Decimal(repr(got)) not in nearest:
-                not_nearest += 1
-                if not_nearest <= 3:
+            if Decimal(repr(got)) != expected:
+                not_outward += 1
+                if not_outward <= 3:
                     check.note(
-                        f"{action} {kind} ltp {ltp} tick {tick}: got {got}, nearest {[float(n) for n in nearest]}"
+                        f"{action} {kind} ltp {ltp} tick {tick}: got {got}, expected {float(expected)}"
                     )
         check.near("off_tick", off_tick, 0, "prices")
         check.near("wrong_side_of_ltp", wrong_side, 0, "prices")
-        check.near("not_nearest_tick", not_nearest, 0, "prices")
+        check.near("not_outward_tick", not_outward, 0, "prices")
 
     return body
 
@@ -405,7 +405,7 @@ def specs() -> list[Spec]:
         ),
         Spec(
             "protected-price-property-paise",
-            "Over generated prices, ticks of a paisa or more and every slab: a tick multiple, the nearest one, never on the wrong side of the LTP.",
+            "Over generated prices, ticks of a paisa or more and every slab: a tick multiple, rounded away from the LTP, never on the wrong side of it.",
             UNITS,
             protected_price_property(PAISE_TICKS),
         ),

@@ -20,6 +20,7 @@ from services.tradebook_service import get_tradebook
 from utils import runtime
 from utils.latency_monitor import track_latency
 from utils.logging import get_logger
+from utils.position_read import says_no_positions
 from utils.session import check_session_validity
 
 logger = get_logger(__name__)
@@ -499,7 +500,13 @@ def export_tradebook():
                 return "Error loading broker-specific modules", 500
 
             tradebook_data = api_funcs["get_trade_book"](auth_token)
-            if "status" in tradebook_data and tradebook_data["status"] == "error":
+            if "status" in tradebook_data and (
+                tradebook_data["status"] == "error"
+                or (
+                    tradebook_data["status"] == "failure"
+                    and not says_no_positions(tradebook_data)
+                )
+            ):
                 logger.error("Error in tradebook data response")
                 return redirect(url_for("auth.logout"))
 

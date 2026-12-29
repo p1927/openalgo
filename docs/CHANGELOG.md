@@ -8,6 +8,14 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### IndMoney reads and protected prices
+
+- **A trade book or holdings that IndMoney did not answer now says so** instead
+  of showing an empty list.
+- **The protected limit of a market or stop order rounds away from the market
+  price,** a BUY up and a SELL down, for every broker that uses it. Rounding to
+  the nearest tick could remove the whole buffer on a cheap contract.
+
 ### Order actions under the dev server
 
 - **Cancel, modify, close and other actions work under `npm run dev` again.**
