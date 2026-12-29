@@ -400,7 +400,9 @@ def test_square_off_cancels_only_orders_on_contracts_that_stopped_trading(
     monkeypatch.setattr(database.sandbox_db, "SandboxOrders", book)
     monkeypatch.setattr(sandbox.order_manager, "OrderManager", Orders)
 
-    count = SquareOffManager.__new__(SquareOffManager)._cancel_expired_contract_orders()
+    manager = SquareOffManager.__new__(SquareOffManager)
+    manager._run_id = None  # no pass running, as __init__ leaves it
+    count = manager._cancel_expired_contract_orders()
 
     assert cancelled == ["order-0", "order-1"]
     assert count == 2

@@ -1931,19 +1931,6 @@ _HLC_INDICATORS = {
 _HLCV_INDICATORS = {"mfi", "cmf", "adl", "emv", "klingervolumeoscillator"}
 
 
-def _refuse_local_history_in_replay() -> None:
-    """The Historify store is not clipped to the replay clock, so a replaying caller must not read it."""
-    from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
-
-    ensure_trade_integrations_path()
-    from trade_integrations.autonomous_agents.replay_clock import current_replay_as_of
-
-    if current_replay_as_of("IN") is not None:
-        raise ValueError(
-            "a replay is running and the local Historify store is not clipped to its time; use source='api'"
-        )
-
-
 def _history_df(
     symbol: str,
     exchange: str,
@@ -1958,8 +1945,6 @@ def _history_df(
     OpenAlgo Historify DuckDB store (1m/D stored, other intervals computed via SQL,
     enabling custom intervals like 2m/4m/W/M/Q for research).
     """
-    if source == "db":
-        _refuse_local_history_in_replay()
     df = client.history(
         symbol=symbol.upper(),
         exchange=exchange.upper(),
