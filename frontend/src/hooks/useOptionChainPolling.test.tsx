@@ -55,6 +55,12 @@ describe('useOptionChainPolling failure text', () => {
     expect(result.current.isLoading).toBe(false)
   })
 
+  it('shows why there is no chain when no strike is listed for the expiry', async () => {
+    const message = 'No strikes found for NIFTY expiring 30MAY24.'
+    const { result } = poll(404, JSON.stringify({ status: 'error', message }))
+    await waitFor(() => expect(result.current.error).toBe(message))
+  })
+
   it('keeps the text it always had for any other failure', async () => {
     const { result } = poll(500, JSON.stringify({ status: 'error', message: 'internal' }))
     await waitFor(() => expect(result.current.error).toBe('HTTP error! status: 500'))

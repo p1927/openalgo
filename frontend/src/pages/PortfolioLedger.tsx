@@ -181,14 +181,20 @@ export default function PortfolioLedger() {
         <CardHeader>
           <CardTitle>Performance</CardTitle>
           <CardDescription>
-            Win rate and expectancy over realized-trade-closure events, all-time
+            Win rate and expectancy over realized-trade-closure events, all-time, after estimated
+            charges
           </CardDescription>
         </CardHeader>
         <CardContent>
           {performanceQuery.isLoading && <Skeleton className="h-24 w-full" />}
           {performanceQuery.isSuccess && performance?.status === 'success' && (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <Field label="Trades" value={performance.trade_count === undefined ? '—' : String(performance.trade_count)} />
+              <Field
+                label="Trades"
+                value={
+                  performance.trade_count === undefined ? '—' : String(performance.trade_count)
+                }
+              />
               <Field
                 label="Win / Loss / Breakeven"
                 value={`${performance.win_count ?? 0} / ${performance.loss_count ?? 0} / ${performance.breakeven_count ?? 0}`}
@@ -226,7 +232,7 @@ export default function PortfolioLedger() {
                 }
               />
               <Field
-                label="Gross Profit / Loss"
+                label="Total Wins / Losses"
                 value={`${money(performance.gross_profit)} / ${money(performance.gross_loss)}`}
               />
               <Field label="Net P&L" value={money(performance.net_pnl)} />

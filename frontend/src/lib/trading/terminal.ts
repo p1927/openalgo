@@ -2385,7 +2385,9 @@ export class TradingTerminal {
       {},
       AbortSignal.timeout(READ_TIMEOUT_MS)
     )
-    return (j.data || []).find(
+    // A 200 with no list is not a flat book: read as one, the line goes and the close says it moved.
+    if (!Array.isArray(j.data)) throw new Error('positionbook reply could not be read')
+    return j.data.find(
       (p) =>
         p.symbol === this.sym!.symbol &&
         p.exchange === this.sym!.exchange &&
@@ -2535,12 +2537,18 @@ export class TradingTerminal {
     if (resend && this.resendAsked !== `${key}:${shown}`) {
       this.resendAsked = `${key}:${shown}`
       this.toast(
-        'A close was already sent for this position. Check the order book; close again to send another.',
+        'A close was already sent for this position. Check the order book (in semi-auto, the Action Center); close again to send another.',
         'err'
       )
       return
     }
     this.exiting = true
+    // Another symbol on the chart by the time a read returns: its ticket must not be offered.
+    const moved = () => {
+      if (this.sym?.symbol === symbol && this.sym.exchange === exchange) return false
+      this.toast(`The chart moved off ${symbol}, so no close was sent for it.`, 'err')
+      return true
+    }
     const { net, product: held } = this.position
     const side: OrderSide = net > 0 ? 'SELL' : 'BUY'
     const product = (held || this.product) as 'CNC' | 'NRML' | 'MIS'
@@ -2577,6 +2585,7 @@ export class TradingTerminal {
       try {
         now = await this.readPosition()
       } catch {
+        if (moved()) return
         // Not the Positions page: its closes read the same book and refuse too.
         this.toast(
           `The position could not be read, so no close was sent. Close it in your broker's app, or place a ${side} order from this chart for no more than your broker shows ${net > 0 ? 'you hold' : 'you are short'}.`,
@@ -2584,7 +2593,7 @@ export class TradingTerminal {
         )
         return
       }
-      if (this.sym.symbol !== symbol || this.sym.exchange !== exchange) return
+      if (moved()) return
       this.renderPosition(now)
       if (!now || `${now.product ?? ''}:${Number(now.quantity)}` !== shown) {
         this.toast('The position has changed, so no close was sent.', 'err')
