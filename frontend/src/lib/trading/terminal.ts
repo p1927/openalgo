@@ -1459,6 +1459,8 @@ export class TradingTerminal {
   private exiting = false
   /** `exchange:symbol` to the `product:net` a close was sent for, while the book still shows it. */
   private closeSent = new Map<string, string>()
+  /** The sent close a second click has been warned about; the click after may send again. */
+  private resendAsked = ''
   /** The theme the live chart was built with; the trade buttons derive from it. */
   private chartTheme: ChartTheme | null = null
 
@@ -1834,6 +1836,8 @@ export class TradingTerminal {
     })
     const j = (await res.json().catch(() => {
       signal?.throwIfAborted() // a body cut off by the timeout is not an empty reply
+      // Nor is any other unreadable body: read as one, a position book says flat.
+      if (res.ok) throw new Error(`${path} reply could not be read`)
       return {}
     })) as T & { status?: string; message?: string }
     if (!res.ok || j.status === 'error')
@@ -2368,22 +2372,25 @@ export class TradingTerminal {
       /* transient */
     }
     try {
-      const j = await this.api<{ data?: Record<string, unknown>[] }>(
-        'positionbook',
-        {},
-        AbortSignal.timeout(READ_TIMEOUT_MS)
-      )
-      this.renderPosition(
-        (j.data || []).find(
-          (p) =>
-            p.symbol === this.sym!.symbol &&
-            p.exchange === this.sym!.exchange &&
-            Number(p.quantity) !== 0
-        )
-      )
+      this.renderPosition(await this.readPosition())
     } catch {
       /* transient */
     }
+  }
+
+  /** This chart's open position in the book, or undefined when flat. Throws when unreadable. */
+  private async readPosition() {
+    const j = await this.api<{ data?: Record<string, unknown>[] }>(
+      'positionbook',
+      {},
+      AbortSignal.timeout(READ_TIMEOUT_MS)
+    )
+    return (j.data || []).find(
+      (p) =>
+        p.symbol === this.sym!.symbol &&
+        p.exchange === this.sym!.exchange &&
+        Number(p.quantity) !== 0
+    )
   }
 
   /* real order quantity (lots × lotsize for derivatives) */
@@ -2524,8 +2531,9 @@ export class TradingTerminal {
     const shown = `${this.position.product}:${this.position.net}`
     // A queued or unanswered close, or a lagging book, leaves the old position on
     // screen: say so first, and send another only on the click after.
-    if (this.closeSent.get(key) === shown) {
-      this.closeSent.delete(key)
+    const resend = this.closeSent.get(key) === shown
+    if (resend && this.resendAsked !== `${key}:${shown}`) {
+      this.resendAsked = `${key}:${shown}`
       this.toast(
         'A close was already sent for this position. Check the order book; close again to send another.',
         'err'
@@ -2538,6 +2546,27 @@ export class TradingTerminal {
     const product = (held || this.product) as 'CNC' | 'NRML' | 'MIS'
     const { symbol, exchange } = this.sym
     try {
+      // The first close may have filled with the line still showing the old position, and
+      // sending that size again would reverse it: read the position first, or send nothing.
+      if (resend) {
+        let now: Record<string, unknown> | undefined
+        try {
+          now = await this.readPosition()
+        } catch {
+          this.toast(
+            'The position could not be read, so no close was sent. Close it from the Positions page.',
+            'err'
+          )
+          return
+        }
+        if (this.sym.symbol !== symbol || this.sym.exchange !== exchange) return
+        this.renderPosition(now)
+        if (!now || `${now.product ?? ''}:${Number(now.quantity)}` !== shown) {
+          this.toast('The position has changed, so no close was sent.', 'err')
+          return
+        }
+      }
+      this.resendAsked = ''
       // A MARKET close still waiting to fill has spoken for that much of the position.
       let qty = Math.abs(net)
       try {

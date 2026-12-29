@@ -971,6 +971,7 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
       refuseWhileReplaying: () => false,
       tradeMode: () => 'live',
       pollBook: async () => {},
+      readPosition: async () => ({ quantity: 1, average_price: 100, product: 'MIS' }),
       cb: { onToast: () => {} },
       closeSent: new Map(),
       position: { net: 1, avg: 100, product: 'MIS' },
@@ -1041,6 +1042,47 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
     expect(send.mock.calls.map(([input]) => String(input))).toEqual(['/api/v1/orderbook'])
     expect(toasts).toEqual([expect.stringContaining('no close was sent')])
     expect(page.exiting).toBe(false)
+  })
+
+  // A 200 whose body is not the JSON reply: a dropped connection or a proxy page.
+  const unreadable = async () => new Response('<html>', { status: 200 })
+
+  it('keeps the position line when the position book reply cannot be read', async () => {
+    vi.stubGlobal('fetch', vi.fn(unreadable))
+    const position = { net: 1, avg: 100, product: 'MIS' }
+    const page = Object.assign(Object.create(TradingTerminal.prototype), {
+      chart: {},
+      position,
+      sym: { symbol: 'BHEL', exchange: 'NSE' },
+      trade: { getOrders: async () => [] },
+      orderLines: new Map(),
+      closeSent: new Map(),
+    })
+    await page.pollBook()
+    expect(page.position).toBe(position)
+  })
+
+  it.each([
+    ['cannot be read', unreadable, 1],
+    ['says it is flat', async () => Response.json({ status: 'success', data: [] }), 1],
+  ])('sends no second close when the position book %s', async (_name, book, sent) => {
+    vi.stubGlobal('fetch', vi.fn(book))
+    const place = vi.fn(async () => {})
+    const page = Object.assign(Object.create(TradingTerminal.prototype), {
+      refuseWhileReplaying: () => false,
+      tradeMode: () => 'live',
+      pollBook: async () => {},
+      cb: { onToast: () => {} },
+      closeSent: new Map(),
+      position: { net: 1, avg: 100, product: 'MIS' },
+      sym: { symbol: 'BHEL', exchange: 'NSE' },
+      trade: { place },
+    })
+    await page.exitPosition() // sent; the re-read fails, so the line stays
+    await page.exitPosition() // warned
+    await page.exitPosition() // confirmed
+    await page.exitPosition()
+    expect(place).toHaveBeenCalledTimes(sent)
   })
 
   it('sends one close for a double click, and the next close after it', async () => {
