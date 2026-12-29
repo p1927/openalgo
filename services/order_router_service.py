@@ -44,6 +44,9 @@ def should_route_to_pending(api_key: str, api_type: str | None = None) -> bool:
 
     Returns:
         bool: True if orders should be queued, False if they should execute immediately
+
+    Raises:
+        Exception: the order mode could not be read, so the order must not be sent
     """
     try:
         # Operations that should always execute immediately (never queue)
@@ -60,6 +63,8 @@ def should_route_to_pending(api_key: str, api_type: str | None = None) -> bool:
 
         # Get order mode for user
         order_mode = get_order_mode(user_id)
+        if order_mode is None:
+            raise RuntimeError("Could not read the order mode; order not sent")
 
         # Route to pending if semi_auto mode
         is_semi_auto = order_mode == "semi_auto"
@@ -73,8 +78,8 @@ def should_route_to_pending(api_key: str, api_type: str | None = None) -> bool:
 
     except Exception as e:
         logger.exception(f"Error checking order routing: {e}")
-        # Default to auto mode on error (execute immediately)
-        return False
+        # Never fall through to immediate execution: a semi-auto order needs approval
+        raise
 
 
 def queue_order(

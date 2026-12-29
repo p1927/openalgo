@@ -229,11 +229,11 @@ def toggle_analyzer_mode(
             return False, error_response, 403
 
         # Check if in semi-auto mode - block analyzer toggle for RA compliance
-        from database.auth_db import get_order_mode
+        from database.auth_db import get_order_mode, verify_api_key
 
-        order_mode = get_order_mode(api_key)
+        order_mode = get_order_mode(verify_api_key(api_key))
 
-        if order_mode == "semi_auto":
+        if order_mode != "auto":
             error_response = {
                 "status": "error",
                 "message": "Operation analyzer/toggle is not allowed in Semi-Auto mode. This operation can only be performed by the client via the UI. This restriction ensures SEBI Research Analyst compliance where mode switching is a client-only decision.",

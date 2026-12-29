@@ -1104,7 +1104,7 @@ def get_order_mode(user_id):
         user_id: User identifier
 
     Returns:
-        str: 'auto' or 'semi_auto', defaults to 'auto' if not set
+        str | None: 'auto' or 'semi_auto' ('auto' if not set), None if it could not be read
     """
     cached_mode = order_mode_cache.get(user_id)
     if cached_mode is not None:
@@ -1117,7 +1117,7 @@ def get_order_mode(user_id):
         return mode
     except Exception as e:
         logger.exception(f"Error getting order mode for user {user_id}: {e}")
-        return "auto"  # Default to auto on error
+        return None  # unknown: order placement refuses rather than assume auto
 
 
 def update_order_mode(user_id, mode):
