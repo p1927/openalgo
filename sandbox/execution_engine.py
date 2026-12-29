@@ -685,9 +685,10 @@ class ExecutionEngine:
             db_session.rollback()
             logger.exception(f"Error executing order {order.orderid}: {e}")
 
-            # Nothing of the fill was committed: reject, giving back what the order reserved
+            # Reject only if nothing of the fill was committed, giving back what the order reserved
             try:
-                self._reject_unfunded(order, f"Execution error: {str(e)}")
+                if order.order_status in ("open", "trigger pending"):
+                    self._reject_unfunded(order, f"Execution error: {str(e)}")
             except Exception:
                 db_session.rollback()
                 logger.exception(f"Could not reject order {order.orderid}; it stays pending")
