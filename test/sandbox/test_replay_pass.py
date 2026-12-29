@@ -651,3 +651,14 @@ def test_the_upgrade_script_adds_the_columns_and_is_registered(tmp_path):
         sys.path.pop(0)
     assert [s for s, _ in migrate_all.MIGRATIONS].count("migrate_replay_run_id.py") == 1
     assert "migrate_replay_run_id.py" in migrate_all.REQUIRED_MIGRATIONS
+
+
+@pytest.mark.parametrize(("mode", "settles"), [("off", True), ("replay", False)])
+def test_a_live_position_is_settled_at_expiry_only_when_no_replay_runs(market, monkeypatch, mode, settles):
+    from trade_integrations.stock_simulator import integration
+
+    market.run = FALLBACK
+    monkeypatch.setattr(integration, "simulator_status", lambda: {"mode": mode})
+    assert replay_pass.may_settle_expired(SandboxPositions(replay_run_id=None)) is settles
+    assert replay_pass.may_settle_expired(SandboxPositions(replay_run_id=FALLBACK)) is True
+    assert replay_pass.may_settle_expired(SandboxPositions(replay_run_id=RUN)) is False
