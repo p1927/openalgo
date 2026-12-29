@@ -22,6 +22,7 @@ import services.scalping_risk_monitor_service as mod
 import services.telegram_bot_service as telegram
 import services.websocket_client as websocket_client
 from database import auth_db, scalping_db, settings_db, token_db, user_db
+from events.scalping_events import StopExitEvent
 from services.scalping_exit import StopExit
 from utils import broker_keys, stream_registry
 from utils.constants import INVALID_API_KEY
@@ -1194,6 +1195,6 @@ def test_a_live_stop_that_rests_in_analyze_mode_is_told_once_a_day(desk, monkeyp
         desk.switch(analyze)
         desk.settle()
 
-    (alert,) = heard
+    (alert,) = [e for e in heard if isinstance(e, StopExitEvent)]
     assert (alert.symbol, alert.mode, alert.needs_trader) == (LIVE, "live", True)
     assert "Analyze mode" in alert.text
