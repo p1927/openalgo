@@ -765,6 +765,8 @@ class ExecutionEngine:
 
     def _reject_unfunded(self, order, reason):
         """Reject a pending order the account cannot carry, giving back what it had reserved."""
+        from sandbox.order_manager import margin_unchanged
+
         db_session.refresh(order)
         held = order.margin_blocked
         rejected = db_session.execute(
@@ -772,6 +774,8 @@ class ExecutionEngine:
             .where(
                 SandboxOrders.id == order.id,
                 SandboxOrders.order_status.in_(PENDING_ORDER_STATUSES),
+                # A modify since the read moved the margin: the next price decides again
+                margin_unchanged(held),
             )
             .values(
                 order_status="rejected",
