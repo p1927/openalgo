@@ -112,7 +112,12 @@ def quote_looks_stale(quote) -> bool:
     quote is live by construction, and blocking every pre-first-trade fill
     would stall legitimate orders. The truly-untraded stale case needs quote
     timestamps, which the broker quote contract does not carry today.
+
+    Fork (Trade D671): a quote whose source marks it ``stale`` (a replay bar that
+    ended minutes ago: no print since) is stale whatever its range says.
     """
+    if quote.get("stale"):
+        return True
     try:
         ltp = Decimal(str(quote.get("ltp", 0)))
         high = Decimal(str(quote.get("high", 0)))
@@ -256,7 +261,7 @@ class ExecutionEngine:
 
         for leg, gtt in rows:
             quote = quote_cache.get((gtt.symbol, gtt.exchange))
-            if not quote:
+            if not quote or quote_looks_stale(quote):
                 continue
             ltp = quote.get("ltp")
             if not gtt_manager.leg_is_triggered_by(leg.trigger_direction, leg.trigger_price, ltp):
@@ -499,6 +504,10 @@ class ExecutionEngine:
             ltp = Decimal(str(quote.get("ltp", 0)))
             bid = Decimal(str(quote.get("bid", 0)))
             ask = Decimal(str(quote.get("ask", 0)))
+            # What a market order (MARKET, or a triggered SL-M) gets: a BUY the ask, a SELL the bid;
+            # the LTP where the quote carries no book
+            side = ask if order.action == "BUY" else bid
+            market_price = side if side > 0 else ltp
 
             if ltp <= 0:
                 logger.warning(f"Invalid LTP for order {order.orderid}: {ltp}")
@@ -511,9 +520,9 @@ class ExecutionEngine:
             # here.
             if quote_looks_stale(quote):
                 logger.warning(
-                    f"Deferring order {order.orderid} ({order.symbol}): quote LTP {ltp} "
-                    f"is outside its own day range [{quote.get('low')}, {quote.get('high')}] "
-                    f"-- treating as stale (see issue #1638)"
+                    f"Deferring order {order.orderid} ({order.symbol}): quote LTP {ltp} is stale "
+                    f"(no recent print, or outside its own day range "
+                    f"[{quote.get('low')}, {quote.get('high')}], issue #1638)"
                 )
                 return
 
@@ -522,7 +531,7 @@ class ExecutionEngine:
             # the full open-order price-type logic below, which assumes an
             # order that is already live in the regular book.
             if order.order_status == "trigger pending":
-                self._process_trigger_pending_order(order, ltp)
+                self._process_trigger_pending_order(order, ltp, market_price)
                 return
 
             # Determine if order should be executed based on price type
@@ -531,14 +540,8 @@ class ExecutionEngine:
 
             if order.price_type == "MARKET":
                 # Market orders execute immediately at bid/ask (more realistic)
-                # BUY: Execute at ask price (pay seller's asking price)
-                # SELL: Execute at bid price (receive buyer's bid price)
-                # If bid/ask is 0, fall back to LTP
                 should_execute = True
-                if order.action == "BUY":
-                    execution_price = ask if ask > 0 else ltp
-                else:  # SELL
-                    execution_price = bid if bid > 0 else ltp
+                execution_price = market_price
 
             elif order.price_type == "LIMIT":
                 # Limit BUY: Execute if LTP <= Limit Price, fill at limit price
@@ -569,10 +572,10 @@ class ExecutionEngine:
                 # SELL: Execute at market when LTP <= trigger price
                 if order.action == "BUY" and ltp >= order.trigger_price:
                     should_execute = True
-                    execution_price = ltp
+                    execution_price = market_price
                 elif order.action == "SELL" and ltp <= order.trigger_price:
                     should_execute = True
-                    execution_price = ltp
+                    execution_price = market_price
 
             # Execute the order if conditions are met
             if should_execute:
@@ -581,7 +584,7 @@ class ExecutionEngine:
         except Exception as e:
             logger.exception(f"Error processing order {order.orderid}: {e}")
 
-    def _process_trigger_pending_order(self, order, ltp):
+    def _process_trigger_pending_order(self, order, ltp, market_price=None):
         """
         Check an SL/SL-M order resting in "trigger pending" against the
         current LTP and release it from the Stop-Loss book once triggered.
@@ -613,7 +616,7 @@ class ExecutionEngine:
                     f"SL-M order {order.orderid} triggered at LTP {ltp} "
                     f"(trigger={order.trigger_price}) - executing at market"
                 )
-                self._execute_order(order, ltp)
+                self._execute_order(order, market_price or ltp)
                 return
 
             # SL: triggered - check whether the limit price is also

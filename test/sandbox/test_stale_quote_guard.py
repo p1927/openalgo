@@ -79,3 +79,8 @@ def test_both_fill_paths_consult_the_guard():
         execution_engine.ExecutionEngine._process_order
     )
     assert "quote_looks_stale" in inspect.getsource(order_manager.OrderManager.place_order)
+
+
+def test_a_quote_its_source_calls_stale_is_stale():
+    """Fork (Trade D671): a replay marks a quote built from a long-dead bar."""
+    assert quote_looks_stale({"ltp": 50, "stale": True})

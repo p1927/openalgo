@@ -246,6 +246,10 @@ class Stock_simulatorWebSocketAdapter(BaseBrokerWebSocketAdapter):
             "sim_source": "live" if is_live else "replay",
             "sim_ts": quote.get("sim_ts"),
         }
+        if quote.get("stale"):
+            market_data["stale"] = True
+        if quote.get("bid") and quote.get("ask"):  # an LTP subscriber's market order still pays the spread
+            market_data.update({"bid": float(quote["bid"]), "ask": float(quote["ask"])})
         if mode >= 2:
             bid = float(quote.get("bid") or ltp)
             ask = float(quote.get("ask") or ltp)
