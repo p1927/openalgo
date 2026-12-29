@@ -44,6 +44,10 @@ class HoldingsManager:
             tuple: (success: bool, response: dict, status_code: int)
         """
         try:
+            from sandbox.replay_pass import end_previous_pass
+
+            end_previous_pass()  # before MTM: an ended pass closes at its own last price
+
             # Get all holdings, excluding zero-quantity holdings
             holdings = (
                 SandboxHoldings.query.filter_by(user_id=self.user_id)
@@ -121,15 +125,16 @@ class HoldingsManager:
                 500,
             )
 
-    def process_t1_settlement(self):
+    def process_t1_settlement(self, cutoff=None):
         """
         Process T+1 settlement - move CNC positions to holdings
-        Should be called daily after market close
+        Should be called daily after market close. ``cutoff``: settle CNC created before it
+        (default: the start of today).
         """
         try:
             ist = pytz.timezone("Asia/Kolkata")
             today = datetime.now(ist).date()
-            settlement_cutoff = datetime.combine(today, datetime.min.time())
+            settlement_cutoff = cutoff or datetime.combine(today, datetime.min.time())
 
             # Get all CNC positions from yesterday or earlier
             cnc_positions = (
