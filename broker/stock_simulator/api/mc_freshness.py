@@ -21,8 +21,8 @@ from database.master_contract_status_db import get_status
 def should_download_stock_simulator_contract() -> tuple[bool, str]:
     """Return (should_download, reason) for the stock_simulator broker.
 
-    Compares the cached master-contract fingerprint (replay date, underlying universe, max
-    expiries, recorded equities, stock-option symbols) against ``mc_cache_fingerprint`` for the
+    Compares the cached master-contract fingerprint (replay date and window end, underlying
+    universe, max expiries, recorded equities, stock-option symbols) against ``mc_cache_fingerprint`` for the
     replay date ``load_sim_config()`` resolves — the exact call ``master_contract_download``
     stores — rather than using a daily-cutoff rule that assumes a real broker feed. The replay
     date is never read from ``NSE_REPLAY_DATE``: under week-rotation that key is unset (a
@@ -44,10 +44,13 @@ def should_download_stock_simulator_contract() -> tuple[bool, str]:
     from trade_integrations.stock_simulator.master_contract import mc_cache_fingerprint
 
     cfg = load_sim_config()
-    wanted = mc_cache_fingerprint(replay_date=cfg.replay_date, data_root=cfg.data_root)
+    wanted = mc_cache_fingerprint(
+        replay_date=cfg.replay_date, data_root=cfg.data_root, window_end=cfg.window_end
+    )
     if stats.get("replay_date") != wanted["replay_date"]:
         return True, f"Simulator replay date changed to {wanted['replay_date']}"
     for key, label in (
+        ("window_end", "replay window end"),
         ("underlyings", "underlying universe"),
         ("max_expiries", "max expiries"),
         ("equities", "recorded equities"),

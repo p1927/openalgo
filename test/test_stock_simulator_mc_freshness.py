@@ -16,9 +16,10 @@ import pytest
 from broker.stock_simulator.api import mc_freshness
 
 
-def _stats(replay_date="2026-10-08", **over):
+def _stats(replay_date="2026-10-08", window_end="2026-10-08", **over):
     stats = {
         "replay_date": replay_date,
+        "window_end": window_end,
         "underlyings": ["NIFTY", "BANKNIFTY", "SENSEX"],
         "max_expiries": 12,
         "equities": ["INFY", "TCS"],
@@ -41,11 +42,11 @@ def wired(monkeypatch):
     monkeypatch.setattr("database.token_db.get_symbol_count", lambda: 10)
     monkeypatch.setattr(
         "trade_integrations.stock_simulator.config.load_sim_config",
-        lambda: SimpleNamespace(replay_date="2026-10-08", data_root="/nowhere"),
+        lambda: SimpleNamespace(replay_date="2026-10-08", window_end="2026-10-08", data_root="/nowhere"),
     )
     monkeypatch.setattr(
         "trade_integrations.stock_simulator.master_contract.mc_cache_fingerprint",
-        lambda **kw: _stats(replay_date=kw["replay_date"][:10]),
+        lambda **kw: _stats(replay_date=kw["replay_date"][:10], window_end=kw["window_end"][:10]),
     )
     return state
 
@@ -63,6 +64,7 @@ def test_fresh_cache_is_not_redownloaded_when_replay_date_env_is_unset(wired) ->
     "over, reason",
     [
         ({"replay_date": "2026-10-01"}, "replay date changed to 2026-10-08"),
+        ({"window_end": "2026-10-01"}, "replay window end changed"),
         ({"underlyings": ["NIFTY"]}, "underlying universe changed"),
         ({"max_expiries": 6}, "max expiries changed"),
         ({"equities": ["INFY"]}, "recorded equities changed"),
