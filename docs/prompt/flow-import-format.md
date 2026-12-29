@@ -269,6 +269,9 @@ A field holding **exactly one whole token** keeps its type, so
 arrives as the number `10`, not the string `"10"`. A field mixing a token with
 other text always resolves to a string.
 
+A fractional quantity, lot count or position size fails the node; it is never
+cut to a whole number. Round a computed size with `floor()` in a Math node.
+
 ### Unresolved references on order nodes
 
 Order-defining fields are checked before the node runs, and a `{{reference}}`

@@ -13,19 +13,19 @@ from restx_api.idempotency_key import IdempotencyKeyMixin
 from utils.constants import CRYPTO_EXCHANGES, VALID_EXCHANGES
 
 
-def _coerce_quantity_to_int(data):
-    """Convert quantity from float to int for non-crypto exchanges.
+def _coerce_quantity_to_int(data, field="quantity"):
+    """Convert an order size from float to int for non-crypto exchanges.
 
-    Raises ValidationError if a fractional quantity (e.g. 1.9) is sent
+    Raises ValidationError if a fractional size (e.g. 1.9) is sent
     to a non-crypto exchange, since brokers like Zerodha only accept integers.
     """
-    if data.get("exchange") not in CRYPTO_EXCHANGES and "quantity" in data:
-        qty = data["quantity"]
-        if qty != int(qty):
+    if data.get("exchange") not in CRYPTO_EXCHANGES and field in data:
+        value = data[field]
+        if value != int(value):
             raise ValidationError(
-                {"quantity": [f"Fractional quantity ({qty}) is not allowed for non-crypto exchanges."]}
+                {field: [f"Fractional {field} ({value}) is not allowed for non-crypto exchanges."]}
             )
-        data["quantity"] = int(qty)
+        data[field] = int(value)
     return data
 
 
@@ -98,7 +98,7 @@ class SmartOrderSchema(Schema):
 
     @post_load
     def coerce_quantity(self, data, **kwargs):
-        return _coerce_quantity_to_int(data)
+        return _coerce_quantity_to_int(_coerce_quantity_to_int(data), "position_size")
 
 
 class ModifyOrderSchema(Schema):

@@ -570,6 +570,13 @@ class WorkflowContext:
         return re.sub(r"\{\{([^}]+)\}\}", replacer, text)
 
 
+def _whole_size(number: float, key: str) -> int:
+    """A size as a whole number. A fraction is refused, never cut (1.5 lots is not 1)."""
+    if abs(number - round(number)) > 1e-9:
+        raise ValueError(f"{key} must be a whole number, got {number}; use floor() to round down")
+    return round(number)
+
+
 class RuntimeOrderResolver:
     """Resolve one order payload without turning supplied bad data into defaults.
 
@@ -667,7 +674,7 @@ class RuntimeOrderResolver:
         if minimum is not None and number < minimum:
             qualifier = "non-negative" if minimum == 0 else f"at least {minimum}"
             raise ValueError(f"{key} must be {qualifier}, got {number}")
-        return int(number)
+        return _whole_size(number, key)
 
 
 def _optional_leg_text(resolver: RuntimeOrderResolver, key: str) -> str:
@@ -1676,17 +1683,15 @@ class NodeExecutor:
         trigger_text = self._supplied(node_data, "newTriggerPrice", "triggerPrice")
 
         try:
-            quantity = (
-                int(float(quantity_text))
-                if quantity_text
-                else int(float(live.get("quantity", 0) or 0))
+            quantity = _whole_size(
+                float(quantity_text or live.get("quantity", 0) or 0), "quantity"
             )
             price = float(price_text) if price_text else float(live.get("price", 0) or 0)
             trigger_price = (
                 float(trigger_text) if trigger_text else float(live.get("trigger_price", 0) or 0)
             )
-        except (TypeError, ValueError) as e:
-            message = f"Modify order got a non-numeric price or quantity: {e}"
+        except (OverflowError, TypeError, ValueError) as e:
+            message = f"Modify order got a non-numeric or fractional price or quantity: {e}"
             self.log(f"Modify order aborted: {message}", "error")
             return {"status": "error", "message": message}
 
@@ -1903,7 +1908,7 @@ class NodeExecutor:
                 exchange = required_text(raw_order.get("exchange"), "exchange").upper()
                 action = required_text(raw_order.get("action"), "action").upper()
                 quantity_value = resolve(raw_order.get("quantity"), "quantity")
-                quantity = int(number(quantity_value, "quantity"))
+                quantity = _whole_size(number(quantity_value, "quantity"), "quantity")
                 if quantity <= 0:
                     raise ValueError(f"quantity must be positive, got {quantity}")
 
