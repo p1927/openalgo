@@ -4,7 +4,10 @@ The Positions page closes a position with a smart order whose action/quantity ar
 ("BUY", 0, position_size 0); the order alert repeated them for a SELL of the whole position.
 """
 
+import pytest
+
 from services import place_smart_order_service as svc
+from services import sandbox_service
 from services.sandbox_service import _place_smart_order_locked
 
 REQUEST = {
@@ -12,6 +15,11 @@ REQUEST = {
     "product": "CNC", "product_type": "CNC", "pricetype": "MARKET", "quantity": "0",
     "position_size": "0",
 }
+
+
+@pytest.fixture(autouse=True)
+def no_resting_orders(monkeypatch):
+    monkeypatch.setattr(sandbox_service, "resting_market_orders", lambda *a: [])
 
 
 class _Positions:

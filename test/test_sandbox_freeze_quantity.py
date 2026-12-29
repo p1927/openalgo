@@ -6,6 +6,11 @@ from services import sandbox_service
 from utils import freeze_slices
 
 
+@pytest.fixture(autouse=True)
+def no_resting_orders(monkeypatch):
+    monkeypatch.setattr(sandbox_service, "resting_market_orders", lambda *a: [])
+
+
 @pytest.mark.parametrize("quantity,freeze,refused", [(2600, 1800, True), (1800, 1800, False), (2600, 0, False)])
 def test_an_order_above_the_freeze_quantity_is_refused(monkeypatch, quantity, freeze, refused):
     sent = []
