@@ -141,10 +141,10 @@ def test_a_listed_file_that_is_gone_must_come_off_the_list(tmp_path):
 @pytest.mark.parametrize(
     ("entry", "problem"),
     [
-        ("test/test_new.py", "needs one of the reasons manual, script, unreviewed, not ''"),
+        ("test/test_new.py", "needs one of the reasons manual, script, trade, unreviewed, not ''"),
         (
             "test/test_new.py  # flaky",
-            "needs one of the reasons manual, script, unreviewed, not 'flaky'",
+            "needs one of the reasons manual, script, trade, unreviewed, not 'flaky'",
         ),
         ("test/test_new.py  # script\ntest/test_new.py  # script", "is listed twice"),
     ],
