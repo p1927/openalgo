@@ -73,8 +73,10 @@ def expiry_reference_now(api_key: str | None = None) -> datetime:
 def _reference(api_key: str | None) -> tuple[datetime, bool]:
     """(now, whether it is the simulator's), one broker lookup and simulator call per key per second."""
     cached = _NOW_CACHE.get(api_key)
-    if cached is not None and time.monotonic() - cached[0] < 1.0:
-        return cached[1] + timedelta(seconds=time.monotonic() - cached[0]), cached[2]
+    age = None if cached is None else time.monotonic() - cached[0]
+    # A negative age is a stamp from another clock (a test's), never a fresh answer.
+    if age is not None and 0 <= age < 1.0:
+        return cached[1] + timedelta(seconds=age), cached[2]
     replaying = _broker_is_stock_simulator(api_key)
     now = simulator_now() if replaying else datetime.now(_IST)
     _NOW_CACHE[api_key] = (time.monotonic(), now, replaying)

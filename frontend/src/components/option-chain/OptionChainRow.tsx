@@ -248,7 +248,16 @@ export const OptionChainRow = React.memo(function OptionChainRow({
     // group) opens its B and S, and on a phone its detail row, until focus
     // leaves it. The strike itself is a button so Tab reaches it too: from
     // there the next Tab goes to the B and S the focus has opened.
-    <TableBody className="group/strike outline-none" tabIndex={-1}>
+    <TableBody
+      className="group/strike outline-none"
+      tabIndex={-1}
+      // On a phone the detail row opens under the strike: bring it into view, above the
+      // bottom bar (scroll-mb). Elsewhere the row is hidden and this does nothing.
+      onFocus={(e) => {
+        const detail = e.currentTarget.lastElementChild
+        requestAnimationFrame(() => detail?.scrollIntoView?.({ block: 'nearest' }))
+      }}
+    >
       <TableRow
         className="relative group-focus-within/strike:bg-raised"
         data-strike={strike.strike}
@@ -397,7 +406,7 @@ export const OptionChainRow = React.memo(function OptionChainRow({
       </TableRow>
 
       {/* Phone only: the strike's every visible column, and its B and S at 44 */}
-      <TableRow className="bg-raised hidden hover:bg-raised max-md:group-focus-within/strike:table-row">
+      <TableRow className="bg-raised hidden scroll-mb-20 hover:bg-raised max-md:group-focus-within/strike:table-row">
         {visibleCeColumns.length > 0 && (
           <TableCell className="p-0 align-top first:pl-0 last:pr-0">
             <div className="flex flex-col gap-1 px-2 pt-3 pb-3 text-right">
