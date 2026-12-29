@@ -83,7 +83,7 @@ class ExecutionEngine:
     # A class attribute is shared across every instance in this process and
     # therefore serializes the position RMW for them. Multi-process deployments
     # would still need a DB-level lock.
-    _position_lock = threading.Lock()
+    _position_lock = threading.RLock()
 
     def check_and_execute_pending_orders(self):
         """
@@ -553,6 +553,61 @@ class ExecutionEngine:
             logger.exception(f"Error processing trigger-pending order {order.orderid}: {e}")
 
     def _execute_order(self, order, execution_price):
+        """Fill an order, after re-checking its margin against the position it fills into."""
+        # One lock across the check and the fill: two fills must not both count on the same position.
+        with self._position_lock:
+            try:
+                refusal = self._true_up_margin(order)
+            except Exception:
+                db_session.rollback()
+                logger.exception(f"Margin check failed for order {order.orderid}; it stays pending")
+                return
+            if refusal:
+                self._reject_unfunded(order, refusal)
+            else:
+                self._fill_order(order, execution_price)
+
+    def _true_up_margin(self, order):
+        """An order reserves margin for the position as it stood at placement. A stop or target
+        whose position is gone by the time it fills opens new exposure, so reserve for what this
+        fill opens now (and give back what it no longer needs). Returns why it cannot, else None.
+        """
+        if getattr(order, "margin_blocked", None) is None:
+            return None
+        from sandbox.order_manager import OrderManager
+
+        manager = OrderManager(order.user_id)
+        basis = order.trigger_price if order.price_type in ("SL", "SL-M") else order.price
+        needed, message = manager._margin_to_block(
+            order.symbol, order.exchange, order.action, order.product, order.quantity, basis
+        )
+        if needed is None:
+            return f"Unable to calculate margin: {message}"
+        extra = needed - order.margin_blocked
+        if extra > 0:
+            success, message = manager._block_margin(extra, f"Order fill: {order.orderid}")
+            if not success:
+                return message
+        elif extra < 0:
+            manager.fund_manager.release_margin(-extra, 0, f"Order fill: {order.orderid}")
+        order.margin_blocked = needed
+        db_session.commit()
+        return None
+
+    def _reject_unfunded(self, order, reason):
+        """Reject a pending order the account cannot carry, giving back what it had reserved."""
+        if order.margin_blocked:
+            FundManager(order.user_id).release_margin(
+                order.margin_blocked, 0, f"Order rejected: {order.orderid}"
+            )
+        order.order_status = "rejected"
+        order.margin_blocked = Decimal("0.00")
+        order.rejection_reason = reason
+        order.update_timestamp = datetime.now(pytz.timezone("Asia/Kolkata"))
+        db_session.commit()
+        self._publish_order_update_event(order, order_status="rejected", rejection_reason=reason)
+
+    def _fill_order(self, order, execution_price):
         """
         Execute an order - create trade, update positions, release/adjust margin
         """
@@ -778,7 +833,8 @@ class ExecutionEngine:
                         else Decimal("0.00")
                     )
 
-                    if margin_to_release > 0:
+                    # release_margin also books the P&L into funds: call it with no margin too.
+                    if margin_to_release > 0 or realized_pnl:
                         fund_manager.release_margin(
                             margin_to_release, realized_pnl, f"Position closed: {order.symbol}"
                         )
@@ -875,12 +931,12 @@ class ExecutionEngine:
                     else:
                         margin_to_release = Decimal("0.00")
 
-                    if margin_to_release > 0:
+                    if margin_to_release > 0 or realized_pnl:
                         fund_manager.release_margin(
                             margin_to_release, realized_pnl, f"Position reduced: {order.symbol}"
                         )
                         logger.info(
-                            f"Released proportional margin ₹{margin_to_release} for reduced position ({reduction_proportion * 100:.1f}% of ₹{current_margin})"
+                            f"Released proportional margin ₹{margin_to_release} for reduced position (of ₹{current_margin})"
                         )
 
                     # Update remaining margin after proportional release
@@ -895,26 +951,12 @@ class ExecutionEngine:
                         )
                         position.average_price = execution_price
 
-                        # For reversed position, the new margin comes from the excess quantity in the order
-                        # The old position's margin was fully released, new position gets fresh margin
-                        # Note: order.margin_blocked contains margin for the FULL order quantity
-                        # We need to calculate what portion corresponds to the excess quantity
-                        if abs(new_quantity) > 0:
-                            excess_proportion = Decimal(str(remaining_quantity)) / Decimal(
-                                str(abs(new_quantity))
-                            )
-                            order_margin = (
-                                order.margin_blocked
-                                if hasattr(order, "margin_blocked") and order.margin_blocked
-                                else Decimal("0.00")
-                            )
-                            new_position_margin = order_margin * excess_proportion
-                            position.margin_blocked = new_position_margin
-                            logger.info(
-                                f"Position reversed: {order.symbol}, New qty: {position.quantity} (new margin: ₹{new_position_margin})"
-                            )
-                        else:
-                            position.margin_blocked = Decimal("0.00")
+                        # The order reserved margin for the excess quantity only
+                        # (_margin_to_block), so all of it belongs to the new position.
+                        position.margin_blocked = order.margin_blocked or Decimal("0.00")
+                        logger.info(
+                            f"Position reversed: {order.symbol}, New qty: {position.quantity} (new margin: ₹{position.margin_blocked})"
+                        )
                     else:
                         # Position reduced but not reversed - keep remaining margin
                         position.quantity = final_quantity
