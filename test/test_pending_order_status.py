@@ -1,4 +1,4 @@
-"""`/api/v1/pendingorderstatus`: the asking key's own queued order, read only."""
+"""`/api/v1/pendingorderstatus`: the asking key's own queued order (and withdrawing it)."""
 
 from unittest.mock import patch
 
@@ -9,6 +9,7 @@ from flask_restx import Api
 import database.action_center_db as db
 import services.pending_order_status_service as service
 from restx_api.pending_order_status import api as namespace
+from restx_api.pending_order_status import withdraw_api
 
 ORDERS = [{"symbol": "NIFTY30DEC2624000CE", "exchange": "NFO", "action": "BUY", "quantity": 75}]
 USERS = {"key-a": "alice", "key-b": "bob"}
@@ -19,8 +20,10 @@ def client():
     db.init_db()
     app = Flask(__name__)
     app.config["RATELIMIT_ENABLED"] = False
-    Api(app, doc=False).add_namespace(namespace, path="/api/v1/pendingorderstatus")
-    with patch.object(service, "verify_api_key", USERS.get):
+    api = Api(app, doc=False)
+    api.add_namespace(namespace, path="/api/v1/pendingorderstatus")
+    api.add_namespace(withdraw_api, path="/api/v1/withdrawpendingorder")
+    with patch.object(service, "verify_api_key", USERS.get), patch.object(service, "socketio"):
         yield app.test_client()
 
 
@@ -100,3 +103,28 @@ def test_it_cannot_change_the_order(client):
         ).status_code in (404, 405)
     db.db_session.remove()
     assert db.get_user_pending_order(pid, "alice").status == "pending"
+
+
+def _withdraw(client, pid, key="key-a", strategy="s"):
+    return client.post(
+        "/api/v1/withdrawpendingorder",
+        json={"apikey": key, "pending_order_id": pid, "strategy": strategy, "reason": "closed"},
+    ).status_code
+
+
+def test_withdraw_rejects_only_the_keys_own_pending_order_of_that_strategy(client):
+    pid = _queue()
+    assert _withdraw(client, pid, key="nope") == 403
+    assert _withdraw(client, pid, key="key-b") == 404
+    assert _withdraw(client, pid, strategy="other") == 404
+    assert _ask(client, pid)[1]["data"]["order_status"] == "pending"
+    assert _withdraw(client, pid) == 200
+    data = _ask(client, pid)[1]["data"]
+    assert (data["order_status"], data["rejected_reason"]) == ("rejected", "closed")
+    assert not db.approve_pending_order(pid, "alice", "alice")
+
+
+def test_an_approved_order_cannot_be_withdrawn(client):
+    pid = _queue()
+    assert db.approve_pending_order(pid, "alice", "alice")
+    assert _withdraw(client, pid) == 409
