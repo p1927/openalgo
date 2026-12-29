@@ -201,6 +201,9 @@ def test_a_paper_close_all_that_leaves_a_position_open_is_not_a_success(monkeypa
                 return False, {"status": "error", "message": "no quote"}, 400
             return True, {"status": "success"}, 200
 
+        def short_covered_by(self, *_position):
+            return False
+
     monkeypatch.setattr(sandbox_service, "get_user_id_from_apikey", lambda key: "u")
     monkeypatch.setattr(sandbox_service, "PositionManager", Manager)
 
