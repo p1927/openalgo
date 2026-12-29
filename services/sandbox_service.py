@@ -10,6 +10,7 @@ sandbox trading environment instead of the live broker.
 from typing import Any
 
 from database.auth_db import verify_api_key
+from database.qty_freeze_db import get_freeze_qty_for_option
 from database.settings_db import get_analyze_mode
 from sandbox.fund_manager import FundManager, get_user_funds
 from sandbox.holdings_manager import HoldingsManager
@@ -69,6 +70,14 @@ def sandbox_place_order(
         user_id = get_user_id_from_apikey(api_key)
         if not user_id:
             return False, {"status": "error", "message": "Invalid API key", "mode": "analyze"}, 403
+
+        # Fork (Trade D666): the exchange refuses a single order above its freeze quantity, so paper does too;
+        # a fill the broker could never give would overstate what live can do. 0: no limit known.
+        freeze = get_freeze_qty_for_option(str(order_data.get("symbol") or ""), str(order_data.get("exchange") or ""))
+        quantity = float(order_data.get("quantity") or 0)
+        if 0 < freeze < quantity:
+            message = f"Quantity {quantity:g} is above the exchange freeze quantity {freeze}: split the order"
+            return False, {"status": "error", "message": message, "mode": "analyze"}, 400
 
         # Initialize order manager for user
         order_manager = OrderManager(user_id)
