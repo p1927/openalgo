@@ -14,15 +14,24 @@ CE = "NIFTY30DEC2624000CE"
 WING = "NIFTY30DEC2624500CE"
 
 
+class _Book(list):
+    """Positions, and the SELL orders still working at the broker."""
+
+    def __init__(self):
+        super().__init__()
+        self.orders = []
+
+
 @pytest.fixture
 def book():
     """An empty queue and a position book the test fills in."""
     db.init_db()
     db.PendingOrder.query.filter_by(user_id=USER).delete()
     db.db_session.commit()
-    positions = []
+    positions = _Book()
     with (
         patch.object(expiry, "_positions_of", lambda data, user: list(positions)),
+        patch.object(expiry, "_working_sells", lambda data, user: list(positions.orders)),
         patch.object(expiry, "emit_from_any_thread"),
     ):
         yield positions
@@ -165,3 +174,51 @@ def test_the_approve_routes_send_nothing(book):
             assert "Expired:" in json.dumps(reply.get_json())
             assert _status(order_id) in ("rejected",)
     execute.assert_not_called()
+
+
+def test_a_hedge_never_expires_while_its_stale_sell_is_still_pending(book):
+    """The sell is withdrawn first: judged later (positions unread) it would be kept, approved and naked."""
+    hedge = _queue(_leg(WING, "BUY"))
+    short = _queue(_leg(CE, "SELL"))
+    assert expiry.expire_if_due(hedge, USER)
+    assert _status(short) == "rejected"
+
+
+def test_a_hedge_stays_when_its_stale_sell_cannot_be_withdrawn(book):
+    hedge = _queue(_leg(WING, "BUY"))
+    short = _queue(_leg(CE, "SELL"))
+    real = expiry.reject_pending_order
+    with patch.object(
+        expiry, "reject_pending_order", lambda oid, *a: oid != short and real(oid, *a)
+    ):
+        assert expiry.expire_if_due(hedge, USER) is None
+    assert _status(hedge) == _status(short) == "pending"
+
+
+@pytest.mark.parametrize("working", ["open", "trigger pending"])
+def test_a_hedge_stays_while_a_sent_sell_still_works_at_the_broker(book, working):
+    book.orders.append({"symbol": CE, "action": "SELL", "order_status": working})
+    pid = _queue(_leg(WING, "BUY"))
+    assert expiry.expire_if_due(pid, USER) is None
+    assert _status(pid) == "pending"
+
+
+def test_a_hedge_stays_while_an_approved_sell_is_not_sent_yet(book):
+    hedge = _queue(_leg(WING, "BUY"))
+    short = _queue(_leg(CE, "SELL"), age=-5)
+    assert db.approve_pending_order(short, USER, USER)
+    assert expiry.expire_if_due(hedge, USER) is None
+
+
+def test_a_hedge_stays_when_the_queue_cannot_be_read(book):
+    hedge = _queue(_leg(WING, "BUY"))
+    with patch.object(expiry, "_queued_sellers", side_effect=RuntimeError("db")):
+        assert expiry.expire_if_due(hedge, USER) is None
+    assert _status(hedge) == "pending"
+
+
+def test_a_long_offset_by_a_short_in_another_product_still_keeps_its_sale(book):
+    book.extend([(CE, "NFO", 75), (CE, "NFO", -75)])
+    pid = _queue(_leg(CE, "SELL", product="NRML"))
+    assert expiry.expire_if_due(pid, USER) is None
+    assert _status(pid) == "pending"

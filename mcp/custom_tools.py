@@ -1737,13 +1737,9 @@ def register(mcpserver):
     def _import_quant_review():
         _ensure_trade_stack_import()
         import trade_integrations  # noqa: F401
-        from trade_integrations.bridge.quant_review import run_quant_review
-        from trade_integrations.context.hub import (
-            is_quant_review_cache_fresh,
-            load_quant_review_json,
-        )
+        from trade_integrations.bridge.quant_review import cached_quant_review
 
-        return run_quant_review, load_quant_review_json, is_quant_review_cache_fresh
+        return cached_quant_review
 
 
     @tool('research', title='Run Quant Review', risk=RISK_EXTERNAL_TEXT)
@@ -1769,13 +1765,8 @@ def register(mcpserver):
         import json
 
         try:
-            run_review, load_review, is_fresh = _import_quant_review()
-            key = ticker.strip().upper()
-            if not refresh:
-                cached = load_review(key)
-                if cached and is_fresh(key):
-                    return json.dumps(cached, indent=2, default=str)
-            payload = run_review(key, horizon_days=horizon_days, save=True)
+            review = _import_quant_review()
+            payload = review(ticker.strip().upper(), horizon_days=horizon_days, refresh=refresh)
             return json.dumps(payload, indent=2, default=str)
         except Exception as e:
             logger.exception("run_quant_review failed: %s", e)
@@ -2221,12 +2212,6 @@ def register(mcpserver):
         if _tool_name in mcpserver.TOOL_META:
             setattr(mcpserver, _tool_name, _tool_fn)
 
-    # mcpserver.py's own get_quote/get_multi_quotes/get_option_chain call these
-    # helpers directly (not through this module), so they must exist on the
-    # mcpserver module object too. register() runs before mcpserver.py's
-    # _finalize_registry() and before any @mcp.tool() is actually invoked, so
-    # this injection is always in place before these names are ever called.
-    # See .claude/backlog/items/2026-08-31-mcp-quote-optionchain-nameerror-undefined-helpers.md
-    mcpserver._ensure_trade_stack_import = _ensure_trade_stack_import
-    mcpserver._chain_snapshot_via_hub_channel = _chain_snapshot_via_hub_channel
-    mcpserver._normalize_openalgo_expiry = _normalize_openalgo_expiry
+    # mcpserver.py's own get_quote/get_multi_quotes/get_option_chain call these three; it binds
+    # them from this return value, so the names exist there for a reader and for ruff F821.
+    return _ensure_trade_stack_import, _chain_snapshot_via_hub_channel, _normalize_openalgo_expiry
