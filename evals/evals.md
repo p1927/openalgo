@@ -750,12 +750,12 @@ The `security-hygiene` cases each report counts that the ratchets hold:
 | `hygiene-socket-binds` | `wildcard_binds` | 1378 |
 | `hygiene-pip-audit`, `hygiene-npm-audit` (live) | `vulnerabilities`, `packages_affected`; `critical`, `high`, `moderate`, `low`, `info` | |
 
-The Socket.IO server is built with `cors_allowed_origins="*"`, and
-`hygiene-socketio-foreign-origin` shows what that costs: a page on another
-origin connects with the trader's cookie, receives the order, position and
-session broadcasts on `/` and can subscribe on `/market`. The decision is to
-allow the app's own origin only (`HOST_SERVER`, plus `CORS_ALLOWED_ORIGINS`
-when CORS is on); native clients send no `Origin` and are unaffected.
+`hygiene-socketio-foreign-origin` holds Socket.IO to the app's own origin
+(`cors.is_socket_origin_allowed`): a page on another origin, another localhost
+port included, is refused before it can connect with the trader's cookie. The
+address the request was sent to, `HOST_SERVER` and, when CORS is on,
+`CORS_ALLOWED_ORIGINS` are allowed; native clients send no `Origin` and are
+unaffected.
 
 | threshold | suite | kind | value | reason |
 |---|---|---|---|---|

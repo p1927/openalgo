@@ -314,7 +314,11 @@ def socketio_case(run: Run, built: AppWorld, base: str) -> CaseResult:
     handlers = getattr(socketio.server, "handlers", {}) or {}
     evidence = {
         "own_origin": base,
-        "server_cors_allowed_origins": socketio.server_options.get("cors_allowed_origins"),
+        "server_cors_allowed_origins": getattr(
+            socketio.server_options.get("cors_allowed_origins"),
+            "__name__",
+            socketio.server_options.get("cors_allowed_origins"),
+        ),
         "session_cookie_same_site": built.app.config.get("SESSION_COOKIE_SAMESITE"),
         "tries": [asdict(attempt) for attempt in tries],
         "handler_table": {
