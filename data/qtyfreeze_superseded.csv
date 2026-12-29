@@ -212,3 +212,10 @@ S.No.,SYMBOL    ,VOL_FRZ_QTY
 211  ,WIPRO     ,90000          
 212  ,YESBANK   ,933000         
 213  ,ZYDUSLIFE ,27000          
+214  ,NIFTY     ,3510           
+215  ,BANKNIFTY ,1440           
+216  ,BANKNIFTY ,900            
+217  ,FINNIFTY  ,3240           
+218  ,FINNIFTY  ,1800           
+219  ,MIDCPNIFTY,5760           
+220  ,NIFTYNXT50,1125           

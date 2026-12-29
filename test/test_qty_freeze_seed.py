@@ -70,3 +70,22 @@ def test_a_failed_first_load_is_not_filled_with_only_the_new_symbols(monkeypatch
     db.ensure_qty_freeze_tables_exists()
     assert db.get_all_freeze_qty("NFO") == {}
     assert db.db_session.get(db.QtyFreezeSeed, "NFO") is None
+
+
+def test_startup_and_migrate_all_correct_the_same_old_index_limits():
+    """An install that never runs migrate_all gets every older index value the migration replaces."""
+    import os
+    import sys
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "upgrade"))
+    import migrate_qty_freeze_dec_2026 as migration
+
+    data = os.path.join(os.path.dirname(db.__file__), "..", "data")
+    seed = dict(db._read_freeze_csv(os.path.join(data, "qtyfreeze.csv")))
+    superseded = set(db._read_freeze_csv(os.path.join(data, "qtyfreeze_superseded.csv")))
+
+    for symbol, (new, replaces) in migration.REVISION.items():
+        assert seed[symbol] == new
+        if symbol == "NIFTYFPI":  # in superseded it would count as shipped, and a missing row would not be added
+            continue
+        assert {(symbol, old) for old in replaces} <= superseded, symbol
