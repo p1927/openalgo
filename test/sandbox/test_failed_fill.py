@@ -1,0 +1,59 @@
+"""A fill whose position update fails leaves no trade, no position change and no reserved margin."""
+
+from decimal import Decimal
+
+from database.sandbox_db import (
+    SandboxFunds,
+    SandboxOrders,
+    SandboxPositions,
+    SandboxTrades,
+    db_session,
+)
+from sandbox import execution_engine as ee
+from sandbox.fund_manager import FundManager
+
+USER = "failed-fill-user"
+
+
+def _wipe():
+    for model in (SandboxOrders, SandboxTrades, SandboxFunds, SandboxPositions):
+        model.query.filter_by(user_id=USER).delete()
+    db_session.commit()
+
+
+def test_failed_position_update_rolls_the_whole_fill_back(monkeypatch):
+    _wipe()
+    try:
+        funds = FundManager(USER)
+        funds.initialize_funds()
+        assert funds.block_margin(Decimal("500"), "open position")[0]
+        db_session.add(SandboxPositions(
+            user_id=USER, symbol="ZEEL", exchange="NSE", product="MIS", quantity=5,
+            average_price=Decimal("100"), ltp=Decimal("100"), margin_blocked=Decimal("500"),
+            accumulated_realized_pnl=Decimal("0"),
+        ))
+        order = SandboxOrders(
+            orderid="failed-fill-1", user_id=USER, symbol="ZEEL", exchange="NSE", action="SELL",
+            quantity=5, price=Decimal("110"), price_type="LIMIT", product="MIS",
+            order_status="open", filled_quantity=0, pending_quantity=5, margin_blocked=Decimal("0"),
+        )
+        db_session.add(order)
+        db_session.commit()
+
+        real_release = FundManager.release_margin
+
+        def release_then_fail(self, *args, **kwargs):
+            real_release(self, *args, **kwargs)
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(FundManager, "release_margin", release_then_fail)
+        ee.ExecutionEngine()._fill_order(order, Decimal("110"))
+
+        db_session.remove()
+        assert SandboxTrades.query.filter_by(orderid="failed-fill-1").count() == 0
+        assert SandboxOrders.query.filter_by(orderid="failed-fill-1").one().order_status == "rejected"
+        assert SandboxPositions.query.filter_by(user_id=USER).one().quantity == 5
+        row = SandboxFunds.query.filter_by(user_id=USER).one()
+        assert (row.used_margin, row.realized_pnl) == (Decimal("500"), Decimal("0"))
+    finally:
+        _wipe()

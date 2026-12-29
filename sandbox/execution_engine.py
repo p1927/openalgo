@@ -34,6 +34,7 @@ from database.sandbox_db import (
 )
 from database.token_db import get_symbol_info
 from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
+from sandbox.replay_pass import end_previous_pass
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.logging import get_logger
 
@@ -91,6 +92,8 @@ class ExecutionEngine:
         Respects rate limits through batch processing
         """
         try:
+            end_previous_pass()
+
             # Get all pending orders - "open" (resting in the regular book) and
             # "trigger pending" (SL/SL-M resting in the exchange's Stop-Loss
             # book, not yet released) both need tick-by-tick monitoring.
@@ -557,6 +560,10 @@ class ExecutionEngine:
         # One lock across the check and the fill: two fills must not both count on the same position.
         with self._position_lock:
             try:
+                end_previous_pass()
+                db_session.refresh(order)
+                if order.order_status not in ("open", "trigger pending"):
+                    return  # cancelled meanwhile, e.g. it rested from an earlier replay pass
                 refusal = self._true_up_margin(order)
             except Exception:
                 db_session.rollback()
@@ -616,37 +623,41 @@ class ExecutionEngine:
                 f"Executing order {order.orderid}: {order.symbol} {order.action} {order.quantity} @ {execution_price}"
             )
 
-            # Generate trade ID
-            tradeid = self._generate_trade_id()
+            # One transaction. The fund lock is held so no other funds write meets it half done.
+            with FundManager._lock:
+                # Creating a missing funds row commits, so do it before the trade is staged
+                FundManager(order.user_id)._ensure_funds_initialized()
 
-            # Create trade record
-            trade = SandboxTrades(
-                tradeid=tradeid,
-                orderid=order.orderid,
-                user_id=order.user_id,
-                symbol=order.symbol,
-                exchange=order.exchange,
-                action=order.action,
-                quantity=order.quantity,
-                price=execution_price,
-                product=order.product,
-                strategy=order.strategy,
-                trade_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
-            )
+                # Generate trade ID
+                tradeid = self._generate_trade_id()
 
-            db_session.add(trade)
+                # Create trade record
+                trade = SandboxTrades(
+                    tradeid=tradeid,
+                    orderid=order.orderid,
+                    user_id=order.user_id,
+                    symbol=order.symbol,
+                    exchange=order.exchange,
+                    action=order.action,
+                    quantity=order.quantity,
+                    price=execution_price,
+                    product=order.product,
+                    strategy=order.strategy,
+                    trade_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
+                )
 
-            # Update order status
-            order.order_status = "complete"
-            order.average_price = execution_price
-            order.filled_quantity = order.quantity
-            order.pending_quantity = 0
-            order.update_timestamp = datetime.now(pytz.timezone("Asia/Kolkata"))
+                db_session.add(trade)
 
-            db_session.commit()
+                # Update order status
+                order.order_status = "complete"
+                order.average_price = execution_price
+                order.filled_quantity = order.quantity
+                order.pending_quantity = 0
+                order.update_timestamp = datetime.now(pytz.timezone("Asia/Kolkata"))
 
-            # Update position
-            self._update_position(order, execution_price)
+                # Update position; its commit lands the trade, the order, the funds and the
+                # position together
+                self._update_position(order, execution_price)
 
             logger.info(f"Order {order.orderid} executed successfully. Trade ID: {tradeid}")
 
@@ -673,19 +684,12 @@ class ExecutionEngine:
             db_session.rollback()
             logger.exception(f"Error executing order {order.orderid}: {e}")
 
-            # Mark order as rejected
-            rejection_reason = f"Execution error: {str(e)}"
+            # Nothing of the fill was committed: reject, giving back what the order reserved
             try:
-                order.order_status = "rejected"
-                order.rejection_reason = rejection_reason
-                order.update_timestamp = datetime.now(pytz.timezone("Asia/Kolkata"))
-                db_session.commit()
+                self._reject_unfunded(order, f"Execution error: {str(e)}")
             except Exception:
                 db_session.rollback()
-
-            self._publish_order_update_event(
-                order, order_status="rejected", rejection_reason=rejection_reason
-            )
+                logger.exception(f"Could not reject order {order.orderid}; it stays pending")
 
     def _publish_order_update_event(self, order, order_status, rejection_reason=""):
         """Publish OrderUpdateEvent for a sandbox order transition that isn't
@@ -836,7 +840,8 @@ class ExecutionEngine:
                     # release_margin also books the P&L into funds: call it with no margin too.
                     if margin_to_release > 0 or realized_pnl:
                         fund_manager.release_margin(
-                            margin_to_release, realized_pnl, f"Position closed: {order.symbol}"
+                            margin_to_release, realized_pnl, f"Position closed: {order.symbol}",
+                            commit=False,
                         )
                         logger.info(
                             f"Released exact margin ₹{margin_to_release} for closed position (from position.margin_blocked)"
@@ -933,7 +938,8 @@ class ExecutionEngine:
 
                     if margin_to_release > 0 or realized_pnl:
                         fund_manager.release_margin(
-                            margin_to_release, realized_pnl, f"Position reduced: {order.symbol}"
+                            margin_to_release, realized_pnl, f"Position reduced: {order.symbol}",
+                            commit=False,
                         )
                         logger.info(
                             f"Released proportional margin ₹{margin_to_release} for reduced position (of ₹{current_margin})"

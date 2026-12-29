@@ -40,6 +40,7 @@ from database.sandbox_db import (
 )
 from sandbox.fund_manager import FundManager
 from sandbox.order_manager import OrderManager
+from sandbox.replay_pass import end_previous_pass
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -727,6 +728,8 @@ def try_claim_trigger(leg_id: int) -> bool:
         True if this caller now owns the leg and must call ``fire_leg``.
     """
     try:
+        end_previous_pass()  # a GTT of an earlier replay pass is cancelled, so it cannot be claimed
+
         # Exclusivity is per GTT, not per leg. Claiming only on
         # leg_status='pending' lets both legs of an OCO be claimed at once by
         # two evaluators - each wins its own leg - and both then place an
