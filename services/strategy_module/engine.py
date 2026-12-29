@@ -635,7 +635,7 @@ def _record_acknowledgement(
     the shared scheduler revisits ordinary open runs if that first repair is
     interrupted; ambiguous ownership remains open and reserved.
     """
-    # Fork (Trade D713): a lost reply stays "pending", which recovery treats as still working,
+    # Fork (Trade D714): a lost reply stays "pending", which recovery treats as still working,
     # so the leg is never re-sent on a guess (Trade D37).
     unknown = result.unknown is True
     fields = {
@@ -767,7 +767,7 @@ def _place_entries(
             if hedged is None:
                 hedged = _longs_filled(ordered, outcomes, mode, api_key, binding)
             if not hedged:
-                # A short without its long is a naked short (Trade D713).
+                # A short without its long is a naked short (Trade D714).
                 reason = "a long leg of this run is not confirmed filled"
                 state.reject_entry_intent(run_id, leg["leg_id"], leg.get("position_ref"))
                 _emit(
@@ -1459,7 +1459,7 @@ def _exit_legs(
     binding = _binding_for(run_id, mode, api_key, user_id) if targets else None
 
     # Dispatch outside the lock. See the module docstring.
-    # Fork (Trade D713): shorts are bought back first, and while the run is stopping no long
+    # Fork (Trade D714): shorts are bought back first, and while the run is stopping no long
     # is sold until every derivative short is confirmed flat.
     targets.sort(key=lambda target: 0 if target[0]["position"] == "S" else 1)
     stopping = bool((state.get_run_state(run_id) or {}).get("stopping"))

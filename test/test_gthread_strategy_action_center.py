@@ -386,7 +386,7 @@ def test_a_refused_exit_is_a_failure_not_another_screens_order(
 
 
 def test_approve_all_sends_the_hedge_first_and_holds_the_short_when_it_fails(client, monkeypatch, broker):
-    """Trade D713: a queued SELL never goes ahead of, or without, the BUY approved with it."""
+    """Trade D714: a queued SELL never goes ahead of, or without, the BUY approved with it."""
     import services.place_order_service as place_order_service
 
     sent = []
