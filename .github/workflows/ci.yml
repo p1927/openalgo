@@ -391,6 +391,11 @@ jobs:
             test/test_rmoney_history_slices.py test/test_rmoney_margin_api.py \
             test/test_rmoney_master_contract.py test/test_rmoney_order_adapter.py \
             -v --timeout=60
+      # Own process: with test_multileg_hedge_guard first in a shared one, the sandbox fill tests
+      # that follow see their orders rejected.
+      - name: Run the multi-leg hedge guard tests in their own process
+        if: matrix.part == '1/2'
+        run: uv run pytest test/test_multileg_hedge_guard.py -v --timeout=60
       - name: Run the fork's Trade tests in their own process
         if: matrix.part == '1/2'
         run: |
@@ -502,6 +507,7 @@ jobs:
             test/test_stop_loss_exit_bypass.py \
             test/test_strategy_book_subscriber.py \
             test/test_strategy_module_scheduler_boot_read.py \
+            test/test_strategy_module_lost_reply.py \
             test/test_strategy_synthesis.py \
             test/test_strategy_synthesis_real_chain.py \
             test/test_strategy_synthesis_shapes_real_chain.py \

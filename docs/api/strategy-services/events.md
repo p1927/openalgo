@@ -125,7 +125,7 @@ run remains open and managed for a retry.
 flip is still held under its exact `position_ref`, remains managed, and can be
 targeted by another exit even though the replacement side is also live.
 
-Entry and exit: `leg_entry_placed`, `leg_entry_filled`, `leg_entry_rejected`, `leg_exit_placed`, `leg_exit_filled`, `leg_exit_rejected`, `leg_close_manual`, `leg_expiry_fallback`, `order_ack_unrecorded`
+Entry and exit: `leg_entry_placed`, `leg_entry_filled`, `leg_entry_rejected`, `leg_exit_placed`, `leg_exit_filled`, `leg_exit_rejected`, `leg_close_manual`, `leg_expiry_fallback`, `order_ack_unrecorded`, `order_lost_reply_resolved`
 
 Manual close events describe accepted intent only. `close_all_manual` uses
 `Operator requested closure of all held legs`, and `leg_close_manual` uses

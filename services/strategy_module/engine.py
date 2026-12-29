@@ -653,6 +653,11 @@ def _record_acknowledgement(
     )
     broker_order_id = str(result.broker_order_id) if result.broker_order_id else None
     status = fields["status"]
+    if unknown:
+        # The pre-dispatch row already says "pending", which is all that is known. An
+        # order_ack_unrecorded witness with no broker answer could never be bound and
+        # would hold the run reserved after the owner resolved the row.
+        return False
     _emit(
         strategy_id,
         user_id,
