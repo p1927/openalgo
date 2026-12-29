@@ -35,6 +35,7 @@ from utils.position_read import (
     refuse_smart_order_on_read_failure,
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -341,7 +342,12 @@ def close_all_positions(current_api_key, auth):
         return {"message": "No Open Positions Found"}, 200
 
     failures: list[str] = []
-    for position in positions:
+    book = SquareOff(
+        positions,
+        lambda p: p.get("net_quantity"),
+        lambda p: to_oa_exchange(p.get("exchange")),
+    )
+    for position in book:
         net_qty = int(float(position.get("net_quantity", 0) or 0))
         if net_qty == 0:
             continue
@@ -363,8 +369,10 @@ def close_all_positions(current_api_key, auth):
         logger.debug(f"Close position payload: {payload}")
         try:
             res, api_response, orderid = place_order_api(payload, auth)
+            book.sent(orderid)
             logger.debug(f"Close position response: {api_response}")
         except Exception as e:
+            book.sent(False)
             logger.exception(f"Error squaring off {exchange}:{symbol}: {e}")
             failures.append(f"{symbol} ({exchange}): {e}")
             continue
@@ -376,6 +384,8 @@ def close_all_positions(current_api_key, auth):
             )
             logger.error(f"HDFC Sky square-off failed for {exchange}:{symbol}: {reason}")
             failures.append(f"{symbol} ({exchange}): {reason}")
+    if book.held:
+        failures.append(book.held_message())
 
     _invalidate_position_cache(auth)
     if failures:

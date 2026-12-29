@@ -67,6 +67,22 @@ _last_order_day = None
 _last_order_seq = -1
 
 
+def exchange_rule_refusal(symbol, exchange, *prices):
+    """Why the exchange would refuse an order on this symbol at these prices (a falsy price is none), else
+    None: an index is not tradable (Trade D679), a price is a multiple of the tick size (Trade D679)."""
+    if str(exchange).upper().endswith("_INDEX"):
+        return f"{symbol} is an index and cannot be traded: order its future or option"
+    info = get_symbol_info(symbol, str(exchange).upper())
+    size = getattr(info, "tick_size", None)
+    tick = Decimal(str(size)) if size and size > 0 else None
+    if tick:
+        for price in prices:
+            # 6 places: float noise from a computed price is not off the tick
+            if price and Decimal(str(round(float(price), 6))) % tick:
+                return f"Price {float(price):g} is not a multiple of the tick size {float(tick):g}"
+    return None
+
+
 def _order_position(manager, order_data, *args, **kwargs):
     """The position an order acts on, or None when the order does not name one."""
     try:
@@ -919,6 +935,13 @@ class OrderManager:
                     )
                 changes["trigger_price"] = Decimal(str(new_data["trigger_price"]))
 
+            # Only what this modify sends: a row that predates the rule can still be resized
+            refusal = exchange_rule_refusal(
+                order.symbol, order.exchange, changes.get("price"), changes.get("trigger_price")
+            )
+            if refusal:
+                return False, {"status": "error", "message": refusal, "mode": "analyze"}, 400
+
             # Write only what actually changes, as the ORM's flush did, and only
             # while the order still rests: a fill or cancel that landed since it
             # was read wins, instead of this write quietly changing the terms of
@@ -1474,6 +1497,18 @@ class OrderManager:
                     return False, "Trigger price must be positive"
             except (ValueError, TypeError):
                 return False, "Invalid trigger_price"
+
+        refusal = exchange_rule_refusal(
+            order_data["symbol"],
+            exchange,
+            *(
+                order_data.get(field)
+                for field, types in (("price", ("LIMIT", "SL")), ("trigger_price", ("SL", "SL-M")))
+                if order_data["price_type"].upper() in types
+            ),
+        )
+        if refusal:
+            return False, refusal
 
         # Validate exchange — use the central VALID_EXCHANGES so adding a new
         # exchange (NCO, GLOBAL_INDEX, ...) is a one-place change in

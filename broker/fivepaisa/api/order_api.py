@@ -25,6 +25,7 @@ from utils.position_read import (
     refuse_smart_order_on_read_failure,
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -550,7 +551,12 @@ def close_all_positions(current_api_key: str, auth: str) -> dict[str, Any]:
 
     if positions_response["body"]["NetPositionDetail"]:
         # Loop through each position to close
-        for position in positions_response["body"]["NetPositionDetail"]:
+        book = SquareOff(
+            positions_response["body"]["NetPositionDetail"],
+            lambda p: p["NetQty"],
+            lambda p: "NSE" if p["ExchType"] == "C" else p["ExchType"],
+        )
+        for position in book:
             # Skip if net quantity is zero
             if int(position["NetQty"]) == 0:
                 continue
@@ -580,6 +586,9 @@ def close_all_positions(current_api_key: str, auth: str) -> dict[str, Any]:
 
             # Place the order to close the position
             res, response, orderid = place_order_api(place_order_payload, auth)
+            book.sent(orderid)
+        if book.refused:
+            return {"status": "error", "message": book.problem()}, 500
 
             # logger.debug(f"{res}")
             # logger.debug(f"{response}")
