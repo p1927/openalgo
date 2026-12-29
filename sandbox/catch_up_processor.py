@@ -140,6 +140,23 @@ def _stage_square_off_fill(position, quantity, price, when):
             raise RuntimeError(f"charges not debited: {reason}")
 
 
+def _cancel_resting_closes(position, action):
+    """A close still waiting for the exchange to open would open the opposite position now."""
+    from database.sandbox_db import SandboxOrders
+    from sandbox.order_manager import OrderManager
+
+    resting = SandboxOrders.query.filter(
+        SandboxOrders.user_id == position.user_id,
+        SandboxOrders.symbol == position.symbol,
+        SandboxOrders.exchange == position.exchange,
+        SandboxOrders.product == "MIS",
+        SandboxOrders.action == action,
+        SandboxOrders.order_status.in_(("open", "trigger pending")),
+    ).all()
+    for order in resting:
+        OrderManager(position.user_id).cancel_order(order.orderid)
+
+
 def catch_up_mis_squareoff():
     """
     Check and square-off any MIS positions from previous days
@@ -291,6 +308,7 @@ def catch_up_mis_squareoff():
 
                 db_session.commit()
                 logger.info(f"Catch-up: Settled stale MIS position {symbol} for {user_id}")
+                _cancel_resting_closes(position, "SELL" if quantity > 0 else "BUY")
 
             except Exception as e:
                 db_session.rollback()

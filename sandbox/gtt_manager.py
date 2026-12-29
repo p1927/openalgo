@@ -77,6 +77,13 @@ def _claim_timeout_seconds() -> int:
         return DEFAULT_CLAIM_TIMEOUT_SEC
 
 
+def _leg_refusal(symbol, exchange, legs) -> str | None:
+    """A GTT the exchange's rules refuse (an index, a price off the tick), before anything is staged."""
+    from sandbox.order_manager import exchange_rule_refusal
+
+    return exchange_rule_refusal(symbol, exchange, *(leg[k] for leg in legs for k in ("trigger_price", "price")))
+
+
 def _oco_margin_mode() -> str:
     mode = (get_config("gtt_oco_margin_mode", "max") or "max").strip().lower()
     return mode if mode in ("max", "sum") else "max"
@@ -212,6 +219,9 @@ class GTTManager:
             symbol = gtt_data.get("symbol")
             exchange = gtt_data.get("exchange")
             product = gtt_data.get("product")
+            refusal = _leg_refusal(symbol, exchange, legs)
+            if refusal:
+                return False, {"status": "error", "mode": "analyze", "message": refusal}, 400
             trigger_type = "two-leg" if len(legs) == 2 else "single"
 
             refusal = expired_contract_refusal(symbol, exchange)
@@ -415,6 +425,10 @@ class GTTManager:
                     },
                     400,
                 )
+
+            refusal = _leg_refusal(gtt.symbol, gtt.exchange, legs)
+            if refusal:
+                return False, {"status": "error", "mode": "analyze", "message": refusal}, 400
 
             for leg in legs:
                 margin, error = self._leg_margin(

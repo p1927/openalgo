@@ -454,3 +454,18 @@ def module_sleep(monkeypatch):
         return fake
 
     return patch
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "market_clock: paper fills obey the real exchange session")
+
+
+@pytest.fixture(autouse=True)
+def exchange_always_open(request, monkeypatch):
+    """Paper fills need an open exchange (Trade D679); a test must not depend on the day or hour it runs.
+    ``@pytest.mark.market_clock`` keeps the real calendar."""
+    if request.node.get_closest_marker("market_clock"):
+        return
+    from sandbox import session_boundary
+
+    monkeypatch.setattr(session_boundary, "market_closed", lambda *a: False, raising=False)
