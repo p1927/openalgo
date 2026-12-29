@@ -86,8 +86,8 @@ def _bars(symbol: str, exchange: str) -> list[dict]:
 def _touch(order, bar) -> Decimal | None:
     """The price at which this bar reached the order's waiting level, or None.
 
-    A stop fills at its trigger, or at the bar's open when the bar gapped past it; a limit at
-    its limit.
+    A stop triggers at its trigger, or at the bar's open when the bar gapped past it, and a
+    stop-market then pays the book around that; a limit fills at its limit.
     """
     buy = order.action == "BUY"
     low, high, open_ = (Decimal(str(bar[k])) for k in ("low", "high", "open"))
@@ -99,6 +99,16 @@ def _touch(order, bar) -> Decimal | None:
     level = order.price
     reached = low <= level if buy else high >= level
     return level if reached else None
+
+
+def _book(price: Decimal) -> tuple[float, float]:
+    """(bid, ask) around a touched price, by the replay quote's one rule."""
+    from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
+
+    ensure_trade_integrations_path()
+    from trade_integrations.stock_simulator.quotes import tick_bid_ask
+
+    return tick_bid_ask(float(price))
 
 
 def sweep(engine) -> None:
@@ -137,7 +147,8 @@ def sweep(engine) -> None:
             if price is None:
                 continue
             waiting = order.order_status
-            engine._process_order(order, {"ltp": price, "bid": price, "ask": price})
+            bid, ask = _book(price)
+            engine._process_order(order, {"ltp": price, "bid": bid, "ask": ask})
             db_session.refresh(order)
             if order.order_status not in ("open", "trigger pending"):
                 break

@@ -70,6 +70,7 @@ def market(monkeypatch):
     )
     monkeypatch.setattr(replay_range, "replay_now", lambda: m.now)
     monkeypatch.setattr(replay_range, "_bars", lambda *a: m.bars)
+    monkeypatch.setattr(replay_range, "_book", lambda p: (float(p) - 0.5, float(p) + 0.5))
     monkeypatch.setattr(ExecutionEngine, "_fetch_quote", m.quote)
     monkeypatch.setattr(
         ExecutionEngine, "_fetch_quotes_batch", lambda self, s: {k: m.quote() for k in s}
@@ -87,9 +88,9 @@ def _order(orderid):
 @pytest.mark.parametrize(
     "action, price_type, levels, bar, filled_at",
     [
-        ("SELL", "SL-M", {"trigger_price": 90}, {"low": 80}, 90),
-        ("SELL", "SL-M", {"trigger_price": 90}, {"open_": 85, "low": 80}, 85),  # gapped past
-        ("BUY", "SL-M", {"trigger_price": 110}, {"high": 120}, 110),
+        ("SELL", "SL-M", {"trigger_price": 90}, {"low": 80}, "89.5"),
+        ("SELL", "SL-M", {"trigger_price": 90}, {"open_": 85, "low": 80}, "84.5"),  # gapped past
+        ("BUY", "SL-M", {"trigger_price": 110}, {"high": 120}, "110.5"),
         ("BUY", "LIMIT", {"price": 90}, {"low": 80}, 90),
         ("SELL", "LIMIT", {"price": 110}, {"high": 120}, 110),
     ],
