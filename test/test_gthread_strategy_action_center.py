@@ -406,3 +406,30 @@ def test_approve_all_sends_the_hedge_first_and_holds_the_short_when_it_fails(cli
     assert [f["order_id"] for f in body["failed_executions"]] == [buy, sell]
     assert "Left pending" in body["message"]
     assert action_center_db.get_pending_order_by_id(sell).status == "pending"
+
+
+@pytest.mark.parametrize("filled", [False, True])
+def test_approve_all_sends_the_short_only_once_the_hedge_row_has_filled(
+    client, broker, monkeypatch, filled
+):
+    """Trade D714: an accepted hedge that rests covers nothing."""
+    asked = []
+
+    def hedge_filled(order_ids, *args):
+        asked.append(order_ids)
+        return filled
+
+    monkeypatch.setattr("blueprints.orders.hedge_filled", hedge_filled)
+    monkeypatch.setattr("blueprints.orders.get_api_key_for_tradingview", lambda user: "k")
+    monkeypatch.setattr("blueprints.orders.get_auth_token_broker", lambda key: ("t", "b"))
+    _pending(symbol="NIFTY30DEC3024500CE", exchange="NFO", action="BUY")
+    sell = _pending(symbol="NIFTY30DEC3024000CE", exchange="NFO", action="SELL")
+
+    body = client.post("/action-center/approve-all").get_json()
+
+    assert asked == [["GT-1"]]
+    assert [o["action"] for o in broker] == (["BUY", "SELL"] if filled else ["BUY"])
+    assert action_center_db.get_pending_order_by_id(sell).status == (
+        "approved" if filled else "pending"
+    )
+    assert ("Left pending" in body["message"]) is not filled
