@@ -473,14 +473,12 @@ def close_all_positions(current_api_key, auth):
             book.sent(False)
             positions_failed += 1
             error_messages.append(f"Error processing position: {str(e)}")
-    if book.held:
+    if book.refused:
         return {"status": "error", "message": book.problem()}, 500
 
-    # Prepare response message
     response = {
-        "status": "success" if positions_failed == 0 else "partial",
-        "message": f"Closed {positions_closed} positions"
-        + (f", {positions_failed} failed" if positions_failed > 0 else ""),
+        "status": "success",
+        "message": f"Closed {positions_closed} positions",
         "details": {
             "positions_closed": positions_closed,
             "positions_failed": positions_failed,
@@ -488,7 +486,7 @@ def close_all_positions(current_api_key, auth):
         },
     }
 
-    return response, 200 if positions_closed > 0 or positions_failed == 0 else 400
+    return response, 200
 
 
 def cancel_order(orderid, auth):

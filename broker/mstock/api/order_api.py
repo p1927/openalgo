@@ -501,7 +501,7 @@ def close_all_positions(current_api_key, auth):
                 book.sent(False)
                 logger.error(f"Error closing position for {symbol}: {e}")
                 continue
-        if book.held:
+        if book.refused:
             return {"status": "error", "message": book.problem()}, 500
 
     return {"status": "success", "message": "All Open Positions SquaredOff"}, 200

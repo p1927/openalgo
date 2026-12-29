@@ -305,7 +305,7 @@ def close_all_positions(current_api_key, auth):
         _, api_response, orderid = place_order_api(place_order_payload, auth)
         book.sent(orderid)
         logger.debug(f"Close position response: {api_response}")
-    if book.held:
+    if book.refused:
         return {"status": "error", "message": book.problem()}, 500
 
     return {"status": "success", "message": "All Open Positions SquaredOff"}, 200

@@ -619,7 +619,7 @@ def close_all_positions(current_api_key, auth_token):
 
             # logger.debug(f"{res}")
             logger.debug(f"{response}")
-        if book.held:
+        if book.refused:
             return {"status": "error", "message": book.problem()}, 500
             # logger.debug(f"{orderid}")
 

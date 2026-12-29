@@ -55,8 +55,9 @@ class SquareOff:
         )
 
     def problem(self) -> str:
-        """The answer for a close-all that held longs back."""
+        """The answer for a close-all with any order not accepted: never report that as success."""
+        held = f"{self.held_message()} " if self.held else ""
         return (
             f"Not every position was squared off: {self.refused} order(s) were not accepted. "
-            f"{self.held_message()} Check your positions."
+            f"{held}Check your positions."
         )

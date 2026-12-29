@@ -1423,22 +1423,12 @@ def close_all_positions(current_api_key, auth):
                     f"close_all_positions - Error processing position {position}: {error_msg}"
                 )
                 failed_count += 1
-        if book.held:
+        if book.refused:
             return {"status": "error", "message": book.problem()}, 500
 
         # Prepare final response in OpenAlgo format
-        if success_count > 0 or failed_count == 0:
-            message = (
-                "All Open Positions SquaredOff" if success_count > 0 else "No positions to close"
-            )
-            response_data = {"status": "success", "message": message}
-            return response_data, 200
-        else:
-            response_data = {
-                "status": "error",
-                "message": f"Failed to close all positions. Success: {success_count}, Failed: {failed_count}",
-            }
-            return response_data, 400
+        message = "All Open Positions SquaredOff" if success_count > 0 else "No positions to close"
+        return {"status": "success", "message": message}, 200
 
     except Exception as e:
         error_msg = f"Failed to close positions: {str(e)}"

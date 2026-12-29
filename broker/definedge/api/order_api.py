@@ -624,7 +624,8 @@ def close_all_positions(current_api_key, auth):
             ),
         }, 429
 
-    # Return success even if some positions failed to close
+    if book.refused:
+        return {"status": "error", "message": book.problem()}, 500
     return {"message": "All Open Positions SquaredOff", "status": "success"}, 200
 
 

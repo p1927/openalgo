@@ -403,7 +403,7 @@ def close_all_positions(current_api_key, auth):
             book.sent(orderid)
 
             logger.debug(f"Close position response: {api_response}")
-        if book.held:
+        if book.refused:
             return {"status": "error", "message": book.problem()}, 500
 
             # Note: Ensure place_order_api handles any errors and logs accordingly

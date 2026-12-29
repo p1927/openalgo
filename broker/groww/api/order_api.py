@@ -1484,7 +1484,7 @@ def close_all_positions(token=None, auth=None):
                 detailed_results.append(
                     {"symbol": trading_symbol, "status": "error", "error_message": str(e)}
                 )
-        if book.held:
+        if book.refused:
             return {"status": "error", "message": book.problem()}, 500
 
         msg = f"Squared off {success_count} positions. Failed: {failure_count}"
