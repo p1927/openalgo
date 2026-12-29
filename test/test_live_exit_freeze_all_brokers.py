@@ -57,7 +57,7 @@ def _fake_place(sent, answers=()):
 @pytest.mark.parametrize("broker", BROKERS)
 def test_a_smart_exit_above_the_freeze_is_sliced(monkeypatch, freeze, broker):
     api = importlib.import_module(f"broker.{broker}.api.order_api")
-    sent = []
+    sent: list = []
     monkeypatch.setattr(api, "place_order_api", _fake_place(sent))
     monkeypatch.setattr(api, "get_open_position", lambda *a, **k: "3900")
 
@@ -89,7 +89,7 @@ def test_no_exit_path_calls_the_broker_around_the_slicing(broker):
 @pytest.mark.parametrize("answers,left", [((), None), (("ok", "refused"), "no margin")])
 def test_close_all_never_reports_success_over_a_refused_exit(monkeypatch, freeze, answers, left):
     """Many plugins drop the broker's answer in their close-all loop."""
-    sent = []
+    sent: list = []
     place = _fake_place(sent, answers)
 
     def close_all(api_key, auth):
@@ -141,7 +141,7 @@ def test_a_close_all_order_is_one_the_slicer_can_read(broker):
 )
 def test_an_xts_close_all_above_the_freeze_is_sliced(monkeypatch, freeze, broker):
     api = importlib.import_module(f"broker.{broker}.api.order_api")
-    sent = []
+    sent: list = []
 
     def place(data, auth):
         sent.append((data["orderSide"], int(data["orderQuantity"])))
