@@ -58,7 +58,11 @@ def box(tmp_path):
 
 
 @on_linux_bash
-def test_restore_sets_env_back_so_the_next_update_does_not_switch_again(box):
+def test_restore_sets_env_back_so_the_next_update_does_not_switch_again(box, tmp_path, monkeypatch):
+    # The server switched from eventlet, so its venv has it; this checkout's need not.
+    (tmp_path / "stubs").mkdir()
+    (tmp_path / "stubs" / "eventlet.py").write_text("")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "stubs"))
     unit = box.single(env_text="APP_KEY = 'x'\n")
     original = unit.read_bytes()
     env_file = box.root / "openalgo" / ".env"

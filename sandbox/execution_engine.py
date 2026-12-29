@@ -765,6 +765,8 @@ class ExecutionEngine:
 
     def _reject_unfunded(self, order, reason):
         """Reject a pending order the account cannot carry, giving back what it had reserved."""
+        from sandbox.order_manager import margin_unchanged
+
         db_session.refresh(order)
         held = order.margin_blocked
         rejected = db_session.execute(
@@ -772,6 +774,8 @@ class ExecutionEngine:
             .where(
                 SandboxOrders.id == order.id,
                 SandboxOrders.order_status.in_(PENDING_ORDER_STATUSES),
+                # A modify since the read moved the margin: the next price decides again
+                margin_unchanged(held),
             )
             .values(
                 order_status="rejected",
@@ -926,6 +930,7 @@ class ExecutionEngine:
                 product=order.product,
                 strategy=order.strategy,
                 trade_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
+                broker_timestamp=now.astimezone(pytz.timezone("Asia/Kolkata")),
                 **charges.as_columns(),
             )
 
@@ -1349,7 +1354,9 @@ class ExecutionEngine:
                         reduction_proportion = Decimal(str(reduced_quantity)) / Decimal(
                             str(abs(old_quantity))
                         )
-                        margin_to_release = current_margin * reduction_proportion
+                        margin_to_release = (current_margin * reduction_proportion).quantize(
+                            Decimal("0.01")
+                        )
                     else:
                         margin_to_release = Decimal("0.00")
 
