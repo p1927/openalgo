@@ -150,7 +150,10 @@ def calculate_order_statistics(order_data):
 
 
 def _change_refused(status):
-    """A refused cancel or modify (upper-cased status): the order itself is still working."""
+    """A refused cancel or modify, or a cancel only asked for (upper-cased status): the order
+    itself is still working."""
+    if "CANCEL" in status and ("PENDING" in status or "REQUEST" in status):
+        return True
     return "REJECTED" in status and ("CANCEL" in status or "MODIF" in status)
 
 
