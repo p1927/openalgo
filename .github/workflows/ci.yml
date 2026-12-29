@@ -473,6 +473,7 @@ jobs:
             test/test_removed_session_less_callbacks.py \
             test/test_replay_clock_oi_window.py \
             test/test_replay_expiry_wall_clock.py \
+            test/test_gtt_modify_ui_validation.py \
             test/test_order_quantity_validation.py \
             test/test_require_analyze_single_orders.py \
             test/test_requirements_cover_pyproject.py \
