@@ -595,3 +595,9 @@ def test_a_part_fill_by_somebody_else_between_the_reads_does_not_prove_ours_has_
 def test_an_unfinished_order_reporting_no_pending_quantity_still_counts(venue):
     venue.orders = [_open_order(pending_quantity=0, filled_quantity=0)]
     assert "already exiting" in _refused(venue, _send(_exit(), stop_loss_exit=True))
+
+
+def test_a_display_warning_is_accepted_and_kept_on_the_queued_row(venue):
+    """The warning is text for the Action Center row: it changes neither queueing nor the send."""
+    payload = {"apikey": "k", "strategy": "s", "orders": [_exit()], "warning": "another agent holds the other side"}
+    assert BasketOrderSchema().load(payload)["warning"] == payload["warning"]

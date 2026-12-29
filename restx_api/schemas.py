@@ -189,6 +189,8 @@ class BasketOrderSchema(IdempotencyKeyMixin, Schema):
     # Neither is trusted: services/reduce_only_service.py proves it against the live position.
     stop_loss_exit = fields.Bool()
     reduce_only = fields.Bool()
+    # Fork: display only. Shown on the Action Center row of a queued basket; never read by order handling.
+    warning = fields.Str()
 
 
 class SplitOrderSchema(Schema):

@@ -32,9 +32,10 @@ def catch_up_mis_squareoff():
     be added to today_realized_pnl - only to accumulated/all-time realized_pnl
     """
     try:
-        from database.sandbox_db import SandboxFunds, SandboxPositions, db_session
+        from database.sandbox_db import SandboxPositions, db_session
         from sandbox.execution_engine import ExecutionEngine
         from sandbox.fund_manager import FundManager
+        from sandbox.position_manager import PositionManager
         from sandbox.session_boundary import last_session_expiry_utc
 
         session_expiry_str = os.getenv("SESSION_EXPIRY_TIME", "03:00")
@@ -103,34 +104,27 @@ def catch_up_mis_squareoff():
                     else:
                         settlement_price = avg_price
 
-                    # Calculate realized P&L (apply contract_value for crypto, e.g. 0.01 for ETHUSD.P)
-                    from database.token_db import get_symbol_info as _get_sym_info
-                    _sym_cv = _get_sym_info(symbol, position.exchange)
-                    _cv = Decimal(str(_sym_cv.contract_value)) if _sym_cv and _sym_cv.contract_value else Decimal("1.0")
-                    if quantity > 0:
-                        realized_pnl = (settlement_price - avg_price) * Decimal(str(quantity)) * _cv
-                    else:
-                        realized_pnl = (avg_price - settlement_price) * Decimal(str(abs(quantity))) * _cv
+                    positions = PositionManager(user_id)
+                    realized_pnl = positions._calculate_position_pnl(
+                        quantity,
+                        avg_price,
+                        settlement_price,
+                        contract_value=positions._get_contract_value(symbol, position.exchange),
+                    )
 
                     logger.info(
                         f"Catch-up settling stale MIS: {symbol} for {user_id}, "
                         f"qty={quantity}, pnl={realized_pnl}, margin={margin_blocked}"
                     )
 
-                    # Update funds - add to realized_pnl but NOT today_realized_pnl
-                    funds = SandboxFunds.query.filter_by(user_id=user_id).first()
-                    if funds:
-                        # Release margin back to available balance
-                        funds.available_balance += margin_blocked + realized_pnl
-                        funds.used_margin -= margin_blocked
-
-                        # Add to all-time realized P&L only (NOT today_realized_pnl)
-                        funds.realized_pnl = (funds.realized_pnl or Decimal("0.00")) + realized_pnl
-                        funds.total_pnl = funds.realized_pnl + (funds.unrealized_pnl or Decimal("0.00"))
-
-                        # Ensure used_margin doesn't go negative
-                        if funds.used_margin < 0:
-                            funds.used_margin = Decimal("0.00")
+                    # A previous day's P&L: all-time realized only, not today's
+                    positions.fund_manager.release_margin(
+                        margin_blocked,
+                        realized_pnl,
+                        f"Catch-up stale MIS settlement: {symbol}",
+                        commit=False,
+                        book_today=False,
+                    )
 
                     # Update position to closed state
                     position.quantity = 0

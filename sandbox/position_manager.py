@@ -335,10 +335,13 @@ def settle_expired_position(position) -> bool:
         margin_blocked = Decimal(str(position.margin_blocked or 0))
         settlement_price = get_expiry_settlement_price(position)
 
-        if quantity > 0:
-            close_pnl = (settlement_price - avg_price) * Decimal(str(quantity))
-        else:
-            close_pnl = (avg_price - settlement_price) * Decimal(str(abs(quantity)))
+        positions = PositionManager(position.user_id)
+        close_pnl = positions._calculate_position_pnl(
+            quantity,
+            avg_price,
+            settlement_price,
+            contract_value=positions._get_contract_value(symbol, position.exchange),
+        )
         total_realized_pnl = Decimal(str(position.accumulated_realized_pnl or 0)) + close_pnl
 
         logger.info(
@@ -347,7 +350,7 @@ def settle_expired_position(position) -> bool:
             f"total_realized={total_realized_pnl}, margin_to_release={margin_blocked}"
         )
 
-        FundManager(position.user_id).release_margin(
+        positions.fund_manager.release_margin(
             amount=margin_blocked,
             realized_pnl=close_pnl,
             description=f"Expired contract settlement: {symbol}",
