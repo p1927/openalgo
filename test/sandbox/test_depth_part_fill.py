@@ -341,6 +341,7 @@ def test_square_off_and_end_of_day_end_the_remainder(market, monkeypatch):
 
     order = _order(order.orderid)
     assert (order.order_status, order.filled_quantity) == ("cancelled", 7)
+    assert "session closed" in order.rejection_reason  # else the order book says only "cancelled"
     _assert_margin_consistent()
 
 

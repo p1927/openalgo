@@ -117,6 +117,7 @@ curl -X POST http://127.0.0.1:5000/api/v1/basketorder \
 | strategy | Strategy identifier | Mandatory | - |
 | orders | Array of order objects | Mandatory | - |
 | require_analyze | true = this is a paper basket: refuse (409) instead of sending live | Optional | false |
+| require_live | true = this is a live basket: refuse (409) instead of sending to the sandbox | Optional | false |
 
 ### Order Object Fields
 

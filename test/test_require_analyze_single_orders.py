@@ -2,12 +2,14 @@
 
 from unittest.mock import patch
 
-from restx_api.schemas import OrderSchema, SmartOrderSchema
+from restx_api.schemas import OrderSchema, PlaceGTTOrderSchema, SmartOrderSchema
 from services import analyzer_service
+from services import place_gtt_order_service as gtt
 from services import place_order_service as single
 from services import place_smart_order_service as smart
 
 ORDER = {"apikey": "k", "strategy": "s", "symbol": "SBIN", "exchange": "NSE", "action": "BUY", "quantity": 1}
+GTT = {**ORDER, "trigger_type": "SINGLE", "product": "CNC", "price": 0, "pricetype": "MARKET", "triggerprice_sl": 90}
 
 
 def test_placeorder_require_analyze_refuses_the_live_pipe():
@@ -42,6 +44,17 @@ def test_require_analyze_order_still_fills_in_the_sandbox():
         ok, _, status = single.place_order_with_auth(body, "token", "zerodha", body)
     assert (ok, status) == (True, 200)
     sandbox.assert_called_once()
+
+
+def test_placegttorder_require_analyze_refuses_the_live_pipe():
+    body = PlaceGTTOrderSchema().load({**GTT, "require_analyze": True})
+    with (
+        patch.object(gtt, "get_analyze_mode", return_value=False),
+        patch.object(gtt, "import_broker_gtt_module") as broker,
+    ):
+        ok, response, status = gtt.place_gtt_order_with_auth(body, "token", "zerodha", body)
+    assert (ok, status) == (False, 409), response
+    broker.assert_not_called()
 
 
 def _api_toggle(mode):
