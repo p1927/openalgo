@@ -67,29 +67,28 @@ def expiry_reference_now(api_key: str | None = None) -> datetime:
     answer costs a DB key lookup plus a simulator HTTP call; 1 s staleness cannot move a
     contract across its expiry in any way that matters.
     """
+    return _reference(api_key)[0]
+
+
+def _reference(api_key: str | None) -> tuple[datetime, bool]:
+    """(now, whether it is the simulator's), one broker lookup and simulator call per key per second."""
     cached = _NOW_CACHE.get(api_key)
     if cached is not None and time.monotonic() - cached[0] < 1.0:
-        return cached[1] + timedelta(seconds=time.monotonic() - cached[0])
-    now = _expiry_reference_now_uncached(api_key)
-    _NOW_CACHE[api_key] = (time.monotonic(), now)
-    return now
+        return cached[1] + timedelta(seconds=time.monotonic() - cached[0]), cached[2]
+    replaying = _broker_is_stock_simulator(api_key)
+    now = simulator_now() if replaying else datetime.now(_IST)
+    _NOW_CACHE[api_key] = (time.monotonic(), now, replaying)
+    return now, replaying
 
 
-_NOW_CACHE: dict[str | None, tuple[float, datetime]] = {}
-
-
-def _expiry_reference_now_uncached(api_key: str | None) -> datetime:
-    if _broker_is_stock_simulator(api_key):
-        return simulator_now()
-    return datetime.now(_IST)
+_NOW_CACHE: dict[str | None, tuple[float, datetime, bool]] = {}
 
 
 def replay_now(api_key: str | None = None) -> datetime | None:
     """The simulator's instant when stock_simulator is the broker, else None (a live broker: the
     caller's own wall clock). For the option pricing paths, which measure time to expiry."""
-    if not _broker_is_stock_simulator(api_key):
-        return None
-    return expiry_reference_now(api_key)
+    now, replaying = _reference(api_key)
+    return now if replaying else None
 
 
 def expiry_reference_date(api_key: str | None) -> date:
