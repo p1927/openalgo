@@ -646,7 +646,8 @@ def register(mcpserver):
         """
         Execute a researched trade-plan widget for an autonomous agent (OpenAlgo paper/analyzer).
 
-        Call after plan validation when the agent decides to ENTER.
+        Call after plan validation when the agent decides to ENTER. State confidence (0-100):
+        an entry without it is refused.
         """
         try:
             actions = _import_autonomous_agents()
@@ -950,12 +951,14 @@ def register(mcpserver):
         rationale: str,
         widget_id: str | None = None,
         underlying: str | None = None,
+        confidence: int | None = None,
     ) -> str:
         """
         Submit an execution intent for India autonomous agents (bridge → OpenAlgo).
 
         Use for EXIT/ADJUST when not using execute_autonomous_basket.
         ENTER with legs typically goes through execute_autonomous_basket instead.
+        An ENTER (or an ADJUST of a flat book) must state confidence (0-100) or it is refused.
         """
         try:
             actions = _import_autonomous_agents()
@@ -965,6 +968,7 @@ def register(mcpserver):
                 rationale=rationale,
                 widget_id=widget_id,
                 underlying=underlying,
+                confidence=confidence,
             )
             return json.dumps(result, indent=2, default=str)
         except Exception as e:
