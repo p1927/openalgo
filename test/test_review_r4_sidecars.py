@@ -55,6 +55,7 @@ def test_a_transport_failure_log_and_answer_carry_no_key(caplog):
 @pytest.mark.unit
 def test_a_rebuild_with_more_keys_than_sqlite_binds_at_once():
     """SQLite takes 32766 variables a statement; a wide option chain has more symbols than that."""
+    pytest.importorskip("trade_integrations")  # this repository's CI has no Trade checkout
     from broker.stock_simulator.database.master_contract_db import delete_matching_symtoken_rows
     from database.symbol import SymToken, db_session, init_db
 

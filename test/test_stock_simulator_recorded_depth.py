@@ -1,5 +1,7 @@
 """The simulator's depth is the recorded book where one exists, so paper part-fills against it (D698)."""
 
+import pytest
+
 from broker.stock_simulator.api.data import BrokerData
 from sandbox import depth_fill
 
@@ -45,6 +47,7 @@ def test_a_recorded_book_is_served_and_limits_a_paper_fill(monkeypatch):
 
 
 def test_with_no_recorded_book_the_one_level_book_stays_marked_synthetic(monkeypatch):
+    pytest.importorskip("trade_integrations")  # this repository's CI has no Trade checkout
     depth = _broker(monkeypatch, []).get_depth("SBIN", "NSE")
     assert depth["synthetic_book"] is True
     assert (depth["totalbuyqty"], depth["totalsellqty"]) == (100, 100)
