@@ -210,3 +210,25 @@ describe('OrderBook stop-loss orders', () => {
     ).toBeInTheDocument()
   })
 })
+
+describe('OrderBook price of a filled market order', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.getQuotes.mockResolvedValue({ status: 'error' })
+  })
+
+  it('shows what it filled at, not the figure it was margined at', async () => {
+    const filled = order({
+      symbol: 'NIFTY25AUG2624500CE',
+      pricetype: 'MARKET',
+      order_status: 'complete',
+      price: 29.2,
+      average_price: 29.15,
+    })
+    await renderOrderBook([filled])
+
+    const row = rowOf(filled.symbol)
+    expect(row.getByText(/29\.15/)).toBeInTheDocument()
+    expect(row.queryByText(/29\.20?/)).not.toBeInTheDocument()
+  })
+})

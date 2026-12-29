@@ -206,6 +206,15 @@ const FADE_CELL = 'md:max-xl:before:from-surface md:max-xl:group-hover/row:befor
 // The last scrolling column keeps clear of the fade once scrolled to the end.
 const CLEAR_FADE = 'md:max-xl:pr-4!'
 
+/**
+ * The Price column's figure. A filled MARKET order shows what it filled at: its `price` is only
+ * the figure the order was margined at before the fill.
+ */
+function shownPrice(order: Order): number {
+  const filled = order.pricetype === 'MARKET' && order.order_status === 'complete'
+  return (filled && Number(order.average_price)) || Number(order.price) || 0
+}
+
 export default function OrderBook() {
   const { apiKey, user } = useAuthStore()
   const { isCrypto } = useSupportedExchanges()
@@ -266,8 +275,8 @@ export default function OrderBook() {
 
       // Numeric comparison for Price (broker payloads may carry it as string)
       if (sortConfig.key === 'price') {
-        const aPrice = Number(aValue) || 0
-        const bPrice = Number(bValue) || 0
+        const aPrice = shownPrice(a)
+        const bPrice = shownPrice(b)
         return sortConfig.direction === 'asc' ? aPrice - bPrice : bPrice - aPrice
       }
 
@@ -278,7 +287,7 @@ export default function OrderBook() {
       // Symbol sort groups orders by instrument; order each group by price
       // so the book reads as a ladder per instrument (issue #1339 part 2).
       if (sortConfig.key === 'symbol') {
-        return (Number(a.price) || 0) - (Number(b.price) || 0)
+        return shownPrice(a) - shownPrice(b)
       }
       return 0
     })
@@ -480,7 +489,7 @@ export default function OrderBook() {
         sanitizeCSV(o.exchange),
         sanitizeCSV(o.action),
         sanitizeCSV(o.quantity),
-        sanitizeCSV(o.price),
+        sanitizeCSV(shownPrice(o)),
         sanitizeCSV(o.trigger_price),
         sanitizeCSV(o.pricetype),
         ...(isCrypto ? [] : [sanitizeCSV(o.product)]),
@@ -811,7 +820,7 @@ export default function OrderBook() {
                         {order.quantity}
                       </TableCell>
                       <TableCell className="text-right font-mono tabular-nums max-md:order-[3] max-md:ml-auto max-md:font-medium">
-                        {priceOrMissing(order.price)}
+                        {priceOrMissing(shownPrice(order))}
                       </TableCell>
                       <TableCell className="text-right font-mono tabular-nums max-md:order-[9] max-md:ml-auto max-md:text-xs">
                         <PhoneLabel>Trigger</PhoneLabel>

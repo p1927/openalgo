@@ -75,6 +75,8 @@ export interface Order {
   action: 'BUY' | 'SELL'
   quantity: number
   price: number
+  /** What the order filled at; 0 or absent until then, and on brokers that do not report it. */
+  average_price?: number
   trigger_price: number
   pricetype: 'MARKET' | 'LIMIT' | 'SL' | 'SL-M'
   product: 'MIS' | 'NRML' | 'CNC'
