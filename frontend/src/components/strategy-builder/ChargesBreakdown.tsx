@@ -204,6 +204,7 @@ export function ChargesBreakdown({
               <CollapsibleContent className="space-y-2 pt-2">
                 {planCharges?.per_leg?.map((leg, i) => (
                   <div
+                    // react-doctor-disable-next-line react-doctor/no-array-index-as-key -- the server's per-leg reply is replaced whole and drawn in its order, rows hold no state, and two legs can share a symbol
                     key={`${leg.symbol}-${i}`}
                     className="rounded-md border border-border/40 bg-background/60 px-2 py-1.5"
                   >

@@ -727,7 +727,9 @@ export function ChartPane({
   const isSimulator = capabilities?.broker_name === 'stock_simulator'
   const { clock } = useSimulatorStatus({ pollMs: 1000, enabled: isSimulator })
   const simNowRef = useRef<number | null>(null)
-  simNowRef.current = simNowEpochSec(clock)
+  useEffect(() => {
+    simNowRef.current = simNowEpochSec(clock)
+  }, [clock])
 
   useEffect(() => {
     if (!isSimulator) {

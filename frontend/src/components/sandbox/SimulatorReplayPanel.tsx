@@ -67,7 +67,7 @@ export function SimulatorReplayPanel() {
         }),
       })
       const data = await response.json()
-      if (data.status === 'success') {
+      if (response.ok && data.status === 'success') {
         setSimStatus(data.simulator)
         simFormDirty.current = false
         if (data.master_contract_refresh === 'started') {
@@ -126,7 +126,7 @@ export function SimulatorReplayPanel() {
         body: JSON.stringify({ minutes }),
       })
       const data = await response.json()
-      if (data.status === 'success') {
+      if (response.ok && data.status === 'success') {
         setSimStatus(data.simulator)
         showToast.success(`Advanced sim to ${data.sim_now || 'next step'}`, 'analyzer')
       } else {

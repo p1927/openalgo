@@ -9,7 +9,7 @@ import {
   MessageCircle,
   ShieldCheck,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { API_BASE_URL } from '@/api/basePath'
 import { CentredSignInFrame, PlateTitle } from '@/components/sign-in/SignInFrame'
@@ -48,7 +48,7 @@ export default function Login() {
   const autoSubmitAttemptedRef = useRef(false)
 
   // Check if setup is required or already logged in on page load
-  // react-doctor-disable-next-line react-doctor/no-fetch-in-effect -- a re-run cancels the earlier check (cancelled below), so a stale reply can neither navigate nor set state
+  // react-doctor-disable-next-line react-doctor/no-fetch-in-effect -- the cleanup cancels a superseded or unmounted run before it navigates or sets state
   useEffect(() => {
     // Set when this run is superseded or the page goes, so a stale check
     // neither navigates nor touches state.
@@ -177,7 +177,9 @@ export default function Login() {
 
   // Local-dev convenience: the backend hands out OPENALGO_USERNAME/OPENALGO_PASSWORD
   // (loopback-only, opt-in; a remote deployment answers available: false).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only; performLogin closes over stable setters.
+  const autoSubmit = useEffectEvent(performLogin)
+
+  // react-doctor-disable-next-line react-doctor/no-fetch-in-effect -- mount-only and guarded by autoSubmitAttemptedRef, so it can neither race nor fire twice
   useEffect(() => {
     // Checked and set before any await: StrictMode runs effects twice in dev,
     // and two concurrent logins corrupt the session.
@@ -194,7 +196,7 @@ export default function Login() {
         if (!data.available) return
         setUsername((current) => current || data.username)
         setPassword((current) => current || data.password)
-        if (!hasUserEditedRef.current) await performLogin(data.username, data.password)
+        if (!hasUserEditedRef.current) await autoSubmit(data.username, data.password)
       } catch (_err) {
         // Convenience only.
       }

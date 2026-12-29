@@ -200,3 +200,28 @@ describe('ExecutePlanWizard confirm text names the mode', () => {
     expect(screen.getByText(/places real orders/)).toBeInTheDocument()
   })
 })
+
+describe('ExecutePlanWizard reopened', () => {
+  it('starts over at the preview with the box unticked', async () => {
+    const wizard = (open: boolean) => (
+      <ExecutePlanWizard
+        open={open}
+        onOpenChange={vi.fn()}
+        legs={[leg()]}
+        exchange="NFO"
+        planName="iron_condor"
+        implementationSteps={[]}
+        apiKey="k"
+      />
+    )
+    const view = render(wizard(true))
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Next/ })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }))
+    fireEvent.click(screen.getByRole('checkbox'))
+    view.rerender(wizard(false))
+    view.rerender(wizard(true))
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(screen.getByRole('button', { name: /Next/ })).toBeInTheDocument()
+  })
+})
