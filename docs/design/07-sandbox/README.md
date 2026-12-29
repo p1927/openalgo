@@ -849,6 +849,15 @@ and every other line to the paisa, and a total that is always the sum of its
 lines. A fill is charged as a note for that one trade, and the calculator
 prices a buy and a sell together as one note for the two.
 
+STT and the exchange rates of NSE and BSE F&O and NSE equity are those of the
+market's day (`charge_manager.rates_in_force`, from Trade's
+`broker_charges/presets.json`), so a replayed day is charged what it cost then;
+a standalone install uses the schedule in `sandbox/charges.py`. A long option
+settled in the money pays exercise STT in the settlement's commit, recorded as a
+SELL trade at the settlement price so the tradebook and cost report carry it.
+A fill and a settlement also write the position's and the funds' unrealized P&L
+in their own commit.
+
 #### Execution Flow Diagram
 
 ```

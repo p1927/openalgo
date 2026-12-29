@@ -21,6 +21,7 @@ from utils.constants import (
 from utils.event_bus import bus
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
+from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -148,7 +149,8 @@ def place_smart_order_with_auth(
         return False, error_response, 400
 
     # If in analyze mode, route to sandbox for sandbox trading
-    if get_analyze_mode():
+    analyze = get_analyze_mode()
+    if analyze and not has_own_paper_venue(broker):
         from services.sandbox_service import sandbox_place_smart_order
 
         if not api_key:
@@ -200,7 +202,7 @@ def place_smart_order_with_auth(
 
     # On the branch that picks the live pipe, so a toggle after the caller's check cannot turn a
     # paper order into a real one.
-    if order_data.get("require_analyze"):
+    if order_data.get("require_analyze") and not analyze:
         return False, {"status": "error", "message": "Order mode is now LIVE; this order was sent as paper. Nothing was sent."}, 409
 
     # Live Mode - Proceed with actual order placement

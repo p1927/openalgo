@@ -9,6 +9,7 @@ from database.settings_db import get_analyze_mode
 from extensions import emit_from_any_thread
 from services.tradebook_service import get_tradebook
 from utils.logging import get_logger
+from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -87,7 +88,7 @@ def get_order_status_with_auth(
     )
 
     # In analyze mode, route to sandbox for real order status
-    if is_analyze_mode and orderid:
+    if is_analyze_mode and orderid and not has_own_paper_venue(broker):
         from services.sandbox_service import sandbox_get_order_status
 
         logger.info(f"[OrderStatus] Routing to sandbox for order ID {orderid} in analyzer mode")

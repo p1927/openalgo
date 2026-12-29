@@ -18,6 +18,7 @@ from utils.constants import (
 from utils.event_bus import bus
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
+from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -232,8 +233,9 @@ def process_basket_order_with_auth(
 
     api_key = basket_data.get("apikey")
 
-    # If in analyze mode, route each order to sandbox
-    if get_analyze_mode():
+    # If in analyze mode, route each order to sandbox (Alpaca: its own paper account)
+    analyze = get_analyze_mode()
+    if analyze and not has_own_paper_venue(broker):
         from services.sandbox_service import sandbox_place_order
 
         analyze_results = []
@@ -354,7 +356,7 @@ def process_basket_order_with_auth(
 
     # Checked on the same branch that picks the live pipe, so a mode toggle after the caller's own
     # check cannot turn a confirmed paper basket into real orders.
-    if basket_data.get("require_analyze"):
+    if basket_data.get("require_analyze") and not analyze:
         return False, {"status": "error", "message": "Order mode is now LIVE; this basket was confirmed as paper. Nothing was sent."}, 409
 
     # Live mode - process actual orders

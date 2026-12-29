@@ -8,6 +8,7 @@ from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from extensions import emit_from_any_thread
 from utils.logging import get_logger
+from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -79,7 +80,7 @@ def get_open_position_with_auth(
         request_data.pop("apikey", None)
 
     # If in analyze mode, route to sandbox for real position data
-    if get_analyze_mode():
+    if get_analyze_mode() and not has_own_paper_venue(broker):
         from services.sandbox_service import sandbox_get_positions
 
         api_key = original_data.get("apikey")

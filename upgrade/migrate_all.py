@@ -117,6 +117,7 @@ MIGRATIONS = [
     ("migrate_agent_send_places.py", "Agent Also Send To Slack or Discord Keeps Its Alert Channel"),
     ("migrate_strategy_book_modes.py", "Strategy Book Keeps Live and Sandbox Apart"),
     ("migrate_replay_run_id.py", "Sandbox Replay Ownership Columns"),
+    ("migrate_sandbox_average_price.py", "Sandbox Average Price Precision"),
 ]
 
 # Legacy migrations historically used non-zero exits for best-effort warnings,

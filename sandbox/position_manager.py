@@ -417,6 +417,7 @@ def close_position_row(position, price, reason) -> Decimal:
     # Funds count this as realized today, so the book must too: a flat row lists only that figure.
     position.today_realized_pnl = Decimal(str(position.today_realized_pnl or 0)) + close_pnl
     position.margin_blocked = Decimal("0")
+    positions.fund_manager.stage_unrealized_pnl()
     return price
 
 
@@ -441,11 +442,15 @@ def settle_expired_position(position) -> bool:
         db_session.rollback()  # release the claim's write lock
         return False  # a replay's clock does not expire what it did not make
 
+    from sandbox.charge_manager import stage_exercise_stt
+
     symbol = position.symbol
+    quantity = position.quantity
     try:
-        close_position_row(
+        price = close_position_row(
             position, get_expiry_settlement_price(position), "Expired contract settlement"
         )
+        stage_exercise_stt(position, quantity, price)
     except Exception:
         db_session.rollback()
         logger.exception(f"Could not settle expired {symbol}; it is settled on the next pass")
@@ -667,7 +672,8 @@ class PositionManager:
                 _cv_map = {}
 
             for position in positions:
-                unrealized_pnl = Decimal(str(position.pnl))  # Current unrealized P&L from MTM
+                # A flat row's pnl column holds its realized figure: it has nothing unrealized.
+                unrealized_pnl = Decimal(str(position.pnl)) if position.quantity else Decimal("0.00")
                 today_realized = Decimal(str(position.today_realized_pnl or 0))
 
                 # For open positions: total_pnl_today = today's realized + unrealized

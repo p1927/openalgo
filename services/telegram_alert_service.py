@@ -11,7 +11,7 @@ import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -19,9 +19,11 @@ import httpx
 from database.auth_db import get_username_by_apikey
 from database.telegram_db import (
     add_notification,
+    get_pending_notifications,
     get_all_telegram_users,
     get_bot_config,
     get_telegram_user_by_username,
+    mark_notification_sent,
 )
 from services.alerts.formatting import (
     NOTICE_TYPES,
@@ -340,6 +342,7 @@ class TelegramAlertService:
 
             if resp.status_code == 200:
                 logger.info(f"Telegram notification sent to {telegram_id}")
+                self._send_queued(telegram_id, url)
                 return True
 
             # If Markdown parsing fails (bad entities), retry as plain text
@@ -367,6 +370,26 @@ class TelegramAlertService:
             logger.exception(f"Error sending telegram alert: {e}")
             add_notification(telegram_id, message, priority=8)
             return False
+
+    def _send_queued(self, telegram_id: int, url: str) -> None:
+        """Resend what failed to reach this chat in the last hour, as plain text. Older ones are
+        dropped: an order alert from hours ago would read as news.
+
+        ponytail: retried only when a later alert gets through; add a timer if that is too slow.
+        """
+        try:
+            for queued in get_pending_notifications():
+                if queued["telegram_id"] != telegram_id:
+                    continue
+                if datetime.utcnow() - queued["created_at"] > timedelta(hours=1):
+                    mark_notification_sent(queued["id"], False, "expired")
+                    continue
+                payload = {"chat_id": telegram_id, "text": queued["message"]}
+                if _http_client.post(url, json=payload).status_code != 200:
+                    return
+                mark_notification_sent(queued["id"], True)
+        except Exception:
+            logger.exception("Could not resend queued telegram alerts")
 
     def send_order_alert(
         self,

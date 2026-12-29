@@ -164,7 +164,7 @@ class SandboxPositions(Base):
     exchange = Column(String(20), nullable=False, index=True)
     product = Column(String(20), nullable=False)  # CNC, NRML, MIS
     quantity = Column(Integer, nullable=False)  # Net quantity (can be negative for short)
-    average_price = Column(DECIMAL(10, 2), nullable=False)  # Average entry price
+    average_price = Column(DECIMAL(16, 6), nullable=False)  # Average entry price
 
     # MTM tracking
     ltp = Column(DECIMAL(10, 2), nullable=True)  # Last traded price
@@ -205,7 +205,7 @@ class SandboxHoldings(Base):
     symbol = Column(String(50), nullable=False, index=True)
     exchange = Column(String(20), nullable=False, index=True)
     quantity = Column(Integer, nullable=False)  # Total holdings quantity
-    average_price = Column(DECIMAL(10, 2), nullable=False)  # Average buy price
+    average_price = Column(DECIMAL(16, 6), nullable=False)  # Average buy price
 
     # MTM tracking
     ltp = Column(DECIMAL(10, 2), nullable=True)  # Last traded price
@@ -573,11 +573,9 @@ def _migrate_add_order_gtt_leg_id():
 
 def tables_missing_replay_run_id() -> list[str]:
     """Existing sandbox tables without replay_run_id (a fresh install creates them with it)."""
-    from sqlalchemy import text
-
     with engine.connect() as conn:
         columns = {
-            table: {row[1] for row in conn.execute(text(f"PRAGMA table_info({table})"))}
+            table: _column_names(conn, table)
             for table in ("sandbox_orders", "sandbox_positions", "sandbox_gtt", "sandbox_holdings")
         }
     return [table for table, names in columns.items() if names and "replay_run_id" not in names]

@@ -51,8 +51,8 @@ trader comparing the two saw a calculator that "did not match".
 What is not modelled
 --------------------
 * Depository (DP) charges on a delivery sell.
-* STT on an option that is exercised at expiry. Expiry settlement closes the
-  position without an order, so it carries no charges at all.
+* Exercise tax on anything but an equity or index option (exercise_charges).
+  A long option settled in the money pays STT on its settlement value.
 * A delivery buy and sell on the same day is charged as two delivery trades.
   An exchange nets them and bills intraday rates.
 * Agricultural commodities (lower SEBI fee, no CTT on futures) and NCDEX's own
@@ -116,6 +116,7 @@ class Segment:
         stt_buy: STT or CTT on a buy.
         stt_sell: STT or CTT on a sell.
         stt_label: "STT", "CTT", or empty when neither applies.
+        stt_exercise: STT the purchaser pays on an option exercised at expiry.
         stamp_buy: Stamp duty on a buy. A sell pays none.
         sebi: SEBI turnover fee.
         gst: GST on brokerage, exchange transaction charges and SEBI fees.
@@ -137,6 +138,7 @@ class Segment:
     stt_buy: Decimal = ZERO
     stt_sell: Decimal = ZERO
     stt_label: str = ""
+    stt_exercise: Decimal = ZERO
     stamp_buy: Decimal = ZERO
     sebi: Decimal = ZERO
     gst: Decimal = Decimal("18")
@@ -205,6 +207,7 @@ SEGMENTS: tuple[Segment, ...] = (
         default_percent=_d("0"),
         stt_sell=_d("0.15"),
         stt_label="STT",
+        stt_exercise=_d("0.15"),
         stamp_buy=_d("0.003"),
         sebi=_SEBI,
         exchange_txn={"NFO": _d("0.03553"), "BFO": _d("0.0325")},
@@ -467,6 +470,7 @@ def compute_charges(
     trade_value: Decimal,
     flat: Decimal,
     percent: Decimal,
+    rates: Segment | None = None,
 ) -> Charges:
     """Everything one fill is charged.
 
@@ -478,6 +482,8 @@ def compute_charges(
         trade_value: Price times quantity (times the contract value, if any).
         flat: The trader's brokerage per executed order for this segment.
         percent: The trader's brokerage percentage for this segment.
+        rates: The segment at the rates of the fill's day; the schedule above
+            when not given.
 
     Returns:
         The charges as a contract note for this one trade prints them: STT and
@@ -485,7 +491,7 @@ def compute_charges(
         worked out on the rounded brokerage, exchange and SEBI figures, so the
         GST line is always 18 percent of the lines printed above it.
     """
-    segment = SEGMENTS_BY_KEY.get(segment_key or "")
+    segment = rates or SEGMENTS_BY_KEY.get(segment_key or "")
     if segment is None or trade_value <= 0:
         return NO_CHARGES
 
@@ -498,6 +504,13 @@ def compute_charges(
         sell_value=ZERO if is_buy else trade_value,
         brokerage=brokerage,
     )
+
+
+def exercise_charges(rates: Segment, trade_value: Decimal) -> Charges:
+    """STT the purchaser of an option pays when it is exercised at expiry, on its settlement value."""
+    if trade_value <= 0:
+        return NO_CHARGES
+    return Charges(stt=rupee(trade_value * rates.stt_exercise / _HUNDRED))
 
 
 def _contract_note(
@@ -748,6 +761,7 @@ def estimate_round_trip(
     quantity: Decimal,
     flat: Decimal,
     percent: Decimal,
+    rates: Segment | None = None,
 ) -> dict:
     """A buy and a sell of the same quantity, as a brokerage calculator shows it.
 
@@ -763,7 +777,7 @@ def estimate_round_trip(
     """
     buy_value = buy_price * quantity
     sell_value = sell_price * quantity
-    segment = SEGMENTS_BY_KEY.get(segment_key or "")
+    segment = rates or SEGMENTS_BY_KEY.get(segment_key or "")
     if segment is None or buy_value <= 0 or sell_value <= 0:
         total = NO_CHARGES
     else:

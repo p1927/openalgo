@@ -81,7 +81,7 @@ export async function ensureAuthenticated(page: Page): Promise<void> {
   // "Connect" submit navigates through stock_simulator's no-op callback
   // straight back to /dashboard, with no real external OAuth hop.
   if (page.url().includes('/broker')) {
-    const connectButton = page.getByRole('button', { name: /connect/i })
+    const connectButton = page.getByRole('button', { name: /^(connect|login with)/i })
     await connectButton.click()
     await page.waitForURL('**/dashboard', { timeout: 15000 })
   }
