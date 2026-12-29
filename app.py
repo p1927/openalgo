@@ -190,6 +190,7 @@ from utils.health_monitor import init_health_monitoring  # Import health monitor
 from utils.latency_monitor import init_latency_monitoring  # Import latency monitoring
 from utils.logging import (  # Import centralized logging
     get_logger,
+    redact_error_response,
     highlight_url,
     log_startup_banner,
 )
@@ -211,6 +212,7 @@ logger = get_logger(__name__)
 def create_app():
     # Initialize Flask application
     app = Flask(__name__)
+    app.after_request(redact_error_response)  # the one boundary for str(exc) in responses
 
     # WSGI prefix middleware — see middleware.py for the rationale. We wrap
     # the incoming WSGI app first so every subsequent extension (SocketIO,
