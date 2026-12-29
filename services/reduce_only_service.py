@@ -25,6 +25,7 @@ The same proof lets an order above the exchange's freeze quantity go out in slic
 that is not proven reducing is sent exactly as it came.
 """
 
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -427,6 +428,52 @@ def leftover_stops(
     return text
 
 
+_OPTION = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}[\d.]+(CE|PE)$")
+
+
+def _option_group(symbol: str, exchange: str) -> tuple[str, str, str] | None:
+    """``(underlying, exchange, CE|PE)`` of an option symbol, or None."""
+    match = _OPTION.match(symbol)
+    return (match[1], exchange, match[2]) if match else None
+
+
+def _uncovers(
+    positions: list[dict[str, Any]], need: dict[tuple[str, str, str, str], float]
+) -> str | None:
+    """Why these reducing legs would leave more short options without a long than now, or None.
+
+    Selling the long leg of a spread only reduces that symbol, and still grows the risk.
+
+    ponytail: longs cover shorts one for one across expiries, strikes and products; a future or
+    the holding behind a covered call is not counted as cover, nor are exits still in flight on
+    another symbol. Ask the broker's margin calculator if one of these ever matters."""
+    groups = {_option_group(key[0], key[1]) for key in need if key[3] == "SELL"} - {None}
+    for group in groups:
+        net: dict[tuple[str, str], float] = {}
+        for row in positions:
+            symbol = _text(row.get("symbol"))
+            if _option_group(symbol, _text(row.get("exchange"))) != group:
+                continue
+            leg = (symbol, _text(row.get("product")))
+            net[leg] = net.get(leg, 0.0) + _number(row.get("quantity"), "position quantity")
+        short = sum(-q for q in net.values() if q < 0)
+        long = sum(q for q in net.values() if q > 0)
+        sold = bought = 0.0
+        for (symbol, exchange, _, action), quantity in need.items():
+            if _option_group(symbol, exchange) == group:
+                if action == "SELL":
+                    sold += quantity
+                else:
+                    bought += quantity
+        more = max(short - bought - (long - sold), 0.0) - max(short - long, 0.0)
+        if more > 1e-9:
+            return (
+                f"{group[0]}: selling this {group[2]} would leave {more:g} more of the short "
+                f"{group[2]} uncovered; buy the short back in the same basket"
+            )
+    return None
+
+
 def refusal(
     orders: list[dict[str, Any]],
     user_id: str,
@@ -439,7 +486,8 @@ def refusal(
 ) -> str | None:
     """Why these orders are not provably reduce-only, or None when they are. Call under :data:`LOCK`.
 
-    ``market_only`` is False for an order a person approved: they chose a resting price.
+    ``market_only`` is False for an order a person approved: they chose a resting price, and may
+    sell a hedge. Without that approval no short option may be left with less cover.
     ``measured`` is filled per leg for :func:`note_sent`."""
     try:
         if not orders:
@@ -484,7 +532,7 @@ def refusal(
                     f"less {in_flight:g} already exiting"
                     + _cancel_advice(book, key, quantity, open_quantity - sent)
                 )
-        return None
+        return _uncovers(positions, need) if market_only else None
     except _Unreadable as exc:
         return str(exc)
     except Exception:
