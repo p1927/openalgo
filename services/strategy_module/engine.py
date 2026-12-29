@@ -44,6 +44,7 @@ from services.strategy_module.symbol_resolver import DERIVATIVE_EXCHANGES, resol
 from utils import real_threading
 from utils.logging import get_logger
 from utils.order_outcome import FILL_WAITS_S, all_filled
+from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
 
@@ -992,10 +993,10 @@ _OPTION_SYMBOL = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}[\d.]+(CE|PE)$")
 #: (run_id, leg_id, stopping) of hedges already reported as held: a leg's stop fires again on every
 #: tick and a pending stop is retried every few seconds.
 _held_hedges: set[tuple[int, str, bool]] = set()
-#: (run_id, leg_id) -> when the account's positions last held that sale. A breached stop fires on every
-#: tick, and each fire must not be another broker read.
-_account_holds: dict[tuple[int, str], tuple[float, str]] = {}
+#: (run_id, leg_id) -> why the account's positions held that sale, kept _ACCOUNT_REREAD_S. A breached stop
+#: fires on every tick, and each fire must not be another broker read.
 _ACCOUNT_REREAD_S = 5.0
+_account_holds = LockedTTLCache(maxsize=512, ttl=_ACCOUNT_REREAD_S)
 
 
 def _cover_group(leg: dict[str, Any]) -> tuple[str, str, str] | None:
@@ -1081,12 +1082,12 @@ def sale_hold(
     if _sale_uncovers(run_id, leg):
         return "a short is not yet confirmed bought back. Close the short first, or stop the run"
     key = (run_id, str(leg["leg_id"]))
-    held = _account_holds.get(key)
-    if not reread and held and time.monotonic() - held[0] < _ACCOUNT_REREAD_S:
-        return held[1]
+    held = None if reread else _account_holds.get(key)
+    if held:
+        return held
     reason = _account_uncovers(leg, mode, api_key, binding)
     if reason:
-        _account_holds[key] = (time.monotonic(), reason)
+        _account_holds[key] = reason
     else:
         _account_holds.pop(key, None)
     return reason
