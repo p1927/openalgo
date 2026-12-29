@@ -959,6 +959,23 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
   }
   const placed = async () => Response.json({ status: 'success', orderid: '1' })
 
+  it('sends one close for a double click, and the next close after it', async () => {
+    const place = vi.fn(async () => {})
+    const page = Object.assign(Object.create(TradingTerminal.prototype), {
+      refuseWhileReplaying: () => false,
+      tradeMode: () => 'live',
+      pollBook: async () => {},
+      cb: { onToast: () => {} },
+      position: { net: 1, avg: 100, product: 'MIS' },
+      sym: { symbol: 'BHEL', exchange: 'NSE' },
+      trade: { place },
+    })
+    await Promise.all([page.exitPosition(), page.exitPosition()])
+    expect(place).toHaveBeenCalledTimes(1)
+    await page.exitPosition()
+    expect(place).toHaveBeenCalledTimes(2)
+  })
+
   it('says it is paper, so the server cannot send it live', async () => {
     expect((await exit('analyzer', placed)).body.require_analyze).toBe(true)
     expect((await exit('live', placed)).body).not.toHaveProperty('require_analyze')

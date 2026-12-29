@@ -1448,6 +1448,8 @@ export class TradingTerminal {
   private armed = false
   /** When the last armed order left, for the double-fire cooldown. */
   private lastFireAt = 0
+  /** A position close is on its way; a second click would reverse the position. */
+  private exiting = false
   /** The theme the live chart was built with; the trade buttons derive from it. */
   private chartTheme: ChartTheme | null = null
 
@@ -2494,7 +2496,8 @@ export class TradingTerminal {
 
   async exitPosition() {
     if (this.refuseWhileReplaying()) return
-    if (!this.trade || !this.position || !this.sym) return
+    if (!this.trade || !this.position || !this.sym || this.exiting) return
+    this.exiting = true
     const qty = Math.abs(this.position.net)
     const side: OrderSide = this.position.net > 0 ? 'SELL' : 'BUY'
     try {
@@ -2510,9 +2513,12 @@ export class TradingTerminal {
         mode: this.tradeMode(),
       })
       this.toast('position closed', 'ok')
-      this.pollBook()
+      // Held until the book is re-read, so the next click sees the closed position.
+      await this.pollBook()
     } catch (e) {
       this.toastSendError(e)
+    } finally {
+      this.exiting = false
     }
   }
 

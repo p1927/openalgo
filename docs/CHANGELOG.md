@@ -8,6 +8,14 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Changing a GTT, and closing a position from the chart
+
+- **Saving a single-trigger GTT keeps its trigger on the side it was on.** The
+  GTT tab turned an above trigger (a sell target, say) into a below one, which
+  in Sandbox mode fired at once, even when only the quantity was changed.
+- **Two clicks on the chart's position close send one order.** The second used
+  to send another and could reverse the position.
+
 ### Repeating a close that is waiting for a price
 
 - **A second close or smart order no longer sends the same quantity again.** A

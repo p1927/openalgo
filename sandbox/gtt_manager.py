@@ -703,6 +703,7 @@ class GTTManager:
                     "quantity": leg.quantity,
                     "price": float(leg.price or 0),
                     "pricetype": leg.pricetype,
+                    "direction": leg.trigger_direction,
                     "product": leg.product,
                     # The sandbox order this leg placed when it fired; null
                     # until then. Lets the GTT tab show what a trigger produced.
