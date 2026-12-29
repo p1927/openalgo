@@ -573,11 +573,9 @@ def _migrate_add_order_gtt_leg_id():
 
 def tables_missing_replay_run_id() -> list[str]:
     """Existing sandbox tables without replay_run_id (a fresh install creates them with it)."""
-    from sqlalchemy import text
-
     with engine.connect() as conn:
         columns = {
-            table: {row[1] for row in conn.execute(text(f"PRAGMA table_info({table})"))}
+            table: _column_names(conn, table)
             for table in ("sandbox_orders", "sandbox_positions", "sandbox_gtt", "sandbox_holdings")
         }
     return [table for table, names in columns.items() if names and "replay_run_id" not in names]
