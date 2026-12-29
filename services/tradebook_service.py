@@ -4,6 +4,7 @@ from typing import Any
 from database.auth_db import get_auth_token_broker
 from services.broker_busy import BrokerBusyError, broker_busy_result
 from utils.logging import get_logger
+from utils.position_read import says_no_positions
 from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
@@ -113,12 +114,18 @@ def get_tradebook_with_auth(
         # Get tradebook data using broker's implementation
         trade_data = broker_funcs["get_trade_book"](auth_token)
 
-        if "status" in trade_data and trade_data["status"] == "error":
+        failed = "status" in trade_data and (
+            trade_data["status"] == "error"
+            or (trade_data["status"] == "failure" and not says_no_positions(trade_data))
+        )
+        if failed:
             return (
                 False,
                 {
                     "status": "error",
-                    "message": trade_data.get("message", "Error fetching trade data"),
+                    "message": trade_data.get("message")
+                    or (trade_data.get("error") or {}).get("msg")
+                    or "Error fetching trade data",
                 },
                 500,
             )

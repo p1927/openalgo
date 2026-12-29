@@ -63,15 +63,12 @@ def percent(price: float, kind: str) -> Decimal:
 def protected(price: float, kind: str, action: str, tick: float) -> float:
     share = percent(price, kind) / 100
     target = Decimal(repr(price)) * (1 + share if action == "BUY" else 1 - share)
-    nearest = reference.nearest_tick(float(target), tick)
-    if len(nearest) != 1:
-        raise ValueError(f"{price} {kind} {action} lands on a tie; pick another row")
-    return float(nearest[0])
+    return float(reference.outward_tick(float(target), tick, action == "BUY"))
 
 
 def table() -> dict[str, Any]:
     return {
-        "about": "Prices with the tick multiples nearest to them (two at an exact tie), and market orders with the protected limit the published slabs give. Written by python -m evals.math.vectors.",
+        "about": "Prices with the tick multiples nearest to them (two at an exact tie), and market orders with the protected limit the published slabs give, rounded away from the LTP. Written by python -m evals.math.vectors.",
         "tick_rounding": [
             {
                 "price": price,
