@@ -89,6 +89,10 @@ prepare_databases()
 USER = "eventlet_sandbox"
 reset_user(USER)
 
+# The parent's exchange_always_open does not reach this process (Trade D686).
+from sandbox import session_boundary
+session_boundary.market_closed = lambda *a: False
+
 from sandbox.execution_engine import ExecutionEngine
 ExecutionEngine._fetch_quote = lambda self, symbol, exchange: quote(2500)
 

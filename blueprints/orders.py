@@ -17,6 +17,8 @@ from restx_api.schemas import ModifyGTTOrderSchema
 from services.basket_order_service import _DERIVATIVE_EXCHANGES, hedge_filled
 from services.holdings_service import get_holdings
 from services.orderbook_service import get_orderbook
+from services.pending_order_expiry import expire_if_due
+from services.pending_order_expiry import underlying as _underlying
 from services.place_smart_order_service import place_smart_order
 from services.position_strategies_service import strategy_positions
 from services.positionbook_service import get_positionbook
@@ -1138,6 +1140,11 @@ def approve_pending_order_route(order_id):
         execute_approved_order,
     )
 
+    # Fork: an entry past its expiry is withdrawn here and never sent.
+    expired = expire_if_due(order_id, login_username)
+    if expired:
+        return jsonify({"status": "error", "message": expired}), 409
+
     # Approve the order
     success = approve_pending_order(order_id, login_username, login_username)
 
@@ -1293,17 +1300,6 @@ def _derivative_legs(order) -> tuple[dict, list[dict]]:
         return {}, []
 
 
-_CONTRACT = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}(?:[\d.]+(?:CE|PE)|FUT)$")
-
-
-def _underlying(leg: dict, data: dict) -> str:
-    """A leg's underlying; empty matches any. Expiry is left out on purpose: a far-expiry hedge covers
-    a near-expiry short (D703 counts cover across expiries)."""
-    name = str(leg.get("symbol") or data.get("underlying") or "").upper()
-    match = _CONTRACT.match(name)
-    return match.group(1) if match else name
-
-
 def _unfilled_earlier_buys(user_id: str) -> list[tuple[str, int]]:
     """Derivative BUYs approved today that the order book does not show filled, as
     ``(underlying, pending order id)``. An unreadable book shows nothing filled."""
@@ -1412,6 +1408,27 @@ def approve_all_pending_orders():
     approved_count = 0
     executed_count = 0
     failed_executions = []
+    # Fork: entries past their expiry are withdrawn first and never sent.
+    waiting = []
+    for order in pending_orders:
+        expired = expire_if_due(order.id, login_username)
+        if expired:
+            failed_executions.append({"order_id": order.id, "error": expired})
+        else:
+            waiting.append(order)
+    pending_orders = waiting
+    if not pending_orders:
+        return jsonify(
+            {
+                "status": "warning",
+                "message": ". ".join(
+                    f"Order {failed['order_id']}: {failed['error']}" for failed in failed_executions
+                ),
+                "approved_count": 0,
+                "executed_count": 0,
+                "failed_executions": failed_executions,
+            }
+        ), 200
     # Orders another screen approved, rejected or sent first. Not failures:
     # nothing was sent for them by this request, which is what must happen.
     already_handled = []
@@ -1518,7 +1535,7 @@ def approve_all_pending_orders():
 
     # The page shows only ``message``: a refused close says why, and what to cancel, only here.
     for failed in failed_executions:
-        if str(failed["error"]).startswith(("Exit not sent:", "Left pending:")):
+        if str(failed["error"]).startswith(("Exit not sent:", "Left pending:", "Expired:")):
             message += f". Order {failed['order_id']}: {failed['error']}"
 
     result = {

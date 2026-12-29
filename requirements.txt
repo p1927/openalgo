@@ -137,8 +137,8 @@ stack-data==0.6.3
 starlette==1.6.0
 tornado==6.6.1
 traitlets==5.16.1
-typing-extensions>=4.12.2
-typing-inspection>=0.4.1
+typing-extensions==4.16.0
+typing-inspection==0.4.5
 tzdata==2026.3
 tzlocal==5.4.4
 urllib3==2.8.0
@@ -167,7 +167,7 @@ openscript==0.9.0
 # it fails the first chat instead.
 litellm==1.112.2
 agno==3.0.5
-ddgs>=9.16.0
+ddgs==9.16.0
 # Holds the agent's own secret key in Windows Credential Manager or the macOS
 # Keychain; Linux keeps it in an owner-only file instead (database/agent_vault.py).
 keyring==25.7.0

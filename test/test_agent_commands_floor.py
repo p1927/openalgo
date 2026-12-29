@@ -51,7 +51,11 @@ class TestEachSecret:
     def test_a_env_file(self, work: Path, source: dict[str, str], command: str) -> None:
         assert named(command, work, source) == floor.SETTINGS
 
-    def test_the_db_folder_and_a_file_in_it(self, work: Path, source: dict[str, str]) -> None:
+    def test_the_db_folder_and_a_file_in_it(
+        self, monkeypatch: pytest.MonkeyPatch, work: Path, source: dict[str, str], tmp_path: Path
+    ) -> None:
+        # A checkout of its own: a real one under a folder such as .claude is refused by name first.
+        monkeypatch.setattr(floor, "PROJECT_ROOT", tmp_path / "app")
         folder = floor.PROJECT_ROOT / "db"
 
         assert named(f"dir {folder}", work, source) == floor.DATABASE

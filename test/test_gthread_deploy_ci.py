@@ -220,6 +220,19 @@ def test_every_agent_engine_test_runs_in_the_backend_job_and_on_every_platform()
         assert not missing, (job_name, missing)
 
 
+def test_jobs_running_the_security_evals_get_the_built_frontend():
+    jobs = _jobs()
+    judged = [name for name, job in jobs.items() if "test/test_eval_security.py" in _script(job)]
+    assert {"backend-test", "gthread-platforms"} <= set(judged)
+    for name in judged:
+        assert "frontend-build" in jobs[name]["needs"], name
+        assert any(
+            step.get("uses", "").startswith("actions/download-artifact")
+            and step["with"]["path"] == "frontend/dist"
+            for step in jobs[name]["steps"]
+        ), name
+
+
 def test_images_are_tagged_only_after_the_test_jobs_pass():
     jobs = _jobs()
     manifest = jobs["docker-manifest"]

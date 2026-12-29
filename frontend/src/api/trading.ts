@@ -7,6 +7,7 @@ import type {
   MarginData,
   Order,
   OrderStats,
+  PlaceGttRequest,
   PlaceOrderRequest,
   PortfolioStats,
   Position,
@@ -353,6 +354,15 @@ export const tradingApi = {
     })
     return response.data
   },
+
+  /** Place a GTT through the API door, so it meets the mode, approval and order limits an API GTT does. */
+  placeGttOrder: async (
+    gtt: PlaceGttRequest
+  ): Promise<{ status: string; mode?: string; message?: string; trigger_id?: string }> =>
+    sendConfirmedOrder<{ status: string; mode?: string; message?: string; trigger_id?: string }>(
+      '/placegttorder',
+      gtt
+    ),
 
   /**
    * Cancel an active GTT trigger (uses session auth with CSRF).

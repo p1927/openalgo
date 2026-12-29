@@ -320,11 +320,22 @@ class SquareOffManager:
                     and self._due(exchange, now)
                 )
                 if of_this_pass(order, self._run_id) and (due or day_order_lapsed(order, now)):
+                    # The order book shows this: a bare "cancelled" left a stop gone with no word why.
+                    orderid = order.orderid
+                    reason = (
+                        "Cancelled at the MIS square-off time"
+                        if due
+                        else "Its session closed before it filled. A stop that must last needs a GTT"
+                    )
                     try:
                         order_manager = OrderManager(order.user_id)
                         success, response, status_code = order_manager.cancel_order(order.orderid)
 
                         if success:
+                            SandboxOrders.query.filter_by(orderid=orderid).update(
+                                {"rejection_reason": reason}
+                            )
+                            db_session.commit()
                             logger.info(
                                 f"Auto-cancelled {order.product} order {order.orderid} for {order.symbol}: its session is over"
                             )

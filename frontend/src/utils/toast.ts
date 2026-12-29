@@ -98,6 +98,30 @@ const leftover = (message?: string) => {
 }
 
 /**
+ * Say why an order was refused. The reply to the press and the socket event
+ * both carry the sentence, so symbol and sentence are the id and it is shown
+ * once, whichever arrives last wording it.
+ */
+const refusal = (
+  symbol: string,
+  sentence: string,
+  category: keyof AlertCategories,
+  text: string = sentence
+) => {
+  show('error', text, category, { id: `refusal:${symbol}:${sentence}` })
+}
+
+/**
+ * Say a GTT was placed. The reply to the press and the Sandbox socket event
+ * both say it, so the trigger id is the toast's id.
+ */
+const gttPlaced = (symbol: string, triggerId: string, category: keyof AlertCategories) => {
+  show('success', `GTT placed for ${symbol}. ID: ${triggerId}`, category, {
+    id: `gtt:${triggerId}`,
+  })
+}
+
+/**
  * Show a dynamic toast based on type
  */
 const dynamic = (
@@ -114,6 +138,8 @@ export const showToast = {
   error,
   warning,
   leftover,
+  refusal,
+  gttPlaced,
   info,
   dismissAll,
   dynamic,
