@@ -275,3 +275,37 @@ def test_simulator_chain_label_survives_the_fast_path(monkeypatch, patched_optio
 
     assert success is True
     assert response["simulated"] is simulated
+
+
+def test_fast_path_keeps_quality_flags_and_invents_no_prices(monkeypatch, patched_option_chain):
+    """A chain the simulator flags (prices carried from an earlier session) used to read back as current; an
+    unpriced leg as ltp 0 with bid -0.05; and every leg with prev_close = ltp and volume 0
+    (Trade backlog 2026-12-29-sim-chain-drops-stale-flag-fabricates-quotes)."""
+
+    def _flagged_chain(self, base_symbol, exchange, *, expiry_date, strike_count):
+        return {
+            "quality_flags": ["stale_session_rows"],
+            "chain": [
+                {"strike": s, "ce_ltp": s * 0.01, "ce_volume": 500, "pe_ltp": None, "pe_oi": None}
+                for s in ALL_STRIKES
+            ],
+        }
+
+    monkeypatch.setattr(_FakeSimulatorBrokerData, "get_option_chain", _flagged_chain)
+
+    _, response, _ = svc.get_option_chain(
+        underlying=BASE_SYMBOL,
+        exchange=QUOTE_EXCHANGE,
+        expiry_date=FINAL_EXPIRY,
+        strike_count=STRIKE_COUNT,
+        api_key="fake-api-key",
+        with_quotes=True,
+        with_greeks=False,
+    )
+
+    assert response["quality_flags"] == ["stale_session_rows"]
+    assert any("stale_session_rows" in w for w in response["warnings"])
+    row = response["chain"][0]
+    assert row["ce"]["volume"] == 500
+    assert row["ce"]["prev_close"] == 0
+    assert (row["pe"]["ltp"], row["pe"]["bid"], row["pe"]["ask"]) == (0, 0, 0)

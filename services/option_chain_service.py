@@ -570,6 +570,7 @@ def get_option_chain(
         # Set by the stock_simulator fast-path below when it maps some but not all
         # requested legs; surfaced in the response's "warnings" list at the end.
         fastpath_partial_warning: str | None = None
+        sim_quality_flags: list[str] = []
         if with_quotes:
             logger.info(f"Fetching quotes for {len(symbols_to_fetch)} option symbols")
             if exchange.upper() in CRYPTO_EXCHANGES:
@@ -684,21 +685,29 @@ def get_option_chain(
                                 if sim_chain.get("synthetic"):  # model prices, not recorded ones
                                     sim_label["synthetic"] = True
 
-                                def _sim_quote(ltp: float, oi: int) -> dict[str, Any]:
+                                # `stale_session_rows` / `parity_mismatch` etc: a chain the
+                                # simulator will not vouch for keeps its flags to the caller.
+                                sim_quality_flags = list(sim_chain.get("quality_flags") or [])
+
+                                def _sim_quote(leg: dict[str, Any], side: str) -> dict[str, Any]:
+                                    # 0 is this response's "no value" (as from a broker); only
+                                    # a recorded price gets a bid/ask around it.
+                                    ltp = float(leg.get(f"{side}_ltp") or 0)
                                     spread = max(0.05, ltp * 0.0001)
+                                    priced = ltp > 0
                                     return {
                                         **sim_label,
                                         "ltp": ltp,
-                                        "oi": oi,
-                                        "open": ltp,
-                                        "high": ltp,
-                                        "low": ltp,
-                                        "prev_close": ltp,
-                                        "volume": 0,
-                                        "bid": round(ltp - spread, 2),
-                                        "ask": round(ltp + spread, 2),
-                                        "bid_qty": 100,
-                                        "ask_qty": 100,
+                                        "oi": int(leg.get(f"{side}_oi") or 0),
+                                        "open": 0,
+                                        "high": 0,
+                                        "low": 0,
+                                        "prev_close": 0,
+                                        "volume": int(leg.get(f"{side}_volume") or 0),
+                                        "bid": round(ltp - spread, 2) if priced else 0,
+                                        "ask": round(ltp + spread, 2) if priced else 0,
+                                        "bid_qty": 100 if priced else 0,
+                                        "ask_qty": 100 if priced else 0,
                                     }
 
                                 sim_mapped = 0
@@ -712,16 +721,10 @@ def get_option_chain(
                                     if not leg:
                                         continue
                                     if item["ce"]["exists"]:
-                                        ce_ltp = float(leg.get("ce_ltp") or 0)
-                                        quotes_map[item["ce"]["symbol"]] = _sim_quote(
-                                            ce_ltp, int(leg.get("ce_oi") or 0)
-                                        )
+                                        quotes_map[item["ce"]["symbol"]] = _sim_quote(leg, "ce")
                                         sim_mapped += 1
                                     if item["pe"]["exists"]:
-                                        pe_ltp = float(leg.get("pe_ltp") or 0)
-                                        quotes_map[item["pe"]["symbol"]] = _sim_quote(
-                                            pe_ltp, int(leg.get("pe_oi") or 0)
-                                        )
+                                        quotes_map[item["pe"]["symbol"]] = _sim_quote(leg, "pe")
                                         sim_mapped += 1
                                 used_fast_path = sim_needed > 0 and sim_mapped == sim_needed
                                 if not used_fast_path and sim_mapped:
@@ -858,6 +861,8 @@ def get_option_chain(
             _attach_chain_greeks(chain, expiry_dt, forward_price, interest_rate)
 
         warnings = [fastpath_partial_warning] if fastpath_partial_warning else []
+        if sim_quality_flags:
+            warnings.append(f"simulator chain quality: {', '.join(sim_quality_flags)}; prices are not current")
         # Quotes were asked for and none came back (the multiquote call failed, or every row errored): the zero prices
         # above are placeholders, not prices. Said in the response, never `quotes_included` with no warning.
         quotes_missing = bool(with_quotes and symbols_to_fetch and not quotes_map)
@@ -895,6 +900,7 @@ def get_option_chain(
                 # common case. Currently only populated by the stock_simulator
                 # fast-path's partial-coverage fill (see Step 8 above).
                 "warnings": warnings,
+                **({"quality_flags": sim_quality_flags} if sim_quality_flags else {}),
                 **sim_flag,
             },
             200,
