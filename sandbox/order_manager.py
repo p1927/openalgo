@@ -724,7 +724,17 @@ class OrderManager:
                 500,
             )
 
-    def _cnc_sell_rejection(self, symbol, exchange, product, quantity):
+    def _waiting_quantity(self, symbol, exchange, action, product, exclude_orderid=None):
+        """Quantity of `action` MARKET orders accepted but not filled: already on its way to the position."""
+        from sandbox.position_manager import resting_market_orders
+
+        return sum(
+            o.quantity
+            for o in resting_market_orders(self.user_id, symbol, exchange, product)
+            if o.action == action and o.orderid != exclude_orderid
+        )
+
+    def _cnc_sell_rejection(self, symbol, exchange, product, quantity, exclude_orderid=None):
         """Why a CNC SELL of `quantity` cannot be accepted (nothing / not enough to sell), else None."""
         existing_position = SandboxPositions.query.filter_by(
             user_id=self.user_id, symbol=symbol, exchange=exchange, product=product
@@ -747,18 +757,19 @@ class OrderManager:
             if existing_holdings and existing_holdings.quantity > 0
             else 0
         )
-        total_available = position_qty + holdings_qty
+        waiting = self._waiting_quantity(symbol, exchange, "SELL", product, exclude_orderid)
+        total_available = position_qty + holdings_qty - waiting
 
         if total_available <= 0:
             return f"Cannot sell {symbol} in CNC. No positions or holdings available. CNC (delivery) requires existing shares. Use MIS for intraday short selling."
         if quantity > total_available:
-            return f"Cannot sell {quantity} shares of {symbol} in CNC. Only {total_available} shares available (Position: {position_qty}, Holdings: {holdings_qty})"
+            return f"Cannot sell {quantity} shares of {symbol} in CNC. Only {total_available} shares available (Position: {position_qty}, Holdings: {holdings_qty}, Waiting to sell: {waiting})"
         logger.info(
             f"CNC SELL validation passed: {symbol} - Available: {total_available} (Pos: {position_qty}, Hold: {holdings_qty}), Requested: {quantity}"
         )
         return None
 
-    def _margin_to_block(self, symbol, exchange, action, product, quantity, price):
+    def _margin_to_block(self, symbol, exchange, action, product, quantity, price, exclude_orderid=None):
         """(margin an order must reserve, None), or (None, reason) when it cannot be priced. Only new
         exposure is reserved: nothing for the part that reduces an open position, and nothing for a CNC
         SELL of owned shares (so the order never claims margin that was not taken)."""
@@ -784,7 +795,9 @@ class OrderManager:
             if (existing_position.quantity > 0 and action == "SELL") or (
                 existing_position.quantity < 0 and action == "BUY"
             ):
-                existing_qty = abs(existing_position.quantity)
+                # A close still waiting for a price has spoken for that much of the position.
+                waiting = self._waiting_quantity(symbol, exchange, action, product, exclude_orderid)
+                existing_qty = max(abs(existing_position.quantity) - waiting, 0)
                 if quantity <= existing_qty:
                     logger.info("Order will reduce position - no margin required")
                     return Decimal("0"), None
@@ -916,7 +929,7 @@ class OrderManager:
             quantity = values.get("quantity", order.quantity)
             if order.action == "SELL" and order.product == "CNC" and quantity > order.quantity:
                 reason = self._cnc_sell_rejection(
-                    order.symbol, order.exchange, order.product, quantity
+                    order.symbol, order.exchange, order.product, quantity, order.orderid
                 )
                 if reason:
                     return False, {"status": "error", "message": reason, "mode": "analyze"}, 400
@@ -936,7 +949,7 @@ class OrderManager:
                     order.trigger_price if allows_trigger else order.price,
                 )
                 margin, message = self._margin_to_block(
-                    order.symbol, order.exchange, order.action, order.product, quantity, basis
+                    order.symbol, order.exchange, order.action, order.product, quantity, basis, order.orderid
                 )
                 if margin is None:
                     return (

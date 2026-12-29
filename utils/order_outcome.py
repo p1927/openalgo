@@ -146,6 +146,27 @@ def watch_order_outcomes() -> Iterator[list[OrderOutcome]]:
         _watch.sent = previous
 
 
+def refusal_reason(response_data: Any) -> str:
+    """The broker's words in a failed reply, "" when it gave none."""
+    if not isinstance(response_data, dict):
+        return ""
+    error = response_data.get("error")
+    return str(
+        response_data.get("message")
+        or (error.get("msg") if isinstance(error, dict) else error)
+        or ""
+    )
+
+
+def refused_reply(response_data: Any, order_id: Any) -> bool:
+    """Fork (Trade D676): a broker can answer HTTP 200 and still refuse the order."""
+    return (
+        not order_id
+        and isinstance(response_data, dict)
+        and response_data.get("status") in ("error", "failure")
+    )
+
+
 def send_order(broker_module: Any, order_data: dict[str, Any], auth_token: str) -> tuple:
     """Call the plugin's ``place_order_api``, noting the outcome for a watch.
 

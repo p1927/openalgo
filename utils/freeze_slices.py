@@ -10,6 +10,7 @@ from typing import Any
 from database.qty_freeze_db import get_freeze_qty_for_option
 from database.token_db import get_symbol_info
 from utils.logging import get_logger
+from utils.order_outcome import refusal_reason, refused_reply
 
 logger = get_logger(__name__)
 
@@ -31,13 +32,6 @@ def exit_slices(symbol: str, exchange: str, quantity: int) -> list[int]:
         return [quantity]
     full, rest = divmod(quantity, size)
     return [size] * full + ([rest] if rest else [])
-
-
-def _why(response: Any) -> str:
-    if not isinstance(response, dict):
-        return ""
-    error = response.get("error")
-    return str(response.get("message") or (error.get("msg") if isinstance(error, dict) else error) or "")
 
 
 def send_exit_slices(place: Callable, order_data: dict[str, Any], auth: str, sizes: list[int]):
@@ -62,9 +56,13 @@ def send_exit_slices(place: Callable, order_data: dict[str, Any], auth: str, siz
             sent += size
             orderids.append(orderid)
             continue
-        if not orderids:
+        # The broker's own answer stands only if it cannot read as a placed exit: a "success" with no
+        # order id on the first of several slices would be reported as the whole quantity gone.
+        if not orderids and (
+            len(sizes) == 1 or status not in (200, 201) or refused_reply(response, orderid)
+        ):
             return res, response, orderid
-        why = _why(response)
+        why = refusal_reason(response) if not (status in (200, 201) and response.get("status") == "success") else ""
         problem = f"was refused: {why}" if why else "was not confirmed and may have been placed"
         break
     else:
@@ -74,7 +72,7 @@ def send_exit_slices(place: Callable, order_data: dict[str, Any], auth: str, siz
         return res, response, orderid
 
     message = (
-        f"Exit only partly sent: orders for {sent} of {total} were accepted ({', '.join(map(str, orderids))}). "
+        f"Exit only partly sent: orders for {sent} of {total} were accepted ({', '.join(map(str, orderids)) or 'none'}). "
         f"The order for {size} {problem.rstrip('.')}. {total - sent - size} not sent. "
         "Check the order book and positions before closing the rest."
     )

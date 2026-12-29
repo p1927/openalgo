@@ -21,6 +21,7 @@ from utils.constants import (
 from utils.event_bus import bus
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
+from utils.order_outcome import refused_reply
 from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
@@ -243,12 +244,7 @@ def place_smart_order_with_auth(
             ))
             return True, order_response_data, 200
 
-        # Fork (Trade D676): a broker can answer HTTP 200 and still refuse the order.
-        refused = (
-            not order_id
-            and isinstance(response_data, dict)
-            and response_data.get("status") in ("error", "failure")
-        )
+        refused = refused_reply(response_data, order_id)
 
         # Log successful order immediately after placement
         if res and res.status == 200 and not refused:
