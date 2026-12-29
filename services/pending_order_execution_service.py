@@ -12,11 +12,18 @@ from database.action_center_db import (
     update_broker_status,
 )
 from database.auth_db import get_api_key_for_tradingview, get_auth_token
+from database.settings_db import get_analyze_mode
 from utils.broker_backpressure import BrokerBusyError, RefusalRecorder
 from utils.logging import get_logger
 
 # Initialize logger
 logger = get_logger(__name__)
+
+#: What the operator reads when the mode was switched after the order was queued.
+MODE_CHANGED_MESSAGE = (
+    "This order was queued in {queued} mode and OpenAlgo is now in {now} mode, so it was not "
+    "sent. Send it again if you still want it."
+)
 
 #: HTTP status for an approved order that another request is already sending.
 ALREADY_SUBMITTING_STATUS = 409
@@ -170,6 +177,20 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
         order_data = json.loads(pending_order.order_data)
         api_type = pending_order.api_type
         user_id = pending_order.user_id
+
+        # An approval keeps the destination its request had. Rows queued before the mode was
+        # recorded carry none and follow the current mode, as they always did.
+        queued_analyze = order_data.pop("queued_analyze", None)
+        if queued_analyze is not None:
+            if bool(get_analyze_mode()) is not queued_analyze:
+                update_broker_status(pending_order_id, None, "blocked")
+                names = ("Sandbox", "Live") if queued_analyze else ("Live", "Sandbox")
+                message = MODE_CHANGED_MESSAGE.format(queued=names[0], now=names[1])
+                logger.warning(f"Approved order {pending_order_id} not sent: {message}")
+                return False, {"status": "error", "message": message}, 409
+            # These three also check it on the branch that picks the pipe.
+            if queued_analyze and api_type in ("placeorder", "smartorder", "basketorder"):
+                order_data["require_analyze"] = True
 
         # Get the user's API key (needed for order_data validation and broker functions)
         api_key = get_api_key_for_tradingview(user_id)

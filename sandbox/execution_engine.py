@@ -576,8 +576,9 @@ class ExecutionEngine:
             should_execute = False
             execution_price = None
 
-            if order.price_type == "MARKET" or (order.price_type == "SL-M" and order.filled_quantity):
-                # A part-filled SL-M has triggered: its remainder is a market order
+            if order.price_type in ("MARKET", "SL-M"):
+                # An "open" SL-M has already triggered (an untriggered one rests as "trigger
+                # pending"): it is a market order, whatever the price has done since
                 # Market orders execute immediately at bid/ask (more realistic)
                 should_execute = market_price is not None
                 execution_price = market_price
@@ -604,17 +605,6 @@ class ExecutionEngine:
                 elif order.action == "SELL" and ltp >= order.price:
                     should_execute = True
                     execution_price = order.price
-
-            elif order.price_type == "SL-M":
-                # Stop Loss Market order
-                # BUY: Execute at market when LTP >= trigger price
-                # SELL: Execute at market when LTP <= trigger price
-                if order.action == "BUY" and ltp >= order.trigger_price:
-                    should_execute = market_price is not None
-                    execution_price = market_price
-                elif order.action == "SELL" and ltp <= order.trigger_price:
-                    should_execute = market_price is not None
-                    execution_price = market_price
 
             # Execute the order if conditions are met. Not into a locked circuit: a resting limit at
             # the band is crossed by the last price with nobody there to trade with.
@@ -844,8 +834,8 @@ class ExecutionEngine:
                 limit = order.price if order.price_type in ("LIMIT", "SL") else None
                 quantity, average = depth_fill.take(key, book, order.action, limit, pending)
                 if not quantity:
-                    if order.order_status == "trigger pending" and order.price_type == "SL":
-                        self._release_stop(order)  # triggered: it rests in the book at its limit
+                    if order.order_status == "trigger pending":
+                        self._release_stop(order)  # triggered: it rests in the regular book
                     return
                 if limit is None or execution_price != limit:
                     execution_price = average
