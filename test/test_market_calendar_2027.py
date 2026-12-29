@@ -1,0 +1,21 @@
+"""2027 equity holidays reach a database that was already seeded with the earlier years."""
+
+from datetime import date
+
+import database.market_calendar_db as cal
+
+
+def test_2027_is_seeded_into_an_already_seeded_database():
+    cal.init_db()
+    cal.HolidayExchange.query.delete()  # conftest points DATABASE_URL at a per-process tmp dir
+    cal.Holiday.query.delete()
+    cal.db_session.commit()
+    cal.seed_holidays_2026()
+    cal.init_db()
+    assert cal.is_market_holiday(date(2027, 3, 22), "NFO")  # Holi
+    assert cal.is_market_holiday(date(2027, 1, 26), "BSE")
+    assert not cal.is_market_holiday(date(2027, 3, 23), "NFO")
+    assert cal.Holiday.query.filter(cal.Holiday.year == 2026).count() > 0
+    rows = cal.Holiday.query.count()
+    cal.init_db()  # a second boot adds nothing
+    assert cal.Holiday.query.count() == rows

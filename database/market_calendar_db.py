@@ -129,13 +129,16 @@ def init_db():
 
     init_db_with_logging(Base, engine, "Market Calendar DB", logger)
 
-    # Seed holiday data if table is empty
+    # Seed each shipped year the table has no rows for (a database seeded before a year shipped gets it too)
     try:
-        if not Holiday.query.first():
-            logger.debug("Market Calendar DB: Seeding holiday data")
-            seed_holidays_2025()
-            seed_holidays_2026()
-            logger.debug("Market Calendar DB: Holiday data seeded successfully")
+        for year, seed in (
+            (2025, seed_holidays_2025),
+            (2026, seed_holidays_2026),
+            (2027, seed_holidays_2027),
+        ):
+            if not Holiday.query.filter(Holiday.year == year).first():
+                logger.debug(f"Market Calendar DB: Seeding {year} holiday data")
+                seed()
     except Exception as e:
         db_session.rollback()
         logger.debug(f"Market Calendar DB: Holiday seeding may have race condition: {e}")
@@ -491,6 +494,33 @@ def seed_holidays_2026():
     ]
 
     _seed_holidays(holidays_2026, 2026)
+
+
+def seed_holidays_2027():
+    """
+    Seed 2027 weekday holidays of the equity and equity-derivative segments (NSE/CMTR/78111, NSE/FAOP/78112;
+    BSE keeps the same days). CDS, BCD and MCX publish their own calendars, not shipped yet, so they are not
+    listed here (an unlisted exchange keeps its default timings).
+    """
+    holidays_2027 = [
+        ("2027-01-26", "Republic Day"),
+        ("2027-03-10", "Id-Ul-Fitr (Ramadan Eid)"),
+        ("2027-03-22", "Holi"),
+        ("2027-03-26", "Good Friday"),
+        ("2027-04-14", "Dr. Baba Saheb Ambedkar Jayanti"),
+        ("2027-04-15", "Shri Ram Navami"),
+        ("2027-04-19", "Shri Mahavir Jayanti"),
+        ("2027-05-17", "Bakri Id"),
+        ("2027-06-16", "Muharram"),
+        ("2027-10-29", "Diwali Laxmi Pujan (Muhurat hours not yet notified)"),
+    ]
+    _seed_holidays(
+        [
+            {"date": day, "description": name, "closed": ["NSE", "BSE", "NFO", "BFO"], "open": []}
+            for day, name in holidays_2027
+        ],
+        2027,
+    )
 
 
 def _seed_holidays(holidays_data: list[dict], year: int):
@@ -1003,6 +1033,7 @@ def reset_holiday_data():
         # Re-seed
         seed_holidays_2025()
         seed_holidays_2026()
+        seed_holidays_2027()
 
         logger.info("Market Calendar DB: Holiday data reset and re-seeded successfully")
         return True
