@@ -196,6 +196,7 @@ def _close(position) -> None:
         _notify_position_feed_closed,
         claim_position_for_settlement,
         close_position_row,
+        tell_strategy_book,
     )
 
     db_session.refresh(position)
@@ -204,9 +205,13 @@ def _close(position) -> None:
     if not claim_position_for_settlement(position, position.quantity):
         db_session.rollback()
         return  # settled or changed elsewhere; still stale, so the next call looks again
-    close_position_row(position, position.ltp or position.average_price, "replay pass ended")
+    quantity = position.quantity
+    price = close_position_row(
+        position, position.ltp or position.average_price, "replay pass ended"
+    )
     feed = (position.user_id, position.symbol, position.exchange)
     db_session.commit()
+    tell_strategy_book(position, quantity, price)
 
     if not (
         SandboxPositions.query.filter_by(user_id=feed[0], symbol=feed[1], exchange=feed[2])

@@ -432,6 +432,21 @@ def close_position_row(position, price, reason) -> Decimal:
     return price
 
 
+def tell_strategy_book(position, quantity, price) -> None:
+    """A committed close with no order: the per-strategy book hears of it only here."""
+    from database.strategy_book_db import SANDBOX, end_position
+
+    end_position(
+        position.user_id,
+        position.symbol,
+        position.exchange,
+        position.product,
+        quantity,
+        float(price),
+        mode=SANDBOX,
+    )
+
+
 def settle_expired_position(position) -> bool:
     """Settle one expired position: book its P&L, release its margin, close it. The flat row is listed with that
     P&L until the next session's reset.
@@ -467,6 +482,7 @@ def settle_expired_position(position) -> bool:
         logger.exception(f"Could not settle expired {symbol}; it is settled on the next pass")
         return False
     db_session.commit()
+    tell_strategy_book(position, quantity, price)
 
     logger.info(f"Expired position {symbol} settled for user {position.user_id}")
     _notify_position_feed_closed(position.user_id, symbol, position.exchange)
