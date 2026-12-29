@@ -35,6 +35,7 @@ from database.sandbox_db import (
 )
 from database.token_db import get_symbol_info
 from sandbox import depth_fill, replay_range, session_boundary
+from sandbox.price_bands import circuit_locked
 from sandbox.charges import CHARGE_COLUMNS, NO_CHARGES, Charges
 from sandbox.replay_pass import end_previous_pass, held_contract_refusal, of_this_pass
 from sandbox.session_boundary import day_order_lapsed
@@ -137,14 +138,14 @@ def quote_looks_stale(quote) -> bool:
 
 def taker_price(action, quote) -> Decimal | None:
     """What an order that takes liquidity gets now: a BUY the ask, a SELL the bid; the LTP where the
-    quote carries no book. None when the book shows nobody on the other side (upper or lower circuit).
+    quote carries no book. None when nobody is on the other side (upper or lower circuit).
     """
     bid = Decimal(str(quote.get("bid") or 0))
     ask = Decimal(str(quote.get("ask") or 0))
     side = ask if action == "BUY" else bid
     if side > 0:
         return side
-    if bid > 0 or ask > 0:
+    if bid > 0 or ask > 0 or circuit_locked(action, quote):
         return None
     return Decimal(str(quote.get("ltp", 0)))
 
@@ -609,8 +610,9 @@ class ExecutionEngine:
                     should_execute = market_price is not None
                     execution_price = market_price
 
-            # Execute the order if conditions are met
-            if should_execute:
+            # Execute the order if conditions are met. Not into a locked circuit: a resting limit at
+            # the band is crossed by the last price with nobody there to trade with.
+            if should_execute and not circuit_locked(order.action, quote):
                 self._execute_order(order, execution_price)
 
         except Exception as e:
