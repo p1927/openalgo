@@ -101,11 +101,10 @@ export function ExecutePlanWizard({
   const [fundsLoading, setFundsLoading] = useState(false)
   const [fundsChecked, setFundsChecked] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
-  const [stockSubmitting, setStockSubmitting] = useState(false)
   const [stockResults, setStockResults] = useState<BasketOrderResult[] | null>(null)
   const basket = useBasketSubmit()
   const resetBasket = basket.reset
-  const submitting = stockSubmitting || basket.submitting
+  const submitting = basket.submitting
   const results = stockResults ?? basket.results
 
   const current = stepOrder[idx] ?? 'preview'
@@ -219,44 +218,43 @@ export function ExecutePlanWizard({
       return
     }
     const payload = executePayload ?? {}
-    setStockSubmitting(true)
-    try {
-      const res = await tradingApi.placeOrder({
-        apikey: apiKey,
-        strategy: planName,
-        exchange: String(payload.exchange || stockOrder.exchange || 'NSE'),
-        symbol: String(payload.symbol || stockOrder.symbol),
-        action: (payload.action as 'BUY' | 'SELL') || stockOrder.action,
-        quantity: Number(payload.quantity ?? stockOrder.quantity),
-        product: (payload.product as 'CNC' | 'MIS' | 'NRML') || 'CNC',
-        pricetype: (payload.pricetype as 'MARKET' | 'LIMIT') || 'MARKET',
-      })
-      if (res.status !== 'success') {
-        showToast.error(res.message || 'Order failed')
-        setStockResults([
-          {
-            symbol: stockOrder.symbol,
-            status: 'error',
-            message: res.message || 'Order rejected',
-          },
-        ])
-        setIdx(stepOrder.length - 1)
-        return
-      }
+    const action = (payload.action as 'BUY' | 'SELL') || stockOrder.action
+    const res = await basket.sendOnce(
+      () =>
+        tradingApi.placeOrder({
+          apikey: apiKey,
+          strategy: planName,
+          exchange: String(payload.exchange || stockOrder.exchange || 'NSE'),
+          symbol: String(payload.symbol || stockOrder.symbol),
+          action,
+          quantity: Number(payload.quantity ?? stockOrder.quantity),
+          product: (payload.product as 'CNC' | 'MIS' | 'NRML') || 'CNC',
+          pricetype: (payload.pricetype as 'MARKET' | 'LIMIT') || 'MARKET',
+        }),
+      'Order failed'
+    )
+    if (!res) return
+    if (res.status !== 'success') {
+      showToast.error(res.message || 'Order failed')
       setStockResults([
         {
           symbol: stockOrder.symbol,
-          status: 'success',
-          message: res.data?.orderid ? `Order ${res.data.orderid}` : 'Order placed',
+          status: 'error',
+          message: res.message || 'Order rejected',
         },
       ])
-      showToast.success('Stock order submitted')
       setIdx(stepOrder.length - 1)
-    } catch (err) {
-      showToast.error(err instanceof Error ? err.message : 'Order failed')
-    } finally {
-      setStockSubmitting(false)
+      return
     }
+    setStockResults([
+      {
+        symbol: stockOrder.symbol,
+        status: 'success',
+        message: res.data?.orderid ? `Order ${res.data.orderid}` : 'Order placed',
+      },
+    ])
+    showToast.success('Stock order submitted')
+    setIdx(stepOrder.length - 1)
   }
 
   const canNext =
@@ -265,6 +263,7 @@ export function ExecutePlanWizard({
     (current === 'funds' && fundsChecked && !fundsLoading) ||
     (current === 'confirm' &&
       confirmed &&
+      !basket.sent &&
       unresolvedLegs === 0 &&
       !missingTouchPrice &&
       (planKind === 'stock' || activeLegs.length > 0)) ||
@@ -453,6 +452,15 @@ export function ExecutePlanWizard({
             </label>
           )}
 
+          {basket.notice && (
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-500/40 bg-rose-500/5 p-3 text-xs text-rose-600"
+            >
+              {basket.notice}
+            </div>
+          )}
+
           {current === 'execute' && results && (
             <div className="space-y-2">
               {planKind !== 'stock' && basket.unfilled.length > 0 && (
@@ -487,7 +495,11 @@ export function ExecutePlanWizard({
         </div>
 
         <DialogFooter className="gap-2 sm:justify-between">
-          <Button variant="outline" onClick={goBack} disabled={idx === 0 || submitting}>
+          <Button
+            variant="outline"
+            onClick={goBack}
+            disabled={idx === 0 || submitting || !!results}
+          >
             <ChevronLeft className="mr-1 h-4 w-4" /> Back
           </Button>
           {current !== 'execute' || !results ? (

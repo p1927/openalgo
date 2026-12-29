@@ -79,13 +79,16 @@ export interface BasketOrderResult {
   status: 'success' | 'error'
   orderid?: string
   message?: string
+  /** The broker reply was lost or unclear: the leg may be live. */
+  outcome_unknown?: boolean
 }
 
 export interface BasketOrderResponse {
   status: 'success' | 'error'
   message?: string
   results?: BasketOrderResult[]
-  mode?: 'live' | 'analyze'
+  /** `semi_auto`: only queued for approval in Action Center, nothing placed. */
+  mode?: 'live' | 'analyze' | 'semi_auto'
 }
 
 export const tradingApi = {

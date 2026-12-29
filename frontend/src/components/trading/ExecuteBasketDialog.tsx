@@ -50,7 +50,7 @@ export function ExecuteBasketDialog({
   const [rows, setRows] = useState<RowState[]>([])
   const [product, setProduct] = useState<ProductType>('NRML')
   const [pricetype, setPricetype] = useState<PriceType>('LIMIT')
-  const { submitting, results, submit, reset } = useBasketSubmit()
+  const { submitting, sent, notice, results, submit, reset } = useBasketSubmit()
   const wasOpenRef = useRef(false)
 
   // Reset only for a fresh open. While open, market updates reconcile by the
@@ -355,15 +355,28 @@ export function ExecuteBasketDialog({
           </div>
         </div>
 
+        {notice && (
+          <div
+            role="alert"
+            className="rounded-lg border border-rose-500/40 bg-rose-500/5 p-3 text-xs text-rose-600"
+          >
+            {notice}
+          </div>
+        )}
+
         <DialogFooter className="flex-row items-center justify-between sm:justify-between">
           <div className="text-xs text-muted-foreground">
             {includedRows.length} of {rows.length} legs selected
           </div>
           <div className="flex items-center gap-2">
             <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
-              {results ? 'Close' : 'Cancel'}
+              {results || sent ? 'Close' : 'Cancel'}
             </Button>
-            <Button onClick={handleExecute} disabled={!canSubmit || !!results} className="gap-1.5">
+            <Button
+              onClick={handleExecute}
+              disabled={!canSubmit || sent || !!results}
+              className="gap-1.5"
+            >
               <Send className="h-3.5 w-3.5" />
               {submitting ? 'Placing…' : `Execute (${includedRows.length})`}
             </Button>

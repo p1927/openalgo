@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { type BasketOrderItem, type BasketOrderResult, tradingApi } from '@/api/trading'
 import { isLegExecutable, type StrategyLeg } from '@/lib/strategyMath'
 import { showToast } from '@/utils/toast'
@@ -176,17 +176,80 @@ export function unfilledSymbols(orders: BasketOrderItem[], results: BasketOrderR
   return unfilled
 }
 
+const QUEUED_NOTICE =
+  'Queued for approval in Action Center: nothing is placed yet. Approve or reject it there; do not submit it again.'
+const UNKNOWN_NOTICE =
+  'No clear answer from the server: the order may have been placed. Check the order book before sending it again.'
+
+/** True when the server answered with a clear refusal (a 4xx, a timeout excepted), so nothing was placed. */
+function refused(err: unknown): boolean {
+  const status = (err as { response?: { status?: number } } | null)?.response?.status
+  return status !== undefined && status >= 400 && status < 500 && status !== 408
+}
+
 export function useBasketSubmit() {
   const [submitting, setSubmitting] = useState(false)
+  const [sent, setSent] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
   const [results, setResults] = useState<BasketOrderResult[] | null>(null)
   const [unfilled, setUnfilled] = useState<string[]>([])
+  const sentRef = useRef(false)
+  const inFlight = useRef(false)
 
+  /** A fresh open. Ignored while a send is in flight: closing the screen does not recall it. */
   const reset = useCallback(() => {
+    if (inFlight.current) return
+    sentRef.current = false
+    setSent(false)
+    setNotice(null)
     setResults(null)
     setUnfilled([])
   }, [])
 
-  /** Returns the outcome when the broker answered, null when nothing was placed. */
+  const release = () => {
+    sentRef.current = false
+    setSent(false)
+  }
+
+  /**
+   * The one send of this screen (OpenAlgo never deduplicates an order). It stays locked until `reset` unless
+   * nothing can have been placed. Returns null when there is no reply to read: locked already, refused,
+   * queued for approval, or unknown.
+   */
+  const sendOnce = async <T extends { status: string; mode?: string; message?: string }>(
+    send: () => Promise<T>,
+    failText: string
+  ): Promise<T | null> => {
+    if (sentRef.current) return null
+    sentRef.current = true
+    inFlight.current = true
+    setSent(true)
+    setNotice(null)
+    setSubmitting(true)
+    try {
+      const resp = await send()
+      if (resp.status !== 'success') release()
+      else if (resp.mode === 'semi_auto') {
+        setNotice(QUEUED_NOTICE)
+        return null
+      }
+      return resp
+    } catch (err) {
+      if (refused(err)) {
+        release()
+        showToast.error(err instanceof Error ? err.message : failText)
+      } else {
+        setNotice(UNKNOWN_NOTICE)
+        showToast.error(UNKNOWN_NOTICE)
+      }
+      return null
+    } finally {
+      inFlight.current = false
+      setSubmitting(false)
+    }
+  }
+
+  /** Returns the outcome when the broker answered, null when there is no per-leg result to read. */
   const submit = async (
     apiKey: string,
     strategyName: string,
@@ -212,38 +275,36 @@ export function useBasketSubmit() {
       }
       return null
     }
-    setSubmitting(true)
-    try {
-      const resp = await tradingApi.placeBasketOrder(apiKey, strategyName.trim(), built.orders)
-      if (resp.status !== 'success') {
-        showToast.error(resp.message || 'Basket order failed')
-        return null
-      }
-      // Top-level status is "success" even when individual legs were rejected:
-      // the per-leg results are the truth, so a rejected leg must be loud.
-      const list = resp.results ?? []
-      const failedSymbols = unfilledSymbols(built.orders, list)
-      const modeNote = resp.mode === 'analyze' ? ' (analyzer, no real orders)' : ''
-      setResults(list)
-      setUnfilled(failedSymbols)
-      const sent = built.orders.length
-      if (list.length === 0) {
-        showToast.error('Basket response carried no per-leg results; check the order book')
-      } else if (failedSymbols.length > 0) {
-        showToast.error(
-          `Basket partial: ${sent - failedSymbols.length} ok, ${failedSymbols.length} rejected or unconfirmed (of ${sent})${modeNote}. Review the legs and close any filled leg.`
-        )
-      } else {
-        showToast.success(`Basket placed: ${sent}/${sent} orders${modeNote}`)
-      }
-      return { results: list, unfilled: failedSymbols }
-    } catch (err) {
-      showToast.error(err instanceof Error ? err.message : 'Basket order failed')
+    const resp = await sendOnce(
+      () => tradingApi.placeBasketOrder(apiKey, strategyName.trim(), built.orders),
+      'Basket order failed'
+    )
+    if (!resp) return null
+    if (resp.status !== 'success') {
+      showToast.error(resp.message || 'Basket order failed')
       return null
-    } finally {
-      setSubmitting(false)
     }
+    // Top-level status is "success" even when individual legs were rejected:
+    // the per-leg results are the truth, so a rejected leg must be loud.
+    const list = resp.results ?? []
+    const failedSymbols = unfilledSymbols(built.orders, list)
+    const modeNote = resp.mode === 'analyze' ? ' (analyzer, no real orders)' : ''
+    setResults(list)
+    setUnfilled(failedSymbols)
+    // Every leg clearly refused: nothing is at the broker, so a corrected basket may go.
+    if (list.length > 0 && list.every((r) => r.status === 'error' && !r.outcome_unknown)) release()
+    const sentCount = built.orders.length
+    if (list.length === 0) {
+      showToast.error('Basket response carried no per-leg results; check the order book')
+    } else if (failedSymbols.length > 0) {
+      showToast.error(
+        `Basket partial: ${sentCount - failedSymbols.length} ok, ${failedSymbols.length} rejected or unconfirmed (of ${sentCount})${modeNote}. Review the legs and close any filled leg.`
+      )
+    } else {
+      showToast.success(`Basket placed: ${sentCount}/${sentCount} orders${modeNote}`)
+    }
+    return { results: list, unfilled: failedSymbols }
   }
 
-  return { submitting, results, unfilled, submit, reset }
+  return { submitting, sent, notice, results, unfilled, submit, sendOnce, reset }
 }

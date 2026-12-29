@@ -316,6 +316,7 @@ export default function Arbitrage() {
   const openTrade = useCallback(
     (row: SpreadRow) => {
       const dir = row.direction ?? 'SHORT_SPREAD'
+      basket.reset()
       setTradeRow(row)
       setTradeDir(dir)
       setLots('1')
@@ -323,7 +324,7 @@ export default function Arbitrage() {
       setProduct('NRML')
       prefillPrices(row, dir)
     },
-    [prefillPrices]
+    [prefillPrices, basket.reset]
   )
 
   const onChangeDir = useCallback(
@@ -739,11 +740,18 @@ export default function Arbitrage() {
             </div>
           )}
 
+          {(basket.notice || basket.unfilled.length > 0) && (
+            <div role="alert" className="text-xs text-rose-600">
+              {basket.notice ??
+                `${basket.unfilled.join(', ')} not placed. Any other leg may be working or filled; check the order book.`}
+            </div>
+          )}
+
           <DialogFooter>
             <Button variant="outline" onClick={() => setTradeRow(null)} disabled={submitting}>
               Cancel
             </Button>
-            <Button onClick={submitTrade} disabled={submitting}>
+            <Button onClick={submitTrade} disabled={submitting || basket.sent}>
               {submitting ? 'Placing…' : 'Place spread order'}
             </Button>
           </DialogFooter>
