@@ -454,7 +454,7 @@ export function PositionsPanel({
               {planBounds.map(([label, value, tone]) =>
                 value !== undefined && value !== null ? (
                   <span key={label} className={tone}>
-                    {label}: ₹{value}
+                    {label}: {Number.isFinite(value) ? `₹${value}` : 'Unlimited'}
                   </span>
                 ) : null
               )}
