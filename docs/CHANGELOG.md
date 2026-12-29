@@ -8,6 +8,15 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Sandbox orders part-fill against real market depth
+
+- **Where the broker's depth carries quantities, a sandbox order takes what each
+  level offers within its limit and the rest stays open.** The order book shows
+  the filled and pending quantity, each part is its own trade, brokerage is
+  charged once per order, and modify and cancel act on the pending part. With no
+  depth, including under the stock simulator, an order still fills whole, as
+  does an MIS exit after the square-off time.
+
 ### Charges and books on the money screens
 
 - **Banked profit and Safe to Withdraw are net of charges.** They showed gross
