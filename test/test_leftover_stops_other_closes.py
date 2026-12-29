@@ -12,12 +12,25 @@ PE = ("NIFTY30DEC2626000PE", "NFO", "NRML")
 @pytest.fixture
 def books(monkeypatch):
     rows = [
-        {"orderid": "9", "symbol": s, "exchange": "NFO", "product": "NRML", "action": "SELL",
-         "quantity": 75, "pricetype": "SL-M", "order_status": "trigger pending"}
+        {
+            "orderid": "9",
+            "symbol": s,
+            "exchange": "NFO",
+            "product": "NRML",
+            "action": "SELL",
+            "quantity": 75,
+            "pricetype": "SL-M",
+            "order_status": "trigger pending",
+        }
         for s in (CE[0], PE[0], "SBIN")
     ]
     reads = []
-    monkeypatch.setattr(reduce_only, "_orders", lambda *a: reads.append(a) or rows)
+
+    def orders(*args):
+        reads.append(args)
+        return rows
+
+    monkeypatch.setattr(reduce_only, "_orders", orders)
     monkeypatch.setattr(
         "services.gtt_orderbook_service.get_gtt_orderbook_with_auth",
         lambda *a, **k: (True, {"data": []}, 200),
@@ -26,7 +39,7 @@ def books(monkeypatch):
 
 
 def test_several_legs_are_named_from_one_read(books):
-    body = {}
+    body: dict = {}
     reduce_only.add_leftover_stops(body, "k", "t", "zerodha", False, legs=[CE, PE])
     assert CE[0] in body["warning"] and PE[0] in body["warning"]
     assert "SBIN" not in body["warning"]
@@ -34,7 +47,7 @@ def test_several_legs_are_named_from_one_read(books):
 
 
 def test_no_closed_leg_names_nothing(books):
-    body = {}
+    body: dict = {}
     reduce_only.add_leftover_stops(body, "k", "t", "zerodha", False, legs=[])
     assert body == {} and not books
 
@@ -53,9 +66,17 @@ def test_a_live_smart_order_to_zero_warns(books, monkeypatch):
     monkeypatch.setattr(smart, "import_broker_module", lambda name: Broker)
     monkeypatch.setattr(smart, "get_analyze_mode", lambda: False)
     monkeypatch.setattr(smart.bus, "publish", lambda event: None)
-    order = {"symbol": CE[0], "exchange": "NFO", "product": "NRML", "action": "SELL",
-             "quantity": "75", "position_size": "0", "apikey": "k", "strategy": "s",
-             "pricetype": "MARKET"}
+    order = {
+        "symbol": CE[0],
+        "exchange": "NFO",
+        "product": "NRML",
+        "action": "SELL",
+        "quantity": "75",
+        "position_size": "0",
+        "apikey": "k",
+        "strategy": "s",
+        "pricetype": "MARKET",
+    }
 
     ok, response, status = smart.place_smart_order_with_auth(order, "t", "zerodha", dict(order))
 
