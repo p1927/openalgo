@@ -89,3 +89,39 @@ def close_position(symbol, auth):  # noqa: ANN001
     url = _trade_url(f"/v2/positions/{clean}")
     status, payload = alpaca_request("DELETE", url, auth)
     return status, payload
+
+
+def _bulk_delete(path: str, auth) -> list:  # noqa: ANN001
+    """Alpaca's bulk DELETE answers 207 with one {status, ...} per item. Anything else is a failure."""
+    status, payload = alpaca_request("DELETE", _trade_url(path), auth)
+    if status >= 300 or not isinstance(payload, list):
+        raise RuntimeError(f"Alpaca DELETE {path} failed ({status}): {payload}")
+    return payload
+
+
+def _accepted(item: dict) -> bool:
+    return 200 <= int(item.get("status") or 0) < 300
+
+
+def close_all_positions(current_api_key, auth):  # noqa: ANN001
+    """Success only when Alpaca accepted the square-off of every open position."""
+    try:
+        results = _bulk_delete("/v2/positions", auth)
+    except RuntimeError as exc:
+        logger.error("%s", exc)
+        return {"status": "error", "message": str(exc)}, 502
+    failed = [str(item.get("symbol")) for item in results if not _accepted(item)]
+    if failed:
+        message = f"Could not square off, still open: {', '.join(failed)}"
+        logger.error("Alpaca close all: %s", message)
+        return {"status": "error", "message": message}, 502
+    message = "All Open Positions Squared Off" if results else "No Open Positions Found"
+    return {"status": "success", "message": message}, 200
+
+
+def cancel_all_orders_api(data, auth):  # noqa: ANN001
+    """(cancelled ids, failed ids). Raises when the request itself failed, never an empty success."""
+    results = _bulk_delete("/v2/orders", auth)
+    cancelled = [item.get("id") for item in results if _accepted(item)]
+    failed = [item.get("id") for item in results if not _accepted(item)]
+    return cancelled, failed
