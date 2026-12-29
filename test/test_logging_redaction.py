@@ -268,3 +268,57 @@ def test_callback_credentials_never_reach_the_json_error_sink():
 )
 def test_bot_token_url_password_and_secret_key_are_redacted(text):
     assert "FAKEsentinel" not in redact_text(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "bearer bonds rose today",
+        "The bearer of bad news.",
+        "Bearer authentication failed for this broker",
+        "the bearer bonds in SENSEX closed flat",
+    ],
+)
+def test_prose_after_bearer_is_left_alone(text):
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Bearer FAKEsentinel0secret",
+        "bearer SENTINEL",
+        "Bearer fakesentinelwithoutdigits",
+        "Bearer abcd+FAKEsentinel/ef==",
+        "Bearer token FAKEsentinel0secret",
+        "Bearer userid FAKEsentinel0secret",
+        "Authorization: Bearer userid fakesentinel",
+        "password=abc&FAKEsentinel",
+        "https://h/q?password=abc&FAKEsentinel",
+        "https://h/q?api_key=x&totp=FAKEsentinel&apisecret=FAKEsentinel",
+        "https://h/q?token=x&pin=FAKEsentinel&jKey=FAKEsentinel",
+    ],
+)
+def test_credential_is_still_masked(text):
+    out = redact_text(text)
+    assert "FAKEsentinel" not in out and "SENTINEL" not in out
+    assert "abcd+" not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://h/q?api_key=FAKEsentinel&s=NIFTY&exchange=NSE",
+        "api_key=FAKEsentinel",
+        "password: 'FAKEsentinel'",
+        "Authorization: Bearer FAKEsentinel0secret",
+        "{'Authorization': 'Bearer USER1234 FAKEsentinel0'}",
+        "Received authorization code: FAKEsentinel",
+        "The code is FAKEsentinel",
+        "https://h/cb?tokenId=FAKEsentinel&s=NIFTY",
+    ],
+)
+def test_a_second_pass_changes_nothing_and_the_query_survives(text):
+    once = redact_text(text)
+    assert "FAKEsentinel" not in once and redact_text(once) == once
+    assert ("NIFTY" in once) == ("NIFTY" in text)

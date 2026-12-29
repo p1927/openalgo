@@ -119,3 +119,69 @@ def test_a_failed_exit_slice_says_how_much_was_closed(monkeypatch):
     (success, response, _), sent = _smart(monkeypatch, 3900, 0, fail_after=1)
 
     assert not success and response["closed_quantity"] == sent[0][1] == 1755
+
+
+def _close(monkeypatch, held, fail_after=None):
+    """A paper position close (Close All, row close, square-off) through the real close_position."""
+    from types import SimpleNamespace
+
+    from sandbox import order_manager, position_manager, replay_pass
+
+    sent = []
+
+    class Manager:
+        def __init__(self, user_id):
+            pass
+
+        def place_order(self, order, prefetched_quote=None):
+            if len(sent) == fail_after:
+                return False, {"status": "error", "message": "no quote"}, 400
+            sent.append((order["action"], order["quantity"]))
+            return True, {"status": "success", "orderid": f"o{len(sent)}"}, 200
+
+    class Query:
+        def __getattr__(self, _name):
+            return lambda *a, **k: self
+
+        def first(self):
+            return SimpleNamespace(quantity=held)
+
+    monkeypatch.setattr(replay_pass, "end_previous_pass", lambda: None)
+    monkeypatch.setattr(position_manager, "SandboxPositions", SimpleNamespace(query=Query()))
+    monkeypatch.setattr(position_manager, "resting_market_orders", lambda *a: [])
+    monkeypatch.setattr(order_manager, "OrderManager", Manager)
+    monkeypatch.setattr(freeze_slices, "get_freeze_qty_for_option", lambda symbol, exchange: 1800)
+    monkeypatch.setattr(freeze_slices, "_lot_size", lambda symbol, exchange: 65)
+    manager = position_manager.PositionManager.__new__(position_manager.PositionManager)
+    manager.user_id = "u"
+    return manager.close_position("NIFTY30DEC2624000CE", "NFO", "NRML"), sent
+
+
+@pytest.mark.parametrize("held,action", [(3900, "SELL"), (-3900, "BUY"), (65, "SELL")])
+def test_a_position_close_above_the_freeze_goes_in_whole_lot_slices(monkeypatch, held, action):
+    (success, response, status), sent = _close(monkeypatch, held)
+
+    assert success and status == 200, response
+    assert {a for a, _ in sent} == {action} and sum(q for _, q in sent) == abs(held)
+    assert all(q <= 1800 for _, q in sent)
+    assert response["orderid"] == f"o{len(sent)}"
+    assert response.get("orderids", ["o1"]) == [f"o{i + 1}" for i in range(len(sent))]
+
+
+def test_a_position_close_stopped_part_way_says_how_much_went(monkeypatch):
+    (success, response, _), sent = _close(monkeypatch, 3900, fail_after=1)
+
+    assert not success and response["closed_quantity"] == 1755
+    assert "Exit only partly placed: 1755 of 3900" in response["message"]
+
+
+def test_a_contract_with_no_lot_data_is_still_closed(monkeypatch):
+    from sandbox import position_manager
+
+    def unreadable(*_args):
+        raise RuntimeError("no symbol table")
+
+    monkeypatch.setattr(position_manager, "exit_slices", unreadable)
+    (success, _, _), sent = _close(monkeypatch, 3900)
+
+    assert success and sent == [("SELL", 3900)]

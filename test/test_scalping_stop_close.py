@@ -603,3 +603,22 @@ def test_the_page_hears_how_many_of_a_split_order_were_placed(
     desk.clock.run(5)
     counts = [(data["successful"], data["total"], data["caller_tells"]) for data in said]
     assert counts == [(3 if second == "fill" else 2, 3, caller_tells)]
+
+
+def test_a_row_close_names_the_order_left_resting(desk, broker_with_many, monkeypatch) -> None:
+    """D696: the row's Close sends the whole position, so a resting stop order is left over."""
+    stop = {**LEG_OF_STOP._asdict(), "action": "SELL", "quantity": 75, "orderid": "9"}
+    monkeypatch.setattr(
+        "services.reduce_only_service._orders",
+        lambda *_a: [{**stop, "pricetype": "SL-M", "order_status": "trigger pending"}],
+    )
+    monkeypatch.setattr(
+        "services.gtt_orderbook_service.get_gtt_orderbook_with_auth",
+        lambda *a, **k: (True, {"data": []}, 200),
+    )
+    answers: list[tuple] = []
+    desk.clock.at(0, lambda: answers.append(close_leg(desk, LEG_OF_STOP)))
+    desk.clock.run(20)
+    ((body, code),) = answers
+    assert code == 200
+    assert "order 9 (SELL 75 SL-M)" in body["warning"]

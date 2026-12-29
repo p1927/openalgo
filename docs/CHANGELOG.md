@@ -8,6 +8,27 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Paper: order faults
+
+- **Two resting delivery (CNC) sells of the same shares no longer both fill**:
+  the second is rejected when its price comes, instead of leaving a delivery
+  short with no margin.
+
+### Typed quantities stay as typed, and failures say why
+
+- **A number box no longer rewrites what you are typing**: an emptied box plus
+  "5" could become 15 (1005 in a Flow order), and typing units in the order
+  ticket could multiply them. The lot rounding now happens when you leave the box.
+- **The Order Book's Modify button is off while the price, trigger or quantity
+  is empty**: a price of 0 was ignored while the change was reported as made.
+- **A paper order cancelled at the close says why** in the Order Book.
+- **Approve All gives the reason for each order that failed.**
+- **A paper position close above the freeze quantity goes in whole-lot orders**
+  (Close All, row close and square-off), as live exits do.
+- **A part close names a resting stop or limit order larger than what is left**
+  (approved or stop-loss closes, smart orders to a smaller size), and the
+  scalping row's Close names what rests on the position. Nothing is cancelled.
+
 ### A queued entry no longer waits for approval forever
 
 - **An order queued with `expires_at` is withdrawn, unsent, once that time

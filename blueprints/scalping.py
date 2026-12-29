@@ -870,7 +870,15 @@ def close_leg():
         auth = (api_key, auth_token, broker)
         answer = monitor.close_by_hand(leg, mode, action, quantity, auth)
     _ok, response, status_code = answer.for_trader(symbol)
-    return jsonify({**response, "is_shown": answer.is_shown_in_analyze}), status_code
+    body = {**response, "is_shown": answer.is_shown_in_analyze}
+    if _ok and answer.has_sent and not answer.queued:
+        from services.reduce_only_service import add_leftover_stops
+
+        # The row's Close sends the whole position, so what rests on it is left over (D696).
+        add_leftover_stops(
+            body, api_key, auth_token, broker, mode == "analyze", symbol, exchange, product
+        )
+    return jsonify(body), status_code
 
 
 @scalping_bp.route("/scalping/api/close_all", methods=["POST"])

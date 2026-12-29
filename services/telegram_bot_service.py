@@ -53,7 +53,7 @@ from services.telegram_bot_reconnect import (
 )
 from utils import real_threading
 from utils.constants import CRYPTO_BROKERS
-from utils.logging import get_logger
+from utils.logging import get_logger, redact_outbound
 
 if TYPE_CHECKING:
     from threading import Event, Thread
@@ -1027,13 +1027,31 @@ class TelegramBotService:
         """A new python-telegram-bot Application with every handler attached."""
         from telegram.ext import (
             Application,
+            BaseRateLimiter,
             CallbackQueryHandler,
             CommandHandler,
             MessageHandler,
             filters,
         )
 
-        application = Application.builder().token(self.bot_token).build()
+        class RedactedSends(BaseRateLimiter):
+            """Not a rate limit: PTB's one hook that every Bot API call passes through."""
+
+            async def initialize(self) -> None:
+                pass
+
+            async def shutdown(self) -> None:
+                pass
+
+            async def process_request(
+                self, callback, args, kwargs, endpoint, data, rate_limit_args
+            ):
+                data.update(redact_outbound(data))  # in place: ``args`` holds this dict
+                return await callback(*args, **kwargs)
+
+        application = (
+            Application.builder().token(self.bot_token).rate_limiter(RedactedSends()).build()
+        )
         commands = {
             "start": self.cmd_start,
             "help": self.cmd_help,

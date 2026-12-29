@@ -41,7 +41,7 @@ from services.agent import (
 )
 from services.agent.chat_app_commands import Command, Pressed, Reply, list_at, object_at
 from services.alerts.channels.slack import escape
-from utils.logging import get_logger
+from utils.logging import get_logger, redact_outbound
 
 logger = get_logger(__name__)
 
@@ -119,10 +119,11 @@ class SlackApi:
         try:
             url = f"{API_BASE}/{method}"
             headers = {"Authorization": f"Bearer {self._token}"}
+            payload = redact_outbound(dict(payload))
             if method in FORM_METHODS:
-                response = self._client.post(url, data=dict(payload), headers=headers)
+                response = self._client.post(url, data=payload, headers=headers)
             else:
-                response = self._client.post(url, json=dict(payload), headers=headers)
+                response = self._client.post(url, json=payload, headers=headers)
             body = response.json()
         except (httpx.HTTPError, ValueError) as exc:
             logger.warning("Slack %s failed: %s", method, type(exc).__name__)
@@ -418,7 +419,7 @@ def _respond(url: str, text: str, blocks: list[dict[str, Any]] | None = None) ->
     if blocks:
         body["blocks"] = blocks
     try:
-        response = _shared_client().post(url, json=body)
+        response = _shared_client().post(url, json=redact_outbound(body))
     except httpx.HTTPError as exc:
         logger.warning("A Slack reply failed: %s", type(exc).__name__)
         return False

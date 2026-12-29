@@ -24,6 +24,7 @@ from services.position_strategies_service import strategy_positions
 from services.positionbook_service import get_positionbook
 from services.tradebook_service import get_tradebook
 from utils import runtime
+from utils.freeze_slices import partly_sent
 from utils.latency_monitor import track_latency
 from utils.logging import get_logger
 from utils.position_read import says_no_positions
@@ -750,6 +751,14 @@ def close_position():
                 if response and "message" in response
                 else "Failed to close position (broker did not return order ID).",
             }
+            if partly_sent(response):
+                from services.reduce_only_service import name_stops_after_partial
+
+                response_data["closed_quantity"] = response["closed_quantity"]
+                name_stops_after_partial(
+                    response_data, get_api_key_for_tradingview(login_username),
+                    auth_token, broker_name, False, order_data,
+                )
             if res and hasattr(res, "status") and isinstance(res.status, int) and res.status >= 400:
                 status_code = res.status  # Use broker's HTTP error code if available
             else:
@@ -1559,12 +1568,11 @@ def approve_all_pending_orders():
             "from another screen and not sent again"
         )
 
-    # The page shows only ``message``: a refused close says why, and what to cancel, only here.
-    for failed in failed_executions:
-        if str(failed["error"]).startswith(
-            ("Exit not sent:", "Left pending:", "Expired:", "Not sent:")
-        ):
-            message += f". Order {failed['order_id']}: {failed['error']}"
+    # The page shows only ``message``, so every failure says why here; a long batch is capped.
+    for failed in failed_executions[:5]:
+        message += f". Order {failed['order_id']}: {str(failed['error']).rstrip('.')}"
+    if len(failed_executions) > 5:
+        message += f". {len(failed_executions) - 5} more failed: see each order in the Action Center"
 
     result = {
         "status": status,

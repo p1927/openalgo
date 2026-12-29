@@ -26,6 +26,7 @@ import pytest
 from flask import Flask
 
 import blueprints.chartink as chartink
+import database.settings_db as settings_db
 import restx_api  # noqa: F401 - imported first, as the app does, to settle its import cycle
 import services.place_order_service as place_order_service
 import services.place_smart_order_service as place_smart_order_service
@@ -73,6 +74,10 @@ def recorded(monkeypatch):
         calls["smart"].append((order_data, api_key))
         return True, {"status": "success", "orderid": "2"}, 200
 
+    # The queue reads the Sandbox/Live mode when an order is asked and again when it is
+    # sent; this file has no settings table.
+    monkeypatch.setattr(chartink, "get_analyze_mode", lambda: False)
+    monkeypatch.setattr(settings_db, "get_analyze_mode", lambda: False)
     monkeypatch.setattr(chartink.requests, "post", post)
     monkeypatch.setattr(place_order_service, "place_order", place)
     monkeypatch.setattr(place_smart_order_service, "place_smart_order", smart)

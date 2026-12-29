@@ -43,6 +43,7 @@ from sandbox.session_boundary import (
 from services.contract_session import EXPIRY_DAY_RULE_EXCHANGES, contract_session_window
 from services.market_data_service import get_market_data_service
 from services.quotes_service import get_multiquotes, get_quotes
+from utils.freeze_slices import exit_slices, place_paper_slices
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -1220,7 +1221,16 @@ class PositionManager:
                 "strategy": "AUTO_SQUARE_OFF",
             }
 
-            success, response, status_code = order_manager.place_order(order_data)
+            # Above the freeze quantity a close goes in whole-lot slices, as live (Trade D676).
+            try:
+                slices = exit_slices(symbol, exchange, quantity)
+            except Exception:  # an unknown contract must not stop the close
+                logger.exception(f"No freeze slicing for {symbol}")
+                slices = [quantity]
+
+            success, response, status_code = place_paper_slices(
+                order_manager.place_order, order_data, slices
+            )
 
             if success:
                 logger.info(f"Position close order placed: {symbol} {action} {quantity}")
@@ -1230,6 +1240,7 @@ class PositionManager:
                         "status": "success",
                         "message": f"Position close order placed for {symbol}",
                         "orderid": response.get("orderid"),
+                        **({"orderids": response["orderids"]} if "orderids" in response else {}),
                         "mode": "analyze",
                     },
                     200,
