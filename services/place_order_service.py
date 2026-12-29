@@ -6,6 +6,7 @@ from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, OrderFailedEvent, OrderPlacedEvent
 from restx_api.schemas import OrderSchema
+from utils.freeze_slices import unanswered_message
 from utils.broker_backpressure import BrokerBusyError
 from utils.constants import (
     REQUIRED_ORDER_FIELDS,
@@ -311,7 +312,7 @@ def place_order_with_auth(
         message = refusal_reason(response_data) or "Failed to place order"
         if unanswered:
             # The broker caught the lost response itself and reported a failure.
-            message = UNANSWERED_ORDER_MESSAGE
+            message = unanswered_message(response_data)
         error_response = {"status": "error", "message": message}
         bus.publish(
             OrderFailedEvent(

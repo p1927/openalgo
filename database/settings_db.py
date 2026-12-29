@@ -1,6 +1,7 @@
 # database/settings_db.py
 
 import base64
+import functools
 import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -9,7 +10,7 @@ from contextvars import ContextVar
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-from sqlalchemy import Boolean, Column, Integer, MetaData, String, Text, create_engine
+from sqlalchemy import Boolean, Column, Integer, String, Text, create_engine
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import scoped_session, sessionmaker
 from sqlalchemy.pool import NullPool
@@ -92,6 +93,72 @@ def init_db():
 _paper: ContextVar[bool] = ContextVar("paper_trading", default=False)
 carry_across_hub(_paper)
 
+# Fork (Trade D710): the venue one send was checked or asked in.
+_pinned: ContextVar[bool | None] = ContextVar("pinned_analyze_mode", default=None)
+carry_across_hub(_pinned)
+
+
+@contextmanager
+def analyze_mode_pinned(mode: bool | None) -> Iterator[None]:
+    """Read the Sandbox/Live mode as ``mode`` inside this block, whatever the switch does meanwhile.
+
+    For the stretch between checking the mode (or taking the request) and the send, which reads
+    it again: an order never changes venue in between. None reads the real switch again, for a
+    check that must see it flip. ``paper_trading`` still wins.
+    """
+    token = _pinned.set(mode)
+    try:
+        yield
+    finally:
+        _pinned.reset(token)
+
+
+def mode_change_refusal(asked: bool | None) -> str | None:
+    """Why something asked for in ``asked`` mode (True: Sandbox) must not be sent now, or None.
+
+    For what is held for later: a queue, a waiting run, an approval button. None asked: unknown,
+    it follows the current mode.
+    """
+    if asked is None:
+        return None
+    try:
+        if bool(get_analyze_mode()) == asked:
+            return None
+    except Exception:
+        logger.exception("Could not read the Sandbox/Live mode before sending")
+        return "OpenAlgo could not read the Sandbox or Live mode, so nothing was sent. Try again."
+    return mode_changed_message(asked)
+
+
+def mode_changed_message(asked: bool) -> str:
+    was, now = ("Sandbox", "Live") if asked else ("Live", "Sandbox")
+    return (
+        f"This was asked in {was} mode and OpenAlgo is now in {now} mode, so nothing was sent. "
+        "Ask again if you still want it."
+    )
+
+
+def read_analyze_mode() -> bool | None:
+    """The mode to pin or remember, or None when it cannot be read: the send's own read decides."""
+    try:
+        return bool(get_analyze_mode())
+    except Exception:
+        logger.exception("Could not read the Sandbox/Live mode")
+        return None
+
+
+def one_destination(send):
+    """Run ``send`` in one venue: the mode as it is now, unless a caller already pinned one."""
+
+    @functools.wraps(send)
+    def pinned(*args, **kwargs):
+        if _pinned.get() is not None:
+            return send(*args, **kwargs)
+        with analyze_mode_pinned(read_analyze_mode()):
+            return send(*args, **kwargs)
+
+    return pinned
+
 
 @contextmanager
 def paper_trading() -> Iterator[None]:
@@ -121,6 +188,9 @@ def get_analyze_mode():
         return True
     if _paper.get():
         return True
+    pinned = _pinned.get()
+    if pinned is not None:
+        return pinned
     cache_key = "analyze_mode"
 
     # Check cache first. One get, never a membership test then a subscript:
