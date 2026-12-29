@@ -855,6 +855,7 @@ export default function Scalping() {
     try {
       await trackClose(CLOSE_ALL, async () => {
         const res = await scalpingApi.closeAll()
+        if (res.warning) showToast.warning(res.warning, 'orders')
         if (res.status !== 'success' && !res.is_shown) {
           showToast.error(res.message ?? 'Close all failed', 'orders')
         } else if (res.message && res.left_out?.length) {

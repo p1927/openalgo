@@ -221,6 +221,7 @@ export default function StrategyDetail() {
           ? 'Run stopped'
           : 'Stop requested: exit orders are pending'
       )
+      if (result.warning) showToast.warning(result.warning)
       setConfirmStop(false)
       invalidateAll()
     },
@@ -235,6 +236,7 @@ export default function StrategyDetail() {
           ? 'Leg closed: last open leg, run stopped'
           : 'Leg close requested: exit order is pending'
       )
+      if (result.warning) showToast.warning(result.warning)
       setClosingLegId(null)
       invalidateAll()
     },
