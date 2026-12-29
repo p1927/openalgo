@@ -419,3 +419,17 @@ describe('OptionChainPanel', () => {
     expect(screen.queryByLabelText('Buy NIFTY01SEP2624200PE')).not.toBeInTheDocument()
   })
 })
+
+describe('OptionChainPanel stale leg (replay)', () => {
+  it("marks an earlier session's close and says what the mark means", async () => {
+    getAllUnderlyings.mockResolvedValue({ status: 'success', data: ['NIFTY'] })
+    getExpiry.mockResolvedValue({ status: 'success', data: ['01-SEP-26'] })
+    const data = chain()
+    const ce = data.chain[0].ce
+    if (ce) ce.stale = true
+    useOptionChainLive.mockReturnValue(live({ data }))
+    renderPanel()
+    expect(await screen.findByText('127.50*')).toBeInTheDocument()
+    expect(screen.getByText(/not traded on this day/i)).toBeInTheDocument()
+  })
+})

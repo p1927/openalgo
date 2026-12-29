@@ -43,23 +43,19 @@ def order_quantity_refusal(quantity, exchange) -> str | None:
     return f"Quantity must be a positive whole number (fractions only on crypto), got {quantity!r}"
 
 
-def _coerce_quantity_to_int(data):
-    """Convert quantity and position_size from float to int for non-crypto exchanges.
+def _coerce_quantity_to_int(data, field="quantity"):
+    """Convert an order size from float to int for non-crypto exchanges.
 
-    Raises ValidationError if a fractional value (e.g. 1.9) is sent
+    Raises ValidationError if a fractional size (e.g. 1.9) is sent
     to a non-crypto exchange, since brokers like Zerodha only accept integers.
     """
-    if data.get("exchange") in CRYPTO_EXCHANGES:
-        return data
-    for name in ("quantity", "position_size"):
-        if name not in data:
-            continue
-        value = data[name]
+    if data.get("exchange") not in CRYPTO_EXCHANGES and field in data:
+        value = data[field]
         if value != int(value):
             raise ValidationError(
-                {name: [f"Fractional {name} ({value}) is not allowed for non-crypto exchanges."]}
+                {field: [f"Fractional {field} ({value}) is not allowed for non-crypto exchanges."]}
             )
-        data[name] = int(value)
+        data[field] = int(value)
     return data
 
 
@@ -132,7 +128,7 @@ class SmartOrderSchema(Schema):
 
     @post_load
     def coerce_quantity(self, data, **kwargs):
-        return _coerce_quantity_to_int(data)
+        return _coerce_quantity_to_int(_coerce_quantity_to_int(data), "position_size")
 
 
 class ModifyOrderSchema(Schema):

@@ -499,10 +499,16 @@ class ExecutionEngine:
                 # Update order status to complete if it's still open (race condition cleanup)
                 if order.order_status == "open":
                     # Conditional, so two engines that both find the orphan
-                    # trade complete the order (and announce the fill) once.
+                    # trade complete the order (and announce the fill) once. A part-filled
+                    # order is also "open" with a trade (Trade D679): this engine's copy may
+                    # predate the part, so the row itself must show nothing filled.
                     cleaned = db_session.execute(
                         update(SandboxOrders)
-                        .where(SandboxOrders.id == order.id, SandboxOrders.order_status == "open")
+                        .where(
+                            SandboxOrders.id == order.id,
+                            SandboxOrders.order_status == "open",
+                            func.coalesce(SandboxOrders.filled_quantity, 0) == 0,
+                        )
                         .values(
                             order_status="complete",
                             average_price=existing_trade.price,
@@ -818,7 +824,8 @@ class ExecutionEngine:
         locked = False
         try:
             book = self._depth_book(order, now)
-            key = (order.symbol, order.exchange, order.action)
+            # per replay pass: a new pass meets the same recorded book again, untouched
+            key = (order.symbol, order.exchange, order.action, run_id)
 
             # Generate trade ID
             tradeid = self._generate_trade_id()
@@ -992,9 +999,12 @@ class ExecutionEngine:
     def _depth_book(order, now):
         """The real depth this fill must take from, or None to fill the order whole.
 
+        A fill reached by a replayed bar has no book: the one served is the replay clock's.
         An MIS exit filling once its square-off time has passed fills whole: the session has no
         later chance for a remainder, and an exit is never stranded.
         """
+        if replay_range.filling_from_bars():
+            return None
         if order.product == "MIS":
             from sandbox.squareoff_manager import SquareOffManager
 
