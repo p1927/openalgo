@@ -141,6 +141,10 @@ def _passed_trigger_refusal(symbol, exchange, action: str, trigger, quote=None) 
     return f"Trigger price for a {action} stop order must be {side} the last price {ltp}"
 
 
+def _broker_stamp(stamp) -> str:
+    return stamp.strftime("%Y-%m-%d %H:%M:%S")
+
+
 class OrderManager:
     """Manages sandbox orders for sandbox mode"""
 
@@ -497,6 +501,7 @@ class OrderManager:
                     # ordering again. Rejections are audited via the order's own
                     # strategy/rejection_reason instead.
                     order_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
+                    broker_timestamp=expiry_reference_now().astimezone(IST),
                 )
 
                 db_session.add(order)
@@ -1352,6 +1357,7 @@ class OrderManager:
                         "rejection_reason": order.rejection_reason
                         or "",  # Include rejection reason
                         "timestamp": order.order_timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                        "broker_timestamp": _broker_stamp(order.broker_timestamp or order.order_timestamp),
                         "strategy": order.strategy or "",
                     }
                 )
@@ -1412,6 +1418,7 @@ class OrderManager:
                         "filled_quantity": order.filled_quantity,
                         "pending_quantity": order.pending_quantity,
                         "timestamp": order.order_timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                        "broker_timestamp": _broker_stamp(order.broker_timestamp or order.order_timestamp),
                         "strategy": order.strategy or "",
                     },
                     "mode": "analyze",
