@@ -1305,6 +1305,7 @@ class PositionManager:
                         "average_price": round(price, 2),  # Round to 2 decimal places
                         "price": round(price, 2),  # Round to 2 decimal places
                         "trade_value": trade_value,  # Trade value already rounded above
+                        "total_charges": float(trade.total_charges or 0),  # what the funds were debited
                         "product": trade.product,
                         "strategy": trade.strategy or "",
                         "timestamp": trade.trade_timestamp.strftime("%Y-%m-%d %H:%M:%S"),
