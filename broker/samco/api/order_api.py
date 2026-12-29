@@ -14,7 +14,13 @@ from broker.samco.mapping.transform_data import (
 from database.token_db import get_br_symbol, get_oa_symbol, get_symbol, get_token
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import (
+    EMPTY_BOOK_MESSAGE_FIELDS,
+    carries_book,
+    read_position_book,
+    refuse_smart_order_on_read_failure,
+    says_no_positions,
+)
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 
@@ -91,13 +97,16 @@ def get_positions(auth):
     DAY alone leaves a carried-forward position looking flat. A position in both
     books is taken from NET, the current holding; DAY covers only today's trades.
 
-    If either book cannot be read the whole read is an error: half a book must
-    not pass as flat.
+    A book Samco answers as empty ("No data") contributes no rows. If either
+    book cannot be read the whole read is an error: half a book must not pass
+    as flat.
     """
     merged = {}
     for position_type in ("DAY", "NET"):
         response = _get_position_type(auth, position_type)
         if not _position_book_ok(response):
+            if says_no_positions(response, EMPTY_BOOK_MESSAGE_FIELDS["samco"]):
+                continue
             detail = response.get("statusMessage") if isinstance(response, dict) else None
             message = (
                 f"Could not read the {position_type} position book: "
@@ -156,7 +165,10 @@ def _position_book_ok(positions_data):
     """
     if not isinstance(positions_data, dict):
         return False
-    return str(positions_data.get("status", "")).lower() == "success"
+    return (
+        carries_book(positions_data, "positionDetails")
+        and str(positions_data.get("status", "")).lower() == "success"
+    )
 
 
 def _get_cached_positions(auth):

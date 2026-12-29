@@ -17,6 +17,7 @@ from utils.broker_backpressure import BrokerBusyError, BusyResponse, busy_respon
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
+    carries_book,
     refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
@@ -134,11 +135,10 @@ def _position_book_ok(positions_data):
         return True
     if not isinstance(positions_data, dict):
         return False
-    if positions_data.get("stat") == "Ok" or positions_data.get("status") == "SUCCESS":
-        return True
-    if positions_data.get("stat") or positions_data.get("status"):
+    success = positions_data.get("stat") == "Ok" or positions_data.get("status") == "SUCCESS"
+    if not success and (positions_data.get("stat") or positions_data.get("status")):
         return False
-    return "positions" in positions_data or "data" in positions_data
+    return carries_book(positions_data, "positions") or "data" in positions_data
 
 
 def _read_positions(auth):

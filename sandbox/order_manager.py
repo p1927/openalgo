@@ -27,6 +27,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from database.sandbox_db import SandboxOrders, SandboxPositions, SandboxTrades, db_session
 from database.symbol import SymToken
 from database.token_db import get_symbol_info
+from sandbox import price_bands
 from sandbox.fund_manager import FundManager
 from sandbox.position_locks import holds_position_lock
 from sandbox.position_manager import expired_contract_refusal
@@ -198,6 +199,10 @@ class OrderManager:
                 price = None
             if price_type in ("MARKET", "LIMIT"):
                 trigger_price = None
+
+            refusal = price_bands.refusal(symbol, exchange, price, trigger_price)
+            if refusal:
+                return False, {"status": "error", "message": refusal, "mode": "analyze"}, 400
 
             refusal = expired_contract_refusal(symbol, exchange)
             if refusal:
@@ -893,6 +898,8 @@ class OrderManager:
 
             # Only what this modify sends: a row that predates the rule can still be resized
             refusal = exchange_rule_refusal(
+                order.symbol, order.exchange, changes.get("price"), changes.get("trigger_price")
+            ) or price_bands.refusal(
                 order.symbol, order.exchange, changes.get("price"), changes.get("trigger_price")
             )
             if not refusal and order.order_status == "trigger pending" and ("price" in changes or "trigger_price" in changes):

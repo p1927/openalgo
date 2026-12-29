@@ -171,17 +171,14 @@ def get_trade_book(auth):
     return [normalize_trade(trade) for trade in result]
 
 
-def get_positions(auth, strict=False):
+def get_positions(auth):
     """Fetch positions from V2 API and normalize to old field names.
 
     Args:
         auth: The AliceBlue session token.
-        strict: Read AliceBlue's answer by its published meaning, which the
-            smart order needs. "Failed to retrieve the position book" is the
-            text of EC919, a read that failed, so it is an error here, the
-            same as the bare code. The smart order and close all pass True.
-            The Positions page (strict False) keeps reading it as an empty
-            book, as it always has.
+
+    "Failed to retrieve the position book" is the text of EC919, a read that
+    failed, so it is an error, the same as the bare code.
     """
     response = get_api_response("/open-api/od/v1/positions", auth)
     result = _extract_result(response)
@@ -193,8 +190,7 @@ def get_positions(auth, strict=False):
         # is empty, even when the HTTP error text reads "404 Not Found".
         if isinstance(msg, str) and msg.startswith(_REQUEST_FAILURE_PREFIXES):
             return {"stat": "Not_Ok", "emsg": msg}
-        failed_to_retrieve = "Failed to retrieve" in msg and not strict
-        if "No position" in msg or "not found" in msg.lower() or failed_to_retrieve:
+        if "No position" in msg or "not found" in msg.lower():
             logger.debug(f"No positions found: {msg}")
             return []
         return {"stat": "Not_Ok", "emsg": msg or "Failed to fetch positions"}
@@ -303,7 +299,7 @@ def _position_book_ok(positions_data):
 
 def _read_positions(auth):
     """Read the book an order is sized from, or raise PositionReadError."""
-    return read_position_book("aliceblue", lambda: get_positions(auth, strict=True), _position_book_ok)
+    return read_position_book("aliceblue", lambda: get_positions(auth), _position_book_ok)
 
 
 def _get_cached_positions(auth):

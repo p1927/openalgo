@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/api/trading', () => ({ tradingApi: mocks }))
 vi.mock('@/utils/toast', () => ({
-  showToast: { success: vi.fn(), error: vi.fn() },
+  showToast: { success: vi.fn(), error: vi.fn(), leftover: vi.fn() },
   toast: { warning: mocks.toastWarning },
 }))
 vi.mock('@/stores/authStore', () => ({
