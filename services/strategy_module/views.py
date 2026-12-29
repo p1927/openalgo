@@ -55,6 +55,7 @@ import math
 from typing import Any
 
 from database import strategy_module_db as store
+from services.strategy_module import order_dispatch
 from services.strategy_module.order_dispatch import resolve_live_auth
 from utils.logging import get_logger
 
@@ -201,7 +202,7 @@ def strategy_positions(strategy_id: int, api_key: str, run_id: int | None = None
             _order_rows(strategy_id, None), product
         )
 
-        ok, response = _fetch_positions(mode, api_key)
+        ok, response = order_dispatch.fetch_positions(mode, api_key)
         if not ok:
             return _as_error(response, "Could not read the positions")
 
@@ -547,23 +548,6 @@ def _fetch_tradebook(mode: str, api_key: str) -> tuple[bool, Any]:
     from services.tradebook_service import get_tradebook_with_auth
 
     ok, response, _status = get_tradebook_with_auth(auth_token, broker, None)
-    return ok, response
-
-
-def _fetch_positions(mode: str, api_key: str) -> tuple[bool, Any]:
-    if mode == "sandbox":
-        from services.sandbox_service import sandbox_get_positions
-
-        ok, response, _status = sandbox_get_positions(api_key, {"apikey": api_key})
-        return ok, response
-
-    auth_token, broker, error = resolve_live_auth(api_key)
-    if error:
-        return False, {"status": "error", "message": error}
-
-    from services.positionbook_service import get_positionbook_with_auth
-
-    ok, response, _status = get_positionbook_with_auth(auth_token, broker, None)
     return ok, response
 
 

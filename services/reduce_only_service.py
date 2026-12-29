@@ -492,6 +492,24 @@ def refusal(
         return "the position could not be verified"
 
 
+def _without_unsent(orders: list[dict[str, Any]], response: Any) -> list[dict[str, Any]]:
+    """``orders`` less the sells a basket withheld (``not_sent``): they are on no one's way out."""
+    results = response.get("results") if isinstance(response, dict) else None
+    unsent = [
+        (_text(row.get("symbol")), float(row.get("quantity") or 0))
+        for row in results or []
+        if isinstance(row, dict) and row.get("not_sent")
+    ]
+    kept = []
+    for order in orders:
+        leg = (_text(order.get("symbol")), float(order.get("quantity") or 0))
+        if _text(order.get("action")) == "SELL" and leg in unsent:
+            unsent.remove(leg)
+        else:
+            kept.append(order)
+    return kept
+
+
 def note_sent(
     user_id: str,
     orders: list[dict[str, Any]],
@@ -581,11 +599,11 @@ def send_reduce_only(
                     ):
                         del unsliced[i]
                         break
-            note_sent(user_id, unsliced, response, measured, analyze)
+            note_sent(user_id, _without_unsent(unsliced, response), response, measured, analyze)
 
     if result[0] and isinstance(response, dict):  # outside the lock: it only reads
         need: dict[tuple[str, str, str, str], float] = {}
-        for order in orders:
+        for order in _without_unsent(orders, response):
             need[_leg_key(order)] = need.get(_leg_key(order), 0.0) + float(order["quantity"])
         warning = "".join(
             leftover_stops(api_key, auth_token, broker, analyze, *key[:3])

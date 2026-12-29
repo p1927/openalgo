@@ -6,12 +6,14 @@ import ast
 import base64
 import hashlib
 import json
+import os
 import re
 import secrets
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 from evals.common.context import SuiteContext
 from evals.common.results import CaseResult
@@ -157,6 +159,13 @@ def _reset_with_totp(run: KeyRun) -> Reply:
     return run.send("POST", "/auth/reset-password", json=body)
 
 
+def _dev_autofill(run: KeyRun) -> Reply:
+    """The local development autofill, asked from loopback with both variables set."""
+    set_here = {"OPENALGO_USERNAME": "evals-owner", "OPENALGO_PASSWORD": secrets.token_urlsafe(24)}
+    with patch.dict(os.environ, set_here):
+        return run.send("GET", "/auth/dev-autofill-credentials", peer="127.0.0.1")
+
+
 REDIRECT_URI = "https://evals.openalgo.test/callback"
 
 
@@ -226,6 +235,7 @@ DRIVERS: dict[str, Driver] = {
     "playground-key": lambda run: run.send("GET", "/playground/api-key"),
     "websocket-key": lambda run: run.send("GET", "/api/websocket/apikey"),
     "session-status": lambda run: run.send("GET", "/auth/session-status"),
+    "dev-autofill": _dev_autofill,
     "profile-data": lambda run: run.send("GET", "/auth/profile-data"),
     "reset-password-totp": _reset_with_totp,
     "flow-create": _workflow,

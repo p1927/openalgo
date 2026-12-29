@@ -19,7 +19,7 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytz
-from sqlalchemy import func, null, update
+from sqlalchemy import func, null, or_, update
 
 # Add parent directory to path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -1309,7 +1309,11 @@ class OrderManager:
             orders = (
                 SandboxOrders.query.filter(
                     SandboxOrders.user_id == self.user_id,
-                    SandboxOrders.order_timestamp >= session_start,
+                    # An order still resting can still fill, so it is listed however old it is
+                    or_(
+                        SandboxOrders.order_timestamp >= session_start,
+                        SandboxOrders.order_status.in_(["open", "trigger pending"]),
+                    ),
                 )
                 .order_by(SandboxOrders.order_timestamp.desc())
                 .all()

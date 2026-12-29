@@ -395,7 +395,7 @@ jobs:
       # that follow see their orders rejected.
       - name: Run the multi-leg hedge guard tests in their own process
         if: matrix.part == '1/2'
-        run: uv run pytest test/test_multileg_hedge_guard.py -v --timeout=60
+        run: uv run pytest test/test_multileg_hedge_guard.py test/test_multileg_hedge_adversarial.py test/test_signal_and_account_hedge_holds.py -v --timeout=60
       - name: Run the fork's Trade tests in their own process
         if: matrix.part == '1/2'
         run: |

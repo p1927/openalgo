@@ -186,6 +186,7 @@ def _hedge_unconfirmed(
 
 def _withheld_row(order: dict[str, Any]) -> dict[str, Any]:
     return {"symbol": order.get("symbol", "Unknown"), "exchange": order.get("exchange", ""),
+            "quantity": order.get("quantity"), "not_sent": True,  # never an exit on its way
             "status": "error", "message": _WITHHELD}
 
 
@@ -594,7 +595,10 @@ def place_basket_order(
             data = {**basket_data, "require_analyze": True} if paper_only else basket_data
             return process_basket_order_with_auth(data, AUTH_TOKEN, broker_name, original_data)
 
-        if not stop_loss:
+        # The app's manual close (Trade D717) passes no risk limit because it only closes, so that is proven here:
+        # a repeat sent before the position book moved would otherwise open the other side.
+        must_close = basket_data.get("require_reduce_only") is True
+        if not stop_loss and not must_close:
             return send()
 
         from database.auth_db import verify_api_key
@@ -609,14 +613,15 @@ def place_basket_order(
             send,
         )
         if refused:
-            logger.warning("Stop-loss exit refused without approval: %s", refused)
+            what = "Stop-loss exit not sent without approval" if stop_loss else "Close not sent"
+            logger.warning("%s: %s", what, refused)
             # A 4xx on purpose: the caller must know that nothing was sent.
             return (
                 False,
                 {
                     "status": "error",
-                    "error_code": "stop_loss_not_verified",
-                    "message": f"Stop-loss exit not sent without approval: {refused}",
+                    "error_code": "stop_loss_not_verified" if stop_loss else "close_not_verified",
+                    "message": f"{what}: {refused}",
                 },
                 409,
             )

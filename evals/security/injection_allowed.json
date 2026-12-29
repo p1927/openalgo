@@ -2,6 +2,27 @@
   "about": "Findings of the injection scan that are right where they are. Each entry names a file, the function (dotted, <module> for module level code) and the sink, how many findings it covers, and why none of them can carry text a caller chose. An entry that stops matching what the scan finds fails its case.",
   "sql": [
     {
+      "file": "database/sandbox_db.py",
+      "function": "migrate_add_replay_run_id",
+      "sink": "sqlalchemy.text",
+      "count": 1,
+      "reason": "The table names come from the literal tuple in tables_missing_replay_run_id; a start-up migration reads no request."
+    },
+    {
+      "file": "database/sandbox_db.py",
+      "function": "migrate_add_broker_timestamp",
+      "sink": "sqlalchemy.text",
+      "count": 1,
+      "reason": "The only formatted value is SQLAlchemy's compiled DateTime type name for the engine's dialect; the table and column are written out."
+    },
+    {
+      "file": "upgrade/migrate_sandbox_average_price.py",
+      "function": "migrate",
+      "sink": "sqlalchemy.text",
+      "count": 1,
+      "reason": "An offline migration: the table names come from the module's TABLES tuple."
+    },
+    {
       "file": "database/chart_sync_db.py",
       "function": "ensure_schema",
       "sink": "sqlalchemy.text",
@@ -171,6 +192,13 @@
     }
   ],
   "path": [
+    {
+      "file": "blueprints/trade_plan.py",
+      "function": "get_trade_plan",
+      "sink": ".read_text",
+      "count": 1,
+      "reason": "_safe_plan_path returns None unless the symbol fully matches _SYMBOL (no separator) and holds no '..'; the rest of the path is the hub folder, a fixed sub-folder and latest.json."
+    },
     {
       "file": "blueprints/agent_media.py",
       "function": "get_media",

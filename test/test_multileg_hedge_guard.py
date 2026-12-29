@@ -133,6 +133,9 @@ def _spread(monkeypatch, run_id, legs):
         sent.append(kwargs["order"]["symbol"])
         return order_dispatch.DispatchResult(ok=False, error="margin")
 
+    book = [{"symbol": leg["symbol"], "exchange": "NFO", "product": "NRML",
+             "quantity": leg["quantity"] if leg["position"] == "B" else -leg["quantity"]} for leg in legs]
+    monkeypatch.setattr(order_dispatch, "fetch_positions", lambda *a: (True, {"data": book}))
     monkeypatch.setattr(order_dispatch, "dispatch_order", send)
     monkeypatch.setattr(engine, "_binding_for", lambda *a: None)
     monkeypatch.setattr(engine, "_reconcile_working_exits", lambda *a: None)

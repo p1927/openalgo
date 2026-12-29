@@ -513,6 +513,18 @@ def _rebuild_state(
             checkpoint_legs.get(key) or {},
             config_legs.get(key) or {},
         )
+        # A row is written before its order is sent, so a leg with none, beside legs that have
+        # rows, was never sent (a death during the hedge wait, Trade D714). Kept "pending" it
+        # would hold the run, and the hedge, forever. No rows at all may be a failed read.
+        if (
+            orders
+            and key not in entries
+            and key not in exits
+            and leg.get("status") == "configured"
+            and leg.get("entry_status") == "pending"
+            and not leg.get("entry_order_id")
+        ):
+            leg["status"] = leg["entry_status"] = "rejected"
         legs[str(leg["leg_id"])] = leg
 
     lock_floor = _float(checkpoint.get("lock_floor"))
