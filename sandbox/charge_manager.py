@@ -173,6 +173,8 @@ def stage_close_trade(position, quantity: int, price: Decimal, *, expiry: bool) 
     ponytail: "in the money" is a settlement price above zero; an option settled at
     its last LTP just out of the money rounds to no STT at any real size.
     """
+    from broker.stock_simulator.api.expiry_reference import expiry_reference_now
+
     if not quantity:
         return
     charges = NO_CHARGES
@@ -207,6 +209,7 @@ def stage_close_trade(position, quantity: int, price: Decimal, *, expiry: bool) 
             product=position.product,
             strategy="",
             trade_timestamp=datetime.now(IST),
+            broker_timestamp=expiry_reference_now().astimezone(IST),
             **charges.as_columns(),
         )
     )

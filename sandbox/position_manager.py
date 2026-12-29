@@ -1308,6 +1308,9 @@ class PositionManager:
                         "product": trade.product,
                         "strategy": trade.strategy or "",
                         "timestamp": trade.trade_timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                        "broker_timestamp": (trade.broker_timestamp or trade.trade_timestamp).strftime(
+                            "%Y-%m-%d %H:%M:%S"
+                        ),
                     }
                 )
 

@@ -926,6 +926,7 @@ class ExecutionEngine:
                 product=order.product,
                 strategy=order.strategy,
                 trade_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
+                broker_timestamp=now.astimezone(pytz.timezone("Asia/Kolkata")),
                 **charges.as_columns(),
             )
 
