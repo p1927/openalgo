@@ -666,60 +666,62 @@ def reconcile_margin(user_id, auto_fix=True):
     Returns:
         tuple: (has_discrepancy: bool, discrepancy_amount: Decimal, message: str)
     """
-    try:
+    # One step against placement and every other funds write.
+    with FundManager._lock:
         try:
-            total_position_margin = reserved_margin(user_id)
-        except Exception:
-            logger.exception(
-                "Could not total reserved margin during reconciliation; "
-                "skipping reconciliation rather than risk releasing it"
-            )
-            return False, Decimal("0"), "Reserved margin unavailable; reconciliation skipped"
+            try:
+                total_position_margin = reserved_margin(user_id)
+            except Exception:
+                logger.exception(
+                    "Could not total reserved margin during reconciliation; "
+                    "skipping reconciliation rather than risk releasing it"
+                )
+                return False, Decimal("0"), "Reserved margin unavailable; reconciliation skipped"
 
-        # Get current used_margin from funds
-        funds = SandboxFunds.query.filter_by(user_id=user_id).first()
-        if not funds:
-            return False, Decimal("0"), "No funds record found for user"
+            # Get current used_margin from funds
+            funds = SandboxFunds.query.filter_by(user_id=user_id).first()
+            if not funds:
+                return False, Decimal("0"), "No funds record found for user"
 
-        current_used_margin = Decimal(str(funds.used_margin or 0))
+            current_used_margin = Decimal(str(funds.used_margin or 0))
 
-        # Calculate discrepancy
-        discrepancy = current_used_margin - total_position_margin
+            # Calculate discrepancy
+            discrepancy = current_used_margin - total_position_margin
 
-        if discrepancy == 0:
-            return False, Decimal("0"), "No margin discrepancy detected"
+            if discrepancy == 0:
+                return False, Decimal("0"), "No margin discrepancy detected"
 
-        # Log the discrepancy
-        logger.warning(
-            f"Margin discrepancy detected for user {user_id}: "
-            f"used_margin={current_used_margin}, position_margin={total_position_margin}, "
-            f"discrepancy={discrepancy}"
-        )
-
-        if auto_fix:
-            # Fix the discrepancy by adjusting used_margin and available_balance
-            funds.used_margin = total_position_margin
-            funds.available_balance += discrepancy  # Release the stuck margin
-            db_session.commit()
-
-            logger.info(
-                f"Margin reconciled for user {user_id}: "
-                f"Released {discrepancy} stuck margin, "
-                f"new used_margin={total_position_margin}"
+            # Log the discrepancy
+            logger.warning(
+                f"Margin discrepancy detected for user {user_id}: "
+                f"used_margin={current_used_margin}, position_margin={total_position_margin}, "
+                f"discrepancy={discrepancy}"
             )
 
-            return True, discrepancy, f"Margin reconciled. Released {discrepancy} stuck margin."
-        else:
-            return (
-                True,
-                discrepancy,
-                f"Discrepancy of {discrepancy} detected but not fixed (auto_fix=False)",
-            )
+            if auto_fix:
+                # Fix the discrepancy by adjusting used_margin and available_balance
+                funds.used_margin = total_position_margin
+                funds.available_balance += discrepancy  # Release the stuck margin
+                db_session.commit()
 
-    except Exception as e:
-        logger.exception(f"Error reconciling margin for user {user_id}: {e}")
-        db_session.rollback()
-        return False, Decimal("0"), f"Error during reconciliation: {str(e)}"
+                logger.info(
+                    f"Margin reconciled for user {user_id}: "
+                    f"Released {discrepancy} stuck margin, "
+                    f"new used_margin={total_position_margin}"
+                )
+
+                return True, discrepancy, f"Margin reconciled. Released {discrepancy} stuck margin."
+            else:
+                return (
+                    True,
+                    discrepancy,
+                    f"Discrepancy of {discrepancy} detected but not fixed (auto_fix=False)",
+                )
+
+        except Exception as e:
+            logger.exception(f"Error reconciling margin for user {user_id}: {e}")
+            db_session.rollback()
+            return False, Decimal("0"), f"Error during reconciliation: {str(e)}"
 
 
 def reconcile_all_users_margin():

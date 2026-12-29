@@ -448,29 +448,97 @@ class OrderManager:
                     400,
                 )
 
-            # Check margin availability and block it (new exposure only)
-            if actual_margin_to_block > 0:
-                success, block_msg = self._block_margin(
-                    actual_margin_to_block, f"Order: {symbol} {action} {quantity}"
-                )
-                if not success:
+            # Held until the order row is committed: reconcile_margin credits back margin no row holds.
+            with FundManager._lock:
+                # Check margin availability and block it (new exposure only)
+                if actual_margin_to_block > 0:
+                    success, block_msg = self._block_margin(
+                        actual_margin_to_block, f"Order: {symbol} {action} {quantity}"
+                    )
+                    if not success:
+                        return (
+                            False,
+                            {"status": "error", "message": block_msg, "mode": "analyze"},
+                            400,
+                        )
+                    logger.info(
+                        f"Blocked margin ₹{actual_margin_to_block} for {symbol} {action} {quantity} order"
+                    )
+
+                # Generate unique order ID
+                orderid = self._generate_order_id()
+
+                # Check if order should be rejected (CNC SELL validation failed)
+                if cnc_sell_rejection_reason:
+                    # Create rejected order for audit trail
+                    # For MARKET orders, store the LTP we used for margin calculation as reference price
+                    order_price_to_store = margin_calculation_price if price_type == "MARKET" else price
+
+                    order = SandboxOrders(
+                        orderid=orderid,
+                        user_id=self.user_id,
+                        strategy=strategy,
+                        symbol=symbol,
+                        exchange=exchange,
+                        action=action,
+                        quantity=quantity,
+                        price=order_price_to_store,
+                        trigger_price=trigger_price,
+                        price_type=price_type,
+                        product=product,
+                        order_status="rejected",
+                        average_price=None,
+                        filled_quantity=0,
+                        pending_quantity=0,
+                        rejection_reason=cnc_sell_rejection_reason,
+                        margin_blocked=Decimal("0"),  # No margin blocked for rejected orders
+                        # Deliberately NOT correlated to the GTT leg. The column is
+                        # unique and recovery reads it as proof the GTT fired, so a
+                        # rejected attempt claiming it would both mark the GTT
+                        # triggered and permanently block that leg from ever
+                        # ordering again. Rejections are audited via the order's own
+                        # strategy/rejection_reason instead.
+                        order_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
+                    )
+
+                    db_session.add(order)
+                    db_session.commit()
+
+                    logger.info(
+                        f"Order rejected: {orderid} - {symbol} {action} {quantity} - Reason: {cnc_sell_rejection_reason}"
+                    )
+
+                    self._publish_order_update_event(
+                        order, order_status="rejected", rejection_reason=cnc_sell_rejection_reason
+                    )
+
                     return (
                         False,
-                        {"status": "error", "message": block_msg, "mode": "analyze"},
+                        {
+                            "status": "error",
+                            "orderid": orderid,
+                            "message": cnc_sell_rejection_reason,
+                            "mode": "analyze",
+                        },
                         400,
                     )
-                logger.info(
-                    f"Blocked margin ₹{actual_margin_to_block} for {symbol} {action} {quantity} order"
-                )
 
-            # Generate unique order ID
-            orderid = self._generate_order_id()
-
-            # Check if order should be rejected (CNC SELL validation failed)
-            if cnc_sell_rejection_reason:
-                # Create rejected order for audit trail
+                # Create order record (for accepted orders)
                 # For MARKET orders, store the LTP we used for margin calculation as reference price
                 order_price_to_store = margin_calculation_price if price_type == "MARKET" else price
+
+                # SL/SL-M orders whose trigger hasn't fired yet start life resting in
+                # the exchange's Stop-Loss order book, not the regular order book -
+                # mirrored here as "trigger pending" rather than "open" (matches the
+                # live broker vocabulary in broker/zerodha/streaming/
+                # zerodha_order_adapter.py's _STATUS_MAP and docs/api/
+                # websocket-streaming/order-updates.md). An SL/SL-M order whose
+                # trigger was already met at placement time (trigger_price_met) skips
+                # this state entirely, exactly like a real exchange releasing it from
+                # the SL book immediately - it starts "open" same as today.
+                initial_order_status = "open"
+                if price_type in ("SL", "SL-M") and not trigger_price_met:
+                    initial_order_status = "trigger pending"
 
                 order = SandboxOrders(
                     orderid=orderid,
@@ -484,84 +552,18 @@ class OrderManager:
                     trigger_price=trigger_price,
                     price_type=price_type,
                     product=product,
-                    order_status="rejected",
+                    order_status=initial_order_status,
                     average_price=None,
                     filled_quantity=0,
-                    pending_quantity=0,
-                    rejection_reason=cnc_sell_rejection_reason,
-                    margin_blocked=Decimal("0"),  # No margin blocked for rejected orders
-                    # Deliberately NOT correlated to the GTT leg. The column is
-                    # unique and recovery reads it as proof the GTT fired, so a
-                    # rejected attempt claiming it would both mark the GTT
-                    # triggered and permanently block that leg from ever
-                    # ordering again. Rejections are audited via the order's own
-                    # strategy/rejection_reason instead.
+                    pending_quantity=quantity,
+                    rejection_reason=None,
+                    margin_blocked=actual_margin_to_block,  # Store exact margin blocked
+                    gtt_leg_id=order_data.get("gtt_leg_id"),
                     order_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
                 )
 
                 db_session.add(order)
                 db_session.commit()
-
-                logger.info(
-                    f"Order rejected: {orderid} - {symbol} {action} {quantity} - Reason: {cnc_sell_rejection_reason}"
-                )
-
-                self._publish_order_update_event(
-                    order, order_status="rejected", rejection_reason=cnc_sell_rejection_reason
-                )
-
-                return (
-                    False,
-                    {
-                        "status": "error",
-                        "orderid": orderid,
-                        "message": cnc_sell_rejection_reason,
-                        "mode": "analyze",
-                    },
-                    400,
-                )
-
-            # Create order record (for accepted orders)
-            # For MARKET orders, store the LTP we used for margin calculation as reference price
-            order_price_to_store = margin_calculation_price if price_type == "MARKET" else price
-
-            # SL/SL-M orders whose trigger hasn't fired yet start life resting in
-            # the exchange's Stop-Loss order book, not the regular order book -
-            # mirrored here as "trigger pending" rather than "open" (matches the
-            # live broker vocabulary in broker/zerodha/streaming/
-            # zerodha_order_adapter.py's _STATUS_MAP and docs/api/
-            # websocket-streaming/order-updates.md). An SL/SL-M order whose
-            # trigger was already met at placement time (trigger_price_met) skips
-            # this state entirely, exactly like a real exchange releasing it from
-            # the SL book immediately - it starts "open" same as today.
-            initial_order_status = "open"
-            if price_type in ("SL", "SL-M") and not trigger_price_met:
-                initial_order_status = "trigger pending"
-
-            order = SandboxOrders(
-                orderid=orderid,
-                user_id=self.user_id,
-                strategy=strategy,
-                symbol=symbol,
-                exchange=exchange,
-                action=action,
-                quantity=quantity,
-                price=order_price_to_store,
-                trigger_price=trigger_price,
-                price_type=price_type,
-                product=product,
-                order_status=initial_order_status,
-                average_price=None,
-                filled_quantity=0,
-                pending_quantity=quantity,
-                rejection_reason=None,
-                margin_blocked=actual_margin_to_block,  # Store exact margin blocked
-                gtt_leg_id=order_data.get("gtt_leg_id"),
-                order_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
-            )
-
-            db_session.add(order)
-            db_session.commit()
 
             logger.info(f"Order placed: {orderid} - {symbol} {action} {quantity} @ {price_type}")
 
@@ -846,39 +848,41 @@ class OrderManager:
                 if reason:
                     return False, {"status": "error", "message": reason, "mode": "analyze"}, 400
 
-            # Re-reserve margin for the new size / price, on the basis placement used: trigger for
-            # SL/SL-M, else the order's price. A row with no recorded margin keeps the legacy path.
-            if order.margin_blocked is not None and (quantity, price, trigger_price) != (
-                order.quantity, order.price, order.trigger_price
-            ):
-                basis = trigger_price if allows_trigger else price
-                margin, message = self._margin_to_block(
-                    order.symbol, order.exchange, order.action, order.product, quantity, basis
-                )
-                if margin is None:
-                    return (
-                        False,
-                        {"status": "error", "message": f"Unable to calculate margin: {message}", "mode": "analyze"},
-                        400,
+            # Held until the order row is committed: reconcile_margin credits back margin no row holds.
+            with FundManager._lock:
+                # Re-reserve margin for the new size / price, on the basis placement used: trigger for
+                # SL/SL-M, else the order's price. A row with no recorded margin keeps the legacy path.
+                if order.margin_blocked is not None and (quantity, price, trigger_price) != (
+                    order.quantity, order.price, order.trigger_price
+                ):
+                    basis = trigger_price if allows_trigger else price
+                    margin, message = self._margin_to_block(
+                        order.symbol, order.exchange, order.action, order.product, quantity, basis
                     )
-                extra = margin - order.margin_blocked
-                if extra > 0:
-                    success, message = self._block_margin(extra, f"Order modified: {orderid}")
-                    if not success:
-                        return False, {"status": "error", "message": message, "mode": "analyze"}, 400
-                elif extra < 0:
-                    self.fund_manager.release_margin(-extra, 0, f"Order modified: {orderid}")
-                order.margin_blocked = margin
+                    if margin is None:
+                        return (
+                            False,
+                            {"status": "error", "message": f"Unable to calculate margin: {message}", "mode": "analyze"},
+                            400,
+                        )
+                    extra = margin - order.margin_blocked
+                    if extra > 0:
+                        success, message = self._block_margin(extra, f"Order modified: {orderid}")
+                        if not success:
+                            return False, {"status": "error", "message": message, "mode": "analyze"}, 400
+                    elif extra < 0:
+                        self.fund_manager.release_margin(-extra, 0, f"Order modified: {orderid}")
+                    order.margin_blocked = margin
 
-            if quantity != order.quantity:
-                order.quantity = quantity
-                order.pending_quantity = quantity
-            order.price = price
-            order.trigger_price = trigger_price
+                if quantity != order.quantity:
+                    order.quantity = quantity
+                    order.pending_quantity = quantity
+                order.price = price
+                order.trigger_price = trigger_price
 
-            order.update_timestamp = datetime.now(pytz.timezone("Asia/Kolkata"))
+                order.update_timestamp = datetime.now(pytz.timezone("Asia/Kolkata"))
 
-            db_session.commit()
+                db_session.commit()
 
             logger.info(f"Order modified: {orderid}")
 
