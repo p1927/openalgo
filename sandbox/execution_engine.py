@@ -1349,7 +1349,9 @@ class ExecutionEngine:
                         reduction_proportion = Decimal(str(reduced_quantity)) / Decimal(
                             str(abs(old_quantity))
                         )
-                        margin_to_release = current_margin * reduction_proportion
+                        margin_to_release = (current_margin * reduction_proportion).quantize(
+                            Decimal("0.01")
+                        )
                     else:
                         margin_to_release = Decimal("0.00")
 

@@ -68,6 +68,14 @@ _last_order_day = None
 _last_order_seq = -1
 
 
+def margin_unchanged(held):
+    """The order's margin is still the one read. Within a paisa: an older row may hold more places
+    than the column reads back."""
+    if held is None:
+        return SandboxOrders.margin_blocked.is_(None)
+    return func.abs(SandboxOrders.margin_blocked - held) < 0.01
+
+
 def exchange_rule_refusal(symbol, exchange, *prices):
     """Why the exchange would refuse an order on this symbol at these prices (a falsy price is none), else
     None: an index is not tradable (Trade D686), a price is a multiple of the tick size (Trade D686)."""
@@ -974,7 +982,7 @@ class OrderManager:
                         db_session.rollback()
                         return False, {"status": "error", "message": message, "mode": "analyze"}, 400
                     # A concurrent modify that already moved the margin wins.
-                    unchanged.append(SandboxOrders.margin_blocked == held)
+                    unchanged.append(margin_unchanged(held))
                     values["margin_blocked"] = margin if margin > 0 else null()
 
             values["update_timestamp"] = datetime.now(pytz.timezone("Asia/Kolkata"))

@@ -1,7 +1,16 @@
 """Two orders on one paper position, or two writers on one order, met together."""
 
+from decimal import Decimal
+
+import pytest
+
+from database.sandbox_db import SandboxOrders, db_session, set_configs
+from sandbox.order_manager import OrderManager
 from test_depth_part_fill import (  # noqa: F401
+    USER,
     _assert_margin_consistent,
+    _funds,
+    _order,
     _place,
     _position,
     _tick,
@@ -20,3 +29,27 @@ def test_a_second_resting_cnc_sell_of_the_same_shares_is_refused_at_the_fill(mar
     assert stop.order_status == "rejected" and "Cannot sell" in stop.rejection_reason
     assert _position().quantity == 0
     _assert_margin_consistent()
+
+
+@pytest.fixture
+def leverage_16(market):
+    set_configs({"equity_mis_leverage": "16"})
+    yield
+    set_configs({"equity_mis_leverage": "5"})
+
+
+@pytest.mark.parametrize("stored", [None, 6.209375])
+def test_an_order_whose_margin_has_more_than_two_places_can_be_modified(leverage_16, stored):
+    order = _place("BUY", "LIMIT", 1, price=99.35)
+    if stored:  # a row an earlier build wrote unrounded
+        db_session.query(SandboxOrders).filter_by(orderid=order.orderid).update(
+            {"margin_blocked": stored}
+        )
+        db_session.commit()
+
+    ok, response, _ = OrderManager(USER).modify_order(order.orderid, {"quantity": 2})
+
+    assert ok, response
+    assert _order(order.orderid).margin_blocked == Decimal("12.42")
+    assert OrderManager(USER).cancel_order(order.orderid)[0]
+    assert _funds().used_margin == 0
