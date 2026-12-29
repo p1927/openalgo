@@ -96,7 +96,11 @@ def select_expiry(expiries, expiry_type: str, *, now: datetime | None = None) ->
     if expiry_type not in ("current_month", "next_month"):
         return None
 
-    reference = now or datetime.now()
+    reference = now
+    if reference is None:
+        from broker.stock_simulator.api.expiry_reference import replay_now
+
+        reference = replay_now() or datetime.now()  # the simulator's month under replay
     month, year = reference.month, reference.year
     if expiry_type == "next_month":
         month, year = (1, year + 1) if month == 12 else (month + 1, year)
