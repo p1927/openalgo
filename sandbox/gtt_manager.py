@@ -221,6 +221,8 @@ class GTTManager:
             exchange = gtt_data.get("exchange")
             product = gtt_data.get("product")
             trigger_type = "two-leg" if len(legs) == 2 else "single"
+            if trigger_type == "single":
+                _take_side_of_price(legs[0], last_price)
 
             refusal = expired_contract_refusal(symbol, exchange)
             if refusal:
@@ -445,11 +447,8 @@ class GTTManager:
                 leg["margin"] = margin
 
             # An unmoved trigger keeps its side: it may be crossed and waiting to fire.
-            if gtt.trigger_type == "single" and last_price:
-                moved, price = legs[0], Decimal(str(legs[0]["trigger_price"]))
-                ltp = Decimal(str(last_price))
-                if price != gtt.legs[0].trigger_price and price != ltp:
-                    moved["direction"] = "above" if price > ltp else "below"
+            if gtt.trigger_type == "single" and Decimal(str(legs[0]["trigger_price"])) != gtt.legs[0].trigger_price:
+                _take_side_of_price(legs[0], last_price)
 
             margins = [leg["margin"] for leg in legs]
             if gtt.trigger_type == "two-leg" and _oco_margin_mode() == "max":
@@ -836,6 +835,14 @@ def try_claim_trigger(leg_id: int) -> bool:
         db_session.rollback()
         logger.exception(f"Error claiming GTT leg {leg_id}: {e}")
         return False
+
+
+def _take_side_of_price(leg: dict, last_price) -> None:
+    """A SINGLE trigger waits on the side of the market it is on, as a broker comparing it with the last price reads
+    it; otherwise one on the other side of its field's name fires at once. Unknown price: the field's side stands."""
+    price, ltp = Decimal(str(leg["trigger_price"])), Decimal(str(last_price or 0))
+    if ltp > 0 and price != ltp:
+        leg["direction"] = "above" if price > ltp else "below"
 
 
 def _compensate_failed_fire(gtt, leg_id: int, released: Decimal, order_committed: bool) -> None:
