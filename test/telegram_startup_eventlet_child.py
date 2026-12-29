@@ -30,7 +30,9 @@ class TestTelegramBotStartup(unittest.TestCase):
         mock_app = MagicMock()
         mock_updater = MagicMock()
         mock_app.updater = mock_updater
-        self.mock_app_builder.return_value.token.return_value.build.return_value = mock_app
+        self.mock_app_builder.return_value.token.return_value.rate_limiter.return_value.build.return_value = (
+            mock_app
+        )
 
         async def mock_start_polling(*_args, **_kwargs):
             self.service.is_running = True

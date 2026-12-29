@@ -175,6 +175,9 @@ class _Builder:
     def token(self, _token):
         return self
 
+    def rate_limiter(self, _limiter):
+        return self
+
     def build(self):
         app = FakeApplication(self.fake)
         self.fake.apps.append(app)
