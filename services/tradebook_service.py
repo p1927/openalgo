@@ -4,6 +4,7 @@ from typing import Any
 from database.auth_db import get_auth_token_broker
 from services.broker_busy import BrokerBusyError, broker_busy_result
 from utils.logging import get_logger
+from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -87,7 +88,7 @@ def get_tradebook_with_auth(
     # If original_data is None (internal call), use live broker
     from database.settings_db import get_analyze_mode
 
-    if get_analyze_mode() and original_data:
+    if get_analyze_mode() and original_data and not has_own_paper_venue(broker):
         from services.sandbox_service import sandbox_get_tradebook
 
         api_key = original_data.get("apikey")

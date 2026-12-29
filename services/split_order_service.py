@@ -20,6 +20,7 @@ from utils.constants import (
 from utils.event_bus import bus
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
+from utils.sandbox_routing import has_own_paper_venue
 from utils.order_outcome import last_order_is_unclear, note_sandbox_order, send_order
 
 # Initialize logger
@@ -260,7 +261,7 @@ def split_order_with_auth(
         return False, error_response, 400
 
     # If in analyze mode, route to sandbox for sandbox trading
-    if get_analyze_mode():
+    if get_analyze_mode() and not has_own_paper_venue(broker):
         from services.sandbox_service import sandbox_place_order
 
         api_key = original_data.get("apikey")

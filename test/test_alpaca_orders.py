@@ -89,9 +89,9 @@ def test_get_order_book() -> None:
 @pytest.mark.unit
 def test_map_order_data() -> None:
     mapped = map_order_data([ORDER_RESPONSE])
-    assert mapped[0]["orderId"] == "ord-abc"
-    assert mapped[0]["tradingSymbol"] == "AAPL"
-    assert mapped[0]["transactionType"] == "BUY"
+    assert mapped[0]["orderid"] == "ord-abc"
+    assert mapped[0]["symbol"] == "AAPL"
+    assert mapped[0]["action"] == "BUY"
 
 
 @pytest.mark.unit
