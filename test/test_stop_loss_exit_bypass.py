@@ -4,6 +4,7 @@ Everything else is queued or refused. No broker and no real order: the venue rea
 are fakes.
 """
 
+import importlib
 import json
 import threading
 import time
@@ -601,3 +602,67 @@ def test_a_display_warning_is_accepted_and_kept_on_the_queued_row(venue):
     """The warning is text for the Action Center row: it changes neither queueing nor the send."""
     payload = {"apikey": "k", "strategy": "s", "orders": [_exit()], "warning": "another agent holds the other side"}
     assert BasketOrderSchema().load(payload)["warning"] == payload["warning"]
+
+
+# --- exits the books do not show yet -------------------------------------------------------------
+
+
+def test_a_leg_whose_reply_was_lost_still_counts(venue, monkeypatch):
+    """A broker timeout answers as an error leg, though the order may be at the broker."""
+    reply = {"symbol": CE, "status": "error", "message": "Failed to place order"}
+    monkeypatch.setattr(
+        basket,
+        "process_basket_order_with_auth",
+        lambda *a: (True, {"status": "success", "results": [reply]}, 200),
+    )
+    assert _send(_exit(), stop_loss_exit=True)[0]
+
+    assert "already exiting" in _send(_exit(), stop_loss_exit=True)[1]["message"]
+
+
+@pytest.mark.parametrize(
+    "filled", [{"order_status": "complete"}, {"order_status": "open", "filled_quantity": 40}]
+)
+@pytest.mark.parametrize("seen_resting", [True, False])
+def test_a_resting_close_filling_late_counts_until_the_position_shows_it(
+    venue, monkeypatch, filled, seen_resting
+):
+    clock = [1000.0]
+    monkeypatch.setattr(reduce_only.time, "monotonic", lambda: clock[0])
+    venue.positions = [_position(quantity=150)]
+    close = _exit(pricetype="LIMIT", price=10)
+    with monkeypatch.context() as patch:  # it stubs the basket send
+        assert _approve(patch, {"strategy": "s", "orders": [close], "reduce_only": True})[0][0]
+    resting = _open_order(orderid="77", pricetype="LIMIT")
+    if seen_resting:
+        venue.orders = [resting]
+        clock[0] += 60
+        assert not _send(_exit(quantity=150), stop_loss_exit=True)[0]
+
+    clock[0] += 600
+    venue.orders = [{**resting, **filled}]  # the position book still shows 150
+
+    assert not _send(_exit(quantity=100), stop_loss_exit=True)[0]  # only 75 are left to exit
+    assert venue.sent == []
+
+    clock[0] += reduce_only.RECENT_SEND_SECONDS + 1
+    venue.positions, venue.orders = [_position()], [_done("77")]
+    assert _send(_exit(), stop_loss_exit=True)[0]  # the position shows it: not counted again
+
+
+@pytest.mark.parametrize(
+    "broker, key, raw, expected",
+    [
+        ("zerodha", "status", "OPEN PENDING", "open pending"),
+        ("zerodha", "status", "CANCELLED AMO", "cancelled"),
+        ("paytm", "display_status", "Modify Pending", "modify pending"),
+    ],
+)
+def test_an_unmapped_status_is_not_the_previous_rows(broker, key, raw, expected):
+    mapping = importlib.import_module(f"broker.{broker}.mapping.order_data")
+    done = "COMPLETE" if broker == "zerodha" else "Successful"
+
+    rows = mapping.transform_order_data([{key: done}, {key: raw}])
+
+    assert [row["order_status"] for row in rows] == ["complete", expected]
+    assert mapping.transform_order_data([{key: raw}])[0]["order_status"] == expected

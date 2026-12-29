@@ -101,6 +101,16 @@ def calculate_order_statistics(order_data):
     }
 
 
+_ORDER_STATUS = {
+    "COMPLETE": "complete",
+    "REJECTED": "rejected",
+    "TRIGGER PENDING": "trigger pending",
+    "OPEN": "open",
+    "CANCELLED": "cancelled",
+    "CANCELLED AMO": "cancelled",
+}
+
+
 def transform_order_data(orders):
     # Directly handling a dictionary assuming it's the structure we expect
     if isinstance(orders, dict):
@@ -117,16 +127,9 @@ def transform_order_data(orders):
             )
             continue
 
-        if order.get("status", "") == "COMPLETE":
-            order_status = "complete"
-        if order.get("status", "") == "REJECTED":
-            order_status = "rejected"
-        if order.get("status", "") == "TRIGGER PENDING":
-            order_status = "trigger pending"
-        if order.get("status", "") == "OPEN":
-            order_status = "open"
-        if order.get("status", "") == "CANCELLED":
-            order_status = "cancelled"
+        # An interim state (OPEN PENDING, ...) keeps its own name: it is not finished.
+        status = order.get("status") or ""
+        order_status = _ORDER_STATUS.get(status, status.lower())
 
         transformed_order = {
             "symbol": order.get("tradingsymbol", ""),

@@ -102,6 +102,15 @@ def calculate_order_statistics(order_data):
     }
 
 
+_ORDER_STATUS = {
+    "Successful": "complete",
+    "Rejected": "rejected",
+    "Pending": "trigger pending",
+    "Open": "open",
+    "Cancelled": "cancelled",
+}
+
+
 def transform_order_data(orders):
     # Directly handling a dictionary assuming it's the structure we expect
     if isinstance(orders, dict):
@@ -118,16 +127,9 @@ def transform_order_data(orders):
             )
             continue
 
-        if order.get("display_status", "") == "Successful":
-            order_status = "complete"
-        if order.get("display_status", "") == "Rejected":
-            order_status = "rejected"
-        if order.get("display_status", "") == "Pending":
-            order_status = "trigger pending"
-        if order.get("display_status", "") == "Open":
-            order_status = "open"
-        if order.get("display_status", "") == "Cancelled":
-            order_status = "cancelled"
+        # An unmapped state keeps its own name: it is not finished.
+        status = order.get("display_status") or ""
+        order_status = _ORDER_STATUS.get(status, status.lower())
 
         # Apply exchange mapping for F&O instruments
         exchange = order.get("exchange", "")
