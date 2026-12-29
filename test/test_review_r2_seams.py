@@ -293,7 +293,9 @@ def test_tradingagents_poll_does_not_start_a_second_debate(monkeypatch) -> None:
         release.wait(5)
 
     fake = {
-        "trade_integrations.bridge.agent_debate": types.SimpleNamespace(run_agent_debate=run_agent_debate),
+        "trade_integrations.bridge.agent_debate": types.SimpleNamespace(
+            run_agent_debate=run_agent_debate, refuse_debate_in_replay=lambda key: None
+        ),
         "trade_integrations.context.hub": types.SimpleNamespace(
             is_agent_debate_cache_fresh=lambda key: False, load_agent_debate_json=lambda key: None
         ),
@@ -339,3 +341,38 @@ def test_tradingagents_poll_does_not_start_a_second_debate(monkeypatch) -> None:
     else:
         pytest.fail("the in-flight slot was never released")
     release.set()
+
+
+def test_tradingagents_analysis_is_refused_in_replay_without_claiming_a_run(monkeypatch) -> None:
+    started: list[str] = []
+
+    def refuse(key):
+        raise ValueError(f"Agent debate unavailable for {key} during a replay")
+
+    fake = {
+        "trade_integrations.bridge.agent_debate": types.SimpleNamespace(
+            run_agent_debate=lambda key, **_k: started.append(key), refuse_debate_in_replay=refuse
+        ),
+        "trade_integrations.context.hub": types.SimpleNamespace(
+            is_agent_debate_cache_fresh=lambda key: False, load_agent_debate_json=lambda key: None
+        ),
+        "trade_integrations.bridge.hub_context": types.SimpleNamespace(infer_debate_asset_type=lambda key, hint: "stock"),
+    }
+    for name, mod in fake.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    tools: dict = {}
+
+    class _Stub:
+        TOOL_META: dict = {}
+
+        def openalgo_tool(self, *_a, **_k):
+            return lambda fn: tools.setdefault(fn.__name__, fn)
+
+        def __getattr__(self, _name):
+            return "stub"
+
+    _load_custom_tools().register(_Stub())
+    reply = tools["run_tradingagents_analysis"]("NIFTY")
+    assert "during a replay" in reply and "started" not in reply
+    assert started == []

@@ -1561,13 +1561,13 @@ def register(mcpserver):
     def _import_agent_debate():
         _ensure_trade_stack_import()
         import trade_integrations  # noqa: F401
-        from trade_integrations.bridge.agent_debate import run_agent_debate
+        from trade_integrations.bridge.agent_debate import refuse_debate_in_replay, run_agent_debate
         from trade_integrations.context.hub import (
             is_agent_debate_cache_fresh,
             load_agent_debate_json,
         )
 
-        return run_agent_debate, load_agent_debate_json, is_agent_debate_cache_fresh
+        return run_agent_debate, load_agent_debate_json, is_agent_debate_cache_fresh, refuse_debate_in_replay
 
     import threading as _threading
 
@@ -1596,7 +1596,9 @@ def register(mcpserver):
             Markdown debate summary with rating and key perspectives.
         """
         try:
-            run_agent_debate, load_agent_debate_json, is_agent_debate_cache_fresh = _import_agent_debate()
+            run_agent_debate, load_agent_debate_json, is_agent_debate_cache_fresh, refuse_debate_in_replay = (
+                _import_agent_debate()
+            )
             from trade_integrations.bridge.hub_context import infer_debate_asset_type
 
             key = ticker.strip().upper()
@@ -1608,6 +1610,7 @@ def register(mcpserver):
 
                     return format_agent_debate_report(cached)
 
+            refuse_debate_in_replay(key)  # before "started in the background": nothing would be
             import threading
 
             if not refresh:
