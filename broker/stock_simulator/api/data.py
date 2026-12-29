@@ -183,7 +183,7 @@ class BrokerData:
             rows = self._history_options(symbol, exchange, start, end, interval, until=until)
         elif interval in _INTRADAY_MINUTES:
             rows = self._history_intraday(
-                catalog, symbol, exchange, start, end, until=until, bar_minutes=_INTRADAY_MINUTES[interval]
+                catalog, symbol, exchange, start, end, bar_minutes=_INTRADAY_MINUTES[interval]
             )
         elif interval in {"D", "1d", "1day"}:
             rows = self._history_daily(catalog, symbol, exchange, start, end)
