@@ -173,6 +173,7 @@ def test_a_replays_resting_order_is_cancelled_in_the_next_pass_and_never_fills(m
     market.run = NEXT
     ExecutionEngine()._execute_order(order, Decimal("90"))
     assert _order(response).order_status == "cancelled"
+    assert "replay ended" in _order(response).rejection_reason  # the order book says why
     assert SandboxTrades.query.filter_by(user_id=USER).count() == 0
     assert _funds().used_margin == 0
 
@@ -695,6 +696,7 @@ def test_a_resting_day_order_dies_at_its_sessions_close(market, monkeypatch, swe
         market.ltp = 80
         ExecutionEngine().check_and_execute_pending_orders()
     assert _order(resting).order_status == "cancelled"
+    assert _order(resting).rejection_reason.startswith("Its session closed")
     assert _funds().used_margin == 0
 
 
@@ -771,3 +773,21 @@ def test_a_close_with_no_order_ends_the_strategys_leg(market, close_at):
     legs = book.get_strategy_legs(book.SANDBOX, USER, "replayed")
     assert [(leg["quantity"], leg["realized_pnl"]) for leg in legs] == [(0, 10 * (close_at - 100))]
     book.reset_strategy(USER, "replayed")
+
+
+def test_a_part_close_with_no_order_leaves_the_strategys_leg_what_is_still_held(market):
+    """The catch-up square-off leaves what a resting exit covers; that exit's fill then books the rest."""
+    from database import strategy_book_db as book
+
+    book.init_strategy_book_db()
+    book.reset_strategy(USER, "part")
+    ok, response, _ = market.buy()
+    assert ok
+    book.record_order_tag(response["orderid"], USER, "part", "ZEEL", "NSE", "CNC", mode=book.SANDBOX)
+    book.apply_fill(response["orderid"], 10, 100, "BUY", mode=book.SANDBOX, completes_order=True)
+
+    book.end_position(USER, "ZEEL", "NSE", "CNC", 6, 110.0, mode=book.SANDBOX, still_held=4)
+
+    legs = book.get_strategy_legs(book.SANDBOX, USER, "part")
+    assert [(leg["quantity"], leg["realized_pnl"]) for leg in legs] == [(4, 60)]
+    book.reset_strategy(USER, "part")

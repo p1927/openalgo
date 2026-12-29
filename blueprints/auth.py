@@ -180,7 +180,11 @@ def dev_autofill_credentials():
     if not username or not password:
         return jsonify({"status": "success", "available": False})
 
-    return jsonify({"status": "success", "available": True, "username": username, "password": password})
+    response = jsonify(
+        {"status": "success", "available": True, "username": username, "password": password}
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @auth_bp.route("/broker/login", methods=["POST"])

@@ -155,6 +155,7 @@ class Broker:
 
     def __init__(self):
         self.orders = []
+        self.filled = []
         self.refuse = False
         self.error = "Broker refused the order"
         self._n = 0
@@ -164,6 +165,7 @@ class Broker:
         self.orders.append(order)
         if self.refuse:
             return DispatchResult(ok=False, error=self.error)
+        self.filled.append(order)
         self._n += 1
         return DispatchResult(ok=True, broker_order_id=f"QA-{self._n}", response={})
 
@@ -178,11 +180,24 @@ class Broker:
     def clear(self):
         self.orders.clear()
 
+    def positions(self, mode, api_key, binding=None):
+        """The book: every accepted order filled."""
+        net = {}
+        for order in self.filled:
+            key = (order["symbol"], order["exchange"], order["product"])
+            sign = 1 if order["action"] == "BUY" else -1
+            net[key] = net.get(key, 0) + sign * int(order["quantity"])
+        rows = [{"symbol": s, "exchange": e, "product": p, "quantity": q} for (s, e, p), q in net.items()]
+        return True, {"status": "success", "data": rows}
+
 
 @pytest.fixture
 def broker():
     fake = Broker()
-    with patch.object(engine.order_dispatch, "dispatch_order", side_effect=fake):
+    with (
+        patch.object(engine.order_dispatch, "dispatch_order", side_effect=fake),
+        patch.object(engine.order_dispatch, "fetch_positions", side_effect=fake.positions),
+    ):
         yield fake
 
 

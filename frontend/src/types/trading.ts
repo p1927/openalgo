@@ -81,6 +81,7 @@ export interface Order {
   orderid: string
   order_status: 'complete' | 'rejected' | 'cancelled' | 'open' | 'pending' | 'trigger pending'
   timestamp: string
+  rejection_reason?: string
 }
 
 export interface Trade {
@@ -182,6 +183,23 @@ export interface PlaceOrderRequest {
   price?: number
   trigger_price?: number
   disclosed_quantity?: number
+}
+
+/** A one-trigger GTT, in the flat shape placegttorder takes. */
+export interface PlaceGttRequest {
+  apikey: string
+  strategy: string
+  trigger_type: 'SINGLE'
+  exchange: string
+  symbol: string
+  action: 'BUY' | 'SELL'
+  product: 'NRML' | 'CNC'
+  quantity: number
+  pricetype: 'MARKET' | 'LIMIT'
+  price: number
+  /** Exactly one: `sl` fires when the price falls to it, `tg` when it rises. */
+  triggerprice_sl?: number
+  triggerprice_tg?: number
 }
 
 export interface ApiResponse<T> {

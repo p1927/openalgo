@@ -3,12 +3,15 @@ import logging
 import os
 import re
 import sys
+import threading
 import traceback
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 from typing import Optional
+
+from werkzeug.wsgi import ClosingIterator
 
 from utils import real_threading as _real_threading
 from utils.url_redaction import redact_url_credentials
@@ -116,7 +119,7 @@ SENSITIVE_PATTERNS = [
     # Value class is a negated set so passwords with symbols (@!#$ ...) are
     # fully consumed; we stop at whitespace, quotes, and dict/JSON structure.
     (
-        r"(['\"]?(?:api[_-]?key[_-]?pepper|api[_-]?key|app[_-]?key|password|access[_-]?token|enctoken|feed[_-]?token|session[_-]?token|auth[_-]?token|api[_-]?session|token[_-]?id|request[_-]?token|auth[_-]?code|authorization|cookie|secret|pepper|token)['\"]?\s*[:=]\s*['\"]?)[^\s'\",;}\]]+",
+        r"(['\"]?(?:api[_-]?key[_-]?pepper|apca[_-]api[_-](?:key[_-]id|secret[_-]key)|api[_-]?key|app[_-]?key|secret[_-]?key|password|access[_-]?token|enctoken|feed[_-]?token|session[_-]?token|auth[_-]?token|api[_-]?session|token[_-]?id|request[_-]?token|auth[_-]?code|authorization|cookie|secret|pepper|token)['\"]?\s*[:=]\s*['\"]?)[^\s'\",;}\]]+",
         r"\1[REDACTED]",
     ),
 ]
@@ -235,6 +238,142 @@ def redact_text(text: str) -> str:
     for redactor in tuple(_EXTRA_REDACTORS):
         text = redactor(text)
     return text
+
+
+_ERROR_PROSE_KEYS = frozenset({"message", "detail", "reason", "text"})
+#: An object whose ``status``/``type``/``level``... says it failed: event payloads are shaped this way.
+_FAILED_KEYS = ("status", "type", "level", "severity")
+_FAILED_VALUES = ("error", "failed")
+_MAYBE_ERROR = re.compile(r"err|fail", re.IGNORECASE)  # cheap skip for the frames that carry no error
+
+
+def _redact_error_strings(node, tainted: bool):
+    """``node`` with its error text redacted: every string when ``tainted``, else only what sits under an
+    ``*error``/``*errors`` key, or the message of a ``status: error`` object."""
+    if isinstance(node, str):
+        return redact_text(node) if tainted else node
+    if isinstance(node, list):
+        return [_redact_error_strings(item, tainted) for item in node]
+    if not isinstance(node, dict):
+        return node
+    failed = any(node.get(k) in _FAILED_VALUES for k in _FAILED_KEYS)
+    out = {}
+    for key, value in node.items():
+        mine = (
+            tainted
+            or str(key).lower().endswith(("error", "errors"))
+            or (failed and key in _ERROR_PROSE_KEYS)
+        )
+        if mine and isinstance(value, str):
+            # Read with its name, so `{"api_key": "..."}` echoed back is masked too.
+            head = f"{key}: "
+            masked = redact_text(head + value)
+            out[key] = masked[len(head) :] if masked.startswith(head) else "[REDACTED]"
+        else:
+            out[key] = _redact_error_strings(value, mine)
+    return out
+
+
+def _is_error_name(name: str) -> bool:
+    return "error" in name or name.endswith("failed")
+
+
+def redact_event(event: str, payload):
+    """A Socket.IO payload with its error text redacted, by the rule for a 2xx body; an error-named
+    event is redacted whole."""
+    return _redact_error_strings(payload, _is_error_name(event.lower()))
+
+
+def redact_frame(text: str, *, tainted: bool = False) -> str:
+    """One websocket text frame or SSE data payload with its error text redacted. The same object when
+    nothing changes."""
+    if not tainted and not _MAYBE_ERROR.search(text):
+        return text
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return redact_text(text) if tainted else text
+    cleaned = _redact_error_strings(data, tainted)
+    return text if cleaned == data else json.dumps(cleaned)
+
+
+_SSE_BOUNDARY = re.compile(r"(\r\n\r\n|\n\n|\r\r)")
+
+
+def _redact_sse_event(block: str) -> str:
+    lines = block.splitlines()
+    name, data, at = "", [], None
+    for i, line in enumerate(lines):
+        field, _, value = line.partition(":")
+        value = value.removeprefix(" ")
+        if field == "event":
+            name = value.lower()
+        elif field == "data":
+            at = i if at is None else at
+            data.append(value)
+    if at is None:
+        return block
+    payload = "\n".join(data)
+    masked = redact_frame(payload, tainted=_is_error_name(name))
+    if masked == payload:
+        return block
+    rest = [line for line in lines[at:] if line.partition(":")[0] != "data"]
+    return "\n".join([*lines[:at], *(f"data: {part}" for part in masked.split("\n")), *rest])
+
+
+def _redact_event_stream(chunks):
+    """The stream event by event, holding back only the unfinished one (a client cannot act on it
+    before its blank line anyway)."""
+    held = ""
+    for chunk in chunks:
+        parts = _SSE_BOUNDARY.split(held + (chunk.decode("utf-8", "replace") if isinstance(chunk, bytes) else chunk))
+        held = parts.pop()
+        if parts:
+            yield "".join(part if i % 2 else _redact_sse_event(part) for i, part in enumerate(parts))
+    if held:
+        yield _redact_sse_event(held)
+
+
+def redact_error_response(response):
+    """Flask ``after_request``: the one place error text in responses is redacted, so no route has to.
+
+    Covers error statuses, JSON error fields of 2xx answers and event streams. Socket.IO events pass
+    :func:`redact_event` (``extensions.py``) and the websocket proxy's frames :func:`redact_frame`.
+    """
+    failed = response.status_code >= 400
+    if response.mimetype == "text/event-stream" and response.is_streamed:
+        source = response.response
+        close = getattr(source, "close", None)  # the follower's ticket and cleanup
+        response.response = ClosingIterator(_redact_event_stream(source), [close] if close else [])
+        return response
+    if response.direct_passthrough or response.is_streamed or not (failed or response.is_json):
+        return response
+    body = response.get_data()
+    if not failed and b"error" not in body:
+        return response
+    try:
+        data = json.loads(body)
+    except ValueError:
+        if failed:
+            text = body.decode("utf-8", "replace")
+            masked = redact_text(text)
+            if masked != text:
+                response.set_data(masked)
+        return response
+    cleaned = _redact_error_strings(data, failed)
+    if cleaned != data:
+        response.set_data(json.dumps(cleaned))
+    return response
+
+
+def redact_uncaught_exceptions() -> None:
+    """An uncaught exception is printed to stderr by the interpreter, past every log record."""
+
+    def write(kind, value, tb) -> None:
+        sys.stderr.write(redact_text("".join(traceback.format_exception(kind, value, tb))))
+
+    sys.excepthook = write
+    threading.excepthook = lambda args: write(args.exc_type, args.exc_value, args.exc_traceback)
 
 
 class SensitiveDataFilter(logging.Filter):
@@ -523,6 +662,7 @@ def cleanup_old_logs(log_dir: Path, retention_days: int):
 
 def setup_logging():
     """Initialize the logging configuration from environment variables."""
+    redact_uncaught_exceptions()
     # Get configuration from environment
     log_to_file = os.getenv("LOG_TO_FILE", "False").lower() == "true"
     log_level = os.getenv("LOG_LEVEL", "INFO").upper()
@@ -741,14 +881,14 @@ def get_logger(name: str) -> logging.Logger:
 # never sends that DELETE; this keeps the noise out should the SDK client ever be loaded.
 logging.getLogger("mcp.client.streamable_http").setLevel(logging.ERROR)
 
-# Initialize logging on import — but never under pytest. setup_logging() reconfigures the
-# process-wide root logger (level + a full `root_logger.handlers = []` wipe), which is
-# correct for openalgo running as the real Flask app but is destructive when this module is
-# merely imported as a dependency during a test run: it silently discards pytest's own
-# LogCaptureHandler and raises the root logger to INFO, letting normally-filtered INFO-level
-# logging (e.g. httpx2's request-logging line inside starlette's TestClient) actually execute
-# deep inside an unrelated test. PYTEST_VERSION is set by pytest's own entry point for the
-# full duration of the run (see _pytest/config/__init__.py), so this reliably detects "running
-# under pytest" without needing every test file to opt out individually.
-if "PYTEST_VERSION" not in os.environ:
+# Initialize logging on import — but never in a process running pytest. setup_logging()
+# reconfigures the process-wide root logger (level + a full `root_logger.handlers = []` wipe),
+# which is correct for openalgo running as the real Flask app but is destructive when this
+# module is merely imported as a dependency during a test run: it silently discards pytest's
+# own LogCaptureHandler and raises the root logger to INFO, letting normally-filtered
+# INFO-level logging (e.g. httpx2's request-logging line inside starlette's TestClient)
+# actually execute deep inside an unrelated test. Asked of sys.modules, not PYTEST_VERSION:
+# a process a test starts (an eval run, its workers) inherits the variable but is not pytest,
+# and without the handlers it has no redacting console and no errors.jsonl.
+if "pytest" not in sys.modules:
     setup_logging()

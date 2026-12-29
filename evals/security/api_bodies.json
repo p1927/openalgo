@@ -43,6 +43,13 @@
     "exchange": "NSE_INDEX",
     "expiry_date": "30DEC26"
   },
+  "POST api_v1.optionsmultiorder_options_multi_order": {
+    "strategy": "evals",
+    "underlying": "NIFTY",
+    "exchange": "NSE_INDEX",
+    "expiry_date": "30DEC26",
+    "legs": [{"offset": "ATM", "option_type": "CE", "action": "BUY", "quantity": 75}]
+  },
   "POST api_v1.optionsorder_options_order": {
     "strategy": "evals",
     "underlying": "NIFTY",

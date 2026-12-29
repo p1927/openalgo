@@ -37,9 +37,13 @@ export function SimulatorReplayPanel() {
   useEffect(() => {
     if (!simStatus || simFormDirty.current) return
     const clock = simStatus.clock || {}
-    if (clock.replay_date) setSimDate(String(clock.replay_date))
+    // A stopped simulator's clock has no date: offer the day it was on, not a blank Apply refuses.
+    const day = clock.replay_date ?? simStatus.listing_window?.replay_date
+    if (day) setSimDate(String(day))
     if (clock.speed != null) setSimSpeed(String(clock.speed))
     if (typeof clock.stepped === 'boolean') setSimEvalMode(clock.stepped ? 'stepped' : 'continuous')
+    // Else the box reads unchecked while the running replay wraps, and the next Apply turns repeat off.
+    if (typeof clock.loop === 'boolean') setSimRepeat(clock.loop)
     if (typeof simStatus.week_mode === 'boolean') setSimWeekMode(simStatus.week_mode)
   }, [simStatus])
 
@@ -65,7 +69,7 @@ export function SimulatorReplayPanel() {
         }),
       })
       const data = await response.json()
-      if (data.status === 'success') {
+      if (response.ok && data.status === 'success') {
         setSimStatus(data.simulator)
         simFormDirty.current = false
         if (data.master_contract_refresh === 'started') {
@@ -124,7 +128,7 @@ export function SimulatorReplayPanel() {
         body: JSON.stringify({ minutes }),
       })
       const data = await response.json()
-      if (data.status === 'success') {
+      if (response.ok && data.status === 'success') {
         setSimStatus(data.simulator)
         showToast.success(`Advanced sim to ${data.sim_now || 'next step'}`, 'analyzer')
       } else {
@@ -140,6 +144,9 @@ export function SimulatorReplayPanel() {
   const simClock = (simStatus?.clock || {}) as Record<string, string | number | boolean>
   const simIsStepped = simEvalMode === 'stepped' || simClock.stepped === true
   const weekDates = (simStatus?.week_dates || simClock.week_dates || []) as string[]
+  // A frozen or stopped clock must say so; speed and mode alone read as a running replay.
+  const simState =
+    simClock.completed === true ? ' · day finished' : simClock.paused === true ? ' · paused' : ''
 
   return (
     <Card className="m-3">
@@ -259,18 +266,31 @@ export function SimulatorReplayPanel() {
             </Button>
           ) : null}
         </div>
+        <p className="text-text-2 text-xs md:col-span-4">
+          Applying another replay day, or stopping the replay, closes open paper positions at their
+          last price and cancels resting orders and GTTs.
+        </p>
         {simError ? (
           <Alert variant="destructive" className="md:col-span-4">
             <AlertDescription>Simulator status unavailable: {simError}</AlertDescription>
           </Alert>
         ) : null}
-        {!simError && simStatus?.clock ? (
+        {!simError && simStatus?.mode === 'off' ? (
+          <Alert className="md:col-span-4">
+            <AlertDescription>
+              Simulator stopped: no replay is running and there are no simulator quotes. Apply
+              replay to start one.
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {!simError && simStatus?.mode !== 'off' && simStatus?.clock ? (
           <Alert className="md:col-span-4">
             <AlertDescription>
               SIM · {String(simClock.sim_now || '—')} · speed {String(simClock.speed ?? simSpeed)}x
               {simIsStepped
                 ? ' · stepped (clock frozen until Step or watch tick)'
                 : ' · continuous'}
+              {simState}
               {simWeekMode && weekDates.length > 0
                 ? ` · week rotation (${weekDates.join(' → ')})`
                 : ''}

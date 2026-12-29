@@ -48,6 +48,7 @@ from broker.pocketful.mapping.transform_data import (
     transform_modify_order_data,
 )
 from database.token_db import get_br_symbol, get_token
+from utils.freeze_slices import place_exit
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE
 from utils.logging import get_logger
 from utils.position_read import (
@@ -374,7 +375,7 @@ def place_smartorder_api(data, auth):
 
         # If both position_size and current_position are 0, use action+qty from request
         if position_size == 0 and current_position == 0 and int(data["quantity"]) != 0:
-            return _place_and_forget_the_book(data, auth)
+            return _place_and_forget_the_book(data, auth, current_position)
 
         if position_size == current_position:
             if int(data["quantity"]) == 0:
@@ -408,10 +409,10 @@ def place_smartorder_api(data, auth):
         order_data = data.copy()
         order_data["action"] = action
         order_data["quantity"] = str(quantity)
-        return _place_and_forget_the_book(order_data, auth)
+        return _place_and_forget_the_book(order_data, auth, current_position)
 
 
-def _place_and_forget_the_book(order_data, auth):
+def _place_and_forget_the_book(order_data, auth, held):
     """Place a smart order's order, then drop the cached position book.
 
     The book is dropped even when the placement raises: a transport error can
@@ -419,7 +420,7 @@ def _place_and_forget_the_book(order_data, auth):
     the symbol must not size itself against the book from before it.
     """
     try:
-        return place_order_api(order_data, auth)
+        return place_exit(place_order_api, order_data, auth, held)
     finally:
         _invalidate_position_cache(auth)
 
@@ -463,7 +464,7 @@ def _square_off(position, current_api_key, auth):
             "trigger_price": "0",
             "disclosed_quantity": "0",
         }
-        res, response, orderid = place_order_api(order, auth)
+        res, response, orderid = place_exit(place_order_api, order, auth)
     except httpx.TransportError:
         logger.exception(f"The square-off of {exchange}:{label} got no answer from Pocketful")
         return None, UNANSWERED_ORDER_MESSAGE

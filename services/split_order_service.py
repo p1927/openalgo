@@ -9,6 +9,7 @@ from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, OrderFailedEvent, SplitCompletedEvent
 from services.basket_order_service import unknown_mark
+from utils.freeze_slices import partly_sent, unanswered_message
 from utils.broker_backpressure import BrokerBusyError
 from utils.constants import (
     REQUIRED_ORDER_FIELDS,
@@ -140,13 +141,14 @@ def place_single_order(
         else:
             message = refusal_reason(response_data) or "Failed to place order"
             if unanswered:
-                message = UNANSWERED_ORDER_MESSAGE
+                message = unanswered_message(response_data)
             return {
                 "order_num": order_num,
                 "quantity": int(order_data["quantity"]),
                 "status": "error",
                 "message": message,
                 **unknown_mark(False, 400 if refused else res.status, None),
+                **({"outcome_unknown": True} if partly_sent(response_data) else {}),
             }
 
     except BrokerBusyError as e:

@@ -13,7 +13,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from database.auth_db import get_auth_token_broker
-from database.settings_db import get_analyze_mode
+from database.settings_db import get_analyze_mode, one_destination
 from events import AnalyzerErrorEvent, MultiOrderCompletedEvent
 from services.basket_order_service import (
     _DERIVATIVE_EXCHANGES,
@@ -821,6 +821,7 @@ def process_multiorder_with_auth(
     return True, response_data, 200
 
 
+@one_destination
 def place_options_multiorder(
     multiorder_data: dict[str, Any],
     api_key: str | None = None,

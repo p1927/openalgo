@@ -163,6 +163,7 @@ LTP is currently below 1450 → trigger sits **above** LTP → use `triggerprice
 | triggerprice_tg | Trigger price above LTP. **SINGLE**: use this OR `triggerprice_sl`. **OCO**: required (the target-leg trigger). (float) | Conditional | `0` |
 | stoploss | **OCO only** — limit price for the stoploss leg's child order. Ignored for SINGLE. (float, `null`, or `""`) | Conditional | `null` |
 | target | **OCO only** — limit price for the target leg's child order. Ignored for SINGLE. (float, `null`, or `""`) | Conditional | `null` |
+| require_analyze | `true` refuses (409) instead of placing a live GTT when the platform is not in Sandbox mode (boolean) | Optional | `false` |
 
 ### Trigger Field Rules
 

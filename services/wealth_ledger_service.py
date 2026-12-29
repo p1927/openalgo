@@ -37,6 +37,10 @@ def get_agent_vs_shadow_wealth(user_id: str, agent_id: str, *, strategy: str | N
     `user_id` scopes the real OpenAlgo/sandbox side; `agent_id` scopes the shadow side — the
     two identifiers are different systems' keys for (in the common case) the same connected
     agent, not interchangeable, so both are required rather than assumed equal.
+
+    The two "actual" figures are different measures: ``agent_actual.net_pnl`` is the strategy
+    book's trades after charges; ``summary.agent_actual_total_pnl_inr`` is gross, over the trades
+    the shadow track priced, so that it compares like with like against the gross shadow total.
     """
     from services.portfolio_ledger_service import get_strategy_performance
 
@@ -54,8 +58,8 @@ def get_agent_vs_shadow_wealth(user_id: str, agent_id: str, *, strategy: str | N
         )
 
         shadow = shadow_strategy_performance(agent_id, strategy=strategy)
-        summary = shadow_vs_actual_summary(agent_id)
-        curve = wealth_curve(agent_id)
+        summary = shadow_vs_actual_summary(agent_id, strategy=strategy)
+        curve = wealth_curve(agent_id, strategy=strategy)
     except Exception:
         logger.exception("shadow-track read failed for agent_id=%s", agent_id)
         status = "partial"  # agent_actual is real; the shadow side failed (see shadow.status)

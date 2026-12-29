@@ -328,10 +328,13 @@ function brokerPnlPercent(position: Position): number {
   return investment > 0 ? ((Number(position.pnl) || 0) / investment) * 100 : 0
 }
 
-function sharePercent(quantity: number, cost: number, pnl: number | null): number | null {
+/** A share's open part only, over what it cost: closed rounds are in its P&L, not here (D713). */
+function sharePercent({ quantity, averagePrice, pnl }: Share, ltp: Position['ltp']): number | null {
   if (pnl === null) return null
   if (quantity === 0) return 0
-  return cost === 0 ? null : (pnl / cost) * 100
+  // A known P&L on an open share means the last price is known.
+  if (!averagePrice) return null
+  return (((Number(ltp) - averagePrice) * Math.sign(quantity)) / averagePrice) * 100
 }
 
 function wholeRow(
@@ -377,14 +380,12 @@ export function shareRows(
     drawn.add(split)
     return shares.map((share) => {
       const { parts: _, ...own } = share
-      const { quantity, averagePrice, pnl } = own
-      const cost = Math.abs((averagePrice ?? 0) * quantity) * (nonZero(position.lot_size) ?? 1)
       return {
         ...own,
         position: split.line,
         split,
         choices: choicesOf(share),
-        pnlPercent: sharePercent(quantity, cost, pnl),
+        pnlPercent: sharePercent(share, split.line.ltp),
       }
     })
   })

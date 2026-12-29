@@ -1,18 +1,24 @@
 """Fork (Trade D667, D676): an order that only reduces a position is never held back by the exchange's freeze
-quantity; it goes in whole-lot slices, each within it. Shared by paper (services/sandbox_service.py) and the
-live broker plugin. Entries are not sliced: the freeze quantity still limits them.
+quantity; it goes in whole-lot slices, each within it. Shared by paper (services/sandbox_service.py) and every
+Indian broker plugin's exit paths (place_exit). Entries are not sliced: the freeze quantity still limits them.
 """
 
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any
 
 from database.qty_freeze_db import get_freeze_qty_for_option
-from database.token_db import get_symbol_info
+from database.token_db import get_symbol, get_symbol_info
+from utils.httpx_client import UNANSWERED_ORDER_MESSAGE
 from utils.logging import get_logger
 from utils.order_outcome import refusal_reason, refused_reply
 
 logger = get_logger(__name__)
+
+# Square-off orders the broker did not take, collected for the caller of a plugin's close-all.
+_NOT_CLOSED: ContextVar[list[str] | None] = ContextVar("exit_not_closed", default=None)
 
 
 def _lot_size(symbol: str, exchange: str) -> int:
@@ -32,6 +38,17 @@ def exit_slices(symbol: str, exchange: str, quantity: int) -> list[int]:
         return [quantity]
     full, rest = divmod(quantity, size)
     return [size] * full + ([rest] if rest else [])
+
+
+def partly_sent(response: Any) -> bool:
+    """Whether ``response`` is the report of a sliced exit of which some is, or may be, at the broker."""
+    return isinstance(response, dict) and "closed_quantity" in response
+
+
+def unanswered_message(response: Any) -> str:
+    """For a lost reply: what a partly sent exit already says went must not be replaced by it."""
+    said = f"{response.get('message')} " if partly_sent(response) else ""
+    return said + UNANSWERED_ORDER_MESSAGE
 
 
 def send_exit_slices(place: Callable, order_data: dict[str, Any], auth: str, sizes: list[int]):
@@ -63,7 +80,14 @@ def send_exit_slices(place: Callable, order_data: dict[str, Any], auth: str, siz
         ):
             return res, response, orderid
         why = refusal_reason(response) if not (status in (200, 201) and response.get("status") == "success") else ""
-        problem = f"was refused: {why}" if why else "was not confirmed and may have been placed"
+        # Only a definite refusal is one: a timeout or a server error may have been placed.
+        definite = refused_reply(response, orderid) if status in (200, 201) else (
+            isinstance(status, int) and 400 <= status < 500 and status != 408
+        )
+        if why and definite:
+            problem = f"was refused: {why}"
+        else:
+            problem = "was not confirmed and may have been placed" + (f": {why}" if why else "")
         break
     else:
         if len(sizes) > 1:
@@ -79,3 +103,71 @@ def send_exit_slices(place: Callable, order_data: dict[str, Any], auth: str, siz
     logger.error(f"{order_data.get('symbol')}: {message}")
     report = {"status": "error", "message": message, "closed_quantity": sent, "orderids": orderids}
     return SimpleNamespace(status=502), report, None
+
+
+def place_exit(place: Callable, order_data: dict[str, Any], auth: str, held: Any = None):
+    """A plugin's `place(data, auth)` for an order that may reduce a position, sliced when it does.
+
+    `held` is the signed position a smart order was sized against; None means the order squares a position
+    off (close-all). An entry or a reversal goes as it is.
+    """
+    squaring_off = held is None
+    reducing = squaring_off
+    if not squaring_off:
+        held = float(held)
+        selling = str(order_data.get("action", "")).upper() == "SELL"
+        reducing = float(order_data["quantity"]) <= abs(held) and selling == (held > 0)
+    sizes = (
+        exit_slices(order_data.get("symbol"), order_data.get("exchange"), int(float(order_data["quantity"])))
+        if reducing
+        else []
+    )
+    if len(sizes) > 1:
+        res, response, orderid = send_exit_slices(place, order_data, auth, sizes)
+    else:
+        res, response, orderid = place(order_data, auth)
+    failures = _NOT_CLOSED.get()
+    if squaring_off and failures is not None and not (orderid and getattr(res, "status", None) in (200, 201)):
+        failures.append(f"{order_data.get('symbol')}: {refusal_reason(response) or 'the order was not confirmed'}")
+    return res, response, orderid
+
+
+def place_native_exit(place: Callable, payload: dict[str, Any], auth: str, quantity_key: str, **exit_order):
+    """`place_exit` for a square-off built in the broker's own shape; `exit_order` names it for the freeze
+    lookup (symbol, exchange, action) and `quantity_key` is where the payload holds the quantity."""
+
+    def send(data, auth):
+        return place({**payload, quantity_key: data["quantity"]}, auth)
+
+    return place_exit(send, {**exit_order, "quantity": payload[quantity_key]}, auth)
+
+
+XTS_SEGMENT_EXCHANGE = {
+    "NSECM": "NSE",
+    "BSECM": "BSE",
+    "NSEFO": "NFO",
+    "BSEFO": "BFO",
+    "MCXFO": "MCX",
+    "NSECD": "CDS",
+}
+
+
+def place_xts_exit(place: Callable, payload: dict[str, Any], auth: str):
+    """`place_native_exit` for the XTS payload, which names the contract by segment and instrument id."""
+    exchange = XTS_SEGMENT_EXCHANGE.get(payload["exchangeSegment"], "")
+    instrument = str(payload["exchangeInstrumentID"])
+    symbol = get_symbol(instrument, exchange) if exchange else None
+    return place_native_exit(
+        place, payload, auth, "orderQuantity",
+        symbol=symbol or instrument, exchange=exchange, action=payload["orderSide"],
+    )
+
+
+@contextmanager
+def exit_report():
+    """Collects what a close-all did not close, since many plugins drop the broker's answer in that loop."""
+    token = _NOT_CLOSED.set([])
+    try:
+        yield _NOT_CLOSED.get()
+    finally:
+        _NOT_CLOSED.reset(token)

@@ -22,14 +22,11 @@ def _env_api_key() -> str:
 
 
 def _parse_login_code(code: str | None) -> tuple[str, str]:
-    """Accept api_key, key:::secret, or key:secret from login form."""
+    """Accept api_key or key:secret from login form."""
     if not code or code in {"alpaca", "paper", "live"}:
         return _env_api_key(), resolve_api_secret()
 
     raw = code.strip()
-    if ":::" in raw:
-        key, secret = raw.split(":::", 1)
-        return key.strip(), secret.strip()
     if ":" in raw and not raw.startswith("http"):
         key, secret = raw.split(":", 1)
         if secret.strip():

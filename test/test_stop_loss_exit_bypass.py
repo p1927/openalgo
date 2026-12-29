@@ -80,6 +80,7 @@ def venue(monkeypatch):
         lambda user, api_type, data: state.queued.append(data) or len(state.queued),
     )
     monkeypatch.setattr(router, "emit_from_any_thread", lambda *a, **k: None)
+    monkeypatch.setattr(router, "get_analyze_mode", lambda: state.analyze)
     monkeypatch.setattr(basket, "get_auth_token_broker", lambda key: ("token", "zerodha"))
     for module in (reduce_only, router, execution):
         monkeypatch.setattr(module, "get_analyze_mode", lambda: state.analyze)
@@ -918,3 +919,94 @@ def test_leftover_stops_stays_short_enough_to_send(venue, monkeypatch):
     venue.orders = [_open_order(orderid=str(n), pricetype="LIMIT") for n in range(200)]
     text = reduce_only.leftover_stops("k", "token", "zerodha", True, "", "", "")
     assert len(text) < 4096 and "and 180 more" in text
+
+
+# --- a direct close that must prove it closes (the app's manual close, Trade D717) -----------------
+
+
+def test_a_direct_close_that_asks_for_proof_is_refused_the_second_time(venue):
+    """Auto mode: the fake book still shows 75 after the first close filled, so a repeat would open a short."""
+    venue.mode = "auto"
+    assert _send(_exit(reduce_only=True), require_reduce_only=True)[0]
+    ok, response, status = _send(_exit(reduce_only=True), require_reduce_only=True)
+    assert (ok, status, response["error_code"]) == (False, 409, "close_not_verified")
+    assert len(venue.sent) == 1
+
+
+def test_a_direct_order_that_does_not_ask_for_proof_is_sent_as_before(venue):
+    venue.mode, venue.positions = "auto", []
+    assert _send(_exit(reduce_only=True))[0]
+    assert BasketOrderSchema().load({"apikey": "k", "strategy": "s", "orders": [_exit()], "require_reduce_only": True})
+
+
+# --- a basket confirmed as live is never sent to the sandbox (require_live, Trade D729) --------------
+
+
+@pytest.mark.parametrize("mode", ["auto", "semi_auto"])
+@pytest.mark.parametrize("flags", [{}, {"require_reduce_only": True}])
+def test_a_basket_confirmed_live_is_refused_once_analyze_is_on(venue, mode, flags):
+    venue.mode = mode  # venue.analyze is True: switched after the caller checked
+    order = _exit(reduce_only=True) if flags else _exit()
+    ok, response, status = _send(order, require_live=True, **flags)
+    assert (ok, status) == (False, 409) and "nothing was sent" in response["message"], response
+    assert venue.sent == [] and venue.queued == []
+
+
+def test_the_basket_schema_takes_require_live():
+    assert BasketOrderSchema().load({"apikey": "k", "strategy": "s", "orders": [_exit()], "require_live": True})
+
+
+# A long option can be the cover of a short: selling it alone without approval would leave the
+# short uncovered (2026-12-29-stop-loss-bypass-can-sell-a-hedge).
+SHORT, HEDGE = "NIFTY30DEC2624000CE", "NIFTY30DEC2624200CE"
+
+
+@pytest.mark.parametrize(
+    "positions, orders",
+    [
+        # the hedge of a spread sold on its own
+        ([_position(SHORT, -75), _position(HEDGE, 75)], [_exit(HEDGE)]),
+        # more hedge sold than short bought back
+        (
+            [_position(SHORT, -150), _position(HEDGE, 150)],
+            [_exit(SHORT, 75, "BUY"), _exit(HEDGE, 150)],
+        ),
+        # the hedge of a later expiry's short, held in another product
+        (
+            [_position("NIFTY06JAN2724000CE", -75, "MIS"), _position(HEDGE, 75)],
+            [_exit(HEDGE)],
+        ),
+    ],
+)
+def test_a_stop_that_would_uncover_a_short_needs_approval(venue, positions, orders):
+    venue.positions = positions
+    assert "uncovered" in _refused(venue, _send(*orders, stop_loss_exit=True))
+
+
+@pytest.mark.parametrize(
+    "positions, orders",
+    [
+        # the whole spread closed together
+        (
+            [_position(SHORT, -75), _position(HEDGE, 75)],
+            [_exit(SHORT, 75, "BUY"), _exit(HEDGE)],
+        ),
+        # only the long in excess of the shorts
+        ([_position(SHORT, -75), _position(HEDGE, 150)], [_exit(HEDGE)]),
+        # the short bought back, the long kept
+        ([_position(SHORT, -75), _position(HEDGE, 75)], [_exit(SHORT, 75, "BUY")]),
+        # a short of the other option type or another underlying is not covered by it
+        ([_position(PE, -75), _position(HEDGE, 75)], [_exit(HEDGE)]),
+        ([_position("BANKNIFTY30DEC2650000CE", -30), _position(HEDGE, 75)], [_exit(HEDGE)]),
+        # a short already uncovered beside an unrelated stop on a long future
+        (
+            [_position(SHORT, -75), _position("NIFTY30DEC26FUT", 75)],
+            [_exit("NIFTY30DEC26FUT")],
+        ),
+    ],
+)
+def test_a_stop_that_uncovers_nothing_still_skips_approval(venue, positions, orders):
+    venue.positions = positions
+    ok, response, status = _send(*orders, stop_loss_exit=True)
+    assert (ok, status) == (True, 200), response
+    assert len(venue.sent) == 1 and venue.queued == []

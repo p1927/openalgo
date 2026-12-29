@@ -23,7 +23,7 @@ from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 from database.sandbox_db import SandboxPositions, db_session, get_config
 from sandbox.position_manager import PositionManager, resting_market_orders
 from sandbox.replay_pass import of_this_pass
-from sandbox.session_boundary import day_order_lapsed
+from sandbox.session_boundary import LAPSED_REASON, day_order_lapsed
 from utils.logging import get_logger
 from utils.runtime import gthread_active
 
@@ -43,11 +43,16 @@ SWEEP_WAIT_SECONDS = 120.0
 _sweep_lock = threading.Lock()
 
 
-def _exit_waiting(position) -> bool:
-    """Do resting market orders already cover this position's close?"""
+def _resting_exits(position) -> list:
+    """The resting market orders that will close (part of) this position."""
     action = "SELL" if position.quantity > 0 else "BUY"
     orders = resting_market_orders(position.user_id, position.symbol, position.exchange, position.product)
-    return sum(o.pending_quantity for o in orders if o.action == action) >= abs(position.quantity)
+    return [o for o in orders if o.action == action]
+
+
+def _exit_waiting(position) -> bool:
+    """Do resting market orders already cover this position's close?"""
+    return sum(o.pending_quantity for o in _resting_exits(position)) >= abs(position.quantity)
 
 
 class SquareOffManager:
@@ -183,6 +188,8 @@ class SquareOffManager:
             else:
                 logger.debug(f"No positions due for square-off at {now.strftime('%H:%M')}")
             self._overdue[run_id] = failed or set()
+            # Sent but not filled (no usable quote): the trader is told, once, as the exit is not resent
+            unfilled = [p.symbol for p in positions_to_close if p.quantity and _exit_waiting(p)]
             # always: a stuck close must not leave later days' new positions "missed"
             self._last_checked[run_id] = now
 
@@ -202,6 +209,7 @@ class SquareOffManager:
                             api_type="sandbox.auto_squareoff",
                             cancelled_orders=cancelled_count,
                             closed_positions=len(positions_to_close),
+                            unfilled=unfilled,
                         )
                     )
                 except Exception as pub_err:
@@ -245,7 +253,9 @@ class SquareOffManager:
 
                 try:
                     order_manager = OrderManager(order.user_id)
-                    success, response, status_code = order_manager.cancel_order(order.orderid)
+                    success, response, status_code = order_manager.cancel_order(
+                        order.orderid, "Cancelled: the contract expired"
+                    )
                     if success:
                         logger.info(
                             f"Auto-cancelled order {order.orderid} for {order.symbol}: "
@@ -312,9 +322,12 @@ class SquareOffManager:
                     and self._due(exchange, now)
                 )
                 if of_this_pass(order, self._run_id) and (due or day_order_lapsed(order, now)):
+                    reason = "Cancelled at the MIS square-off time" if due else LAPSED_REASON
                     try:
                         order_manager = OrderManager(order.user_id)
-                        success, response, status_code = order_manager.cancel_order(order.orderid)
+                        success, response, status_code = order_manager.cancel_order(
+                            order.orderid, reason
+                        )
 
                         if success:
                             logger.info(

@@ -92,18 +92,19 @@ const totalOf = (rows: PositionRow[]) =>
 
 function groupOf(key: string, rows: PositionRow[], grouping: GroupingType): PositionGroup {
   const totalPnl = totalOf(rows)
-  const invested = knownTotal(
-    rows.map(({ position, quantity, averagePrice }) => {
-      const size = Math.abs(quantity || 0)
-      if (size === 0) return 0
-      return averagePrice === null
-        ? null
-        : (averagePrice || 0) * size * (nonZero(position.lot_size) ?? 1)
-    })
-  )
+  const costs = rows.map(({ position, quantity, averagePrice }) => {
+    const size = Math.abs(quantity || 0)
+    if (size === 0) return 0
+    return averagePrice === null
+      ? null
+      : (averagePrice || 0) * size * (nonZero(position.lot_size) ?? 1)
+  })
+  const invested = knownTotal(costs)
   let pnlPercent: number | null = null
   if (totalPnl !== null && invested !== null) {
-    pnlPercent = invested > 0 ? (totalPnl / invested) * 100 : 0
+    // The rows' percents weighted by their open cost, so closed rounds are not in it (D713).
+    const open = rows.reduce((sum, row, i) => sum + (row.pnlPercent ?? 0) * (costs[i] ?? 0), 0)
+    pnlPercent = invested > 0 ? open / invested : 0
   }
   return { key, name: groupName(key, grouping), rows, totalPnl, pnlPercent }
 }

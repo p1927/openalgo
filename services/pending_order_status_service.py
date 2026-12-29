@@ -12,6 +12,7 @@ from typing import Any
 from database.action_center_db import get_user_pending_order, reject_pending_order
 from database.auth_db import verify_api_key
 from extensions import socketio
+from services.pending_order_expiry import expire_if_due
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -24,6 +25,8 @@ def get_pending_order_status(
         user_id = verify_api_key(api_key)
         if not user_id:
             return False, {"status": "error", "message": "Invalid openalgo apikey"}, 403
+        # An entry past its expiry is withdrawn as soon as its owner asks after it.
+        expire_if_due(pending_order_id, user_id)
         row = get_user_pending_order(pending_order_id, user_id)
         if row is None:
             return False, {"status": "error", "message": "Pending order not found"}, 404

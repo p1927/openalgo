@@ -25,6 +25,7 @@ The same proof lets an order above the exchange's freeze quantity go out in slic
 that is not proven reducing is sent exactly as it came.
 """
 
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -32,7 +33,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
-from database.settings_db import get_analyze_mode
+from database.settings_db import analyze_mode_pinned, get_analyze_mode
 from utils.constants import CRYPTO_EXCHANGES
 from utils.freeze_slices import exit_slices, send_exit_slices
 from utils.logging import get_logger
@@ -354,22 +355,31 @@ def leftover_stops(
     symbol: str,
     exchange: str,
     product: str,
+    legs: list[tuple[str, str, str]] | None = None,
 ) -> str:
     """What still rests on a position that was just closed in full, or "": unfinished LIMIT/SL
     orders and active GTTs, which would open a new position when they fill. Nothing is
     cancelled, and a book that cannot be read is said so, never passed as clean.
-    An empty ``symbol`` means every position was closed: everything resting is named."""
-    key = (_text(symbol), _text(exchange), _text(product or "MIS"))
+    An empty ``symbol`` means every position was closed: everything resting is named.
+    ``legs`` names several closed (symbol, exchange, product) at once, from one read."""
+    keys = [
+        (_text(s), _text(e), _text(p or "MIS"))
+        for s, e, p in (legs if legs is not None else [(symbol, exchange, product)])
+        if _text(s)
+    ]
+    if legs is not None and not keys:
+        return ""
+    one = keys[0][0] if len({k[0] for k in keys}) == 1 else ""
     named, unread = [], []
     try:
         for row in _orders(api_key, auth_token, broker, analyze):
             if (
                 _text(row.get("order_status")).lower() in _DONE
                 or _text(row.get("pricetype")) == "MARKET"
-                or (key[0] and not _on_leg(row, (*key, _text(row.get("action")))))
+                or (keys and not any(_on_leg(row, (*k, _text(row.get("action")))) for k in keys))
             ):
                 continue
-            on = "" if key[0] else f"{_text(row.get('symbol'))} "
+            on = "" if one else f"{_text(row.get('symbol'))} "
             named.append(
                 f"order {_order_id(row)} ({on}{_text(row.get('action'))} {_pending(row):g} "
                 f"{_text(row.get('pricetype'))})"
@@ -388,25 +398,21 @@ def leftover_stops(
         if not ok and status != 501:  # 501: this broker has no GTT
             raise _Unreadable(response.get("message"))
         for gtt in (response.get("data") or []) if ok else []:
-            if (
-                _text(gtt.get("status")) != "ACTIVE"
-                or (
-                    key[0]
-                    and (
-                        _text(gtt.get("symbol")) != key[0]
-                        or _text(gtt.get("exchange")) not in ("", key[1])
-                    )
-                )
-            ):
+            on_keys = [
+                k
+                for k in keys
+                if _text(gtt.get("symbol")) == k[0] and _text(gtt.get("exchange")) in ("", k[1])
+            ]
+            if _text(gtt.get("status")) != "ACTIVE" or (keys and not on_keys):
                 continue
-            legs = [
+            sides = [
                 f"{_text(leg.get('action'))} {leg.get('quantity')}"
                 for leg in gtt.get("legs") or []
-                if not key[0] or _text(leg.get("product")) in ("", key[2])
+                if not keys or _text(leg.get("product")) in ("", *(k[2] for k in on_keys))
             ]
-            if legs:
-                on = "" if key[0] else f"{_text(gtt.get('symbol'))} "
-                named.append(f"GTT {gtt.get('trigger_id')} ({on}{' or '.join(legs)})")
+            if sides:
+                on = "" if one else f"{_text(gtt.get('symbol'))} "
+                named.append(f"GTT {gtt.get('trigger_id')} ({on}{' or '.join(sides)})")
     except Exception:
         logger.exception("GTT book not read for resting stops")
         unread.append("GTT book")
@@ -418,13 +424,78 @@ def leftover_stops(
             more = len(named) - MAX_NAMED_STOPS
             named[MAX_NAMED_STOPS:] = [f"and {more} more in the Order Book and GTT tab"]
         text = (
-            f" Still resting{f' on {key[0]}' if key[0] else ''}: {', '.join(named)}. Nothing was "
+            f" Still resting{f' on {one}' if one else ''}: {', '.join(named)}. Nothing was "
             "cancelled, and it can open a new position when it fills: cancel it if it belonged "
-            f"to {'this position' if key[0] else 'a closed position'}."
+            f"to {'this position' if one else 'a closed position'}."
         )
     if unread:
         text += f" The {' and '.join(unread)} could not be read: check for a resting stop."
     return text
+
+
+def add_leftover_stops(
+    response: dict[str, Any],
+    api_key: str | None,
+    auth_token: str,
+    broker: str,
+    analyze: bool,
+    symbol: str = "",
+    exchange: str = "",
+    product: str = "",
+    legs: list[tuple[str, str, str]] | None = None,
+) -> None:
+    """Name the stops, targets and GTTs a close left resting, in ``warning`` (D696)."""
+    warning = leftover_stops(
+        api_key, auth_token, broker, analyze, symbol, exchange, product, legs=legs
+    )
+    if warning:
+        response["warning"] = warning.strip()
+
+
+_OPTION = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}[\d.]+(CE|PE)$")
+
+
+def _option_group(symbol: str, exchange: str) -> tuple[str, str, str] | None:
+    """``(underlying, exchange, CE|PE)`` of an option symbol, or None."""
+    match = _OPTION.match(symbol)
+    return (match[1], exchange, match[2]) if match else None
+
+
+def _uncovers(
+    positions: list[dict[str, Any]], need: dict[tuple[str, str, str, str], float]
+) -> str | None:
+    """Why these reducing legs would leave more short options without a long than now, or None.
+
+    Selling the long leg of a spread only reduces that symbol, and still grows the risk.
+
+    ponytail: longs cover shorts one for one across expiries, strikes and products; a future or
+    the holding behind a covered call is not counted as cover, nor are exits still in flight on
+    another symbol. Ask the broker's margin calculator if one of these ever matters."""
+    groups = {_option_group(key[0], key[1]) for key in need if key[3] == "SELL"} - {None}
+    for group in groups:
+        net: dict[tuple[str, str], float] = {}
+        for row in positions:
+            symbol = _text(row.get("symbol"))
+            if _option_group(symbol, _text(row.get("exchange"))) != group:
+                continue
+            leg = (symbol, _text(row.get("product")))
+            net[leg] = net.get(leg, 0.0) + _number(row.get("quantity"), "position quantity")
+        short = sum(-q for q in net.values() if q < 0)
+        long = sum(q for q in net.values() if q > 0)
+        sold = bought = 0.0
+        for (symbol, exchange, _, action), quantity in need.items():
+            if _option_group(symbol, exchange) == group:
+                if action == "SELL":
+                    sold += quantity
+                else:
+                    bought += quantity
+        more = max(short - bought - (long - sold), 0.0) - max(short - long, 0.0)
+        if more > 1e-9:
+            return (
+                f"{group[0]}: selling this {group[2]} would leave {more:g} more of the short "
+                f"{group[2]} uncovered; buy the short back in the same basket"
+            )
+    return None
 
 
 def refusal(
@@ -439,7 +510,8 @@ def refusal(
 ) -> str | None:
     """Why these orders are not provably reduce-only, or None when they are. Call under :data:`LOCK`.
 
-    ``market_only`` is False for an order a person approved: they chose a resting price.
+    ``market_only`` is False for an order a person approved: they chose a resting price, and may
+    sell a hedge. Without that approval no short option may be left with less cover.
     ``measured`` is filled per leg for :func:`note_sent`."""
     try:
         if not orders:
@@ -484,12 +556,30 @@ def refusal(
                     f"less {in_flight:g} already exiting"
                     + _cancel_advice(book, key, quantity, open_quantity - sent)
                 )
-        return None
+        return _uncovers(positions, need) if market_only else None
     except _Unreadable as exc:
         return str(exc)
     except Exception:
         logger.exception("Reduce-only check failed; treating the order as unverified")
         return "the position could not be verified"
+
+
+def _without_unsent(orders: list[dict[str, Any]], response: Any) -> list[dict[str, Any]]:
+    """``orders`` less the sells a basket withheld (``not_sent``): they are on no one's way out."""
+    results = response.get("results") if isinstance(response, dict) else None
+    unsent = [
+        (_text(row.get("symbol")), float(row.get("quantity") or 0))
+        for row in results or []
+        if isinstance(row, dict) and row.get("not_sent")
+    ]
+    kept = []
+    for order in orders:
+        leg = (_text(order.get("symbol")), float(order.get("quantity") or 0))
+        if _text(order.get("action")) == "SELL" and leg in unsent:
+            unsent.remove(leg)
+        else:
+            kept.append(order)
+    return kept
 
 
 def note_sent(
@@ -540,6 +630,7 @@ def send_reduce_only(
     broker: str,
     send: Callable[[bool], tuple[bool, dict[str, Any], int]],
     market_only: bool = True,
+    expected: bool | None = None,
 ) -> tuple[str | None, tuple[bool, dict[str, Any], int] | None]:
     """``(refusal, None)`` when not provably reduce-only and nothing was sent, else
     ``(None, send(analyze))``. One lock covers the check and the send.
@@ -552,6 +643,8 @@ def send_reduce_only(
     a paper position."""
     with LOCK:
         analyze = bool(get_analyze_mode())
+        if expected is not None and analyze != expected:  # switched since the caller's check
+            return "the Sandbox/Live mode changed before the position was checked", None
         measured: _Measured = {}
         reason = refusal(
             orders, user_id, api_key, auth_token, broker, analyze, market_only, measured
@@ -564,7 +657,8 @@ def send_reduce_only(
         token = _PROOF.set(proof)
         response: dict[str, Any] = {}  # stays empty when send raises: all of it may be on its way
         try:
-            result = send(analyze)
+            with analyze_mode_pinned(analyze):
+                result = send(analyze)
             response = result[1]
         finally:
             _PROOF.reset(token)
@@ -577,11 +671,11 @@ def send_reduce_only(
                     ):
                         del unsliced[i]
                         break
-            note_sent(user_id, unsliced, response, measured, analyze)
+            note_sent(user_id, _without_unsent(unsliced, response), response, measured, analyze)
 
     if result[0] and isinstance(response, dict):  # outside the lock: it only reads
         need: dict[tuple[str, str, str, str], float] = {}
-        for order in orders:
+        for order in _without_unsent(orders, response):
             need[_leg_key(order)] = need.get(_leg_key(order), 0.0) + float(order["quantity"])
         warning = "".join(
             leftover_stops(api_key, auth_token, broker, analyze, *key[:3])

@@ -10,14 +10,16 @@ import services.basket_order_service as basket
 import services.options_multiorder_service as multi
 import services.strategy_module.engine as engine
 from services.strategy_module import order_dispatch, state
+from utils import order_outcome
 
 BUY = {"symbol": "NIFTY30DEC3024500CE", "exchange": "NFO", "action": "BUY", "quantity": "65"}
 SELL = {"symbol": "NIFTY30DEC3024000CE", "exchange": "NFO", "action": "SELL", "quantity": "65"}
 
 
 @pytest.fixture(autouse=True)
-def _no_waiting(monkeypatch):
-    monkeypatch.setattr("time.sleep", lambda s: None)
+def _no_waiting(module_sleep):
+    for module in (order_outcome, basket, multi, engine):
+        module_sleep(module, lambda s: None)
 
 
 @pytest.mark.parametrize("status,sent_sell", [("complete", True), ("open", False),
@@ -133,6 +135,9 @@ def _spread(monkeypatch, run_id, legs):
         sent.append(kwargs["order"]["symbol"])
         return order_dispatch.DispatchResult(ok=False, error="margin")
 
+    book = [{"symbol": leg["symbol"], "exchange": "NFO", "product": "NRML",
+             "quantity": leg["quantity"] if leg["position"] == "B" else -leg["quantity"]} for leg in legs]
+    monkeypatch.setattr(order_dispatch, "fetch_positions", lambda *a: (True, {"data": book}))
     monkeypatch.setattr(order_dispatch, "dispatch_order", send)
     monkeypatch.setattr(engine, "_binding_for", lambda *a: None)
     monkeypatch.setattr(engine, "_reconcile_working_exits", lambda *a: None)

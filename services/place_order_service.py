@@ -5,7 +5,7 @@ from typing import Any, Dict, Optional, Tuple
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, OrderFailedEvent, OrderPlacedEvent
-from restx_api.schemas import OrderSchema
+from utils.freeze_slices import unanswered_message
 from utils.broker_backpressure import BrokerBusyError
 from utils.constants import (
     REQUIRED_ORDER_FIELDS,
@@ -27,10 +27,6 @@ from utils.order_outcome import (
 
 # Initialize logger
 logger = get_logger(__name__)
-
-# Initialize schema
-order_schema = OrderSchema()
-
 
 def import_broker_module(broker_name: str) -> Any | None:
     """
@@ -119,7 +115,9 @@ def validate_order_data(data: dict[str, Any]) -> tuple[bool, dict[str, Any] | No
 
     # Validate and deserialize input
     try:
-        order_data = order_schema.load(data)
+        from restx_api.schemas import OrderSchema  # here: restx_api imports this module
+
+        order_data = OrderSchema().load(data)
         return True, order_data, None
     except Exception as err:
         return False, None, str(err)
@@ -311,7 +309,7 @@ def place_order_with_auth(
         message = refusal_reason(response_data) or "Failed to place order"
         if unanswered:
             # The broker caught the lost response itself and reported a failure.
-            message = UNANSWERED_ORDER_MESSAGE
+            message = unanswered_message(response_data)
         error_response = {"status": "error", "message": message}
         bus.publish(
             OrderFailedEvent(

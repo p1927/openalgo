@@ -7,6 +7,12 @@ const mocks = vi.hoisted(() => ({
   saveSL: vi.fn(),
   closeLeg: vi.fn(),
   closeAll: vi.fn(),
+  getExpiry: vi.fn(async () => ({ status: 'success', data: [] as string[] })),
+  getStrikes: vi.fn(async () => ({ status: 'success', data: [] })),
+  replayDayChanges: 0,
+}))
+vi.mock('@/hooks/useSimulatorStatus', () => ({
+  useReplayDayChanges: () => mocks.replayDayChanges,
 }))
 
 const toasts = vi.hoisted(() => ({
@@ -40,8 +46,8 @@ vi.mock('@/api/scalping', () => {
         data: [{ symbol: SYMBOL, exchange: 'NFO', product: 'NRML' }],
       }),
       getAllUnderlyings: nothing,
-      getExpiry: nothing,
-      getStrikes: nothing,
+      getExpiry: mocks.getExpiry,
+      getStrikes: mocks.getStrikes,
       getSLStates: nothing,
       saveSL: mocks.saveSL,
       closeLeg: mocks.closeLeg,
@@ -193,5 +199,21 @@ describe('a Close without an answer yet', () => {
       fireEvent.keyDown(window, { key: 'F6' })
     })
     expect(toasts.warning).toHaveBeenCalledWith(message, undefined)
+  })
+})
+
+describe('the replay moving to another day', () => {
+  it('replaces the picked expiry with one the new day has', async () => {
+    mocks.getPositions.mockResolvedValue({ status: 'success', data: [] })
+    mocks.getExpiry.mockResolvedValue({ status: 'success', data: ['24-SEP-26'] })
+    const page = renderWithQuery(<Scalping />)
+    const asked = () => (mocks.getStrikes.mock.calls.at(-1) as unknown[] | undefined)?.[2]
+    await waitFor(() => expect(asked()).toBe('24-SEP-26'))
+
+    mocks.getExpiry.mockResolvedValue({ status: 'success', data: ['19-OCT-26'] })
+    mocks.replayDayChanges++
+    page.rerender(<Scalping />)
+
+    await waitFor(() => expect(asked()).toBe('19-OCT-26'))
   })
 })

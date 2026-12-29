@@ -62,6 +62,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from database.settings_db import mode_change_refusal, read_analyze_mode
 from services.agent import prompts, routine_trading, viz_sink, web_sources
 from services.agent.builder import DEFAULT_TOOL_CALL_LIMIT
 from services.agent.engines import approvals, bridge_http
@@ -330,6 +331,8 @@ class BridgeSession:
         engine_defers: bool = False,
         needs_progress: bool = False,
     ) -> None:
+        #: Fork (Trade D710): the venue the order now waiting was shown for.
+        self._venue: bool | None = None
         self.id = uuid.uuid4().hex
         self._endpoint: _Endpoint | None = None
         self._http_token = secrets.token_urlsafe(32)
@@ -563,6 +566,11 @@ class BridgeSession:
         switches = builder.effective_tool_switches(self._context)
         if request.kind is RequestKind.ORDER and not switches.trading:
             return ToolOutcome(TRADING_OFF_TEXT, is_error=True)
+        if request.kind is RequestKind.ORDER:
+            # Fork (Trade D710): the order was shown for the venue the switch named then.
+            refused = mode_change_refusal(self._venue)
+            if refused:
+                return ToolOutcome(refused, is_error=True)
         if request.kind is RequestKind.CONNECTOR and not switches.mcp:
             return ToolOutcome(CONNECTORS_OFF_TEXT, is_error=True)
         from services.agent.tools.routines import APPROVAL_VIEWS, approved_cards
@@ -1504,6 +1512,7 @@ def _park(host: _Host, job: _Job, kind: RequestKind) -> ToolOutcome | None:
         if session._request is not None:
             return ToolOutcome(ONE_AT_A_TIME_TEXT[session._request[1]], is_error=True)
         session._request = ("", kind)
+    session._venue = None if session.paper else read_analyze_mode()
     try:
         asker = approvals.Asker(
             session_id=session.id,

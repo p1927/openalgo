@@ -1,4 +1,4 @@
-"""Redact replayable credentials embedded in public webhook URL paths."""
+"""Redact credentials embedded in URLs: webhook paths, OAuth queries, bot tokens, passwords."""
 
 from __future__ import annotations
 
@@ -40,9 +40,22 @@ _ALERT_WEBHOOK = re.compile(
     flags=re.IGNORECASE,
 )
 
+# A Telegram bot token is a path segment of every Bot API URL, and the library's
+# own ``InvalidToken`` message quotes it bare.
+_TELEGRAM_BOT_TOKEN = re.compile(r"(?<![A-Za-z0-9_-])(?:bot)?\d{5,}:[A-Za-z0-9_-]{30,}")
+
+# ``scheme://user:password@host`` in a database, Redis or proxy URL. The user may
+# be empty, and a password may hold ``@``: it ends at the last one before the path.
+_URL_PASSWORD = re.compile(
+    r"(?P<prefix>\b[a-z][a-z0-9+.\-]*://[^/\s:@'\"]*:)[^/\s'\"]+(?=@)",
+    flags=re.IGNORECASE,
+)
+
 
 def redact_url_credentials(value: Any) -> str:
     """Return ``value`` with shipped path and query credentials masked."""
     redacted = _URL_CREDENTIAL.sub(r"\g<prefix><redacted>", str(value))
     redacted = _ALERT_WEBHOOK.sub(r"\g<prefix><redacted>", redacted)
+    redacted = _TELEGRAM_BOT_TOKEN.sub("<redacted>", redacted)
+    redacted = _URL_PASSWORD.sub(r"\g<prefix>[REDACTED]", redacted)
     return _QUERY_CREDENTIAL.sub(r"\g<prefix>[REDACTED]", redacted)

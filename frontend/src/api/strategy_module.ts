@@ -163,6 +163,8 @@ export async function startRun(id: number, mode: RunMode): Promise<StartedRun> {
 
 export interface ExitOutcome {
   run_id: number
+  /** Stops and GTTs still resting on what was exited. */
+  warning?: string
   exits: Array<Record<string, unknown>>
   /** True while accepted exit orders still own exposure. */
   stop_pending: boolean

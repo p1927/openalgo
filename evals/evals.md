@@ -830,7 +830,7 @@ starts from `LoginWorld.fresh()`.
 | second factor | `totp-code-works-once`, `totp-window-is-bounded`, `totp-secret-is-sealed-at-rest`, `totp-step-cannot-be-skipped` | |
 | sessions | `rollover-ends-a-browser-session`, `rollover-stale-cookie-spares-a-fresher-device`, `sessions-capped-at-five`, `logout-ends-every-device`, `logout-refuses-another-site`, `sign-in-starts-a-fresh-session`, `password-change-ends-every-session`, `old-password-refused-after-change`, `logout-clears-a-partial-login` | #1419, #1756 |
 | API keys | `rotated-key-refused`, `rotated-key-refused-by-feed-proxy`, `invalid-key-refused-and-counted`, `wrong-api-key-flood-is-bounded` | #765 |
-| broker login | `broker-state-is-single-use`, `broker-state-lapses-after-ten-minutes`, `pending-broker-logins-are-capped`, `logout-voids-a-started-broker-login`, `dhan-login-for-another-account-refused`, `xts-login-for-another-account-refused`, `xts-post-without-cookie-needs-its-state` | |
+| broker login | `broker-state-is-single-use`, `broker-state-lapses-after-ten-minutes`, `pending-broker-logins-are-capped`, `logout-voids-a-started-broker-login`, `dhan-login-for-another-account-refused`, `removed-broker-post-back-signs-no-one-in` | |
 | device sign-in | `device-code-is-single-use`, `device-refresh-reuse-ends-the-device`, `device-grant-survives-the-daily-logout`, `device-sign-out-closes-its-feed-socket` | |
 | broker-session-state-wrong | `session-rollover`, `rollover-offers-broker-relogin` | #77, #146, #583, #693, #707, #711, #1400, #1669, #1756, #1858, #2205, #2386, #2484, #2564 |
 | broker-credential-schema-undeclared | `credential-schema`, `credential-split-by-plugins` | #119, #173, #183, #270, #293, #2373, #2672, #2673 |

@@ -44,6 +44,7 @@ from services.strategy_module.symbol_resolver import DERIVATIVE_EXCHANGES, resol
 from utils import real_threading
 from utils.logging import get_logger
 from utils.order_outcome import FILL_WAITS_S, all_filled
+from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
 
@@ -145,6 +146,8 @@ def _emit(strategy_id: int, user_id: str, kind: str, message: str, **fields: Any
 #: Bounded by the number of concurrent runs, and an entry is removed as soon as
 #: authorisation returns or the run ends.
 _unactionable_runs: set[int] = set()
+#: run_id -> the IST day it was last said, so a run still unable to act is said again the next day.
+_unactionable_day: dict[int, object] = {}
 
 #: Guards the test-and-add and test-and-remove on ``_unactionable_runs``, so
 #: two stops (or a stop and a tick) racing on one run send its critical alert
@@ -154,11 +157,14 @@ _unactionable_lock = real_threading.Lock()
 
 
 def _claim_unactionable(run_id: int) -> bool:
-    """Record ``run_id`` as unable to act. True only for the caller that added it."""
+    """Record ``run_id`` as unable to act. True only for the caller to say so: the first of the episode,
+    or of a new day."""
+    today = store.ist_day()
     with _unactionable_lock:
-        if run_id in _unactionable_runs:
+        if run_id in _unactionable_runs and _unactionable_day.get(run_id) == today:
             return False
         _unactionable_runs.add(run_id)
+        _unactionable_day[run_id] = today
         return True
 
 
@@ -989,8 +995,13 @@ def _short_still_held(run_id: int) -> bool:
 
 
 _OPTION_SYMBOL = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}[\d.]+(CE|PE)$")
-#: (run_id, leg_id) of hedges already reported as held: a leg's stop fires again on every tick.
-_held_hedges: set[tuple[int, str]] = set()
+#: (run_id, leg_id, stopping) of hedges already reported as held: a leg's stop fires again on every
+#: tick and a pending stop is retried every few seconds.
+_held_hedges: dict[tuple[int, str, bool], object] = {}  # the value: the IST day it was last said
+#: (run_id, leg_id) -> why the account's positions held that sale, kept _ACCOUNT_REREAD_S. A breached stop
+#: fires on every tick, and each fire must not be another broker read.
+_ACCOUNT_REREAD_S = 5.0
+_account_holds = LockedTTLCache(maxsize=512, ttl=_ACCOUNT_REREAD_S)
 
 
 def _cover_group(leg: dict[str, Any]) -> tuple[str, str, str] | None:
@@ -1009,16 +1020,167 @@ def _sale_uncovers(run_id: int, sold: dict[str, Any]) -> bool:
         for held, superseded in ((leg, False), (leg.get("superseded") or {}, True)):
             if _cover_group(held) != group:
                 continue
-            if not superseded and held.get("status") != "open" and held.get("entry_status") not in ("pending", "open"):
+            if (
+                not superseded
+                and held.get("status") != "open"
+                and held.get("entry_status") not in ("pending", "open")
+            ):
                 continue
             quantity = int(held.get("qty") or held.get("quantity") or 0)
             if held.get("position") == "S":
                 short += quantity
-            elif (str(leg_id) != str(sold.get("leg_id")) and held.get("entry_status") != "pending"
-                  and held.get("entry_status") != "open" and not held.get("exit_claim_token")):
+            elif (
+                str(leg_id) != str(sold.get("leg_id"))
+                and held.get("entry_status") != "pending"
+                and held.get("entry_status") != "open"
+                and not held.get("exit_claim_token")
+            ):
                 cover += quantity
     quantity = int(sold.get("qty") or sold.get("quantity") or 0)
     return max(0, short - cover) > max(0, short - cover - quantity)
+
+
+def _account_uncovers(
+    sold: dict[str, Any], mode: str, api_key: str, binding: order_dispatch.BrokerBinding | None
+) -> str | None:
+    """Why selling the long ``sold`` would leave the account with more uncovered short, or None (Trade D712, counted
+    over the position book as D703 counts it: per underlying, exchange and CE/PE). An unreadable book holds."""
+    group = _cover_group(sold)
+    if group is None:
+        return None
+    try:
+        ok, response = order_dispatch.fetch_positions(mode, api_key, binding)
+        if not ok:
+            raise ValueError(str(response.get("message") or "position book not read"))
+        net: dict[tuple[str, str], float] = {}
+        for row in response["data"]:
+            if _cover_group(row) == group:
+                key = (str(row.get("symbol")), str(row.get("product")))
+                net[key] = net.get(key, 0.0) + float(row["quantity"])
+    except Exception:
+        logger.exception("Could not read the positions to check a hedge sale")
+        return (
+            "the account's positions could not be read, so it may be covering a short. "
+            "It is checked again the next time the exit fires; check your positions"
+        )
+    short = sum(-q for q in net.values() if q < 0)
+    cover = sum(q for q in net.values() if q > 0)
+    quantity = int(sold.get("qty") or sold.get("quantity") or 0)
+    if max(0.0, short - (cover - quantity)) <= max(0.0, short - cover):
+        return None
+    return (
+        f"the account holds {short:g} short and {cover:g} long {group[1]} of {group[2]}, so selling it would "
+        "leave a short uncovered. Buy the short back first (stopping the whole run sells this long anyway)"
+    )
+
+
+def sale_hold(
+    run_id: int,
+    leg: dict[str, Any],
+    mode: str,
+    api_key: str,
+    binding: order_dispatch.BrokerBinding | None,
+    *,
+    reread: bool = True,
+) -> str | None:
+    """Fork (Trade D712, D714): why the long ``leg`` may not be sold now, or None. Never holds a buy-back.
+
+    A stopping run is judged on its own shorts alone, so a whole-run square-off and the kill switch are
+    never held by another run's positions. ``reread=False`` (a stop firing tick after tick) repeats a
+    recent account hold without another read."""
+    if leg["position"] != "B" or leg["exchange"] not in DERIVATIVE_EXCHANGES:
+        return None
+    if (state.get_run_state(run_id) or {}).get("stopping"):
+        return "a short is not yet confirmed bought back" if _short_still_held(run_id) else None
+    if _sale_uncovers(run_id, leg):
+        return "a short is not yet confirmed bought back. Close the short first, or stop the run"
+    key = (run_id, str(leg["leg_id"]))
+    held = None if reread else _account_holds.get(key)
+    if held:
+        return held
+    reason = _account_uncovers(leg, mode, api_key, binding)
+    if reason:
+        _account_holds[key] = reason
+    else:
+        _account_holds.pop(key, None)
+    return reason
+
+
+def report_held_sale(
+    strategy_id: int, user_id: str, run_id: int, leg: dict[str, Any], reason: str
+) -> str:
+    """Say once, not on every retry, that a long was not sold and what to do."""
+    message = f"Long on leg {leg['leg_id']} {leg['symbol']} not sold: {reason}"
+    stopping = bool((state.get_run_state(run_id) or {}).get("stopping"))
+    held_key = (run_id, str(leg["leg_id"]), stopping)
+    today = store.ist_day()
+    # Said once a day across threads: a swap is one atomic step, so only one caller sees an older day.
+    with _unactionable_lock:
+        said = _held_hedges.get(held_key) == today
+        _held_hedges[held_key] = today
+    if not said:
+        _emit(
+            strategy_id,
+            user_id,
+            "leg_exit_rejected",
+            message,
+            run_id=run_id,
+            leg_id=leg["leg_id"],
+            severity="critical",
+        )
+    return message
+
+
+def sale_released(run_id: int, leg_id: Any) -> None:
+    """The leg's sale is going out, so a later hold is news again."""
+    for stopping in (False, True):
+        _held_hedges.pop((run_id, str(leg_id), stopping), None)
+
+
+#: (run_id, symbol) -> the IST day its missing price was said.
+_blind_said: dict[tuple[int, str], object] = {}
+
+
+def report_blind_stops() -> None:
+    """Say that a stop cannot fire: an open leg it guards has had no price from either source while its
+    exchange is open. Run on the pending-stop job; once per leg's contract and day."""
+    from database.market_calendar_db import is_market_open
+    from services.strategy_module.tick_feed import get_risk_tick_feed
+
+    feed = get_risk_tick_feed()
+    for run_id in state.active_run_ids():
+        snapshot = state.get_run_state(run_id) or {}
+        blind = [
+            leg
+            for leg in state.open_legs(snapshot)
+            if leg.get("entry_status") == "complete"
+            and feed.is_silent(leg["symbol"], leg["exchange"])
+            and is_market_open(leg["exchange"])
+        ]
+        if not blind:
+            continue
+        run = store.get_run(run_id)
+        row = store.get_strategy_unscoped(run.strategy_id) if run and not run.stopped_at else None
+        if row is None:
+            continue
+        overall = row.overall_sl_mtm or row.daily_loss_limit_inr
+        today = store.ist_day()
+        for leg in blind:
+            if not (leg.get("sl_pts") or leg.get("effective_sl") or overall):
+                continue
+            if _blind_said.get((run_id, leg["symbol"])) == today:
+                continue
+            _blind_said[(run_id, leg["symbol"])] = today
+            _emit(
+                row.id,
+                row.user_id,
+                "tick_source_stale",
+                f"No price for {leg['symbol']}: the stop on leg {leg['leg_id']} cannot fire. "
+                "Check the broker session, or close the position yourself",
+                run_id=run_id,
+                leg_id=leg["leg_id"],
+                severity="critical",
+            )
 
 
 def _manage_failed_start(
@@ -1467,9 +1629,7 @@ def _exit_legs(
     # Fork (Trade D714): shorts are bought back first, and while the run is stopping no long
     # is sold until every derivative short is confirmed flat.
     targets.sort(key=lambda target: 0 if target[0]["position"] == "S" else 1)
-    stopping = bool((state.get_run_state(run_id) or {}).get("stopping"))
     bought_back = False
-    held_reported = False
     outcomes: list[dict[str, Any]] = []
     for leg, exit_owner in targets:
         if leg["position"] == "B" and leg["exchange"] in DERIVATIVE_EXCHANGES:
@@ -1480,41 +1640,33 @@ def _exit_legs(
                         break
                     time.sleep(pause)
                     _reconcile_working_exits(run_id, mode, api_key, binding)
-            if _short_still_held(run_id) if stopping else _sale_uncovers(run_id, leg):
-                if exit_owner == "superseded":
-                    state.release_superseded_exit(run_id, leg["leg_id"], leg.get("claim_token"))
-                else:
-                    state.release_leg_exit(run_id, leg["leg_id"], leg.get("exit_claim_token"))
-                message = (
-                    f"Long on leg {leg['leg_id']} {leg['symbol']} not sold: a short is not yet "
-                    "confirmed bought back" + ("" if stopping else ". Close the short first, or stop the run")
-                )
-                held_key = (run_id, str(leg["leg_id"]))
-                report = (bought_back and not held_reported) if stopping else held_key not in _held_hedges
-                if report:  # once, not on every retry
-                    held_reported = True
-                    _held_hedges.add(held_key)
-                    _emit(
-                        strategy["id"],
-                        user_id,
-                        "leg_exit_rejected",
-                        message,
-                        run_id=run_id,
-                        leg_id=leg["leg_id"],
-                        severity="critical",
-                    )
-                outcomes.append(
-                    {
-                        "leg_id": leg["leg_id"],
-                        "ok": False,
-                        "held_back": True,
-                        "error": message,
-                        "position_ref": leg.get("position_ref"),
-                        "exit_owner": exit_owner,
-                    }
-                )
-                continue
-        _held_hedges.discard((run_id, str(leg["leg_id"])))
+        # A click or an alert asks again, so it reads the positions again; a tick rule may wait.
+        reason = sale_hold(
+            run_id,
+            leg,
+            mode,
+            api_key,
+            binding,
+            reread=kind in ("exit_leg_manual", "exit_close_all"),
+        )
+        if reason:
+            if exit_owner == "superseded":
+                state.release_superseded_exit(run_id, leg["leg_id"], leg.get("claim_token"))
+            else:
+                state.release_leg_exit(run_id, leg["leg_id"], leg.get("exit_claim_token"))
+            message = report_held_sale(strategy["id"], user_id, run_id, leg, reason)
+            outcomes.append(
+                {
+                    "leg_id": leg["leg_id"],
+                    "ok": False,
+                    "held_back": True,
+                    "error": message,
+                    "position_ref": leg.get("position_ref"),
+                    "exit_owner": exit_owner,
+                }
+            )
+            continue
+        sale_released(run_id, leg["leg_id"])
         bought_back = bought_back or leg["position"] == "S"
         quantity = leg.get("qty") or leg.get("quantity")
         action = order_dispatch.exit_action(leg["position"])

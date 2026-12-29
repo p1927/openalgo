@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from flask import Blueprint, jsonify, request
@@ -33,9 +34,13 @@ def _hub_root() -> Path:
     return get_hub_dir()
 
 
+#: NSE/index/US tickers: NIFTY, M&M, BAJAJ-AUTO, BRK.B, ^NSEI
+_SYMBOL = re.compile(r"[A-Z0-9^][A-Z0-9&_.\-]{0,39}")
+
+
 def _safe_plan_path(symbol: str, asset: str = "options") -> Path | None:
     key = symbol.strip().upper().replace("/", "_")
-    if not key or ".." in key:
+    if not _SYMBOL.fullmatch(key) or ".." in key:
         return None
     sub = "stock_research" if asset == "stock" else "options_research"
     return _hub_root() / key / sub / "latest.json"

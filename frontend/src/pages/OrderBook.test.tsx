@@ -210,3 +210,35 @@ describe('OrderBook stop-loss orders', () => {
     ).toBeInTheDocument()
   })
 })
+
+describe('OrderBook reasons', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.getQuotes.mockResolvedValue({ status: 'error' })
+  })
+
+  it('says why an order was cancelled, so a stop that is gone does not go unnoticed', async () => {
+    const reason = 'Its session closed before it filled. A stop that must last needs a GTT'
+    await renderOrderBook([{ ...SL_M, order_status: 'cancelled', rejection_reason: reason }])
+
+    expect(rowOf(SL_M.symbol).getByText(reason)).toBeInTheDocument()
+  })
+})
+
+describe('OrderBook modify with an emptied box', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.getQuotes.mockResolvedValue({ status: 'error' })
+  })
+
+  it('cannot be sent: a 0 price is ignored by the server, which still answers success', async () => {
+    await renderOrderBook([LIMIT])
+    await userEvent.click(
+      rowOf(LIMIT.symbol).getByRole('button', { name: `Modify order for ${LIMIT.symbol}` })
+    )
+    const dialog = within(await screen.findByRole('dialog'))
+    await userEvent.clear(dialog.getByLabelText('Price'))
+
+    expect(dialog.getByRole('button', { name: 'Modify Order' })).toBeDisabled()
+  })
+})

@@ -341,6 +341,7 @@ def test_square_off_and_end_of_day_end_the_remainder(market, monkeypatch):
 
     order = _order(order.orderid)
     assert (order.order_status, order.filled_quantity) == ("cancelled", 7)
+    assert "session closed" in order.rejection_reason  # else the order book says only "cancelled"
     _assert_margin_consistent()
 
 
@@ -432,3 +433,25 @@ def test_a_triggered_stop_market_that_finds_nothing_to_take_still_goes_out(marke
     assert stop.order_status == "complete"
     assert _position().quantity == 0
     _assert_margin_consistent()
+
+
+def test_a_square_off_exit_that_cannot_fill_is_said_to_the_trader(market, monkeypatch):
+    from sandbox.squareoff_manager import SquareOffManager
+    from subscribers import socketio_subscriber
+    from utils.event_bus import bus
+
+    market["set"](None)
+    _place(quantity=10)
+    market["now"] = datetime(2026, 9, 22, 15, 16, tzinfo=IST)
+    monkeypatch.setattr(ExecutionEngine, "_fetch_quote", lambda *a: {**QUOTE, "stale": True})
+    published, said = [], []
+    monkeypatch.setattr(bus, "publish", published.append)
+    monkeypatch.setattr(socketio_subscriber.socketio, "emit", lambda name, data: said.append((name, data)))
+
+    SquareOffManager().check_and_square_off()
+
+    event = next(e for e in published if e.topic == "sandbox.auto_squareoff")
+    socketio_subscriber.on_sandbox_auto_squareoff(event)
+    notice = dict(said)["order_notification"]
+    assert (notice["symbol"], notice["stays"]) == ("ZEEL", True)
+    assert "still open" in notice["message"]

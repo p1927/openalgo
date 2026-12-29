@@ -88,9 +88,16 @@ def place_gtt_order_with_auth(
     order_request_data.pop("apikey", None)
     api_key = original_data.get("apikey", "")
 
+    # One read routes the GTT: a Sandbox screen's GTT never reaches the live pipe, whatever
+    # was toggled since the screen last asked.
+    analyze = get_analyze_mode()
+    if order_data.get("require_analyze") and not analyze:
+        message = "The platform is now in Live mode, so this Sandbox GTT was not sent. Check the mode and place it again."
+        return False, {"status": "error", "message": message}, 409
+
     # Analyze (sandbox) mode: the sandbox GTT engine owns the whole lifecycle,
     # so nothing below this point (broker module, broker call) applies.
-    if get_analyze_mode():
+    if analyze:
         from services.sandbox_service import sandbox_place_gtt_order
 
         last_price = _fetch_last_price_for_sandbox(

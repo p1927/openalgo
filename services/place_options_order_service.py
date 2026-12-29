@@ -15,7 +15,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from database.auth_db import get_auth_token_broker
-from database.settings_db import get_analyze_mode
+from database.settings_db import get_analyze_mode, one_destination
 from events import AnalyzerErrorEvent, OptionsOrderCompletedEvent
 from services.basket_order_service import unknown_mark
 from services.option_symbol_service import get_option_symbol
@@ -104,6 +104,7 @@ def place_single_split_order(
         }
 
 
+@one_destination
 def place_options_order(
     options_data: dict[str, Any],
     api_key: str | None = None,

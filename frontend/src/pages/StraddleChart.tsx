@@ -58,6 +58,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { serverSentence } from '@/lib/serverSentence'
 import { buildChartTheme, resolveCssColor } from '@/lib/trading/chartTheme'
@@ -455,7 +456,10 @@ export default function StraddleChart() {
     }
   }, [selectedExchange, defaultUnderlyings])
 
+  const replayDayChanges = useReplayDayChanges()
+
   // Fetch expiries when underlying changes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: replayDayChanges re-runs the fetch
   useEffect(() => {
     if (!selectedUnderlying) return
     setExpiries([])
@@ -484,7 +488,7 @@ export default function StraddleChart() {
     return () => {
       cancelled = true
     }
-  }, [selectedUnderlying, selectedExchange])
+  }, [selectedUnderlying, selectedExchange, replayDayChanges])
 
   // ── Load straddle data ────────────────────────────────────────
 
