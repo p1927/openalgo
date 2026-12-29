@@ -90,7 +90,7 @@ def _other(symbol, quantity):
 
 
 @pytest.fixture
-def broker(monkeypatch):
+def broker(monkeypatch, module_sleep):
     store.db_session.remove()
     store.init_db()
 
@@ -115,7 +115,7 @@ def broker(monkeypatch):
     monkeypatch.setattr(order_dispatch, "cancel_order", lambda **kw: order_dispatch.DispatchResult(ok=False))
     monkeypatch.setattr(symbol_resolver, "contract_exists", lambda *a: True)
     monkeypatch.setattr(symbol_resolver, "resolve_quantity", lambda qty, *a: (int(qty), 1, None))
-    monkeypatch.setattr(engine.time, "sleep", lambda s: None)
+    module_sleep(engine, lambda s: None)
     with (
         patch.object(engine, "_api_key_for", return_value="k"),
         patch.object(signals, "_api_key_for", return_value="k"),

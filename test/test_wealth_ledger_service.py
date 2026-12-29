@@ -111,7 +111,10 @@ class TestGetAgentVsShadowWealth:
 
         result = get_agent_vs_shadow_wealth(user_id, agent_id)
         assert result["agent_actual"]["trade_count"] == 2
-        assert result["agent_actual"]["net_pnl"] == pytest.approx(150.0)
+        # The real track is after charges; the gross of its two trades is 150.
+        actual = result["agent_actual"]
+        assert actual["total_charges"] > 0
+        assert actual["net_pnl"] + actual["total_charges"] == pytest.approx(150.0)
         assert result["shadow"]["trade_count"] == 2
         assert result["shadow"]["net_pnl"] == pytest.approx(800.0)
         assert result["summary"]["shadow_total_pnl_inr"] == pytest.approx(800.0)
@@ -128,7 +131,8 @@ class TestGetAgentVsShadowWealth:
 
         result = get_agent_vs_shadow_wealth(user_id, agent_id, strategy="strat_a")
         assert result["agent_actual"]["trade_count"] == 1
-        assert result["agent_actual"]["net_pnl"] == pytest.approx(100.0)
+        actual = result["agent_actual"]
+        assert actual["net_pnl"] + actual["total_charges"] == pytest.approx(100.0)
         assert result["shadow"]["trade_count"] == 1
         assert result["shadow"]["net_pnl"] == pytest.approx(300.0)
 
