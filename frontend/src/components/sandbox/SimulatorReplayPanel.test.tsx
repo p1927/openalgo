@@ -46,3 +46,17 @@ describe('SimulatorReplayPanel past day', () => {
     })
   })
 })
+
+describe('SimulatorReplayPanel repeat box', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('shows whether the running replay repeats', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      ok({ mode: 'replay', clock: { replay_date: '2026-09-24', loop: true } })
+    )
+    render(<SimulatorReplayPanel />)
+    await waitFor(() =>
+      expect(screen.getByRole('checkbox', { name: /Start again when it ends/ })).toBeChecked()
+    )
+  })
+})

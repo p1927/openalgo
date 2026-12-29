@@ -222,3 +222,22 @@ def test_a_long_offset_by_a_short_in_another_product_still_keeps_its_sale(book):
     pid = _queue(_leg(CE, "SELL", product="NRML"))
     assert expiry.expire_if_due(pid, USER) is None
     assert _status(pid) == "pending"
+
+
+@pytest.mark.parametrize(
+    ("status", "positions", "shown"),
+    [
+        ("open", [], True),
+        ("complete", [], True),  # filled, the position book has not caught up
+        ("complete", [(CE, "NFO", 0.0)], False),  # a closed contract keeps its flat row
+        ("rejected", [], False),
+    ],
+)
+def test_a_filled_sell_counts_until_the_position_book_shows_it(status, positions, shown):
+    row = {"symbol": CE, "exchange": "NFO", "action": "SELL", "order_status": status}
+    with (
+        patch.object(expiry, "_positions_of", return_value=positions),
+        patch.object(expiry, "_venue", return_value=("k", "t", "b", True)),
+        patch("services.reduce_only_service._orders", return_value=[row]),
+    ):
+        assert expiry._working_sells({}, USER) == ([row] if shown else [])

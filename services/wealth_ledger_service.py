@@ -58,8 +58,8 @@ def get_agent_vs_shadow_wealth(user_id: str, agent_id: str, *, strategy: str | N
         )
 
         shadow = shadow_strategy_performance(agent_id, strategy=strategy)
-        summary = shadow_vs_actual_summary(agent_id)
-        curve = wealth_curve(agent_id)
+        summary = shadow_vs_actual_summary(agent_id, strategy=strategy)
+        curve = wealth_curve(agent_id, strategy=strategy)
     except Exception:
         logger.exception("shadow-track read failed for agent_id=%s", agent_id)
         status = "partial"  # agent_actual is real; the shadow side failed (see shadow.status)
