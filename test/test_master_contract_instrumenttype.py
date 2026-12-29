@@ -28,7 +28,9 @@ if not os.getenv("DATABASE_URL"):
     )
     os.environ["DATABASE_URL"] = f"sqlite:///{db_path}"
 
-from database.symbol import SymToken, db_session
+from database.symbol import SymToken, db_session, init_db
+
+init_db()  # the queries need the table even before a master contract is downloaded
 
 
 def green(t):

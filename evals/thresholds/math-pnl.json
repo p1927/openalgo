@@ -45,11 +45,6 @@
       "reason": "After a partial exit the open remainder's MTM is overwritten by realized P&L (BUY 100 at 100, SELL 50 at 110, mark 120 shows 500, not 1500), and a SELL larger than the long drops the new short; 22 of 28 sequences are wrong."
     },
     {
-      "id": "pnl-sandbox",
-      "issue": "no issue yet: database/sandbox_db.py:165 stores average_price as DECIMAL(10, 2)",
-      "reason": "The weighted average is rounded to the paisa on every add, so open P&L is off by up to half a paisa times the open quantity (0.75 to 2.25 rupees on 4 of 28 sequences)."
-    },
-    {
       "id": "fill-vwap",
       "issue": "#1987: services/orderstatus_service.py:232 breaks at the first matching trade",
       "reason": "An order filled as 75 at 100, 150 at 100.5 and 75 at 101.2 reports 100, not 100.55."
