@@ -34,6 +34,7 @@ from database.sandbox_db import (
 )
 from database.token_db import get_symbol_info
 from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
+from sandbox.replay_pass import end_previous_pass
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.logging import get_logger
 
@@ -91,6 +92,8 @@ class ExecutionEngine:
         Respects rate limits through batch processing
         """
         try:
+            end_previous_pass()
+
             # Get all pending orders - "open" (resting in the regular book) and
             # "trigger pending" (SL/SL-M resting in the exchange's Stop-Loss
             # book, not yet released) both need tick-by-tick monitoring.
@@ -557,6 +560,10 @@ class ExecutionEngine:
         # One lock across the check and the fill: two fills must not both count on the same position.
         with self._position_lock:
             try:
+                end_previous_pass()
+                db_session.refresh(order)
+                if order.order_status not in ("open", "trigger pending"):
+                    return  # cancelled meanwhile, e.g. it rested from an earlier replay pass
                 refusal = self._true_up_margin(order)
             except Exception:
                 db_session.rollback()
