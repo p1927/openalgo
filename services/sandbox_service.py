@@ -41,9 +41,17 @@ def get_user_id_from_apikey(api_key: str) -> str | None:
         return None
 
 
-def _freeze_refusal(order_data: dict[str, Any], quantity: Any):
-    """Fork (Trade D667): the exchange refuses a single order above its freeze quantity, so paper does too; a
-    fill the broker could never give would overstate what live can do. 0: no limit known. None: allowed."""
+def _order_refusal(order_data: dict[str, Any], quantity: Any):
+    """Why paper refuses a caller's order before it reaches the sandbox, or None when allowed.
+
+    AUTO_SQUARE_OFF is the sandbox's own name for its square-off exits, which the square-off sweep does not
+    cancel: a caller's MIS order under that name could rest and fill after square-off.
+
+    Fork (Trade D667): the exchange refuses a single order above its freeze quantity, so paper does too; a
+    fill the broker could never give would overstate what live can do (0: no limit known)."""
+    if str(order_data.get("strategy") or "") == "AUTO_SQUARE_OFF":
+        message = "Strategy name AUTO_SQUARE_OFF is reserved for the square-off's own orders"
+        return False, {"status": "error", "message": message, "mode": "analyze"}, 400
     freeze = get_freeze_qty_for_option(str(order_data.get("symbol") or ""), str(order_data.get("exchange") or ""))
     quantity = float(quantity or 0)
     if not 0 < freeze < quantity:
@@ -83,7 +91,7 @@ def sandbox_place_order(
         if not user_id:
             return False, {"status": "error", "message": "Invalid API key", "mode": "analyze"}, 403
 
-        refusal = _freeze_refusal(order_data, order_data.get("quantity"))
+        refusal = _order_refusal(order_data, order_data.get("quantity"))
         if refusal:
             return refusal
 
@@ -145,7 +153,7 @@ def sandbox_modify_order(
         if "trigger_price" in order_data:
             new_data["trigger_price"] = order_data["trigger_price"]
 
-        refusal = _freeze_refusal(order_data, new_data.get("quantity"))
+        refusal = _order_refusal(order_data, new_data.get("quantity"))
         if refusal:
             return refusal
 
@@ -560,7 +568,7 @@ def _place_smart_order_locked(
     reducing = quantity <= abs(current_quantity) and (action == "SELL") == (current_quantity > 0)
     slices = exit_slices(symbol, exchange, int(quantity)) if reducing else [quantity]
     for size in slices:
-        refusal = _freeze_refusal(order_data, size)
+        refusal = _order_refusal(order_data, size)
         if refusal:
             return refusal
 
@@ -841,7 +849,7 @@ def sandbox_place_gtt_order(
 
     from sandbox.gtt_manager import GTTManager
 
-    refusal = _freeze_refusal(gtt_data, gtt_data.get("quantity"))
+    refusal = _order_refusal(gtt_data, gtt_data.get("quantity"))
     if refusal:
         return refusal
 
@@ -858,7 +866,7 @@ def sandbox_modify_gtt_order(
 
     from sandbox.gtt_manager import GTTManager
 
-    refusal = _freeze_refusal(gtt_data, gtt_data.get("quantity"))
+    refusal = _order_refusal(gtt_data, gtt_data.get("quantity"))
     if refusal:
         return refusal
 
