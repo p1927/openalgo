@@ -1,12 +1,22 @@
-"""Two orders on one paper position, or two writers on one order, met together."""
+"""Two orders on one paper position, two writers on one order, or a reset under resting orders."""
 
 import threading
 from decimal import Decimal
 
 import pytest
 
-from database.sandbox_db import SandboxOrders, db_session, set_configs
-from sandbox import order_manager
+from blueprints.sandbox import _wipe_sandbox_account
+from database.sandbox_db import (
+    SandboxFunds,
+    SandboxGTT,
+    SandboxGTTLeg,
+    SandboxOrders,
+    db_session,
+    set_configs,
+)
+from sandbox import execution_engine, order_manager
+from sandbox.fund_manager import FundManager
+from sandbox.gtt_manager import GTTManager
 from sandbox.order_manager import OrderManager
 from test_depth_part_fill import (  # noqa: F401
     USER,
@@ -84,3 +94,79 @@ def test_a_cancel_releases_what_a_modify_that_raced_it_left_on_the_order(
     assert ok and modified[1][0], (response, modified)
     assert _order(order.orderid).order_status == "cancelled"
     assert _funds().used_margin == _order(other.orderid).margin_blocked
+
+
+def test_the_scheduled_reset_leaves_nothing_resting_on_the_margin_it_dropped(market):
+    order = _place("BUY", "LIMIT", 10, price=95.0)
+    ok, response, _ = GTTManager(USER).place_gtt(
+        {
+            "trigger_type": "single",
+            "symbol": "ZEEL",
+            "exchange": "NSE",
+            "action": "BUY",
+            "product": "CNC",
+            "quantity": 5,
+            "triggerprice_sl": 90.0,
+            "stoploss": 90.0,
+            "pricetype": "LIMIT",
+        },
+        last_price=100.0,
+    )
+    assert ok, response
+
+    FundManager(USER)._reset_funds(SandboxFunds.query.filter_by(user_id=USER).one())
+
+    assert _order(order.orderid).order_status == "cancelled"
+    assert not SandboxGTT.query.filter_by(user_id=USER, gtt_status="active").count()
+    assert _funds().used_margin == 0
+    assert _funds().available_balance == _funds().total_capital
+
+
+def test_the_manual_reset_leaves_no_gtt_behind(market):
+    ok, response, _ = GTTManager(USER).place_gtt(
+        {
+            "trigger_type": "single",
+            "symbol": "ZEEL",
+            "exchange": "NSE",
+            "action": "BUY",
+            "product": "CNC",
+            "quantity": 5,
+            "triggerprice_sl": 90.0,
+            "stoploss": 90.0,
+            "pricetype": "LIMIT",
+        },
+        last_price=100.0,
+    )
+    assert ok, response
+
+    _wipe_sandbox_account(USER, "10000000.00")
+
+    assert not SandboxGTT.query.filter_by(user_id=USER).count()
+    assert not SandboxGTTLeg.query.filter_by(gtt_id=response["trigger_id"]).count()
+
+
+def test_a_rejection_does_not_release_margin_a_racing_modify_moved(market, monkeypatch):
+    order = _place("BUY", "LIMIT", 10, price=95.0)
+    other = _place("BUY", "LIMIT", 10, price=96.0)
+    real_update, modified = execution_engine.update, []
+
+    def modify_first(model):
+        """Another request's modify lands between the rejection's read and its write."""
+        if not modified:
+            thread = threading.Thread(
+                target=lambda: modified.append(
+                    OrderManager(USER).modify_order(order.orderid, {"quantity": 2})
+                )
+            )
+            thread.start()
+            thread.join()
+        return real_update(model)
+
+    monkeypatch.setattr(execution_engine, "update", modify_first)
+    execution_engine.ExecutionEngine()._reject_unfunded(_order(order.orderid), "unfunded")
+
+    assert modified[0][0], modified
+    assert _order(order.orderid).order_status == "open"  # the next price decides again
+    assert _funds().used_margin == (
+        _order(order.orderid).margin_blocked + _order(other.orderid).margin_blocked
+    )

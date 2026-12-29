@@ -8,7 +8,22 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Close All order
+
+- **Paper Close All, the MIS square-off and Scalping's Close All buy shorts
+  back before they sell longs**, as live Close All does. Every position is
+  still sent.
+
 ### Paper: order faults
+
+- **Resetting the sandbox also removes GTTs**: they stayed armed, holding
+  margin the fresh account no longer had.
+
+- **A rejection that meets a modify no longer releases the old margin**: the
+  order is decided again at the next price.
+
+- **The scheduled fund reset cancels resting orders and GTTs first**: they were
+  left open on margin the reset had dropped, and could not be cancelled.
 
 - **Cancelling an order while it is being modified releases that order's
   margin only**, not margin reserved by your other orders.

@@ -26,6 +26,7 @@ from sandbox.replay_pass import of_this_pass
 from sandbox.session_boundary import LAPSED_REASON, day_order_lapsed
 from utils.logging import get_logger
 from utils.runtime import gthread_active
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -357,7 +358,8 @@ class SquareOffManager:
         success_count = 0
         failed = set()
 
-        for position in positions:
+        # Buy-backs first (Trade D714). sent() is not called, so nothing is held back.
+        for position in SquareOff(positions, lambda p: p.quantity, lambda p: p.exchange):
             try:
                 pm = PositionManager(position.user_id)
                 success, response, status_code = pm.close_position(

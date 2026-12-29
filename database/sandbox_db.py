@@ -138,6 +138,9 @@ class SandboxTrades(Base):
     product = Column(String(20), nullable=False)  # CNC, NRML, MIS
     strategy = Column(String(100), nullable=True)
     trade_timestamp = Column(DateTime, nullable=False, default=func.now())
+    # The broker's clock at the fill: the replayed instant under stock_simulator. The books show
+    # it; sessions, sorting and reports keep reading trade_timestamp. NULL = an older row.
+    broker_timestamp = Column(DateTime, nullable=True)
 
     # What this fill was charged, each rounded to the paisa (sandbox/charges.py).
     # Written in the same commit as the trade and the debit from the funds row,
@@ -605,21 +608,22 @@ def migrate_add_replay_run_id() -> bool:
 
 
 def migrate_add_broker_timestamp() -> bool:
-    """Add sandbox_orders.broker_timestamp to databases created without it.
+    """Add sandbox_orders/sandbox_trades.broker_timestamp to databases created without it.
     Run at startup and by upgrade/migrate_broker_timestamp.py."""
     from sqlalchemy import text
 
     try:
         with engine.connect() as conn:
-            existing = _column_names(conn, "sandbox_orders")
-            if existing and "broker_timestamp" not in existing:
-                kind = DateTime().compile(engine.dialect)  # DATETIME, or PostgreSQL's TIMESTAMP
-                conn.execute(text(f"ALTER TABLE sandbox_orders ADD COLUMN broker_timestamp {kind}"))
-                conn.commit()
-                logger.info("Added sandbox_orders.broker_timestamp")
+            for table in ("sandbox_orders", "sandbox_trades"):
+                existing = _column_names(conn, table)
+                if existing and "broker_timestamp" not in existing:
+                    kind = DateTime().compile(engine.dialect)  # DATETIME, or PostgreSQL's TIMESTAMP
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN broker_timestamp {kind}"))
+                    conn.commit()
+                    logger.info(f"Added {table}.broker_timestamp")
         return True
     except Exception as e:
-        logger.exception(f"Could not add sandbox_orders.broker_timestamp: {e}")
+        logger.exception(f"Could not add broker_timestamp: {e}")
         return False
 
 

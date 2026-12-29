@@ -22,6 +22,7 @@ from sandbox.position_manager import PositionManager, resting_market_orders, sig
 from utils.freeze_slices import exit_slices, place_paper_slices
 from utils.keyed_locks import LockBusy
 from utils.logging import get_logger
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -393,8 +394,8 @@ def sandbox_close_position(
             closed_count = 0
             failed: list[str] = []
 
-            # Close each position
-            for pos in positions:
+            # Buy-backs first (Trade D714). sent() is not called, so nothing is held back.
+            for pos in SquareOff(positions, lambda p: p.get("quantity"), lambda p: p.get("exchange")):
                 pos_symbol = pos.get("symbol")
                 pos_exchange = pos.get("exchange")
                 pos_product = pos.get("product")

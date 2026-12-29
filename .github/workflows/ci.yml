@@ -253,6 +253,7 @@ jobs:
             test/test_agent_connector_modules.py \
             test/test_migrate_agent_mcp_connectors.py \
             test/test_attribution_names.py \
+            test/test_outbound_chat_redaction.py \
             test/test_agent_vault.py \
             test/test_agent_compaction.py \
             test/test_agent_chat_deleted_mid_turn.py \
@@ -423,6 +424,7 @@ jobs:
             test/sandbox/test_price_bands.py \
             test/test_basket_hedge_first.py \
             test/test_close_all_square_off.py \
+            test/test_paper_and_scalping_buy_backs_first.py \
             test/test_close_event_carries_warning.py \
             test/test_fractional_order_size.py \
             test/test_hedge_refused_replies.py \
