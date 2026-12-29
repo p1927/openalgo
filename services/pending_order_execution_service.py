@@ -12,7 +12,7 @@ from database.action_center_db import (
     update_broker_status,
 )
 from database.auth_db import get_api_key_for_tradingview, get_auth_token
-from database.settings_db import get_analyze_mode
+from database.settings_db import analyze_mode_pinned, get_analyze_mode
 from utils.broker_backpressure import BrokerBusyError, RefusalRecorder
 from utils.logging import get_logger
 
@@ -187,10 +187,16 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
         # An approval keeps the destination its request had. Rows queued before the mode was
         # recorded carry none and follow the current mode, as they always did.
         queued_analyze = order_data.pop("queued_analyze", None)
+        # The one mode this approval is checked and sent in: a switch from here on moves nothing.
+        try:
+            analyze = bool(get_analyze_mode())
+        except Exception:
+            logger.exception("Could not read the Sandbox/Live mode of an approval")
+            analyze = None  # nothing is pinned: a queued mode refuses, the send's read decides
         if queued_analyze is not None:
-            if bool(get_analyze_mode()) is not queued_analyze:
+            if analyze is not queued_analyze:
                 update_broker_status(pending_order_id, None, "blocked")
-                if queued_analyze == "unknown":
+                if queued_analyze == "unknown" or analyze is None:
                     message = MODE_UNKNOWN_MESSAGE
                 else:
                     names = ("Sandbox", "Live") if queued_analyze else ("Live", "Sandbox")
@@ -234,6 +240,8 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
         # Knows whether a refusal (gthread only) happened while the order was
         # being placed, which proves a single order never reached the broker.
         refusals = RefusalRecorder().start()
+        pinned = analyze_mode_pinned(analyze)
+        pinned.__enter__()
         try:
             # Pass api_key, auth_token, and broker to:
             # 1. Include apikey in order_data for validation and broker functions
@@ -274,15 +282,17 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                     # opposite one: it is measured against the position as it is now.
                     from services.reduce_only_service import send_reduce_only
 
-                    refused, result = send_reduce_only(
-                        closing,
-                        user_id,
-                        api_key,
-                        auth_token,
-                        broker,
-                        send,
-                        market_only=False,
-                    )
+                    with analyze_mode_pinned(None):  # it must see a switch, and refuse
+                        refused, result = send_reduce_only(
+                            closing,
+                            user_id,
+                            api_key,
+                            auth_token,
+                            broker,
+                            send,
+                            market_only=False,
+                            expected=analyze,
+                        )
                     if refused:
                         update_broker_status(pending_order_id, None, "blocked")
                         logger.warning(
@@ -492,6 +502,7 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
             return False, {"status": "error", "message": f"Order execution failed: {str(e)}"}, 500
 
         finally:
+            pinned.__exit__(None, None, None)
             refusals.stop()
 
     except Exception as e:

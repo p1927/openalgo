@@ -805,6 +805,30 @@ class TestTurns:
         answers = [row for row in agent_db.list_messages(chat) if row["role"] == "assistant"]
         assert answers[-1]["content"] == "Bought 1 SBIN."
 
+    @pytest.mark.parametrize("asked_in_sandbox", [True, False])
+    def test_an_approval_after_a_sandbox_live_switch_is_not_run(
+        self, turns: Any, monkeypatch: pytest.MonkeyPatch, asked_in_sandbox: bool
+    ) -> None:
+        """Fork (Trade D710): the order was proposed for one venue; approving must not move it."""
+        monkeypatch.setattr(agent_routes, "get_analyze_mode", lambda: asked_in_sandbox)
+        turns.scripts.append(paused(requirement("call-a")))
+        chat = run(turns, {"trading_enabled": True})
+        monkeypatch.setattr(agent_routes, "get_analyze_mode", lambda: not asked_in_sandbox)
+
+        answer = turns.client.post(
+            "/agent/api/chat/confirm",
+            json={
+                "run_id": "api-run",
+                "session_id": "session-1",
+                "conversation_id": chat,
+                "decisions": [{"id": "call-a", "approved": True, "tool": "place_order"}],
+                "trading_enabled": True,
+            },
+        )
+
+        assert answer.status_code == 409 and "nothing was sent" in answer.get_data(as_text=True)
+        assert turns.resumed == []
+
     @pytest.mark.parametrize(
         ("options", "origin", "asked"),
         [

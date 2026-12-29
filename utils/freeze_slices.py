@@ -9,6 +9,7 @@ from typing import Any
 
 from database.qty_freeze_db import get_freeze_qty_for_option
 from database.token_db import get_symbol_info
+from utils.httpx_client import UNANSWERED_ORDER_MESSAGE
 from utils.logging import get_logger
 from utils.order_outcome import refusal_reason, refused_reply
 
@@ -32,6 +33,17 @@ def exit_slices(symbol: str, exchange: str, quantity: int) -> list[int]:
         return [quantity]
     full, rest = divmod(quantity, size)
     return [size] * full + ([rest] if rest else [])
+
+
+def partly_sent(response: Any) -> bool:
+    """Whether ``response`` is the report of a sliced exit of which some is, or may be, at the broker."""
+    return isinstance(response, dict) and "closed_quantity" in response
+
+
+def unanswered_message(response: Any) -> str:
+    """For a lost reply: what a partly sent exit already says went must not be replaced by it."""
+    said = f"{response.get('message')} " if partly_sent(response) else ""
+    return said + UNANSWERED_ORDER_MESSAGE
 
 
 def send_exit_slices(place: Callable, order_data: dict[str, Any], auth: str, sizes: list[int]):
@@ -63,7 +75,14 @@ def send_exit_slices(place: Callable, order_data: dict[str, Any], auth: str, siz
         ):
             return res, response, orderid
         why = refusal_reason(response) if not (status in (200, 201) and response.get("status") == "success") else ""
-        problem = f"was refused: {why}" if why else "was not confirmed and may have been placed"
+        # Only a definite refusal is one: a timeout or a server error may have been placed.
+        definite = refused_reply(response, orderid) if status in (200, 201) else (
+            isinstance(status, int) and 400 <= status < 500 and status != 408
+        )
+        if why and definite:
+            problem = f"was refused: {why}"
+        else:
+            problem = "was not confirmed and may have been placed" + (f": {why}" if why else "")
         break
     else:
         if len(sizes) > 1:

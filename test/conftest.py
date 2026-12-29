@@ -469,3 +469,18 @@ def exchange_always_open(request, monkeypatch):
     from sandbox import session_boundary
 
     monkeypatch.setattr(session_boundary, "market_closed", lambda *a: False, raising=False)
+
+
+@pytest.fixture
+def switch(monkeypatch):
+    """Fork (Trade D710): the platform's Sandbox/Live switch without a database.
+    ``switch["sandbox"]`` flips it."""
+    import database.settings_db as settings_db
+    import utils.stock_simulator_session as session
+
+    state = {"sandbox": True}
+    monkeypatch.setattr(
+        settings_db, "_settings_cache", type("Cache", (), {"get": lambda *a: state["sandbox"]})()
+    )
+    monkeypatch.setattr(session, "forces_sandbox_routing", lambda: False)
+    return state

@@ -65,6 +65,7 @@ from enum import Enum, auto
 from functools import partial
 from typing import NamedTuple
 
+from database.settings_db import analyze_mode_pinned
 from events.scalping_events import StopExitEvent
 from services.scalping_exit import (
     ARM_AGAIN,
@@ -1273,7 +1274,10 @@ class ScalpingRiskMonitor:
                 self._watch_for_silence(run, answered)
             return True
 
-        answer = send_exit(run.leg, action, quantity, auth, starting, partial(self._may_send, run))
+        with analyze_mode_pinned(run.mode == "analyze" if run.mode else None):
+            answer = send_exit(
+                run.leg, action, quantity, auth, starting, partial(self._may_send, run)
+            )
         with run.telling:
             run.is_sending = False
         with self._lock:
@@ -2357,7 +2361,8 @@ class ScalpingRiskMonitor:
 
         answer = ExitAnswer((OrderOutcome(left.sends, Outcome.UNKNOWN),), {}, 500)
         try:
-            answer = send_exit(leg, action, left.sends, auth, may_send, may_send)
+            with analyze_mode_pinned(mode == "analyze" if mode else None):
+                answer = send_exit(leg, action, left.sends, auth, may_send, may_send)
         finally:
             self._settle_close(run, action, left, answer, (read and read.shown_later) or 0)
         return self._with_advice(run, answer) if is_its_mode else _of_another_mode(answer)
