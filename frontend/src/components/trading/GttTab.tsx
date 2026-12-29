@@ -26,6 +26,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/page-loader'
+import { failedChange } from '@/lib/basketExecution'
 import { ChromeIcon } from '@/lib/trading/glyphs'
 import { cn, makeFormatCurrency, sanitizeCSV } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
@@ -203,7 +204,11 @@ export default function GttTab({ refuse, onRows }: GttTabProps = {}) {
       }
     } catch (e) {
       const axiosError = e as { response?: { data?: { message?: string } } }
-      showToast.error(axiosError.response?.data?.message || 'Failed to cancel GTT', 'orders')
+      showToast.error(
+        failedChange(e, axiosError.response?.data?.message, 'Failed to cancel GTT'),
+        'orders'
+      )
+      fetchGtts(true)
     } finally {
       setCancellingId(null)
     }
@@ -302,7 +307,11 @@ export default function GttTab({ refuse, onRows }: GttTabProps = {}) {
       }
     } catch (e) {
       const axiosError = e as { response?: { data?: { message?: string } } }
-      showToast.error(axiosError.response?.data?.message || 'Failed to modify GTT', 'orders')
+      showToast.error(
+        failedChange(e, axiosError.response?.data?.message, 'Failed to modify GTT'),
+        'orders'
+      )
+      fetchGtts(true)
     } finally {
       setIsSavingModify(false)
     }

@@ -21,6 +21,7 @@ import {
 } from '@/components/scalping/ScalpParts'
 import { SetSLDialog } from '@/components/scalping/SetSLDialog'
 import { CONTROL_H, DIVIDER, MICRO, OFF, RULE, TRIGGER_H } from '@/components/scalping/scalpLook'
+import { apiErrorMessage } from '@/components/trading/dock/orderActions'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -182,13 +183,6 @@ function loadChartTf(): string {
     // ignore storage failures (private mode, etc.)
   }
   return '1m'
-}
-
-// Pull the trader-friendly reason out of an API error (e.g. the broker/sandbox
-// rejection message), falling back to the axios/network message.
-function apiErrorMessage(e: unknown): string {
-  const err = e as { response?: { data?: { message?: string } }; message?: string }
-  return err.response?.data?.message || err.message || 'Order failed'
 }
 
 /** What Close all is called among the Closes under way, beside the rows' keys. */

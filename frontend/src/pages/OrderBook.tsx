@@ -79,6 +79,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { type OrderEventType, useOrderEventRefresh } from '@/hooks/useOrderEventRefresh'
 // Note: AlertDialog still used for Cancel All Orders
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
+import { failedChange } from '@/lib/basketExecution'
 import { PHONE_QUERY } from '@/lib/breakpoints'
 import { keyedRows } from '@/lib/rowKeys'
 import { cn, makeFormatCurrency, sanitizeCSV } from '@/lib/utils'
@@ -361,8 +362,11 @@ export default function OrderBook() {
       }
     } catch (error) {
       const axiosError = error as { response?: { data?: { message?: string } } }
-      const message = axiosError.response?.data?.message || 'Failed to cancel order'
-      showToast.error(message, 'orders')
+      showToast.error(
+        failedChange(error, axiosError.response?.data?.message, 'Failed to cancel order'),
+        'orders'
+      )
+      fetchOrders(true)
     }
   }
 
@@ -380,8 +384,11 @@ export default function OrderBook() {
       }
     } catch (error) {
       const axiosError = error as { response?: { data?: { message?: string } } }
-      const message = axiosError.response?.data?.message || 'Failed to cancel all orders'
-      showToast.error(message, 'orders')
+      showToast.error(
+        failedChange(error, axiosError.response?.data?.message, 'Failed to cancel all orders'),
+        'orders'
+      )
+      fetchOrders(true)
     }
   }
 
@@ -440,8 +447,11 @@ export default function OrderBook() {
       }
     } catch (error) {
       const axiosError = error as { response?: { data?: { message?: string } } }
-      const message = axiosError.response?.data?.message || 'Failed to modify order'
-      showToast.error(message, 'orders')
+      showToast.error(
+        failedChange(error, axiosError.response?.data?.message, 'Failed to modify order'),
+        'orders'
+      )
+      fetchOrders(true)
     }
   }
 

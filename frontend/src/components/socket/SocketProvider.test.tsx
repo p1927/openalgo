@@ -620,6 +620,29 @@ describe('Historify on the shared connection', () => {
     for (const event of PROVIDER_EVENTS) expect(socket.listenerCount(event)).toBe(1)
   })
 
+  it('announces the side and size a smart order sent, not the ones it was asked with', async () => {
+    renderHistorify()
+    const socket = onlySocket()
+
+    // The Positions page's Close asks "BUY 0, position size 0"; the sandbox sells the 130 held.
+    act(() => {
+      socket.fire('analyzer_update', {
+        request: {
+          api_type: 'placesmartorder',
+          symbol: 'SBIN',
+          action: 'BUY',
+          quantity: '0',
+          position_size: '0',
+        },
+        response: { status: 'success', orderid: '43', action: 'SELL', quantity: 130 },
+      })
+    })
+
+    expect(toasts.success).toHaveBeenCalledWith(
+      'SELL Order Placed for Symbol: SBIN, Qty: 130, Order ID: 43'
+    )
+  })
+
   it('shows one order alert per order, not two', async () => {
     renderHistorify()
     const socket = onlySocket()

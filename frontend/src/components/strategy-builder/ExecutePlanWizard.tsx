@@ -155,26 +155,32 @@ export function ExecutePlanWizard({
     resetBasket()
   }, [open, planName, planKind, resetBasket])
 
+  // The margin question is contracts and quantities only. Held as one string, so a live price tick (which
+  // hands the wizard a new legs array several times a second) does not ask the broker again.
+  const marginPositions = JSON.stringify(
+    activeLegs.map((l) => ({
+      exchange,
+      symbol: l.symbol,
+      action: l.side,
+      quantity: String(l.lots * l.lotSize),
+      product: 'NRML',
+      pricetype: 'MARKET',
+      price: '0',
+    }))
+  )
+
   const fetchMargin = useCallback(async () => {
-    if (!apiKey || activeLegs.length === 0) {
+    const positions = JSON.parse(marginPositions) as unknown[]
+    if (!apiKey || positions.length === 0) {
       setMarginChecked(true)
       return
     }
     setMarginLoading(true)
     try {
-      const positions = activeLegs.map((l) => ({
-        exchange,
-        symbol: l.symbol,
-        action: l.side,
-        quantity: String(l.lots * l.lotSize),
-        product: 'NRML',
-        pricetype: 'MARKET',
-        price: '0',
-      }))
       const res = await apiClient.post<{
         status: string
         data?: { total_margin_required?: number }
-      }>('/margin', { positions })
+      }>('/margin', { apikey: apiKey, positions })
       const total = res.data?.data?.total_margin_required
       setMarginRequired(typeof total === 'number' ? total : null)
     } catch {
@@ -184,7 +190,7 @@ export function ExecutePlanWizard({
       setMarginLoading(false)
       setMarginChecked(true)
     }
-  }, [apiKey, activeLegs, exchange])
+  }, [apiKey, marginPositions])
 
   const fetchFunds = useCallback(async () => {
     if (!apiKey) {
@@ -260,7 +266,8 @@ export function ExecutePlanWizard({
       {
         symbol: stockOrder.symbol,
         status: 'success',
-        message: res.data?.orderid ? `Order ${res.data.orderid}` : 'Order placed',
+        // placeorder answers with the orderid at the top level.
+        message: res.orderid ? `Order ${res.orderid}` : 'Order placed',
       },
     ])
     showToast.success('Stock order submitted')

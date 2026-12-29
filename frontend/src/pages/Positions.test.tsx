@@ -200,6 +200,8 @@ describe('Positions close button', () => {
 
 describe('what a failed close says', () => {
   const advice = 'The order may have been placed. Check the order book before sending it again.'
+  const unknown =
+    'No clear answer from the server: the request may have gone through. Check the order book and positions before sending it again.'
   const answered = (message: unknown) => ({
     response: { status: 500, data: { status: 'error', message } },
   })
@@ -212,11 +214,12 @@ describe('what a failed close says', () => {
 
   it.each([
     [refused, advice],
-    [new Error('Network Error'), 'Failed to close all positions'],
-    [answered('<!DOCTYPE html><h1>502</h1>'), 'Failed to close all positions'],
-    [answered({ quantity: ['Not a number.'] }), 'Failed to close all positions'],
-    [answered(''), 'Failed to close all positions'],
-  ])('Close All shows the words of the server, and its own only without them', async (error, said) => {
+    [new Error('Network Error'), unknown],
+    [answered('<!DOCTYPE html><h1>502</h1>'), unknown],
+    [answered({ quantity: ['Not a number.'] }), unknown],
+    [answered(''), unknown],
+    [{ response: { status: 400, data: {} } }, 'Failed to close all positions'],
+  ])('Close All shows the words of the server, else that it may have happened or was refused', async (error, said) => {
     mocks.closeAllPositions.mockRejectedValue(error)
     await renderPositions([OPEN_POSITION])
 

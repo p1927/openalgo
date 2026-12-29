@@ -545,6 +545,10 @@ def _place_smart_order_locked(
     }
 
     success, response, status_code = order_manager.place_order(sandbox_order_data)
+    if success:
+        # The side and size come from the position, not from the request: say what was sent, so the
+        # order alert does not repeat the request's placeholder ("BUY, Qty: 0" for an exit).
+        response = {**response, "action": action, "quantity": quantity}
 
     return success, response, status_code
 
