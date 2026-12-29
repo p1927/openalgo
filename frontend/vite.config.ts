@@ -62,7 +62,24 @@ export default defineConfig(({ command }) => ({
   server: {
     port: 5173,
     proxy: {
-      '/api': {
+      // Anchored: a bare '/api' key is a prefix match, which also sent the `/apikey` PAGE to Flask
+      // (its built bundle, whose `/apps/openalgo/` assets 404 on the dev server).
+      '^/api(/|$)': {
+        target: BACKEND_URL,
+        changeOrigin: true,
+      },
+      // `/apikey` is both a page and the data route: only the JSON read and the writes go to Flask.
+      '^/apikey$': {
+        target: BACKEND_URL,
+        changeOrigin: true,
+        bypass: (req) => {
+          if (req.method === 'GET' && req.headers.accept !== 'application/json') return req.url
+        },
+      },
+      // Data routes that are not under `/<blueprint>/api/`. Each is a path no page uses; without its
+      // entry the dev server answers with index.html and the screen fails to load (Playground,
+      // sandbox P&L) or the action does nothing.
+      '^/(apikey/mode|playground/(api-key|endpoints|collections)|sandbox/(update|reset|mypnl/(api|export))|settings/analyze-mode|security/stats|logs/(export|\\?)|(traffic|latency|analyzer)/export|samco/ip-status)': {
         target: BACKEND_URL,
         changeOrigin: true,
       },
