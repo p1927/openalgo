@@ -32,6 +32,7 @@ describe('template payoff topology', () => {
   it('PG-13 normalizes expiry formats before deciding whether a chain symbol is reusable', () => {
     expect(normalizeExpiryCode('04-AUG-2026')).toBe('04AUG26')
     expect(normalizeExpiryCode('04-AUG-26')).toBe('04AUG26')
+    expect(normalizeExpiryCode('2026-11-03')).toBe('03NOV26') // a hub trade plan's spelling
     expect(canReuseChainContract('11AUG26', '04-AUG-26')).toBe(false)
     expect(canReuseChainContract('04AUG26', '04-AUG-26')).toBe(true)
   })

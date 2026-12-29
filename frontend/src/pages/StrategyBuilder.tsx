@@ -1899,7 +1899,8 @@ export default function StrategyBuilder() {
             side: (leg.side as 'BUY' | 'SELL') || 'BUY',
             lots: Number(leg.lots) || 1,
             lotSize: Number(leg.lot_size) || Number(leg.quantity) || 1,
-            expiry: planExpiry || normalizeExpiryCode(String(leg.expiry || '')),
+            // A calendar's legs carry their own expiry; every other leg takes the plan's.
+            expiry: normalizeExpiryCode(String(leg.expiry || '')) || planExpiry,
             strike: Number(leg.strike) || 0,
             optionType,
             price: Number(leg.price) || Number(rec.entry) || 0,
@@ -1947,11 +1948,22 @@ export default function StrategyBuilder() {
           setStockOrder(null)
         }
         const payoff = (plan.payoff || {}) as Record<string, unknown>
+        // An unlimited side is Infinity: the hub's figure there is only the P&L at its chart's edge.
+        const bound = (value: unknown, unlimited: unknown, sign: 1 | -1) =>
+          unlimited ? sign * Infinity : (value as number | null | undefined)
         setPlanNetPnl({
-          gross_max_profit: (payoff.gross_max_profit as number) ?? (payoff.max_profit as number),
-          gross_max_loss: (payoff.gross_max_loss as number) ?? (payoff.max_loss as number),
-          net_max_profit: payoff.net_max_profit as number | null,
-          net_max_loss: payoff.net_max_loss as number | null,
+          gross_max_profit: bound(
+            payoff.gross_max_profit ?? payoff.max_profit,
+            payoff.unlimited_profit,
+            1
+          ),
+          gross_max_loss: bound(
+            payoff.gross_max_loss ?? payoff.max_loss,
+            payoff.unlimited_loss,
+            -1
+          ),
+          net_max_profit: bound(payoff.net_max_profit, payoff.unlimited_profit, 1),
+          net_max_loss: bound(payoff.net_max_loss, payoff.unlimited_loss, -1),
         })
         showToast.success(
           isStockPlan && restored.length === 0

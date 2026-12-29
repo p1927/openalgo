@@ -54,3 +54,29 @@ describe('PositionsPanel probability of profit', () => {
     expect(screen.getByText('Max Profit').nextElementSibling).not.toHaveTextContent('₹')
   })
 })
+
+describe('PositionsPanel hub plan bounds', () => {
+  it('names an unlimited side instead of printing a number for it', () => {
+    renderPanel(null, {
+      legs: [
+        {
+          id: 'l1',
+          segment: 'OPTION',
+          side: 'SELL',
+          lots: 1,
+          lotSize: 65,
+          expiry: '03NOV26',
+          strike: 22600,
+          optionType: 'CE',
+          price: 282,
+          iv: 0,
+          active: true,
+          symbol: 'NIFTY03NOV2622600CE',
+        },
+      ],
+      planNetPnl: { gross_max_profit: 18330, gross_max_loss: -Infinity },
+    })
+
+    expect(screen.getByText('Gross max loss: Unlimited')).toBeInTheDocument()
+  })
+})
