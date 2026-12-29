@@ -280,3 +280,53 @@ describe('a GTT from the ticket', () => {
     expect(screen.queryByRole('button', { name: 'GTT' })).toBeNull()
   })
 })
+
+describe('typing a quantity', () => {
+  beforeEach(() => {
+    placeOrder.mockReset()
+    storedApiKey = 'test-api-key'
+    quoteError = null
+  })
+
+  it('keeps the units typed, not a lot-rounded figure built up key by key', async () => {
+    render(<PlaceOrderDialog {...nifty} />)
+    await userEvent.click(screen.getByRole('button', { name: /units|shares|qty/i }))
+    const box = screen.getByRole('spinbutton', { name: /quantity/i })
+    await userEvent.clear(box)
+    await userEvent.type(box, '225')
+    expect(box).toHaveValue(225)
+  })
+
+  it('does not put a 1 in front of the shares typed into an emptied box', async () => {
+    render(
+      <PlaceOrderDialog
+        {...nifty}
+        symbol="SBIN"
+        exchange="NSE"
+        product="CNC"
+        quantity={70}
+        lotSize={1}
+      />
+    )
+    const box = screen.getByRole('spinbutton', { name: /quantity/i })
+    await userEvent.clear(box)
+    await userEvent.type(box, '5')
+    expect(box).toHaveValue(5)
+  })
+})
+
+describe('a quantity that is not whole lots', () => {
+  it('cannot be placed until the box is left, which rounds it', async () => {
+    placeOrder.mockReset()
+    storedApiKey = 'test-api-key'
+    render(<PlaceOrderDialog {...nifty} />)
+    await userEvent.click(screen.getByRole('button', { name: /units|shares|qty/i }))
+    const box = screen.getByRole('spinbutton', { name: /quantity/i })
+    await userEvent.clear(box)
+    await userEvent.type(box, '100')
+    expect(screen.getByRole('button', { name: 'Place BUY Order' })).toBeDisabled()
+    await userEvent.tab()
+    expect(box).toHaveValue(75)
+    expect(screen.getByRole('button', { name: 'Place BUY Order' })).toBeEnabled()
+  })
+})

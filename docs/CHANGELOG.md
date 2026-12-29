@@ -14,6 +14,8 @@ fix, live in [docs/releases](releases/).
   passes**; approving it afterwards says so. Orders without it wait as before.
 - Exits, reduce-only and stop orders, and buys that close or hedge something,
   never expire.
+- A hedge buy also waits while a sell is working at the broker or being sent,
+  and a stale sell is withdrawn before the buy that covers it.
 
 ### GTT from the order ticket
 

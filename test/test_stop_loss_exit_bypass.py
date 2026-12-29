@@ -80,6 +80,7 @@ def venue(monkeypatch):
         lambda user, api_type, data: state.queued.append(data) or len(state.queued),
     )
     monkeypatch.setattr(router, "emit_from_any_thread", lambda *a, **k: None)
+    monkeypatch.setattr(router, "get_analyze_mode", lambda: state.analyze)
     monkeypatch.setattr(basket, "get_auth_token_broker", lambda key: ("token", "zerodha"))
     for module in (reduce_only, router, execution):
         monkeypatch.setattr(module, "get_analyze_mode", lambda: state.analyze)
@@ -953,3 +954,59 @@ def test_a_basket_confirmed_live_is_refused_once_analyze_is_on(venue, mode, flag
 
 def test_the_basket_schema_takes_require_live():
     assert BasketOrderSchema().load({"apikey": "k", "strategy": "s", "orders": [_exit()], "require_live": True})
+
+
+# A long option can be the cover of a short: selling it alone without approval would leave the
+# short uncovered (2026-12-29-stop-loss-bypass-can-sell-a-hedge).
+SHORT, HEDGE = "NIFTY30DEC2624000CE", "NIFTY30DEC2624200CE"
+
+
+@pytest.mark.parametrize(
+    "positions, orders",
+    [
+        # the hedge of a spread sold on its own
+        ([_position(SHORT, -75), _position(HEDGE, 75)], [_exit(HEDGE)]),
+        # more hedge sold than short bought back
+        (
+            [_position(SHORT, -150), _position(HEDGE, 150)],
+            [_exit(SHORT, 75, "BUY"), _exit(HEDGE, 150)],
+        ),
+        # the hedge of a later expiry's short, held in another product
+        (
+            [_position("NIFTY06JAN2724000CE", -75, "MIS"), _position(HEDGE, 75)],
+            [_exit(HEDGE)],
+        ),
+    ],
+)
+def test_a_stop_that_would_uncover_a_short_needs_approval(venue, positions, orders):
+    venue.positions = positions
+    assert "uncovered" in _refused(venue, _send(*orders, stop_loss_exit=True))
+
+
+@pytest.mark.parametrize(
+    "positions, orders",
+    [
+        # the whole spread closed together
+        (
+            [_position(SHORT, -75), _position(HEDGE, 75)],
+            [_exit(SHORT, 75, "BUY"), _exit(HEDGE)],
+        ),
+        # only the long in excess of the shorts
+        ([_position(SHORT, -75), _position(HEDGE, 150)], [_exit(HEDGE)]),
+        # the short bought back, the long kept
+        ([_position(SHORT, -75), _position(HEDGE, 75)], [_exit(SHORT, 75, "BUY")]),
+        # a short of the other option type or another underlying is not covered by it
+        ([_position(PE, -75), _position(HEDGE, 75)], [_exit(HEDGE)]),
+        ([_position("BANKNIFTY30DEC2650000CE", -30), _position(HEDGE, 75)], [_exit(HEDGE)]),
+        # a short already uncovered beside an unrelated stop on a long future
+        (
+            [_position(SHORT, -75), _position("NIFTY30DEC26FUT", 75)],
+            [_exit("NIFTY30DEC26FUT")],
+        ),
+    ],
+)
+def test_a_stop_that_uncovers_nothing_still_skips_approval(venue, positions, orders):
+    venue.positions = positions
+    ok, response, status = _send(*orders, stop_loss_exit=True)
+    assert (ok, status) == (True, 200), response
+    assert len(venue.sent) == 1 and venue.queued == []

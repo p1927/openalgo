@@ -40,6 +40,8 @@ export function SimulatorReplayPanel() {
     if (clock.replay_date) setSimDate(String(clock.replay_date))
     if (clock.speed != null) setSimSpeed(String(clock.speed))
     if (typeof clock.stepped === 'boolean') setSimEvalMode(clock.stepped ? 'stepped' : 'continuous')
+    // Else the box reads unchecked while the running replay wraps, and the next Apply turns repeat off.
+    if (typeof clock.loop === 'boolean') setSimRepeat(clock.loop)
     if (typeof simStatus.week_mode === 'boolean') setSimWeekMode(simStatus.week_mode)
   }, [simStatus])
 
@@ -140,6 +142,9 @@ export function SimulatorReplayPanel() {
   const simClock = (simStatus?.clock || {}) as Record<string, string | number | boolean>
   const simIsStepped = simEvalMode === 'stepped' || simClock.stepped === true
   const weekDates = (simStatus?.week_dates || simClock.week_dates || []) as string[]
+  // A frozen or stopped clock must say so; speed and mode alone read as a running replay.
+  const simState =
+    simClock.completed === true ? ' · day finished' : simClock.paused === true ? ' · paused' : ''
 
   return (
     <Card className="m-3">
@@ -264,13 +269,22 @@ export function SimulatorReplayPanel() {
             <AlertDescription>Simulator status unavailable: {simError}</AlertDescription>
           </Alert>
         ) : null}
-        {!simError && simStatus?.clock ? (
+        {!simError && simStatus?.mode === 'off' ? (
+          <Alert className="md:col-span-4">
+            <AlertDescription>
+              Simulator stopped: no replay is running and there are no simulator quotes. Apply
+              replay to start one.
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {!simError && simStatus?.mode !== 'off' && simStatus?.clock ? (
           <Alert className="md:col-span-4">
             <AlertDescription>
               SIM · {String(simClock.sim_now || '—')} · speed {String(simClock.speed ?? simSpeed)}x
               {simIsStepped
                 ? ' · stepped (clock frozen until Step or watch tick)'
                 : ' · continuous'}
+              {simState}
               {simWeekMode && weekDates.length > 0
                 ? ` · week rotation (${weekDates.join(' → ')})`
                 : ''}
