@@ -135,6 +135,8 @@ class TestGetAgentVsShadowWealth:
         assert actual["net_pnl"] + actual["total_charges"] == pytest.approx(100.0)
         assert result["shadow"]["trade_count"] == 1
         assert result["shadow"]["net_pnl"] == pytest.approx(300.0)
+        assert result["summary"]["shadow_total_pnl_inr"] == pytest.approx(300.0)
+        assert [p["cumulative_shadow_pnl_inr"] for p in result["wealth_curve"]] == [300.0]
 
 
 class TestShadowFailureIsPartial:

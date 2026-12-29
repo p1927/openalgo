@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import sys
+import threading
 import traceback
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -235,6 +236,72 @@ def redact_text(text: str) -> str:
     for redactor in tuple(_EXTRA_REDACTORS):
         text = redactor(text)
     return text
+
+
+_ERROR_PROSE_KEYS = frozenset({"message", "detail", "reason"})
+
+
+def _redact_error_strings(node, tainted: bool):
+    """``node`` with its error text redacted: every string when ``tainted``, else only what sits under an
+    ``*error``/``*errors`` key, or the message of a ``status: error`` object."""
+    if isinstance(node, str):
+        return redact_text(node) if tainted else node
+    if isinstance(node, list):
+        return [_redact_error_strings(item, tainted) for item in node]
+    if not isinstance(node, dict):
+        return node
+    failed = node.get("status") == "error"
+    out = {}
+    for key, value in node.items():
+        mine = (
+            tainted
+            or str(key).lower().endswith(("error", "errors"))
+            or (failed and key in _ERROR_PROSE_KEYS)
+        )
+        if mine and isinstance(value, str):
+            # Read with its name, so `{"api_key": "..."}` echoed back is masked too.
+            head = f"{key}: "
+            masked = redact_text(head + value)
+            out[key] = masked[len(head) :] if masked.startswith(head) else "[REDACTED]"
+        else:
+            out[key] = _redact_error_strings(value, mine)
+    return out
+
+
+def redact_error_response(response):
+    """Flask ``after_request``: the one place error responses are redacted, so no route has to.
+
+    Covers error statuses and JSON error fields of 2xx answers. Not covered: streams and SocketIO events.
+    """
+    failed = response.status_code >= 400
+    if response.direct_passthrough or response.is_streamed or not (failed or response.is_json):
+        return response
+    body = response.get_data()
+    if not failed and b"error" not in body:
+        return response
+    try:
+        data = json.loads(body)
+    except ValueError:
+        if failed:
+            text = body.decode("utf-8", "replace")
+            masked = redact_text(text)
+            if masked != text:
+                response.set_data(masked)
+        return response
+    cleaned = _redact_error_strings(data, failed)
+    if cleaned != data:
+        response.set_data(json.dumps(cleaned))
+    return response
+
+
+def redact_uncaught_exceptions() -> None:
+    """An uncaught exception is printed to stderr by the interpreter, past every log record."""
+
+    def write(kind, value, tb) -> None:
+        sys.stderr.write(redact_text("".join(traceback.format_exception(kind, value, tb))))
+
+    sys.excepthook = write
+    threading.excepthook = lambda args: write(args.exc_type, args.exc_value, args.exc_traceback)
 
 
 class SensitiveDataFilter(logging.Filter):
@@ -523,6 +590,7 @@ def cleanup_old_logs(log_dir: Path, retention_days: int):
 
 def setup_logging():
     """Initialize the logging configuration from environment variables."""
+    redact_uncaught_exceptions()
     # Get configuration from environment
     log_to_file = os.getenv("LOG_TO_FILE", "False").lower() == "true"
     log_level = os.getenv("LOG_LEVEL", "INFO").upper()

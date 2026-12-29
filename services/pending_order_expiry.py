@@ -7,7 +7,8 @@ or protect something, or when that cannot be ruled out because the account canno
 * a leg or the request says it only closes (``reduce_only`` and friends), or is a stop order;
 * a CNC sell (delivery cannot be sold short, so it closes holdings);
 * a leg buys back a short, or sells a long, that the account holds;
-* it buys on an underlying the account is short, or that another waiting order still sells.
+* it buys on an underlying the account is short, or that a sell still works at the broker (or
+  filled and is not in the position book yet), waits to be sent, or waits for approval. A stale sell-only entry is withdrawn before its hedge is.
 """
 
 import json
@@ -17,7 +18,6 @@ from datetime import UTC, datetime
 
 from database.action_center_db import (
     PendingOrder,
-    get_pending_orders,
     get_user_pending_order,
     reject_pending_order,
 )
@@ -112,24 +112,57 @@ def _says_it_closes(data: dict) -> bool:
     )
 
 
-def _positions_of(data: dict, user_id: str) -> list[tuple[str, str, float]]:
-    """``(symbol, exchange, net quantity)`` of the book the order was queued for. Raises when unread."""
-    from services.reduce_only_service import _positions
-
+def _venue(data: dict, user_id: str) -> tuple[str, str, str, bool]:
+    """``(api_key, auth_token, broker, analyze)`` of the book the order was queued for. Raises when
+    the Sandbox/Live mode has changed since."""
     analyze = bool(get_analyze_mode())
     queued = data.get("queued_analyze")
     if queued is not None and queued is not analyze:
         raise RuntimeError("the order was queued in the other Sandbox/Live mode")
     api_key = get_api_key_for_tradingview(user_id)
     auth_token, broker = get_auth_token_broker(api_key)
+    return api_key, auth_token, broker, analyze
+
+
+def _positions_of(data: dict, user_id: str) -> list[tuple[str, str, float]]:
+    """``(symbol, exchange, quantity)`` per position row. Raises when unread."""
+    from services.reduce_only_service import _positions
+
     return [
         (
             str(r.get("symbol") or "").upper(),
             str(r.get("exchange") or "").upper(),
             float(r.get("quantity") or 0),
         )
-        for r in _positions(api_key, auth_token, broker, analyze)
+        for r in _positions(*_venue(data, user_id))
     ]
+
+
+def _working_sells(data: dict, user_id: str) -> list[dict]:
+    """SELL orders the position book does not show yet: unfinished at the broker, or filled with no
+    position row for the contract (the books are read apart). Raises when unread."""
+    from services.reduce_only_service import _DONE, _FAILED, _orders
+
+    listed = {(symbol, exchange) for symbol, exchange, _q in _positions_of(data, user_id)}
+
+    def unshown(row: dict) -> bool:
+        status = str(row.get("order_status") or row.get("status") or "").lower()
+        if status not in _DONE:
+            return True
+        key = (str(row.get("symbol") or "").upper(), str(row.get("exchange") or "").upper())
+        return status not in _FAILED and key not in listed
+
+    return [r for r in _orders(*_venue(data, user_id)) if _side(r) == "SELL" and unshown(r)]
+
+
+def _queued_sellers(user_id: str) -> list[PendingOrder]:
+    """Rows that may still send a sell: pending, or approved with no answer from the broker yet.
+    Raises on a database error (``get_pending_orders`` would answer "none")."""
+    return PendingOrder.query.filter(
+        PendingOrder.user_id == user_id,
+        (PendingOrder.status == "pending")
+        | ((PendingOrder.status == "approved") & PendingOrder.broker_status.is_(None)),
+    ).all()
 
 
 def _may_protect(data: dict, user_id: str, order_id: int) -> bool:
@@ -148,8 +181,11 @@ def _may_protect(data: dict, user_id: str, order_id: int) -> bool:
             str(leg.get("symbol") or "").upper(),
             str(leg.get("exchange") or "").upper(),
         )
-        held = sum(q for s, e, q in positions if (s, e) == (symbol, exchange))
-        if (_side(leg) == "BUY" and held < 0) or (_side(leg) == "SELL" and held > 0):
+        # Row by row: a short in one product must not net away a long held in another.
+        held = [q for s, e, q in positions if (s, e) == (symbol, exchange)]
+        if (_side(leg) == "BUY" and any(q < 0 for q in held)) or (
+            _side(leg) == "SELL" and any(q > 0 for q in held)
+        ):
             return True
     bought = {underlying(leg, data) for leg in _legs(data) if _side(leg) == "BUY"}
     if not bought:
@@ -160,24 +196,30 @@ def _may_protect(data: dict, user_id: str, order_id: int) -> bool:
 
     if any(q < 0 and hedged(underlying({"symbol": s}, {})) for s, _e, q in positions):
         return True
-    return any(
-        _still_sells(row, user_id, hedged)
-        for row in get_pending_orders(user_id, status="pending")
-        if row.id != order_id
-    )
+    try:
+        if any(hedged(underlying(row, {})) for row in _working_sells(data, user_id)):
+            return True
+        return any(
+            _still_sells(row, user_id, hedged)
+            for row in _queued_sellers(user_id)
+            if row.id != order_id
+        )
+    except Exception:
+        logger.exception(f"Pending order {order_id} is past its expiry and kept: sells not read")
+        return True
 
 
 def _still_sells(row: PendingOrder, user_id: str, hedged: Callable[[str], bool]) -> bool:
-    """Whether another waiting order sells what this buy would cover, and is not itself about to expire."""
+    """Whether another row sells what this buy would cover and cannot be withdrawn first."""
     try:
         data = json.loads(row.order_data)
         legs = _legs(data)
         if not any(_side(leg) == "SELL" and hedged(underlying(leg, data)) for leg in legs):
             return False
-        # A sell-only entry that is itself past its expiry is withdrawn, so it needs no hedge.
-        # Sell-only, so this never comes back here.
+        # A sell-only entry past its expiry is withdrawn now, before its hedge is: left pending,
+        # a later check could keep it and it would go out uncovered. Sell-only, so no recursion.
         if all(_side(leg) == "SELL" for leg in legs) and _expired_at(data):
-            return _may_protect(data, user_id, row.id)
+            return expire_if_due(row.id, user_id) is None
         return True
     except (ValueError, TypeError, AttributeError):
         return True

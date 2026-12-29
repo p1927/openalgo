@@ -46,3 +46,42 @@ describe('SimulatorReplayPanel past day', () => {
     })
   })
 })
+
+describe('SimulatorReplayPanel repeat box', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('shows whether the running replay repeats', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      ok({ mode: 'replay', clock: { replay_date: '2026-09-24', loop: true } })
+    )
+    render(<SimulatorReplayPanel />)
+    await waitFor(() =>
+      expect(screen.getByRole('checkbox', { name: /Start again when it ends/ })).toBeChecked()
+    )
+  })
+})
+
+describe('SimulatorReplayPanel clock state', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  const show = (simulator: object) => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(ok(simulator))
+    render(<SimulatorReplayPanel />)
+  }
+
+  it('says the replay is paused', async () => {
+    show({ mode: 'replay', clock: { sim_now: '2026-09-25T09:15:00', paused: true } })
+    await screen.findByText(/SIM · 2026-09-25T09:15:00.*paused/)
+  })
+
+  it('says the replayed day is finished', async () => {
+    show({ mode: 'replay', clock: { sim_now: '2026-09-25T15:30:00', completed: true } })
+    await screen.findByText(/SIM · .*day finished/)
+  })
+
+  it('says the simulator is stopped instead of showing a clock', async () => {
+    show({ mode: 'off', clock: { sim_now: '2026-09-25T09:15:16', paused: true } })
+    await screen.findByText(/Simulator stopped/)
+    expect(screen.queryByText(/SIM · /)).toBeNull()
+  })
+})
