@@ -3,7 +3,7 @@ import importlib
 from typing import Any, Dict, Optional, Tuple
 
 from database.auth_db import get_auth_token_broker
-from database.settings_db import get_analyze_mode
+from database.settings_db import get_analyze_mode, one_destination
 from events import AnalyzerErrorEvent, PositionClosedEvent
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
@@ -265,6 +265,7 @@ def close_position_with_auth(
         return False, error_response, status_code
 
 
+@one_destination
 def close_position(
     position_data: dict[str, Any] = None,
     api_key: str | None = None,

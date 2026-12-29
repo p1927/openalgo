@@ -42,6 +42,7 @@ from database.chartink_db import (
     toggle_strategy,
     update_strategy_times,
 )
+from database.settings_db import get_analyze_mode, mode_change_refusal
 from database.symbol import enhanced_search_symbols
 from limiter import limiter
 from utils import runtime
@@ -161,13 +162,18 @@ def _place_in_process(endpoint, payload):
     return bool(ok), message
 
 
-def _place(endpoint, payload):
+def _place(endpoint, payload, asked=None):
     """Place one queued order. Returns (ok, detail) for the log.
 
     Under the gthread worker the order goes straight to the order service (see
     _place_in_process). Everywhere else it is posted to this server's own API
     exactly as it always has been.
     """
+    refused = mode_change_refusal(asked)  # Fork (Trade D710): the queue can wait minutes
+    if refused:
+        return False, refused
+    if asked:
+        payload = {**payload, "require_analyze": True}
     if runtime.gthread_active():
         return _place_in_process(endpoint, payload)
     response = requests.post(f"{BASE_URL}/api/v1/{endpoint}", json=payload, timeout=30)
@@ -187,7 +193,9 @@ def process_orders():
                     break
 
                 try:
-                    ok, detail = _place("placesmartorder", smart_order["payload"])
+                    ok, detail = _place(
+                        "placesmartorder", smart_order["payload"], smart_order.get("analyze")
+                    )
                     if ok:
                         logger.info(
                             f"Smart order placed for {smart_order['payload']['symbol']} in strategy {smart_order['payload']['strategy']}"
@@ -221,7 +229,9 @@ def process_orders():
                         break
 
                     try:
-                        ok, detail = _place("placeorder", regular_order["payload"])
+                        ok, detail = _place(
+                            "placeorder", regular_order["payload"], regular_order.get("analyze")
+                        )
                         if ok:
                             logger.info(
                                 f"Regular order placed for {regular_order['payload']['symbol']} in strategy {regular_order['payload']['strategy']}"
@@ -263,10 +273,11 @@ def queue_order(endpoint, payload):
     """Add order to appropriate processing queue"""
     ensure_order_processor()
 
+    item = {"endpoint": endpoint, "payload": payload, "analyze": bool(get_analyze_mode())}
     if endpoint == "placesmartorder":
-        smart_order_queue.put({"endpoint": endpoint, "payload": payload})
+        smart_order_queue.put(item)
     else:  # placeorder
-        regular_order_queue.put({"endpoint": endpoint, "payload": payload})
+        regular_order_queue.put(item)
 
 
 def validate_strategy_times(start_time, end_time, squareoff_time):

@@ -32,7 +32,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
-from database.settings_db import get_analyze_mode
+from database.settings_db import analyze_mode_pinned, get_analyze_mode
 from utils.constants import CRYPTO_EXCHANGES
 from utils.freeze_slices import exit_slices, send_exit_slices
 from utils.logging import get_logger
@@ -558,6 +558,7 @@ def send_reduce_only(
     broker: str,
     send: Callable[[bool], tuple[bool, dict[str, Any], int]],
     market_only: bool = True,
+    expected: bool | None = None,
 ) -> tuple[str | None, tuple[bool, dict[str, Any], int] | None]:
     """``(refusal, None)`` when not provably reduce-only and nothing was sent, else
     ``(None, send(analyze))``. One lock covers the check and the send.
@@ -570,6 +571,8 @@ def send_reduce_only(
     a paper position."""
     with LOCK:
         analyze = bool(get_analyze_mode())
+        if expected is not None and analyze != expected:  # switched since the caller's check
+            return "the Sandbox/Live mode changed before the position was checked", None
         measured: _Measured = {}
         reason = refusal(
             orders, user_id, api_key, auth_token, broker, analyze, market_only, measured
@@ -582,7 +585,8 @@ def send_reduce_only(
         token = _PROOF.set(proof)
         response: dict[str, Any] = {}  # stays empty when send raises: all of it may be on its way
         try:
-            result = send(analyze)
+            with analyze_mode_pinned(analyze):
+                result = send(analyze)
             response = result[1]
         finally:
             _PROOF.reset(token)

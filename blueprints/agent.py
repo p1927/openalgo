@@ -73,7 +73,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 from database import agent_db, agent_engine_tests_db, agent_engines_db
 from database.agent_vault import SecretUnreadable, unreadable_sentence
 from database.auth_db import get_api_key_for_tradingview
-from database.settings_db import get_analyze_mode
+from database.settings_db import get_analyze_mode, mode_changed_message
 from limiter import limiter
 from services.agent import (
     approval_levels,
@@ -7667,6 +7667,7 @@ def _run_options_notice(
     search_words: str = "",
     switches_off: frozenset[str] = frozenset(),
     surface: str | None = None,
+    analyze: bool | None = None,
 ) -> list[dict[str, Any]] | None:
     """Store what a turn was built with, beside the message that opened it.
 
@@ -7717,6 +7718,8 @@ def _run_options_notice(
         entry["web_search"] = False
     if paper:
         entry["paper"] = True
+    elif analyze is not None:  # Fork (Trade D710): where this turn's orders were meant for
+        entry["analyze"] = analyze
     if search_words:
         entry["search_words"] = search_words
     if switches_off:
@@ -7741,6 +7744,7 @@ class _RunOptions:
     search_words: str = ""
     switches_off: frozenset[str] = frozenset()
     surface: str | None = None
+    analyze: bool | None = None
 
 
 def _run_options_of(row: dict[str, Any]) -> _RunOptions:
@@ -7790,6 +7794,7 @@ def _run_options_of(row: dict[str, Any]) -> _RunOptions:
             if isinstance(off, list)
             else frozenset(),
             asked_on if asked_on in agent_db.SURFACES else None,
+            entry["analyze"] if isinstance(entry.get("analyze"), bool) else None,
         )
     return _RunOptions()
 
@@ -8201,6 +8206,7 @@ def _open_chat_turn(
                     web_search,
                     agent_attachments.stored_metadata(files),
                     paper=context.paper,
+                    analyze=context.analyzer_mode if context.trading_enabled else None,
                     search_words=search_words if origin is not None else "",
                     switches_off=switches_off,
                     surface=surface,
@@ -9284,6 +9290,9 @@ def _resume_paused_run(
     # no such recovery: it rode the operator's message, which the run replays.
     last_user = _question_row(conversation_id, inbox.question_of_run(username, run_id))
     stored = _run_options_of(last_user)
+    if any(decisions.values()) and not stored.paper:
+        if stored.analyze is not None and _analyzer_mode() != stored.analyze:
+            return _error(mode_changed_message(stored.analyze), 409)
     effort = effort or stored.effort
     # Both have to agree. The stored value is the switch the operator set on the
     # question; the body's is whatever this client sent. Approving a pending

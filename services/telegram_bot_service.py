@@ -2897,14 +2897,20 @@ Once paired, any other message goes to your bot.
             await update.message.reply_text("Please link your account first using /link")
             return
 
+        # Fork (Trade D710): the buttons carry the mode they were offered in.
+        from database.settings_db import get_analyze_mode
+
+        is_analyze = await asyncio.get_event_loop().run_in_executor(None, get_analyze_mode)
+        asked = ":analyze" if is_analyze else ":live"
+
         keyboard = [
             [
-                InlineKeyboardButton("Yes, close all", callback_data="confirm_closeall"),
+                InlineKeyboardButton("Yes, close all", callback_data=f"confirm_closeall{asked}"),
             ],
             [
                 InlineKeyboardButton(
                     "Close all + Stop strategies",
-                    callback_data="confirm_closeall_with_strategies",
+                    callback_data=f"confirm_closeall_with_strategies{asked}",
                 ),
             ],
             [
@@ -3028,6 +3034,9 @@ Once paired, any other message goes to your bot.
         user = query.from_user
         chat_id = query.message.chat.id
         callback_data = query.data
+        asked = ""
+        if callback_data.startswith("confirm_closeall"):
+            callback_data, _, asked = callback_data.partition(":")
 
         # Handle cancel action
         if callback_data == "cancel_action":
@@ -3041,6 +3050,16 @@ Once paired, any other message goes to your bot.
         if _acts_on_this_server(callback_data) and not _linked_owner(user.id):
             await query.edit_message_text(LINK_AGAIN_MESSAGE)
             return
+
+        if asked:
+            from database.settings_db import mode_change_refusal
+
+            refused = await asyncio.get_event_loop().run_in_executor(
+                None, mode_change_refusal, asked == "analyze"
+            )
+            if refused:
+                await query.edit_message_text(refused)
+                return
 
         # Handle close all positions confirmation
         if callback_data == "confirm_closeall":

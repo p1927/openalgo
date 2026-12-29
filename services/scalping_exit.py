@@ -432,6 +432,7 @@ def send_exit(
             once it returns False.
     """
     from blueprints.scalping import _reducing_exit
+    from database.settings_db import analyze_mode_pinned
 
     api_key, auth_token, broker = auth
     sizes: list[int] = []
@@ -440,12 +441,14 @@ def send_exit(
     def starting(parts: Sequence[int]) -> bool:
         nonlocal is_held_back
         sizes.extend(parts)
-        is_held_back = before_sending is not None and not before_sending(parts, sent)
+        with analyze_mode_pinned(None):
+            is_held_back = before_sending is not None and not before_sending(parts, sent)
         return not is_held_back
 
     def going_on() -> bool:
         nonlocal is_held_back
-        is_held_back = may_go_on is not None and not may_go_on()
+        with analyze_mode_pinned(None):
+            is_held_back = may_go_on is not None and not may_go_on()
         return not is_held_back
 
     with watch_order_outcomes() as sent:
