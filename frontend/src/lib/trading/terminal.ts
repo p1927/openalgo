@@ -2577,8 +2577,9 @@ export class TradingTerminal {
       try {
         now = await this.readPosition()
       } catch {
+        // Not the Positions page: its closes read the same book and refuse too.
         this.toast(
-          'The position could not be read, so no close was sent. Close it from the Positions page.',
+          `The position could not be read, so no close was sent. Close it in your broker's app, or place a ${side} order from this chart for no more than your broker shows ${net > 0 ? 'you hold' : 'you are short'}.`,
           'err'
         )
         return

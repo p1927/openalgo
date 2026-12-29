@@ -1075,7 +1075,7 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
     })
 
   it.each([
-    ['cannot be read', unreadable, 'Positions page'],
+    ['cannot be read', unreadable, "Close it in your broker's app, or place a SELL order"],
     ['says it is flat', bookOf(0), 'has changed'],
     ['shows another size', bookOf(2), 'has changed'],
   ])('sends no close on a stale line when the position book %s', async (_name, book, said) => {

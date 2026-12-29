@@ -58,6 +58,17 @@ def test_positions_that_cannot_be_read_are_not_reported_closed(broker):
     assert broker.orders == []
 
 
+@pytest.mark.parametrize("junk", [{}, {"maintenance": True}, {"status": "success"}])
+def test_a_reply_that_is_not_a_book_is_not_reported_closed(broker, monkeypatch, junk):
+    monkeypatch.setattr(oa, "get_api_response", lambda *a, **k: junk)
+
+    answer, status = oa.close_all_positions("key", AUTH)
+
+    assert status == 502
+    assert answer["message"] == position_read_failed_message("indmoney")
+    assert oa.get_positions(AUTH)["status"] == "error"  # the Positions page
+
+
 def test_one_unread_segment_closes_the_rest_and_says_so(broker):
     broker.books = {("equity", "intraday"): [_row("SBIN", 10)], ("derivative", "margin"): ERROR}
 
