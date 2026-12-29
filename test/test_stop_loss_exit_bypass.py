@@ -4,6 +4,7 @@ Everything else is queued or refused. No broker and no real order: the venue rea
 are fakes.
 """
 
+import importlib
 import json
 import threading
 import time
@@ -91,6 +92,7 @@ def venue(monkeypatch):
                 "results": [
                     {
                         "symbol": o["symbol"],
+                        "quantity": o["quantity"],
                         "status": "success",
                         "orderid": f"o{len(state.sent)}{i}",
                     }
@@ -365,7 +367,9 @@ def _approve(monkeypatch, data, reply=None):
             True,
             {
                 "status": "success",
-                "results": [{"symbol": CE, "status": "success", "orderid": "77"}],
+                "results": [
+                    {"symbol": CE, "quantity": 75, "status": "success", "orderid": "77"}
+                ],
             },
             200,
         )
@@ -468,3 +472,276 @@ def test_a_basket_the_broker_took_nothing_of_is_told_apart_from_a_failed_send(
     )
     assert (ok, status) == (False, 502)
     assert updates == [(5, None, "no_orders")]
+
+
+# --- a filled exit is not counted twice ----------------------------------------------------------
+
+
+def _done(orderid, quantity=75, **extra):
+    return _open_order(quantity, status="complete", orderid=orderid, pricetype="MARKET", **extra)
+
+
+def test_a_second_stop_after_the_first_has_filled_is_sent(venue):
+    venue.positions = [_position(quantity=150)]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.positions, venue.orders = [_position()], [_done("o10")]
+
+    ok, response, _ = _send(_exit(), stop_loss_exit=True)
+
+    assert ok, response
+    assert len(venue.sent) == 2
+
+
+def test_a_third_exit_counts_only_the_fill_the_position_does_not_show(venue):
+    venue.positions = [_position(quantity=225)]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.positions, venue.orders = [_position(quantity=150)], [_done("o10")]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.orders = [_done("o10"), _done("o20")]  # the second is not in the positions yet
+
+    assert not _send(_exit(quantity=150), stop_loss_exit=True)[0]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+
+
+@pytest.mark.parametrize(
+    "status, extra",
+    [("complete", {}), ("cancelled", {}), ("cancelled", {"filled_quantity": 75})],
+)
+def test_somebody_elses_exit_does_not_prove_ours_has_landed(venue, status, extra):
+    venue.positions = [_position(quantity=225)]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.positions = [_position(quantity=150)]  # only the other exit has landed
+    venue.orders = [_done("o10"), _open_order(status=status, pricetype="MARKET", **extra)]
+
+    assert "already exiting" in _send(_exit(quantity=150), stop_loss_exit=True)[1]["message"]
+
+
+def test_a_resting_exit_filling_later_does_not_prove_ours_has_landed(venue):
+    venue.positions = [_position(quantity=225)]
+    venue.orders = [_open_order(pricetype="LIMIT")]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.positions = [_position(quantity=150)]
+    venue.orders = [_done("9"), _done("o10")]
+
+    assert not _send(_exit(quantity=150), stop_loss_exit=True)[0]
+
+
+def test_a_resting_exit_is_not_subtracted_twice(venue):
+    resting = _open_order(pricetype="LIMIT")
+    venue.positions, venue.orders = [_position(quantity=225)], [resting]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.positions = [_position(quantity=150)]
+    venue.orders = [resting, _done("o10")]
+
+    ok, response, _ = _send(_exit(), stop_loss_exit=True)
+
+    assert ok, response
+
+
+def test_an_exit_landing_between_the_two_reads_does_not_prove_ours_has(venue, monkeypatch):
+    venue.positions = [_position(quantity=225)]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.positions, venue.orders = [_position(quantity=150)], [_done("o10")]
+
+    def positions(key, data):
+        venue.orders = [_done("o10"), _done("9")]  # somebody else's, after the first book read
+        return True, {"data": venue.positions}, 200
+
+    monkeypatch.setattr(sandbox_service, "sandbox_get_positions", positions)
+
+    assert not _send(_exit(quantity=150), stop_loss_exit=True)[0]
+
+
+# --- part-filled exits ---------------------------------------------------------------------------
+
+
+def test_the_filled_part_of_our_resting_exit_counts_while_the_position_lags(venue):
+    assert _send(_exit(quantity=50), stop_loss_exit=True)[0]
+    venue.orders = [_open_order(50, orderid="o10", filled_quantity=40)]  # positions still show 75
+
+    assert "already exiting" in _send(_exit(quantity=65), stop_loss_exit=True)[1]["message"]
+    assert _send(_exit(quantity=25), stop_loss_exit=True)[0]
+
+
+@pytest.mark.parametrize("extra", [{"filled_quantity": 40}, {}])
+def test_the_filled_part_of_our_cancelled_exit_counts_while_the_position_lags(venue, extra):
+    assert _send(_exit(quantity=50), stop_loss_exit=True)[0]
+    venue.orders = [_open_order(50, status="cancelled", orderid="o10", **extra)]
+
+    assert not _send(_exit(), stop_loss_exit=True)[0]
+
+
+def test_a_part_filled_exit_the_position_shows_is_not_counted_twice(venue):
+    venue.positions = [_position(quantity=150)]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.positions = [_position(quantity=110)]
+    venue.orders = [_open_order(orderid="o10", filled_quantity=40)]
+
+    assert _send(_exit(), stop_loss_exit=True)[0]
+
+
+def test_a_part_fill_by_somebody_else_between_the_reads_does_not_prove_ours_has_landed(
+    venue, monkeypatch
+):
+    """A broker book with no fill fields: an order placed after the first read is still "open",
+    so any part of it may be what the position fell by."""
+    venue.positions = [_position(quantity=150)]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.orders = [_done("o10")]  # ours is complete, the position does not show it yet
+
+    def positions(key, data):
+        venue.orders = [_done("o10"), _open_order()]  # 50 of these 75 have traded
+        return True, {"data": [_position(quantity=100)]}, 200
+
+    monkeypatch.setattr(sandbox_service, "sandbox_get_positions", positions)
+
+    assert not _send(_exit(), stop_loss_exit=True)[0]  # only 25 are really left
+    assert len(venue.sent) == 1
+
+
+def test_an_unfinished_order_reporting_no_pending_quantity_still_counts(venue):
+    venue.orders = [_open_order(pending_quantity=0, filled_quantity=0)]
+    assert "already exiting" in _refused(venue, _send(_exit(), stop_loss_exit=True))
+
+
+def test_a_display_warning_is_accepted_and_kept_on_the_queued_row(venue):
+    """The warning is text for the Action Center row: it changes neither queueing nor the send."""
+    payload = {"apikey": "k", "strategy": "s", "orders": [_exit()], "warning": "another agent holds the other side"}
+    assert BasketOrderSchema().load(payload)["warning"] == payload["warning"]
+
+
+# --- exits the books do not show yet -------------------------------------------------------------
+
+
+def test_a_leg_whose_reply_was_lost_still_counts(venue, monkeypatch):
+    """A broker timeout answers as an error leg, though the order may be at the broker."""
+    reply = {"symbol": CE, "status": "error", "message": "Failed to place order"}
+    monkeypatch.setattr(
+        basket,
+        "process_basket_order_with_auth",
+        lambda *a: (True, {"status": "success", "results": [reply]}, 200),
+    )
+    assert _send(_exit(), stop_loss_exit=True)[0]
+
+    assert "already exiting" in _send(_exit(), stop_loss_exit=True)[1]["message"]
+
+
+@pytest.mark.parametrize(
+    "filled", [{"order_status": "complete"}, {"order_status": "open", "filled_quantity": 40}]
+)
+@pytest.mark.parametrize("seen_resting", [True, False])
+def test_a_resting_close_filling_late_counts_until_the_position_shows_it(
+    venue, monkeypatch, filled, seen_resting
+):
+    clock = [1000.0]
+    monkeypatch.setattr(reduce_only.time, "monotonic", lambda: clock[0])
+    venue.positions = [_position(quantity=150)]
+    close = _exit(pricetype="LIMIT", price=10)
+    with monkeypatch.context() as patch:  # it stubs the basket send
+        assert _approve(patch, {"strategy": "s", "orders": [close], "reduce_only": True})[0][0]
+    resting = _open_order(orderid="77", pricetype="LIMIT")
+    if seen_resting:
+        venue.orders = [resting]
+        clock[0] += 60
+        assert not _send(_exit(quantity=150), stop_loss_exit=True)[0]
+
+    clock[0] += 600
+    venue.orders = [{**resting, **filled}]  # the position book still shows 150
+
+    assert not _send(_exit(quantity=100), stop_loss_exit=True)[0]  # only 75 are left to exit
+    assert venue.sent == []
+
+    clock[0] += reduce_only.RECENT_SEND_SECONDS + 1
+    venue.positions, venue.orders = [_position()], [_done("77")]
+    assert _send(_exit(), stop_loss_exit=True)[0]  # the position shows it: not counted again
+
+
+@pytest.mark.parametrize(
+    "broker, key, raw, expected",
+    [
+        ("zerodha", "status", "OPEN PENDING", "open"),
+        ("zerodha", "status", "CANCELLED AMO", "cancelled"),
+        ("paytm", "display_status", "Modify Pending", "modify pending"),
+    ],
+)
+def test_an_unmapped_status_is_not_the_previous_rows(broker, key, raw, expected):
+    mapping = importlib.import_module(f"broker.{broker}.mapping.order_data")
+    done = "COMPLETE" if broker == "zerodha" else "Successful"
+
+    rows = mapping.transform_order_data([{key: done}, {key: raw}])
+
+    assert [row["order_status"] for row in rows] == ["complete", expected]
+    assert mapping.transform_order_data([{key: raw}])[0]["order_status"] == expected
+
+
+@pytest.mark.parametrize("filled, left", [(0, 75), (40, 35)])
+def test_a_cancelled_zerodha_close_counts_only_what_it_filled(venue, monkeypatch, filled, left):
+    """A stop after cancelling a resting close must not wait for approval."""
+    clock = [1000.0]
+    monkeypatch.setattr(reduce_only.time, "monotonic", lambda: clock[0])
+    close = _exit(pricetype="LIMIT", price=10)
+    with monkeypatch.context() as patch:  # it stubs the basket send
+        assert _approve(patch, {"strategy": "s", "orders": [close], "reduce_only": True})[0][0]
+    clock[0] += 600
+    mapping = importlib.import_module("broker.zerodha.mapping.order_data")
+    venue.orders = mapping.transform_order_data(
+        [
+            {
+                "order_id": "77",
+                "tradingsymbol": CE,
+                "exchange": "NFO",
+                "product": "NRML",
+                "transaction_type": "SELL",
+                "order_type": "LIMIT",
+                "status": "CANCELLED",
+                "quantity": 75,
+                "filled_quantity": filled,
+                "pending_quantity": 0,
+            }
+        ]
+    )  # the position book still shows 75
+
+    if filled:
+        assert not _send(_exit(quantity=left + 1), stop_loss_exit=True)[0]
+    ok, response, _ = _send(_exit(quantity=left), stop_loss_exit=True)
+
+    assert ok, response
+
+
+def test_a_lost_slice_is_counted_at_its_own_size(venue, monkeypatch):
+    """A freeze-sliced exit: the 1800 reply is lost, the 600 one answers."""
+    venue.positions = [_position(quantity=2400)]
+    reply = [
+        {"symbol": CE, "status": "error", "message": "Failed to place order"},
+        {"symbol": CE, "quantity": 600, "status": "success", "orderid": "small"},
+    ]
+    monkeypatch.setattr(
+        basket,
+        "process_basket_order_with_auth",
+        lambda *a: (True, {"status": "success", "results": reply}, 200),
+    )
+    assert _send(_exit(quantity=1800), _exit(quantity=600), stop_loss_exit=True)[0]
+    venue.orders = [_done("small", 600), _done("lost", 1800)]  # positions still show 2400
+
+    assert not _send(_exit(quantity=1200), stop_loss_exit=True)[0]
+
+
+@pytest.mark.parametrize("analyze", [True, False])
+def test_a_basket_result_says_which_size_its_order_id_is(monkeypatch, analyze):
+    monkeypatch.setattr(basket, "get_analyze_mode", lambda: analyze)
+    monkeypatch.setattr(basket.bus, "publish", lambda _event: None)
+    monkeypatch.setattr(
+        sandbox_service, "sandbox_place_order", lambda *a, **k: (True, {"orderid": "1"}, 200)
+    )
+    import services.quotes_service as quotes_service
+
+    monkeypatch.setattr(quotes_service, "get_multiquotes", lambda **_: (False, {}, 500))
+    broker = SimpleNamespace(place_order_api=lambda data, token: (SimpleNamespace(status=200), {}, "1"))
+    monkeypatch.setattr(basket, "import_broker_module", lambda _name: broker)
+    order = _exit(quantity=600)
+
+    _, response, _ = basket.process_basket_order_with_auth(
+        {"strategy": "s", "apikey": "k", "orders": [order]}, "token", "zerodha", {}
+    )
+
+    assert response["results"][0]["quantity"] == 600

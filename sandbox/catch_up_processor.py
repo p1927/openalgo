@@ -140,13 +140,14 @@ def catch_up_mis_squareoff():
                     f"qty={quantity}, pnl={realized_pnl}, margin={margin_blocked}"
                 )
 
-                # Update funds - add to realized_pnl but NOT today_realized_pnl.
-                # Staged as a compare-and-set and committed with the position
-                # below; a missing funds row is left missing, as before.
-                FundManager(user_id).stage_prior_session_release(
+                # A previous day's P&L: all-time realized only, not today's.
+                # Staged through the one release writer, so it never releases
+                # more than is reserved, and committed with the position below.
+                FundManager(user_id).stage_release_margin(
                     margin_blocked,
                     realized_pnl,
                     f"Catch-up MIS square-off: {symbol}",
+                    count_today=False,
                 )
 
                 # Update position to closed state

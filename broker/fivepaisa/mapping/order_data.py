@@ -72,6 +72,9 @@ def normalize_order_status(status):
     if mapped:
         return mapped
     if "rejected" in raw.lower():
+        # A refused cancel or modify leaves the order working.
+        if "cancel" in raw.lower() or "modif" in raw.lower():
+            return "open"
         return "rejected"
     if "cancel" in raw.lower():
         return "cancelled"

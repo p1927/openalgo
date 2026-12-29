@@ -585,8 +585,11 @@ class FundManager:
         """
         amount = Decimal(str(amount))
         realized_pnl = Decimal(str(realized_pnl))
+        refused = None
 
         def compute(funds):
+            nonlocal refused
+            refused = None
             # A negative release blocks margin and destroys available cash;
             # same reasoning as block_margin. realized_pnl is deliberately
             # unrestricted - a loss is a legitimate negative.
@@ -600,16 +603,13 @@ class FundManager:
             # every figure derived from the balance is wrong afterwards.
             # Failing here instead leaves the margin blocked, which
             # reconcile_margin(auto_fix=True) already exists to correct.
+            # A realized P&L is still booked: the caller closes the position whatever the reply.
             if amount > funds["used_margin"]:
-                logger.error(
-                    f"Refusing to release ₹{amount} for user {self.user_id}: only "
-                    f"₹{funds['used_margin']} is reserved. {description}"
-                )
-                return (
-                    False,
-                    f"Cannot release ₹{amount}: only ₹{funds['used_margin']} is reserved",
-                    None,
-                )
+                refused = f"Cannot release ₹{amount}: only ₹{funds['used_margin']} is reserved"
+                logger.error(f"{refused} for user {self.user_id}. {description}")
+                if not realized_pnl:
+                    return False, refused, None
+                return True, refused, _released(funds, Decimal("0"), realized_pnl, count_today)
 
             return (
                 True,
@@ -618,7 +618,7 @@ class FundManager:
             )
 
         ok, message = self._apply(compute)
-        if ok and log:
+        if ok and log and not refused:
             self._log_release(amount, realized_pnl, description)
         return ok, message
 
@@ -638,6 +638,8 @@ class FundManager:
 
             db_session.commit()
 
+            if message.startswith("Cannot release"):  # refused, P&L booked
+                return False, message
             self._log_release(amount, realized_pnl, description)
             return True, message
 
@@ -718,7 +720,7 @@ class FundManager:
             logger.exception(f"Error transferring margin to holdings for user {self.user_id}: {e}")
             return False, f"Error transferring margin to holdings: {str(e)}"
 
-    def stage_credit_sale_proceeds(self, amount, description="", log=True):
+    def stage_credit_sale_proceeds(self, amount, description="", log=True, realized_pnl=0):
         """:meth:`credit_sale_proceeds` without the commit.
 
         Returns:
@@ -733,11 +735,13 @@ class FundManager:
                 return False, f"Credit amount must be positive, got {amount}", None
 
             # Credit sale proceeds to available balance
-            return (
-                True,
-                f"Sale proceeds credited: ₹{amount}",
-                {"available_balance": funds["available_balance"] + amount},
-            )
+            new_values = {"available_balance": funds["available_balance"] + amount}
+            if realized_pnl:  # recorded only: the proceeds already carry it
+                pnl = Decimal(str(realized_pnl))
+                new_values["realized_pnl"] = funds["realized_pnl"] + pnl
+                new_values["today_realized_pnl"] = (funds["today_realized_pnl"] or 0) + pnl
+                new_values["total_pnl"] = new_values["realized_pnl"] + funds["unrealized_pnl"]
+            return True, f"Sale proceeds credited: ₹{amount}", new_values
 
         ok, message = self._apply(compute)
         if ok and log:
@@ -822,53 +826,6 @@ class FundManager:
         ok, message = apply_funds_change(self.user_id, compute)
         if ok and log:
             logger.info(f"Debited ₹{amount} charges for user {self.user_id}. {description}")
-        return ok, message
-
-    def stage_prior_session_release(self, amount, realized_pnl, description=""):
-        """Settle a position left over from a previous session, WITHOUT committing.
-
-        The catch-up for an MIS position that outlived its session. It differs
-        from :meth:`stage_release_margin` on purpose: the P&L belongs to a day
-        that has already closed, so it goes to all-time realized P&L and not
-        to today's, and used margin is floored at zero rather than refused.
-
-        Returns:
-            ``(ok, message)``. Nothing is committed.
-        """
-        amount = Decimal(str(amount))
-        realized_pnl = Decimal(str(realized_pnl))
-
-        def compute(funds):
-            # Release margin back to available balance
-            available = funds["available_balance"] + (amount + realized_pnl)
-            used = funds["used_margin"] - amount
-
-            # Add to all-time realized P&L only (NOT today_realized_pnl)
-            realized = (funds["realized_pnl"] or Decimal("0.00")) + realized_pnl
-            total = realized + (funds["unrealized_pnl"] or Decimal("0.00"))
-
-            # Ensure used_margin doesn't go negative
-            if used < 0:
-                used = Decimal("0.00")
-
-            return (
-                True,
-                f"Prior-session position settled: ₹{amount}, P&L: ₹{realized_pnl}",
-                {
-                    "available_balance": available,
-                    "used_margin": used,
-                    "realized_pnl": realized,
-                    "total_pnl": total,
-                },
-            )
-
-        # No ensure: this catch-up only ever adjusted a funds row that already
-        # existed, and settling a stale position must not create one.
-        ok, message = apply_funds_change(self.user_id, compute)
-        if ok:
-            logger.debug(
-                f"Staged prior-session release of ₹{amount} for user {self.user_id}. {description}"
-            )
         return ok, message
 
     def update_unrealized_pnl(self, unrealized_pnl):
@@ -1119,12 +1076,14 @@ def reconcile_margin(user_id, auto_fix=True):
         tuple: (has_discrepancy: bool, discrepancy_amount: Decimal, message: str)
     """
     try:
-        for _attempt in range(_FUNDS_WRITE_ATTEMPTS):
-            outcome = _reconcile_once(user_id, auto_fix)
-            if outcome is not None:
-                return outcome
-            # The CAS lost and _reconcile_once rolled back its write
-            # transaction. Read all inputs again before deciding.
+        # Under the funds lock, which GTT fire and recovery hold until their row has the margin.
+        with FundManager._lock:
+            for _attempt in range(_FUNDS_WRITE_ATTEMPTS):
+                outcome = _reconcile_once(user_id, auto_fix)
+                if outcome is not None:
+                    return outcome
+                # The CAS lost and _reconcile_once rolled back its write
+                # transaction. Read all inputs again before deciding.
 
         db_session.rollback()
         logger.warning(

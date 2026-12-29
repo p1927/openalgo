@@ -105,6 +105,10 @@ class SquareOffManager:
 
     def _check_and_square_off(self):
         try:
+            from sandbox.replay_pass import end_previous_pass
+
+            end_previous_pass()  # the websocket engine does not poll: this is the periodic check
+
             # The broker's own "now": the replay clock under stock_simulator, else the wall clock.
             now = expiry_reference_now()
 

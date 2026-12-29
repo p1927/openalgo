@@ -1430,12 +1430,50 @@ def add_2027_calendar() -> list[tuple[str, str, str]] | None:
         return None
 
 
+def add_missing_mcx_2027() -> None:
+    """Attach MCX's shipped 2027 sessions to holiday rows stored without them.
+
+    add_2027_calendar leaves a date that already has a holiday alone, so a
+    database seeded with the equity 2027 dates only would read MCX as open.
+    """
+    try:
+        for entry in shipped_holidays_2027():
+            day = date.fromisoformat(entry["date"])
+            holiday = Holiday.query.filter(Holiday.holiday_date == day).first()
+            if (
+                not holiday
+                or HolidayExchange.query.filter_by(holiday_id=holiday.id, exchange_code="MCX").first()
+            ):
+                continue
+            for session in entry["open"]:
+                if session["exchange"] == "MCX":
+                    db_session.add(
+                        HolidayExchange(
+                            holiday_id=holiday.id,
+                            exchange_code="MCX",
+                            is_open=True,
+                            start_time=session["start_time"],
+                            end_time=session["end_time"],
+                        )
+                    )
+            if "MCX" in entry["closed"]:
+                db_session.add(
+                    HolidayExchange(holiday_id=holiday.id, exchange_code="MCX", is_open=False)
+                )
+        db_session.commit()
+        clear_market_calendar_cache()
+    except Exception as e:
+        db_session.rollback()
+        logger.exception(f"Market Calendar DB: could not add the MCX 2027 sessions: {e}")
+
+
 def ensure_market_calendar_tables_exists():
     """Wrapper function for parallel initialization"""
     init_db()
     # An install still on the first 2026 calendar gets the corrected one
     correct_2026_calendar()
     add_2027_calendar()
+    add_missing_mcx_2027()
     # Seed market timings if not present
     seed_market_timings()
     migrate_fo_close_dec_2026()

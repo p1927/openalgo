@@ -76,7 +76,7 @@ import { usePlanState } from '@/hooks/usePlanState'
 import { cloneLegs, useStrikeAdjustment } from '@/hooks/useStrikeAdjustment'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { LG_UP_QUERY, TABLET_UP_QUERY, XL_UP_QUERY } from '@/lib/breakpoints'
-import { yearsToExpiry } from '@/lib/optionGreeks'
+import { pricedLtp, yearsToExpiry } from '@/lib/optionGreeks'
 import { serverSentence } from '@/lib/serverSentence'
 import {
   type ChainIdentity,
@@ -1183,7 +1183,7 @@ export default function StrategyBuilder() {
         const { chain, contract } = snapshot
         if (normalizeExpiryCode(chain.expiry_date) !== normalizeExpiryCode(leg.expiry)) return leg
         const market = {
-          marketPrice: contract.ltp,
+          marketPrice: pricedLtp(contract),
           iv: contract.implied_volatility ?? 0,
           marketGreeks: {
             delta: contract.delta ?? null,

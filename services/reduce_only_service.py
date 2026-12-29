@@ -9,8 +9,12 @@ ask this module first:
 
 The client flag is a request, never proof. Every checked leg must be opposite to the live
 position of the same symbol, exchange and product, and no bigger than that position less the
-exits already in flight; without a person's approval it must also be a MARKET order. Anything
-that cannot be read is a refusal, so nothing can grow or flip a position.
+exits already in flight; without a person's approval it must also be a MARKET order. An exit
+this process sent moments ago, filled part included, is in flight until the position book has
+visibly taken it off: counting a filled one again would refuse the next stop. An exit that
+rested counts again from when the order book first shows it filled, however late. A leg of a
+sent basket counts even when the broker answered with an error: the reply may be all that was
+lost. Anything that cannot be read is a refusal, so nothing can grow or flip a position.
 
 The check and the send run under :data:`LOCK` (:func:`send_reduce_only`), so two exits cannot
 both be measured against the same open quantity.
@@ -19,6 +23,7 @@ both be measured against the same open quantity.
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from database.settings_db import get_analyze_mode
@@ -34,11 +39,34 @@ LOCK = threading.Lock()
 #: its own fill, and a second exit measured against the old quantity would reverse the position.
 RECENT_SEND_SECONDS = 30.0
 
+#: How long a send is remembered at all: a session's order book never lists an older one.
+_KEEP_SECONDS = 86400.0
+
 _DONE = {"complete", "completed", "filled", "traded", "rejected", "cancelled", "canceled"}
 _FAILED = {"rejected", "cancelled", "canceled"}
 
-#: (user_id, leg key, quantity, orderid, monotonic time) of exits this process sent.
-_recent: list[tuple[str, tuple[str, str, str, str], float, str, float]] = []
+
+@dataclass
+class _Sent:
+    """One exit this process sent."""
+
+    user_id: str
+    key: tuple[str, str, str, str]
+    quantity: float
+    orderid: str
+    at: float  # monotonic
+    held: float  # open quantity measured before the send
+    resting: frozenset[str]  # order ids of the exits then unfinished in the book
+    analyze: bool
+    rests: bool  # not MARKET, or seen unfinished: it may fill long after ``at``
+    since: float  # monotonic start of the RECENT_SEND_SECONDS it counts for
+    seen: tuple[bool, str] = (False, "0")  # (finished, filled) as the book last showed it
+
+
+_recent: list[_Sent] = []
+
+#: leg key -> (open quantity, resting order ids) as a check saw them.
+_Measured = dict[tuple[str, str, str, str], tuple[float, frozenset[str]]]
 
 
 class _Unreadable(Exception):
@@ -114,44 +142,141 @@ def _order_id(row: dict[str, Any]) -> str:
     return str(row.get("orderid") or "").strip()
 
 
-def _in_flight(rows: list[dict[str, Any]], user_id: str, key: tuple[str, str, str, str]) -> float:
-    """Quantity already on its way out on this leg: unfinished orders in the book, plus exits sent
-    moments ago that the position book may not show yet."""
+def _on_leg(row: dict[str, Any], key: tuple[str, str, str, str]) -> bool:
     symbol, exchange, product, action = key
-    total = 0.0
-    counted: set[str] = set()
-    failed: set[str] = set()
-    for row in rows:
-        status = _text(row.get("order_status")).lower()
-        if status in _FAILED:
-            failed.add(_order_id(row))
-        if status in _DONE:
-            continue
-        # A row that omits exchange or product is counted: less headroom, never more.
-        if (
-            _text(row.get("symbol")) != symbol
-            or _text(row.get("action")) != action
-            or _text(row.get("exchange")) not in ("", exchange)
-            or _text(row.get("product")) not in ("", product)
-        ):
-            continue
-        if row.get("pending_quantity") not in (None, ""):
-            pending = _number(row.get("pending_quantity"), "pending quantity")
-        else:
-            pending = _number(row.get("quantity"), "order quantity") - _number(
-                row.get("filled_quantity") or 0, "filled quantity"
-            )
-        total += max(pending, 0.0)
-        counted.add(_order_id(row))
+    # A row that omits exchange or product is counted: less headroom, never more.
+    return (
+        _text(row.get("symbol")) == symbol
+        and _text(row.get("action")) == action
+        and _text(row.get("exchange")) in ("", exchange)
+        and _text(row.get("product")) in ("", product)
+    )
 
-    cutoff = time.monotonic() - RECENT_SEND_SECONDS
-    for sent_user, sent_key, quantity, orderid, sent_at in _recent:
-        if sent_user != user_id or sent_key != key or sent_at < cutoff:
+
+def _pending(row: dict[str, Any]) -> float:
+    """What an unfinished order may still trade."""
+    pending = _number(row.get("quantity"), "order quantity") - _number(
+        row.get("filled_quantity") or 0, "filled quantity"
+    )
+    # Some brokers report 0 pending for a field they do not send: take the larger.
+    if row.get("pending_quantity") not in (None, ""):
+        pending = max(pending, _number(row.get("pending_quantity"), "pending quantity"))
+    return max(pending, 0.0)
+
+
+def _outside_resting(
+    row: dict[str, Any] | None, quantity: float, orderid: str, resting: dict[str, float]
+) -> float:
+    """At most how much of an order can have traded or be on its way, beyond what the first book
+    read already counted as resting. ``row`` None: the book does not list it (yet)."""
+    if row is not None:
+        status = _text(row.get("order_status")).lower()
+        filled = row.get("filled_quantity")
+        if status == "rejected":
+            return 0.0
+        if status in _FAILED and filled not in (None, ""):
+            quantity = _number(filled, "filled quantity")
+        else:
+            quantity = _number(row.get("quantity"), "order quantity")
+    return max(quantity - resting.get(orderid, 0.0), 0.0)
+
+
+def _observe(s: _Sent, row: dict[str, Any] | None, now: float) -> None:
+    """A resting order's window restarts when the book first shows it finished, or filled
+    further: the position book may not show that fill yet."""
+    if row is None:
+        return
+    finished = _text(row.get("order_status")).lower() in _DONE
+    s.rests = s.rests or not finished
+    seen = (finished, str(row.get("filled_quantity") or 0))
+    if s.rests and seen != s.seen:
+        s.seen, s.since = seen, now
+
+
+def _in_flight(
+    rows: list[dict[str, Any]],
+    user_id: str,
+    key: tuple[str, str, str, str],
+    open_quantity: float,
+    analyze: bool,
+    reread: Callable[[], list[dict[str, Any]]],
+) -> tuple[float, float, frozenset[str]]:
+    """``(resting, sent, resting_ids)``: quantity on its way out on this leg as unfinished orders
+    in the book, and in exits sent moments ago (the traded part of a resting or cancelled one
+    included) that the position may not show yet."""
+    total = 0.0
+    resting: dict[str, float] = {}
+    for row in rows:
+        if _text(row.get("order_status")).lower() in _DONE or not _on_leg(row, key):
             continue
-        if orderid and (orderid in counted or orderid in failed):
+        pending = _pending(row)
+        total += pending
+        if orderid := _order_id(row):
+            resting[orderid] = resting.get(orderid, 0.0) + pending
+    resting_ids = frozenset(resting)
+
+    now = time.monotonic()
+    mine = [s for s in _recent if s.user_id == user_id and s.key == key]
+    listed = {_order_id(row): row for row in rows if _order_id(row)}
+    unseen = []
+    quantity = 0.0
+    for s in mine:
+        _observe(s, listed.get(s.orderid), now)
+        if s.since < now - RECENT_SEND_SECONDS:
             continue
-        total += quantity
-    return total
+        part = _outside_resting(listed.get(s.orderid), s.quantity, s.orderid, resting)
+        if part > 0:
+            unseen.append(s)
+            quantity += part
+    if not unseen:
+        return total, 0.0, resting_ids
+    # A second read, taken after the positions: an exit that landed between the first two reads
+    # must not pass for one of ours.
+    not_landed = _not_landed(reread(), mine, unseen[0], resting, open_quantity, analyze)
+    return total, min(quantity, not_landed), resting_ids
+
+
+def _not_landed(
+    rows: list[dict[str, Any]],
+    mine: list[_Sent],
+    oldest: _Sent,
+    resting: dict[str, float],
+    open_quantity: float,
+    analyze: bool,
+) -> float:
+    """At most how much of our own exits the position book has not taken off yet, beyond their
+    ``resting`` part.
+
+    Every exit the position could still have shown when ``oldest`` was measured is owed to it.
+    It has fallen ``oldest.held - open_quantity`` since; what somebody else's exits cannot
+    explain of that fall is ours having landed.
+
+    ponytail: assumes the order book never trails the position book on somebody else's exit,
+    and that no position is converted between products between ``oldest`` being sent and now."""
+    key = oldest.key
+    listed = {_order_id(row): row for row in rows if _order_id(row)}
+    owed = [s for s in mine if s.at >= oldest.at - RECENT_SEND_SECONDS]
+    total = sum(
+        _outside_resting(listed.get(s.orderid), s.quantity, s.orderid, resting) for s in owed
+    )
+    if any(s.analyze != analyze for s in owed):
+        return total  # the other venue's position: its fall proves nothing
+    owed_ids = {s.orderid for s in owed} - {""}
+    # An older MARKET send of ours was long filled when ``oldest`` was measured, unless the
+    # book still showed it unfinished.
+    older_ids = {s.orderid for s in mine} - owed_ids - oldest.resting - {""}
+    others = 0.0
+    for row in rows:
+        orderid = _order_id(row)
+        if orderid in owed_ids or not _on_leg(row, key):
+            continue
+        if orderid in older_ids and _text(row.get("pricetype")) == "MARKET":
+            continue
+        # Its whole size less what is counted as resting: with no fill fields an unfinished order
+        # may have traded any part of itself.
+        others += _outside_resting(row, 0.0, orderid, resting)
+    landed = max(oldest.held - open_quantity - others, 0.0)
+    return max(total - landed, 0.0)
 
 
 def refusal(
@@ -162,10 +287,12 @@ def refusal(
     broker: str,
     analyze: bool,
     market_only: bool = True,
+    measured: _Measured | None = None,
 ) -> str | None:
     """Why these orders are not provably reduce-only, or None when they are. Call under :data:`LOCK`.
 
-    ``market_only`` is False for an order a person approved: they chose a resting price."""
+    ``market_only`` is False for an order a person approved: they chose a resting price.
+    ``measured`` is filled per leg for :func:`note_sent`."""
     try:
         if not orders:
             return "no orders"
@@ -192,7 +319,17 @@ def refusal(
             open_quantity = held if action == "SELL" else -held
             if open_quantity <= 0:
                 return f"{symbol}: {action} does not reduce the open position ({held:g} {product})"
-            in_flight = _in_flight(book, user_id, key)
+            resting, sent, resting_ids = _in_flight(
+                book,
+                user_id,
+                key,
+                open_quantity,
+                analyze,
+                lambda: _orders(api_key, auth_token, broker, analyze),
+            )
+            if measured is not None:
+                measured[key] = (open_quantity, resting_ids)
+            in_flight = resting + sent
             if quantity > open_quantity - in_flight:
                 return (
                     f"{symbol}: {action} {quantity:g} is more than the {open_quantity:g} open "
@@ -206,22 +343,41 @@ def refusal(
         return "the position could not be verified"
 
 
-def note_sent(user_id: str, orders: list[dict[str, Any]], response: dict[str, Any]) -> None:
+def note_sent(
+    user_id: str,
+    orders: list[dict[str, Any]],
+    response: dict[str, Any],
+    measured: _Measured,
+    analyze: bool,
+) -> None:
     """Remember what was just sent, so the next check counts it even if the book lags."""
     now = time.monotonic()
-    _recent[:] = [row for row in _recent if row[4] >= now - RECENT_SEND_SECONDS]
+    _recent[:] = [s for s in _recent if s.at >= now - _KEEP_SECONDS]
     results = response.get("results") if isinstance(response, dict) else None
-    accepted: dict[str, list[str]] = {}
+    # Matched on size too: freeze slices share a symbol and reply in any order, and an id on the
+    # wrong slice would count a lost one as smaller than it is.
+    accepted: dict[tuple[str, float], list[str]] = {}
     for result in results if isinstance(results, list) else []:
         if isinstance(result, dict) and result.get("status") == "success":
-            accepted.setdefault(_text(result.get("symbol")), []).append(_order_id(result))
+            size = (_text(result.get("symbol")), float(result.get("quantity") or 0))
+            accepted.setdefault(size, []).append(_order_id(result))
     for order in orders:
         key = _leg_key(order)
-        sent = accepted.get(key[0]) or []
-        if isinstance(results, list) and not sent:
-            continue  # the broker refused this leg: nothing is on its way
+        quantity = float(order.get("quantity") or 0)
+        # No order id (error, lost reply): it may still be at the broker, so it counts.
+        sent = accepted.get((key[0], quantity)) or []
         _recent.append(
-            (user_id, key, float(order.get("quantity") or 0), sent.pop(0) if sent else "", now)
+            _Sent(
+                user_id,
+                key,
+                quantity,
+                sent.pop(0) if sent else "",
+                now,
+                *measured[key],
+                analyze,
+                rests=_text(order.get("pricetype") or "MARKET") != "MARKET",
+                since=now,
+            )
         )
 
 
@@ -242,16 +398,19 @@ def send_reduce_only(
     a paper position."""
     with LOCK:
         analyze = bool(get_analyze_mode())
-        reason = refusal(orders, user_id, api_key, auth_token, broker, analyze, market_only)
+        measured: _Measured = {}
+        reason = refusal(
+            orders, user_id, api_key, auth_token, broker, analyze, market_only, measured
+        )
         if reason:
             return reason, None
         try:
             result = send(analyze)
         except Exception:
             # It may have reached the broker: count the whole basket as on its way.
-            note_sent(user_id, orders, {})
+            note_sent(user_id, orders, {}, measured, analyze)
             raise
-        note_sent(user_id, orders, result[1])
+        note_sent(user_id, orders, result[1], measured, analyze)
         return None, result
 
 

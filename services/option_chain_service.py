@@ -243,6 +243,14 @@ def get_option_symbols_for_chain(
     return chain_symbols
 
 
+def priced_ltp(leg: dict[str, Any] | None) -> float:
+    """The leg's price to compute from: 0 when it has none, or it is `stale` (an earlier session's close,
+    shown but not a price of this session)."""
+    if not leg or leg.get("stale"):
+        return 0
+    return leg.get("ltp") or 0
+
+
 def _checked_forward_from_chain(
     chain: list[dict[str, Any]],
     atm_strike: float,
@@ -362,10 +370,7 @@ def _attach_chain_greeks(
 
     strikes = [row["strike"] for row in chain]
     # A stale leg gets no Greeks: its price belongs to another session's spot.
-    ce_prices, pe_prices = (
-        [0 if (row.get(k) or {}).get("stale") else (row.get(k) or {}).get("ltp", 0) for row in chain]
-        for k in ("ce", "pe")
-    )
+    ce_prices, pe_prices = ([priced_ltp(row.get(k)) for row in chain] for k in ("ce", "pe"))
 
     ce_greeks, pe_greeks = calculate_chain_greeks(
         strikes, ce_prices, pe_prices, forward_price, time_to_expiry_years, interest_rate
@@ -783,10 +788,9 @@ def get_option_chain(
                                 sim_quality_flags = list(sim_chain.get("quality_flags") or [])
 
                                 def _sim_quote(leg: dict[str, Any], side: str) -> dict[str, Any]:
-                                    # 0 is this response's "no value" (as from a broker); only
-                                    # a recorded price gets a bid/ask around it.
+                                    # 0 is this response's "no value" (as from a broker); the
+                                    # broker puts the bid/ask around each recorded price.
                                     ltp = float(leg.get(f"{side}_ltp") or 0)
-                                    spread = max(0.05, ltp * 0.0001)
                                     # An earlier session's close (`ce_stale`) is shown, marked: no market today.
                                     stale = bool(leg.get(f"{side}_stale"))
                                     priced = ltp > 0 and not stale
@@ -800,8 +804,8 @@ def get_option_chain(
                                         "low": 0,
                                         "prev_close": 0,
                                         "volume": int(leg.get(f"{side}_volume") or 0),
-                                        "bid": round(ltp - spread, 2) if priced else 0,
-                                        "ask": round(ltp + spread, 2) if priced else 0,
+                                        "bid": leg.get(f"{side}_bid", 0) if priced else 0,
+                                        "ask": leg.get(f"{side}_ask", 0) if priced else 0,
                                         "bid_qty": 100 if priced else 0,
                                         "ask_qty": 100 if priced else 0,
                                     }

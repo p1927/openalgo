@@ -17,6 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { pricedLtp } from '@/lib/optionGreeks'
 import { strikeMoneyness } from '@/lib/strategyMath'
 import type { StrategyTemplate, TemplateLeg } from '@/lib/strategyTemplates'
 import {
@@ -144,7 +145,7 @@ export function TemplateDialog({
         ...leg,
         resolvedStrike: displayStrike,
         resolvedExpiry,
-        price: side?.ltp ?? 0,
+        price: side ? pricedLtp(side) : 0,
         symbol: side?.symbol ?? null,
       }
     })

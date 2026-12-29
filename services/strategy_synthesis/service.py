@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from services.option_chain_service import get_option_chain
+from services.option_chain_service import get_option_chain, priced_ltp
 from services.option_greeks_service import calculate_time_to_expiry, get_expiry_datetime
 from services.option_symbol_service import get_option_exchange
 from utils.logging import get_logger
@@ -70,8 +70,8 @@ def synthesize_from_option_chain(
             continue
         for option_type, leg_key in (("CE", "ce"), ("PE", "pe")):
             leg_data = row.get(leg_key) or {}
-            ltp = leg_data.get("ltp")
-            if ltp is None or ltp <= 0:
+            ltp = priced_ltp(leg_data)
+            if ltp <= 0:
                 continue
             candidates.append(
                 LegCandidate(strike=float(strike), option_type=option_type, premium=float(ltp))

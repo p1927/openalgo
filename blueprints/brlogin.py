@@ -40,9 +40,6 @@ LOGIN_RATE_LIMIT_HOUR = get_login_rate_limit_hour()
 
 brlogin_bp = Blueprint("brlogin", __name__, url_prefix="/")
 
-# Broker logins removed from this fork.
-REMOVED_LOGIN_BROKERS = frozenset({"rmoney", "compositedge", "iiflcapital"})
-
 # Broker logins removed from this fork (session-less callbacks that minted the admin session).
 REMOVED_LOGIN_BROKERS = frozenset({"rmoney", "compositedge", "iiflcapital"})
 

@@ -117,6 +117,8 @@ def order_status(order):
         return "trigger pending" if "TRIGGER" in status else "open"
     if "COMPLETE" in status:
         return "complete"
+    if "REJECT" in status and ("CANCEL" in status or "MODIF" in status):
+        return "open"  # a refused cancel or modify: the order itself is still working
     if "REJECT" in status:
         return "rejected"
     if "CANCEL" in status:

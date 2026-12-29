@@ -19,3 +19,18 @@ def test_2027_is_seeded_into_an_already_seeded_database():
     rows = cal.Holiday.query.count()
     cal.ensure_market_calendar_tables_exists()  # a second boot adds nothing
     assert cal.Holiday.query.count() == rows
+
+
+def test_mcx_2027_is_added_to_rows_seeded_without_it():
+    cal.init_db()
+    cal.HolidayExchange.query.filter(cal.HolidayExchange.exchange_code == "MCX").delete()
+    cal.db_session.commit()
+    cal.ensure_market_calendar_tables_exists()
+    cal.clear_market_calendar_cache()
+    assert cal.is_market_holiday(date(2027, 1, 26), "MCX")
+    assert not cal.is_market_holiday(date(2027, 3, 22), "MCX")  # evening session
+    evening = cal.get_holiday_exchange_window(date(2027, 3, 22), "MCX")
+    assert evening["end_ms"] - evening["start_ms"] == (6 * 60 + 55) * 60 * 1000
+    rows = cal.HolidayExchange.query.count()
+    cal.ensure_market_calendar_tables_exists()
+    assert cal.HolidayExchange.query.count() == rows

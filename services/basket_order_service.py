@@ -115,6 +115,12 @@ def validate_order(order_data: dict[str, Any]) -> tuple[bool, str | None]:
     return True, None
 
 
+def refused_by(status: Any) -> bool:
+    """True only for a 4xx answer (a timeout excepted): anything else that is not a success may
+    have been placed, so its result row says ``outcome_unknown``."""
+    return isinstance(status, int) and 400 <= status < 500 and status != 408
+
+
 def place_single_order(
     order_data: dict[str, Any],
     broker_module: Any,
@@ -149,6 +155,8 @@ def place_single_order(
                 "symbol": order_data["symbol"],
                 "exchange": order_data.get("exchange", ""),
                 "product": order_data.get("product", ""),
+                # Freeze slices share a symbol: the size says which slice this order id is.
+                "quantity": order_data.get("quantity"),
                 "status": "success",
                 "orderid": order_id,
             }
@@ -160,7 +168,10 @@ def place_single_order(
             )
             if unanswered:
                 message = UNANSWERED_ORDER_MESSAGE
-            return {"symbol": order_data["symbol"], "status": "error", "message": message}
+            result = {"symbol": order_data["symbol"], "status": "error", "message": message}
+            if unanswered or not refused_by(res.status):
+                result["outcome_unknown"] = True
+            return result
 
     except BrokerBusyError as e:
         # Refused before it was sent: the broker's request queue was longer
@@ -180,6 +191,7 @@ def place_single_order(
             "message": UNANSWERED_ORDER_MESSAGE
             if unanswered
             else "Failed to place order due to internal error",
+            "outcome_unknown": True,
         }
 
 
@@ -289,6 +301,7 @@ def process_basket_order_with_auth(
                         "symbol": order.get("symbol", "Unknown"),
                         "exchange": order.get("exchange", ""),
                         "product": order.get("product", ""),
+                        "quantity": order.get("quantity"),
                         "status": "success",
                         "orderid": response.get("orderid"),
                         "batch_order": True,
@@ -301,6 +314,7 @@ def process_basket_order_with_auth(
                         "symbol": order.get("symbol", "Unknown"),
                         "status": "error",
                         "message": response.get("message", "Order placement failed"),
+                        **({} if refused_by(status_code) else {"outcome_unknown": True}),
                     }
                 )
 

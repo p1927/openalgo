@@ -323,7 +323,9 @@ def test_the_position_book_settles_only_the_index_contracts_at_1535(
     manager.user_id = "trader"
     settled = []
     monkeypatch.setattr(
-        manager, "_settle_expired_position", lambda position: settled.append(position.symbol)
+        position_manager,
+        "settle_expired_position",
+        lambda position: settled.append(position.symbol),
     )
     book = [
         SimpleNamespace(symbol=symbol, exchange=exchange, quantity=75, user_id="trader")

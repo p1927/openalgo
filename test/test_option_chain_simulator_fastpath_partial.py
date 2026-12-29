@@ -68,6 +68,10 @@ class _FakeSimulatorBrokerData:
                     "ce_oi": 100,
                     "pe_ltp": strike * 0.009,
                     "pe_oi": 90,
+                    "ce_bid": strike * 0.01 - 0.05,
+                    "ce_ask": strike * 0.01 + 0.05,
+                    "pe_bid": strike * 0.009 - 0.05,
+                    "pe_ask": strike * 0.009 + 0.05,
                 }
             )
         return {"chain": chain}

@@ -87,12 +87,21 @@ class BrokerData:
         result = self._client.get_option_chain(
             symbol, spot_exchange, expiry_date=expiry_date, strike_count=strike_count
         )
-        return result["data"]
+        chain = result["data"]
+        # The book of every priced leg, from the one rule the quote uses (`quotes.tick_bid_ask`).
+        from trade_integrations.stock_simulator.quotes import tick_bid_ask
+
+        for leg in chain.get("chain", []):
+            for side in ("ce", "pe"):
+                leg[f"{side}_bid"], leg[f"{side}_ask"] = tick_bid_ask(float(leg.get(f"{side}_ltp") or 0))
+        return chain
 
     def get_depth(self, symbol: str, exchange: str) -> dict[str, Any]:
         quote = self.get_quotes(symbol, exchange)
         ltp = float(quote.get("ltp") or 0)
-        spread = max(0.05, ltp * 0.0001)
+        from trade_integrations.stock_simulator.quotes import tick_bid_ask
+
+        bid, ask = tick_bid_ask(ltp)
         return {
             "symbol": symbol.upper(),
             "exchange": exchange.upper(),
@@ -106,8 +115,8 @@ class BrokerData:
             "source": quote.get("source", "stock_simulator"),
             "mode": quote.get("mode"),
             "replay_date": quote.get("replay_date"),
-            "bids": [{"price": round(ltp - spread, 2), "quantity": 100}],
-            "asks": [{"price": round(ltp + spread, 2), "quantity": 100}],
+            "bids": [{"price": bid, "quantity": 100}],
+            "asks": [{"price": ask, "quantity": 100}],
         }
 
     def get_intervals(self) -> list[str]:
@@ -289,11 +298,6 @@ class BrokerData:
         *,
         bar_minutes: int,
     ) -> list[dict[str, Any]]:
-        from trade_integrations.stock_simulator.hf_paths import index_slug
-
-        slug = index_slug(symbol, exchange)
-        if not slug:
-            return []
         frame = catalog.frame(symbol, exchange)
         if frame.empty:
             return []

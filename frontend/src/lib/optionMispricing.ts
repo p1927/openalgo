@@ -17,7 +17,7 @@
  * being fit away.
  */
 
-import { black76Price, priceForGreeks } from './optionGreeks'
+import { black76Price, pricedLtp, priceForGreeks } from './optionGreeks'
 import type { OptionData, OptionStrike } from '@/types/option-chain'
 
 export type MispricingClassification = 'cheap' | 'rich' | 'neutral'
@@ -157,7 +157,7 @@ function scoreLeg(
   fittedIv: (x: number) => number,
   edgeThresholdPct: number
 ): MispricingLeg | null {
-  const price = priceForGreeks(leg.ltp, leg.bid, leg.ask)
+  const price = priceForGreeks(pricedLtp(leg), leg.bid, leg.ask)
   if (!(price > 0)) return null
 
   const iv = fittedIv(Math.log(strike / forward))

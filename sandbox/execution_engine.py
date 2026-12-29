@@ -35,6 +35,7 @@ from database.sandbox_db import (
 )
 from database.token_db import get_symbol_info
 from sandbox.charges import CHARGE_COLUMNS, NO_CHARGES
+from sandbox.replay_pass import end_previous_pass
 from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.logging import get_logger
@@ -145,6 +146,8 @@ class ExecutionEngine:
         Respects rate limits through batch processing
         """
         try:
+            end_previous_pass()
+
             # Get all pending orders - "open" (resting in the regular book) and
             # "trigger pending" (SL/SL-M resting in the exchange's Stop-Loss
             # book, not yet released) both need tick-by-tick monitoring.
@@ -718,7 +721,13 @@ class ExecutionEngine:
         order another thread has already filled, or a user has cancelled, is
         left alone instead of being filled a second time.
         """
-        fill_committed = False
+        try:  # an order resting from an earlier replay pass is cancelled, so the claim refuses it
+            end_previous_pass()
+        except Exception:
+            db_session.rollback()
+            logger.exception(f"Replay pass check failed; order {order.orderid} stays pending")
+            return
+
         locked = False
         try:
             logger.info(
@@ -809,8 +818,6 @@ class ExecutionEngine:
                     )
                     charges = NO_CHARGES
 
-            db_session.commit()
-            fill_committed = True
 
             if charges.total > 0:
                 logger.info(
@@ -819,7 +826,8 @@ class ExecutionEngine:
                     f"₹{charges.total - charges.brokerage})"
                 )
 
-            # Update position
+            # Update position; its commit lands the trade, the order, the funds and the position
+            # together, so a fill that fails mid-way leaves nothing behind
             self._update_position(order, execution_price)
 
             logger.info(f"Order {order.orderid} executed successfully. Trade ID: {tradeid}")
@@ -847,40 +855,13 @@ class ExecutionEngine:
             db_session.rollback()
             logger.exception(f"Error executing order {order.orderid}: {e}")
 
-            # Mark order as rejected
-            rejection_reason = f"Execution error: {str(e)}"
+            # Reject only while still pending (nothing of the fill committed), giving back what
+            # the order reserved
             try:
-                if fill_committed:
-                    # This call owns the row: it committed the fill itself.
-                    order.order_status = "rejected"
-                    order.rejection_reason = rejection_reason
-                    order.update_timestamp = datetime.now(pytz.timezone("Asia/Kolkata"))
-                    db_session.commit()
-                else:
-                    # Only while still pending: another thread may have filled
-                    # or cancelled it, and that outcome must stand.
-                    rejected = db_session.execute(
-                        update(SandboxOrders)
-                        .where(
-                            SandboxOrders.id == order.id,
-                            SandboxOrders.order_status.in_(PENDING_ORDER_STATUSES),
-                        )
-                        .values(
-                            order_status="rejected",
-                            rejection_reason=rejection_reason,
-                            update_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
-                        ),
-                        execution_options={"synchronize_session": False},
-                    )
-                    db_session.commit()
-                    if rejected.rowcount != 1:
-                        return
+                self._reject_unfunded(order, f"Execution error: {str(e)}")
             except Exception:
                 db_session.rollback()
-
-            self._publish_order_update_event(
-                order, order_status="rejected", rejection_reason=rejection_reason
-            )
+                logger.exception(f"Could not reject order {order.orderid}; it stays pending")
         finally:
             if locked:
                 self._position_lock.release()
@@ -1067,7 +1048,7 @@ class ExecutionEngine:
 
                     # release_margin also books the P&L into funds: call it with no margin too.
                     if margin_to_release > 0 or realized_pnl:
-                        fund_manager.release_margin(
+                        fund_manager.stage_release_margin(
                             margin_to_release, realized_pnl, f"Position closed: {order.symbol}"
                         )
                         logger.info(
@@ -1172,7 +1153,7 @@ class ExecutionEngine:
                         margin_to_release = Decimal("0.00")
 
                     if margin_to_release > 0 or realized_pnl:
-                        fund_manager.release_margin(
+                        fund_manager.stage_release_margin(
                             margin_to_release, realized_pnl, f"Position reduced: {order.symbol}"
                         )
                         logger.info(

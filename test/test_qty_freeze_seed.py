@@ -17,3 +17,18 @@ def test_bfo_is_seeded_beside_an_already_loaded_nfo():
         db.QtyFreeze.query.delete()
         db.db_session.commit()
         db.load_freeze_qty_cache()
+
+
+def test_the_nfo_seed_carries_nse_contract_file_limits():
+    """NSE_FO_contract_28122026.csv.gz (MaxTradQty - 1); NSE discontinued qtyfreeze.csv (NSE/FAOP/61157)."""
+    db.init_db()
+    db.QtyFreeze.query.delete()
+    db.db_session.commit()
+    try:
+        db.ensure_qty_freeze_tables_exists()
+        got = {s: db.get_freeze_qty(s, "NFO") for s in ("NIFTY", "NIFTYFPI", "RELIANCE", "SBIN")}
+        assert got == {"NIFTY": 1800, "NIFTYFPI": 8500, "RELIANCE": 20000, "SBIN": 22500}
+    finally:
+        db.QtyFreeze.query.delete()
+        db.db_session.commit()
+        db.load_freeze_qty_cache()

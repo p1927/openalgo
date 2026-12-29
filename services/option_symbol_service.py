@@ -40,6 +40,7 @@ from datetime import date, datetime
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
+from broker.stock_simulator.api.listed import is_simulator_option, unlisted_symbols
 from database.auth_db import get_auth_token_broker
 from database.symbol import SymToken, db_session
 from services.flow_node_contracts import parse_underlying_symbol
@@ -92,6 +93,18 @@ def _count_strikes_lookup(hit: bool) -> None:
         _CACHE_STATS["hits" if hit else "misses"] += 1
 
 
+#: Cache keys whose strikes are the simulator's contracts: {key: {strike: symbol}}, gated per call on the sim instant.
+_SIM_STRIKES: dict[tuple[str, str, str, str], dict[float, str]] = {}
+
+
+def _listed_strikes(key: tuple[str, str, str, str], strikes: list[float]) -> list[float]:
+    symbols = _SIM_STRIKES.get(key)
+    if not symbols:
+        return strikes
+    hidden = unlisted_symbols(sorted(symbols.values()))
+    return [s for s in strikes if symbols.get(s) not in hidden]
+
+
 def get_strikes_cache_stats() -> dict:
     """Get cache statistics for monitoring"""
     with _CACHE_STATS_LOCK:
@@ -118,6 +131,7 @@ def clear_strikes_cache():
     with _CACHE_STATS_LOCK:
         for key in _CACHE_STATS:
             _CACHE_STATS[key] = 0
+    _SIM_STRIKES.clear()
     logger.info("Strikes cache cleared")
 
 
@@ -601,7 +615,7 @@ def _query_available_strikes(
     # Query database for all strikes matching the criteria
     # Using LIKE to match symbol pattern and filter by exchange and instrumenttype
     results = (
-        db_session.query(SymToken.strike)
+        db_session.query(SymToken.strike, SymToken.symbol, SymToken.token)
         .filter(
             SymToken.symbol.like(symbol_pattern),
             SymToken.expiry == expiry_formatted.upper(),
@@ -612,6 +626,9 @@ def _query_available_strikes(
         .order_by(SymToken.strike)
         .all()
     )
+    _SIM_STRIKES[(base_symbol.upper(), expiry_date.upper(), option_type.upper(), exchange.upper())] = {
+        r.strike: r.symbol for r in results if is_simulator_option(r.symbol, r.token)
+    }
     return [result.strike for result in results if result.strike is not None]
 
 
@@ -677,7 +694,7 @@ def get_available_strikes(
                 f"{option_type} on {exchange}; not cached, so the next lookup reads it again"
             )
 
-        return list(strikes)
+        return _listed_strikes(cache_key, list(strikes))
 
     except Exception as e:
         logger.exception(f"Error fetching available strikes: {e}")

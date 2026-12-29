@@ -8,7 +8,7 @@ Plots Call IV and Put IV across strikes, calculates ATM IV and Skew.
 
 from typing import Any
 
-from services.option_chain_service import _checked_forward_from_chain, get_option_chain
+from services.option_chain_service import _checked_forward_from_chain, get_option_chain, priced_ltp
 from services.option_greeks_service import calculate_greeks, get_expiry_datetime
 from services.parity_forward import UNDERLYING
 from utils.logging import get_logger
@@ -84,7 +84,7 @@ def get_iv_smile_data(
 
             # Compute CE IV
             if ce and ce.get("symbol"):
-                ce_ltp = ce.get("ltp", 0) or 0
+                ce_ltp = priced_ltp(ce)
                 if ce_ltp > 0:
                     try:
                         ok, greeks_resp, _ = calculate_greeks(
@@ -102,7 +102,7 @@ def get_iv_smile_data(
 
             # Compute PE IV
             if pe and pe.get("symbol"):
-                pe_ltp = pe.get("ltp", 0) or 0
+                pe_ltp = priced_ltp(pe)
                 if pe_ltp > 0:
                     try:
                         ok, greeks_resp, _ = calculate_greeks(

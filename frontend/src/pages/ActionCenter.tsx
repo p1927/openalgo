@@ -687,6 +687,11 @@ export default function ActionCenterPage() {
                     </TableCell>
                     <TableCell className="font-mono font-medium max-xl:order-[1]">
                       {order.symbol}
+                      {typeof order.raw_order_data.warning === 'string' && (
+                        <p className="mt-1 max-w-xs whitespace-normal text-xs text-amber-600 dark:text-amber-400">
+                          {order.raw_order_data.warning}
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell className="max-xl:order-[3]">
                       <Badge variant="secondary" className={codeFont(order.exchange)}>

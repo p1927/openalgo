@@ -35,6 +35,7 @@ ZERODHA_ORDER_STATUS_MAP = {
     "COMPLETE": "complete",
     "REJECTED": "rejected",
     "CANCELLED": "cancelled",
+    "CANCELLED AMO": "cancelled",
     "OPEN": "open",
     "UPDATE": "open",
     "TRIGGER PENDING": "trigger pending",
@@ -229,7 +230,8 @@ def transform_order_data(orders):
             "order_status": order_status,
             "timestamp": order.get("order_timestamp", ""),
         }
-
+        # Without it the reduce-only proof reads a cancelled order as traded whole and holds
+        # back the next stop.
         if "filled_quantity" in order:
             transformed_order["filled_quantity"] = order["filled_quantity"]
         transformed_orders.append(transformed_order)

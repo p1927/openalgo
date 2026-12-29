@@ -28,6 +28,7 @@ from database.sandbox_db import SandboxOrders, SandboxPositions, SandboxTrades, 
 from database.symbol import SymToken
 from database.token_db import get_symbol_info
 from sandbox.fund_manager import FundManager
+from sandbox.replay_pass import end_previous_pass
 from sandbox.position_locks import holds_position_lock
 from utils.constants import VALID_EXCHANGES
 from utils.logging import get_logger
@@ -141,6 +142,9 @@ class OrderManager:
                 price = None
             if price_type in ("MARKET", "LIMIT"):
                 trigger_price = None
+
+            # Before this order exists, so it is never taken for one of the earlier pass
+            end_previous_pass()
 
             # Get symbol info for lot size validation (from cache)
             symbol_obj = get_symbol_info(symbol, exchange)

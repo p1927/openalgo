@@ -162,6 +162,47 @@ def test_options_multiorder_rejects_when_no_child_order_was_submitted(monkeypatc
     assert updates == [(42, None, "rejected")]
 
 
+def _fake_broker(replies):
+    """``place_order_api`` answering per symbol: an HTTP status, or an exception (a lost reply)."""
+
+    def place_order_api(data, auth):
+        reply = replies[data["symbol"]]
+        if isinstance(reply, Exception):
+            raise reply
+        return SimpleNamespace(status=reply), {"message": "no"}, f"ID-{data['symbol']}" if reply == 200 else None
+
+    return SimpleNamespace(place_order_api=place_order_api)
+
+
+@pytest.mark.parametrize(
+    "replies, expected",
+    [
+        ({"A": TimeoutError("lost")}, (None, "rejected")),
+        ({"A": 500}, (None, "rejected")),
+        ({"A": 408}, (None, "rejected")),
+        ({"A": 400}, (None, "no_orders")),
+        ({"A": 400, "B": TimeoutError("lost")}, (None, "rejected")),
+        ({"A": 200, "B": TimeoutError("lost")}, ("ID-A", "rejected")),
+        ({"A": 200, "B": 400}, ("ID-A", "partial")),
+    ],
+)
+def test_approved_basket_with_a_lost_reply_is_not_marked_nothing_placed(monkeypatch, replies, expected):
+    import services.basket_order_service as basket
+
+    order_data = {
+        "strategy": "s",
+        "orders": [{"symbol": s, "exchange": "NFO", "action": "BUY", "quantity": "1"} for s in replies],
+    }
+    updates = _configure_execution(monkeypatch, "basketorder", order_data, "zerodha")
+    monkeypatch.setattr(basket, "get_analyze_mode", lambda: False)
+    monkeypatch.setattr(basket, "import_broker_module", lambda broker: _fake_broker(replies))
+    monkeypatch.setattr(basket.bus, "publish", lambda event: None)
+
+    execution_service.execute_approved_order(42)
+
+    assert updates == [(42, *expected)]
+
+
 @pytest.mark.parametrize("broker", ["dhan", "zerodha"])
 def test_place_gtt_dispatch_tracks_trigger_for_pilot_brokers(monkeypatch, broker):
     order_data = {
