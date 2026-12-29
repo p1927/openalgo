@@ -4,8 +4,9 @@ Two order paths may act on a position without a fresh human decision about its s
 ask this module first:
 
 * a stop-loss exit in semi-auto mode (``stop_loss_exit``) skips the Action Center, and
-* a queued close approved later (``reduce_only`` on the basket, or on the closing legs of a
-  basket that also opens something) is executed only if it still closes something.
+* a queued close approved later (``reduce_only`` on a single order or a basket, or on the
+  closing legs of a basket that also opens something) is executed only if it still closes
+  something.
 
 The client flag is a request, never proof. Every checked leg must be opposite to the live
 position of the same symbol, exchange and product, and no bigger than that position less the
@@ -32,9 +33,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from database.settings_db import get_analyze_mode
+from utils.constants import CRYPTO_EXCHANGES
 from utils.freeze_slices import exit_slices, send_exit_slices
 from utils.logging import get_logger
 from utils.order_outcome import send_order
+from utils.sandbox_routing import has_own_paper_venue
 
 logger = get_logger(__name__)
 
@@ -110,8 +113,9 @@ def _number(value: Any, what: str) -> float:
 
 
 def _positions(api_key: str, auth_token: str, broker: str, analyze: bool) -> list[dict[str, Any]]:
-    """The position book of the venue the order will go to (sandbox in analyze mode)."""
-    if analyze:
+    """The position book of the venue the order will go to (sandbox in analyze mode, unless the
+    broker has its own paper account)."""
+    if analyze and not has_own_paper_venue(broker):
         from services.sandbox_service import sandbox_get_positions
 
         ok, response, _ = sandbox_get_positions(api_key, {"apikey": api_key})
@@ -126,7 +130,7 @@ def _positions(api_key: str, auth_token: str, broker: str, analyze: bool) -> lis
 
 
 def _orders(api_key: str, auth_token: str, broker: str, analyze: bool) -> list[dict[str, Any]]:
-    if analyze:
+    if analyze and not has_own_paper_venue(broker):
         from services.sandbox_service import sandbox_get_orderbook
 
         ok, response, _ = sandbox_get_orderbook(api_key, {"apikey": api_key})
@@ -327,7 +331,7 @@ def refusal(
             if market_only and _text(order.get("pricetype") or "MARKET") != "MARKET":
                 return f"{key[0]}: only a MARKET order can be proven to reduce the position"
             quantity = _number(order.get("quantity"), "order quantity")
-            if quantity <= 0 or quantity != int(quantity):
+            if quantity <= 0 or (key[1] not in CRYPTO_EXCHANGES and quantity != int(quantity)):
                 return f"{key[0]}: quantity must be a positive whole number"
             need[key] = need.get(key, 0.0) + quantity
 
@@ -352,7 +356,7 @@ def refusal(
             if measured is not None:
                 measured[key] = (open_quantity, resting_ids)
             in_flight = resting + sent
-            if quantity > open_quantity - in_flight:
+            if quantity > open_quantity - in_flight + 1e-9:  # fractional (crypto) float error
                 return (
                     f"{symbol}: {action} {quantity:g} is more than the {open_quantity:g} open "
                     f"less {in_flight:g} already exiting"
@@ -376,6 +380,8 @@ def note_sent(
     now = time.monotonic()
     _recent[:] = [s for s in _recent if s.at >= now - _KEEP_SECONDS]
     results = response.get("results") if isinstance(response, dict) else None
+    if results is None and len(orders) == 1 and _order_id(response):  # a single placeorder
+        results = [{**orders[0], "status": "success", "orderid": response["orderid"]}]
     # Matched on size too: freeze slices share a symbol and reply in any order, and an id on the
     # wrong slice would count a lost one as smaller than it is.
     accepted: dict[tuple[str, float], list[str]] = {}

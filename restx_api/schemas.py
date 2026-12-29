@@ -58,6 +58,9 @@ class OrderSchema(IdempotencyKeyMixin, Schema):
     )  # Optional: passed from options order for execution reference
     # Sent by a caller that means paper: refuse rather than send live if the mode changed since.
     require_analyze = fields.Bool()
+    # Fork (absent by default): this order closes something. Checked when a queued order is
+    # approved (services/reduce_only_service.py); it never skips approval.
+    reduce_only = fields.Bool()
 
     @post_load
     def coerce_quantity(self, data, **kwargs):
