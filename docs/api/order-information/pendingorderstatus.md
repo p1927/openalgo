@@ -45,3 +45,13 @@ Two optional booleans, both checked against the live position and never trusted:
 - `reduce_only`: a queued basket is checked when it is approved: each leg must still reduce the
   position (any price type, since a person approved it). On a basket that also opens something, set
   it on the closing legs only (`orders[].reduce_only`); a refusal sends none of the basket.
+
+## Withdraw
+
+```http
+POST /api/v1/withdrawpendingorder
+{"apikey": "...", "pending_order_id": 12, "strategy": "my-strategy", "reason": "position already closed"}
+```
+
+Rejects your own order while it is still pending, so it cannot be approved. It never places or approves anything.
+`404` when the id or strategy does not match, `409` when the order is no longer pending.
