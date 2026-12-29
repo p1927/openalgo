@@ -23,6 +23,7 @@ from services.place_order_service import place_order
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.logging import get_logger
+from utils.symbol_utils import split_lot_refusal
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -250,6 +251,10 @@ def place_options_order(
                     },
                     400,
                 )
+
+            refusal = split_lot_refusal(resolved_symbol, resolved_exchange, total_quantity, splitsize)
+            if refusal:
+                return False, {"status": "error", "message": refusal}, 400
 
             logger.info(
                 f"Split order requested: total_qty={total_quantity}, splitsize={splitsize}, "

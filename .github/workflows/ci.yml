@@ -501,6 +501,7 @@ jobs:
             test/test_smartorder_alert_side.py \
             test/test_stale_chain_legs_unpriced.py \
             test/test_stock_rebuild_result_status.py \
+            test/test_split_lot_check.py \
             test/test_stock_simulator_order_refusal.py \
             test/test_stock_simulator_session.py \
             test/test_stock_simulator_streaming_adapter.py \

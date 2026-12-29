@@ -21,6 +21,7 @@ from utils.event_bus import bus
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
 from utils.sandbox_routing import has_own_paper_venue
+from utils.symbol_utils import split_lot_refusal
 from services.reduce_only_service import send_freeze_safe
 from utils.order_outcome import (
     last_order_is_unclear,
@@ -262,6 +263,24 @@ def split_order_with_auth(
             request_data=split_request_data,
             response_data=error_response,
             error_message=error_message,
+            api_key=original_data.get("apikey", ""),
+        ))
+        return False, error_response, 400
+
+    # Before the first child goes out, live or sandbox.
+    refusal = split_lot_refusal(
+        split_data.get("symbol"), split_data.get("exchange"), total_quantity, split_size
+    )
+    if refusal:
+        if get_analyze_mode():
+            return False, emit_analyzer_error(original_data, refusal), 400
+        error_response = {"status": "error", "message": refusal}
+        bus.publish(OrderFailedEvent(
+            mode="live",
+            api_type="splitorder",
+            request_data=split_request_data,
+            response_data=error_response,
+            error_message=refusal,
             api_key=original_data.get("apikey", ""),
         ))
         return False, error_response, 400

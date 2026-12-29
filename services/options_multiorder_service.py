@@ -35,6 +35,7 @@ from services.quotes_service import get_quotes
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.logging import get_logger
+from utils.symbol_utils import split_lot_refusal
 
 logger = get_logger(__name__)
 
@@ -450,6 +451,20 @@ def resolve_and_place_leg(
                     "action": leg_data.get("action", "").upper(),
                     "status": "error",
                     "message": f"Split orders would exceed maximum limit of {MAX_SPLIT_ORDERS_PER_LEG} per leg",
+                }
+
+            refusal = split_lot_refusal(resolved_symbol, resolved_exchange, total_quantity, splitsize)
+            if refusal:
+                return {
+                    "leg": leg_index + 1,
+                    "symbol": resolved_symbol,
+                    "exchange": resolved_exchange,
+                    "offset": leg_data.get("offset"),
+                    "strike": leg_data.get("strike"),
+                    "option_type": leg_data.get("option_type", "").upper(),
+                    "action": leg_data.get("action", "").upper(),
+                    "status": "error",
+                    "message": refusal,
                 }
 
             logger.info(

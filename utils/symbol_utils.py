@@ -4,7 +4,7 @@ Shared symbol classification helpers used across the sandbox and other modules.
 """
 
 from utils.constants import CRYPTO_EXCHANGES, FNO_EXCHANGES
-from database.token_db_enhanced import fno_search_symbols
+from database.token_db_enhanced import fno_search_symbols, get_symbol_info
 from utils.constants import INSTRUMENT_PERPFUT
 
 
@@ -25,6 +25,16 @@ def get_underlying_quote_symbol(base_symbol: str, exchange: str) -> str:
             return _perp[0]["symbol"]
         return f"{base_symbol.upper()}USD.P"
     return base_symbol
+
+
+def split_lot_refusal(symbol: str, exchange: str, total: int, splitsize: int) -> str:
+    """Why a split order must not start, or "": a child that is not a multiple of the lot is refused
+    by the broker while the others are placed. A symbol the master contract lacks is left to the broker."""
+    info = get_symbol_info(symbol, exchange) if exchange in FNO_EXCHANGES else None
+    lot = int((info and info.lotsize) or 1)
+    if total % lot or (total > splitsize and splitsize % lot):
+        return f"Quantity {total} and split size {splitsize} must be multiples of lot size {lot}"
+    return ""
 
 
 def is_option(symbol: str, exchange: str) -> bool:
