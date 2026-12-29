@@ -40,6 +40,17 @@ def get_user_id_from_apikey(api_key: str) -> str | None:
         return None
 
 
+def _freeze_refusal(order_data: dict[str, Any], quantity: Any):
+    """Fork (Trade D667): the exchange refuses a single order above its freeze quantity, so paper does too; a
+    fill the broker could never give would overstate what live can do. 0: no limit known. None: allowed."""
+    freeze = get_freeze_qty_for_option(str(order_data.get("symbol") or ""), str(order_data.get("exchange") or ""))
+    quantity = float(quantity or 0)
+    if not 0 < freeze < quantity:
+        return None
+    message = f"Quantity {quantity:g} is above the exchange freeze quantity {freeze}: split the order"
+    return False, {"status": "error", "message": message, "mode": "analyze"}, 400
+
+
 def sandbox_place_order(
     order_data: dict[str, Any],
     api_key: str,
@@ -71,13 +82,9 @@ def sandbox_place_order(
         if not user_id:
             return False, {"status": "error", "message": "Invalid API key", "mode": "analyze"}, 403
 
-        # Fork (Trade D667): the exchange refuses a single order above its freeze quantity, so paper does too;
-        # a fill the broker could never give would overstate what live can do. 0: no limit known.
-        freeze = get_freeze_qty_for_option(str(order_data.get("symbol") or ""), str(order_data.get("exchange") or ""))
-        quantity = float(order_data.get("quantity") or 0)
-        if 0 < freeze < quantity:
-            message = f"Quantity {quantity:g} is above the exchange freeze quantity {freeze}: split the order"
-            return False, {"status": "error", "message": message, "mode": "analyze"}, 400
+        refusal = _freeze_refusal(order_data, order_data.get("quantity"))
+        if refusal:
+            return refusal
 
         # Initialize order manager for user
         order_manager = OrderManager(user_id)
@@ -540,6 +547,10 @@ def _place_smart_order_locked(
             action = "SELL"
             quantity = abs(quantity_diff)
 
+    refusal = _freeze_refusal(order_data, quantity)
+    if refusal:
+        return refusal
+
     # Place the order to reach target position
     sandbox_order_data = {
         "symbol": symbol,
@@ -807,6 +818,10 @@ def sandbox_place_gtt_order(
 
     from sandbox.gtt_manager import GTTManager
 
+    refusal = _freeze_refusal(gtt_data, gtt_data.get("quantity"))
+    if refusal:
+        return refusal
+
     return GTTManager(user_id).place_gtt(gtt_data, last_price)
 
 
@@ -819,6 +834,10 @@ def sandbox_modify_gtt_order(
         return False, {"status": "error", "message": "Invalid API key", "mode": "analyze"}, 403
 
     from sandbox.gtt_manager import GTTManager
+
+    refusal = _freeze_refusal(gtt_data, gtt_data.get("quantity"))
+    if refusal:
+        return refusal
 
     return GTTManager(user_id).modify_gtt(trigger_id, gtt_data)
 

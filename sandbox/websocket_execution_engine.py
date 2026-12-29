@@ -475,6 +475,8 @@ class WebSocketExecutionEngine:
 
             if not ltp or not symbol or not exchange:
                 return
+            if market_data.get("stale"):
+                return  # no recent print (Trade D671): nothing fills or triggers against it
 
             symbol_key = f"{exchange}:{symbol}"
 
@@ -486,7 +488,9 @@ class WebSocketExecutionEngine:
 
             for order_id in order_ids:
                 try:
-                    self._check_and_execute_order(order_id, Decimal(str(ltp)))
+                    self._check_and_execute_order(
+                        order_id, Decimal(str(ltp)), market_data.get("bid"), market_data.get("ask")
+                    )
                 except Exception as e:
                     logger.exception(f"Error processing order {order_id}: {e}")
 
@@ -594,7 +598,7 @@ class WebSocketExecutionEngine:
             _start_feed_calls()
             logger.debug(f"Subscribing {symbol_key} for GTT {gtt.gtt_id}")
 
-    def _check_and_execute_order(self, order_id: str, ltp: Decimal):
+    def _check_and_execute_order(self, order_id: str, ltp: Decimal, bid=None, ask=None):
         """
         Check if an order should execute at the current LTP and execute if conditions are met.
         """
@@ -619,8 +623,8 @@ class WebSocketExecutionEngine:
             # Create a mock quote for the execution engine's _process_order method
             quote = {
                 "ltp": float(ltp),
-                "bid": float(ltp),  # Use LTP as bid/ask fallback
-                "ask": float(ltp),
+                "bid": float(bid or ltp),  # LTP where the tick carries no book
+                "ask": float(ask or ltp),
             }
 
             # Use the existing execution engine's order processing logic

@@ -111,6 +111,8 @@ class OrderManager:
         Returns:
             tuple: (success: bool, response: dict, status_code: int)
         """
+        from sandbox.execution_engine import quote_looks_stale
+
         try:
             # Validate order data
             is_valid, validation_msg = self._validate_order(order_data)
@@ -422,7 +424,7 @@ class OrderManager:
                 if prefetched_quote and prefetched_quote.get("ltp"):
                     try:
                         current_ltp = Decimal(str(prefetched_quote["ltp"]))
-                        if current_ltp > 0:
+                        if current_ltp > 0 and not quote_looks_stale(prefetched_quote):
                             trigger_met = False
                             if action == "BUY" and current_ltp >= trigger_price:
                                 trigger_met = True
@@ -458,6 +460,8 @@ class OrderManager:
                             if quote and quote.get("ltp") and Decimal(str(quote["ltp"])) > 0:
                                 current_ltp = Decimal(str(quote["ltp"]))
                                 trigger_met = False
+                                if quote_looks_stale(quote):
+                                    break  # no recent print: it rests until one arrives
 
                                 if action == "BUY" and current_ltp >= trigger_price:
                                     trigger_met = True
@@ -652,7 +656,7 @@ class OrderManager:
             # duplicate execution (WebSocket tick arriving before immediate execution completes)
             if price_type == "MARKET" or (cached_quote and price_type in ["LIMIT", "SL", "SL-M"]):
                 try:
-                    from sandbox.execution_engine import ExecutionEngine, quote_looks_stale
+                    from sandbox.execution_engine import ExecutionEngine
 
                     exec_engine = ExecutionEngine()
 
@@ -666,9 +670,8 @@ class OrderManager:
                     if cached_quote and quote_looks_stale(cached_quote):
                         logger.warning(
                             f"Deferring immediate execution of {orderid} ({symbol}): quote LTP "
-                            f"{cached_quote.get('ltp')} is outside its own day range "
-                            f"[{cached_quote.get('low')}, {cached_quote.get('high')}] "
-                            f"-- treating as stale (see issue #1638)"
+                            f"{cached_quote.get('ltp')} is stale (no recent print, or outside its day range "
+                            f"[{cached_quote.get('low')}, {cached_quote.get('high')}], issue #1638)"
                         )
                         cached_quote = None
 
@@ -689,8 +692,8 @@ class OrderManager:
                                 logger.warning(
                                     f"Invalid LTP in cached quote for {symbol}, order remains open"
                                 )
-                        elif price_type in ["SL", "SL-M"]:
-                            # SL/SL-M with trigger already met: execute at LTP
+                        elif price_type == "SL":
+                            # SL with trigger and limit already met: execute at LTP
                             if ltp > 0:
                                 exec_engine._execute_order(order, ltp)
                                 logger.info(
@@ -701,9 +704,9 @@ class OrderManager:
                                     f"Invalid LTP in cached quote for {symbol}, order remains open"
                                 )
                         else:
-                            # MARKET order: process normally (fills at bid/ask or LTP)
+                            # MARKET, or SL-M with its trigger met: process normally (bid/ask or LTP)
                             exec_engine._process_order(order, cached_quote)
-                            logger.info(f"Market order {orderid} executed immediately")
+                            logger.info(f"{price_type} order {orderid} executed immediately")
                     else:
                         logger.warning(
                             f"Could not fetch quote for {symbol} on {exchange}, order remains open"
