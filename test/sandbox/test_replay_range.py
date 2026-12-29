@@ -261,3 +261,15 @@ def test_an_oco_fires_the_leg_a_bar_reached_first(market):
     market.look()
 
     assert [level for _child, level in _fired(gtt_id)] == [110.0]
+
+
+def test_a_refused_gtt_fire_is_not_retried_from_the_same_bar(market, monkeypatch):
+    gtt_id = _gtt(market, triggerprice_sl=90, price=95)
+    market.bars = [market.bar(PLACED + 60, low=80)]
+    with monkeypatch.context() as patch:
+        patch.setattr(OrderManager, "place_order", lambda *a, **k: (False, {"message": "no"}, 400))
+        market.look()
+
+    market.look()  # the quote is 100 and nothing has touched 90 since the refusal
+
+    assert _fired(gtt_id) == []

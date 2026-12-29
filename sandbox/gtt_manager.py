@@ -877,6 +877,9 @@ def _compensate_failed_fire(gtt, leg_id: int, released: Decimal, order_committed
 
     _revert_parent(gtt.gtt_id)
     _revert_claim(leg_id)
+    from sandbox.replay_range import note_gtt
+
+    note_gtt(gtt)  # rests afresh: the bar that fired it must not fire it again
 
 
 def self_release(gtt, amount: Decimal) -> tuple[bool, str]:
