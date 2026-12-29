@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### A replay stops at the close unless asked to start again
+
+- **The Sandbox replay panel no longer starts a replayed day over at 15:30.** It
+  stops on the close, so options expiring that day settle. Tick "Start again when
+  it ends" for the old behaviour.
+
 ### Late WhatsApp close-all, and replayed contracts with no price
 
 - **A WhatsApp /closeall that arrives more than five minutes after it was sent is
@@ -15,13 +21,24 @@ fix, live in [docs/releases](releases/).
 - **Quotes and depth for a replayed contract with no price answer "not found"**
   instead of a server error, and the order ticket says why it shows no price.
 
+### An approval never changes between Sandbox and Live
+
+- **An order queued in the Action Center goes only to the mode it was queued
+  in.** If the mode was switched since, approving it sends nothing and says so.
+- A reduce-only exit sends nothing when the mode is switched while its position
+  is being checked, and only the quantity that was checked goes out in freeze
+  slices.
+- A sandbox MIS order after the square-off time may be no bigger than the
+  position it closes.
+
 ### A quantity must be a whole number
 
 - **A fraction or `true`/`false` in a quantity, split size, disclosed quantity
   or smart-order position size is now refused** outside crypto. Options orders
   used to round a fraction down and send it.
-- **Modifying an order from the app or a Flow now refuses** a zero, negative,
-  fractional or unreadable quantity instead of sending it on.
+- **Modifying an order from the app or a Flow, or a GTT from the app, now
+  refuses** a zero, negative, fractional or unreadable quantity instead of
+  sending it on. A fractional crypto order can still be re-priced from a Flow.
 
 ### A broker reply that is not a position book, on the Positions page
 

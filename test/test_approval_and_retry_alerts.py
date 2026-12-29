@@ -15,6 +15,7 @@ def test_a_queued_order_raises_a_needs_you_ping():
     with (
         patch.object(router, "verify_api_key", return_value="trader"),
         patch.object(router, "create_pending_order", return_value=7),
+        patch.object(router, "get_analyze_mode", return_value=False),
         patch.object(router, "emit_from_any_thread"),
         patch.object(router.bus, "publish") as publish,
     ):
@@ -29,6 +30,7 @@ def test_a_failed_ping_does_not_fail_the_queued_order():
     with (
         patch.object(router, "verify_api_key", return_value="trader"),
         patch.object(router, "create_pending_order", return_value=7),
+        patch.object(router, "get_analyze_mode", return_value=False),
         patch.object(router, "emit_from_any_thread"),
         patch.object(router.bus, "publish", side_effect=RuntimeError("bus full")),
     ):
