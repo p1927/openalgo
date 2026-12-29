@@ -20,6 +20,7 @@ from database.token_db import get_br_symbol, get_symbol, get_token
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
+    refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
     refuse_smart_order_on_read_failure,
@@ -129,11 +130,16 @@ def _position_book_ok(positions_data):
     return isinstance(positions_data, dict) and positions_data.get("type") == "success"
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("ibulls", lambda: get_positions(auth), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _position_cache.get(
         auth,
-        lambda: read_position_book("ibulls", lambda: get_positions(auth), _position_book_ok),
+        lambda: _read_positions(auth),
     )
 
 
@@ -419,11 +425,12 @@ def _place_smartorder_locked_ibulls(data, AUTH_TOKEN, symbol, exchange, product,
         return None, {"status": "error", "message": error_msg}, None
 
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key, auth):
     # Fetch the current open positions
     AUTH_TOKEN = auth
 
-    positions_response = get_positions(AUTH_TOKEN)
+    positions_response = _read_positions(AUTH_TOKEN)
     logger.debug(f"Open_positions : {positions_response}")
 
     positions_list = positions_response.get("result", {}).get("positionList", [])

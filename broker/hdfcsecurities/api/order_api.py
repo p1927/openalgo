@@ -38,6 +38,7 @@ from broker.hdfcsecurities.mapping.transform_data import (
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
+    refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
     refuse_smart_order_on_read_failure,
@@ -210,15 +211,16 @@ def _position_book_ok(positions_data):
     return positions_data.get("status") == "success"
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("hdfcsecurities", lambda: get_positions(auth), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _position_cache.get(
         auth,
-        lambda: read_position_book(
-            "hdfcsecurities",
-            lambda: get_positions(auth),
-            _position_book_ok,
-        ),
+        lambda: _read_positions(auth),
     )
 
 
@@ -395,6 +397,7 @@ def place_smartorder_api(data, auth):
         return res, {"status": "error", "message": error_msg}, orderid
 
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key, auth):
     """Square off every open position with market orders.
 
@@ -403,7 +406,7 @@ def close_all_positions(current_api_key, auth):
     returns a non-200 status, which is what close_position_service turns into
     an error response for the caller.
     """
-    positions = _position_rows(get_positions(auth))
+    positions = _position_rows(_read_positions(auth))
     if not positions:
         return {"message": "No Open Positions Found"}, 200
 

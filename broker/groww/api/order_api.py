@@ -52,6 +52,7 @@ from utils.broker_backpressure import BrokerBusyError
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
+    refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
     refuse_smart_order_on_read_failure,
@@ -728,15 +729,16 @@ def _position_book_ok(positions_data):
     return isinstance(payload, dict) and payload.get("status") == "success"
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("groww", lambda: get_positions(auth, strict=True), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _position_cache.get(
         auth,
-        lambda: read_position_book(
-            "groww",
-            lambda: get_positions(auth, strict=True),
-            _position_book_ok,
-        ),
+        lambda: _read_positions(auth),
     )
 
 
@@ -1367,6 +1369,7 @@ def get_holdings(auth):
         return None, {"status": "error", "message": error_msg}
 
 
+@refuse_close_all_on_read_failure
 def close_all_positions(token=None, auth=None):
     logger.debug("Starting close_all_positions")
     logger.debug(f"Current timestamp: {datetime.now().isoformat()}")
@@ -1385,14 +1388,24 @@ def close_all_positions(token=None, auth=None):
     """
     try:
         logger.debug("Starting close_all_positions function")
-        positions_data, status_code = get_positions(auth, include_ltp=False)
+        positions_data, status_code = _read_positions(auth)
 
         if status_code != 200:
             logger.error(f"Failed to fetch positions: {positions_data}")
             return {"status": "error", "message": "Failed to fetch positions"}, 500
 
         positions = positions_data.get("data") or []
+        # An FNO book that could not be read is never reported as flat: close
+        # what was read, then answer with an error.
+        unread = positions_data.get("failed_segments")
+        unread_error = {
+            "status": "error",
+            "message": "Groww FNO positions could not be read, so they may still be open. "
+            "Check your positions. On an account without F&O, your other positions were handled.",
+        }
         if not positions:
+            if unread:
+                return unread_error, 502
             return {"status": "success", "message": "No positions to close"}, 200
 
         success_count = 0
@@ -1487,11 +1500,16 @@ def close_all_positions(token=None, auth=None):
         if book.refused:
             return {"status": "error", "message": book.problem()}, 500
 
+        if unread:
+            return unread_error, 502
+
         msg = f"Squared off {success_count} positions. Failed: {failure_count}"
         logger.debug(msg)
         return {"status": "success", "message": msg, "detailed_results": detailed_results}, 200
 
     except BrokerBusyError:
+        raise
+    except PositionReadError:
         raise
     except Exception as e:
         error_msg = f"Error in close_all_positions: {str(e)}"

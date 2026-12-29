@@ -11,6 +11,7 @@ from database.token_db import get_br_symbol, get_oa_symbol, get_token
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
+    refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
     refuse_smart_order_on_read_failure,
@@ -704,13 +705,16 @@ def _position_book_ok(positions_data):
     return isinstance(positions_data, dict) and positions_data.get("status") == "success"
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("tradejini", lambda: get_positions(auth, strict=True), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _POSITION_BOOK.get(
         auth,
-        lambda: read_position_book(
-            "tradejini", lambda: get_positions(auth, strict=True), _position_book_ok
-        ),
+        lambda: _read_positions(auth),
     )
 
 
@@ -1308,6 +1312,7 @@ def place_smartorder_api(data, auth):
         return None, {"status": "error", "message": error_msg}, None
 
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key, auth):
     """
     Close all open positions using Tradejini API.
@@ -1327,7 +1332,7 @@ def close_all_positions(current_api_key, auth):
         AUTH_TOKEN = auth
 
         # Get positions instead of order book
-        positions_response = get_positions(auth)
+        positions_response = _read_positions(auth)
         logger.debug(f"close_all_positions - Positions response: {positions_response}")
 
         if (
@@ -1336,7 +1341,7 @@ def close_all_positions(current_api_key, auth):
             or not positions_response.get("data")
         ):
             logger.debug("close_all_positions - No positions found")
-            return {"status": "success", "message": "No open positions found to close"}
+            return {"status": "success", "message": "No open positions found to close"}, 200
 
         positions = positions_response.get("data", [])
         logger.debug(f"close_all_positions - Found {len(positions)} positions")
@@ -1430,6 +1435,8 @@ def close_all_positions(current_api_key, auth):
         message = "All Open Positions SquaredOff" if success_count > 0 else "No positions to close"
         return {"status": "success", "message": message}, 200
 
+    except PositionReadError:
+        raise
     except Exception as e:
         error_msg = f"Failed to close positions: {str(e)}"
         logger.exception(f"close_all_positions - {error_msg}")

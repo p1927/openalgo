@@ -17,6 +17,7 @@ from utils.broker_backpressure import BrokerBusyError, BusyResponse, busy_respon
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
+    refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
     refuse_smart_order_on_read_failure,
@@ -140,11 +141,16 @@ def _position_book_ok(positions_data):
     return "positions" in positions_data or "data" in positions_data
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("definedge", lambda: get_positions(auth), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _position_cache.get(
         auth,
-        lambda: read_position_book("definedge", lambda: get_positions(auth), _position_book_ok),
+        lambda: _read_positions(auth),
     )
 
 
@@ -439,6 +445,7 @@ def place_smartorder_api(data, auth):
         return res, response_data, orderid
 
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key, auth):
     """Close all open positions."""
 
@@ -447,7 +454,7 @@ def close_all_positions(current_api_key, auth):
     # Fetch the current open positions
     logger.debug("Fetching current open positions...")
     try:
-        positions_response = get_positions(auth)
+        positions_response = _read_positions(auth)
     except BrokerBusyError as busy:
         # Refused under the gthread worker: the book was never read, so
         # this must not be reported as "No Open Positions Found".
@@ -506,9 +513,9 @@ def close_all_positions(current_api_key, auth):
                 continue
             else:
                 positions_to_close.append(position)
-        except (ValueError, TypeError):
-            logger.warning(f"Invalid net quantity value: {netqty} for position: {position}")
-            continue
+        except (ValueError, TypeError) as exc:
+            # A quantity that cannot be read is not a flat position.
+            raise PositionReadError("definedge", f"unreadable net quantity: {netqty!r}") from exc
 
     logger.debug(f"Positions to close: {len(positions_to_close)}")
     logger.debug(f"Positions skipped (zero quantity): {positions_skipped}")

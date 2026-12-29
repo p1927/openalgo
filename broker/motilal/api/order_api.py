@@ -18,7 +18,7 @@ from database.auth_db import get_auth_token
 from database.token_db import get_br_symbol, get_symbol, get_symbol_info, get_token
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 
@@ -288,11 +288,16 @@ def _position_book_ok(positions_data):
     return str(positions_data.get("status", "")).upper() == "SUCCESS"
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("motilal", lambda: get_positions(auth), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _POSITION_BOOK.get(
         auth,
-        lambda: read_position_book("motilal", lambda: get_positions(auth), _position_book_ok),
+        lambda: _read_positions(auth),
     )
 
 
@@ -571,19 +576,12 @@ def place_smartorder_api(data, auth):
             return res, response, orderid
 
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key, auth):
     # Fetch the current open positions
     AUTH_TOKEN = auth
 
-    positions_response = get_positions(AUTH_TOKEN)
-
-    # Surface a broker-side failure (expired token, MO2012, ...) instead of
-    # reporting it as "no positions".
-    if positions_response.get("status") == "error":
-        return {
-            "status": "error",
-            "message": positions_response.get("message", "Failed to fetch positions"),
-        }, 500
+    positions_response = _read_positions(AUTH_TOKEN)
 
     # Check if the positions data is null or empty - Motilal uses 'SUCCESS' string
     if (
