@@ -52,7 +52,9 @@ class CancelOrder(Resource):
             orderid = order_data.get("orderid")
 
             # Call the service function to cancel the order
-            success, response_data, status_code = cancel_order(orderid=orderid, api_key=api_key)
+            success, response_data, status_code = cancel_order(
+                orderid=orderid, api_key=api_key, require_analyze=order_data["require_analyze"]
+            )
 
             return make_response(jsonify(response_data), status_code)
 

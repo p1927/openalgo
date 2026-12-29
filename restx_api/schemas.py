@@ -133,6 +133,8 @@ class CancelOrderSchema(Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     strategy = fields.Str(required=True)
     orderid = fields.Str(required=True)
+    # A paper caller's cancel: refuse rather than cancel at the broker if the mode changed (D582).
+    require_analyze = fields.Bool(load_default=False)
 
 
 class ClosePositionSchema(Schema):
