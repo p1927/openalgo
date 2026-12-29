@@ -482,6 +482,10 @@ describe('chart pane preparation ownership', () => {
       fake.owners[0].options.callbacks.onSymbolLoaded({ ...symbol, freezeQty: 50 })
     })
     expect(view.getByText(/freeze 50/)).not.toHaveClass('@max-[30rem]:hidden')
+    await act(async () => {
+      fake.owners[0].options.callbacks.onSymbolLoaded({ ...symbol, lots: false, quoteOnly: true })
+    })
+    expect(view.getByText('quote-only (no trading)')).not.toHaveClass('@max-[30rem]:hidden')
   })
 
   it('reports failed initialization and releases its terminal', async () => {
