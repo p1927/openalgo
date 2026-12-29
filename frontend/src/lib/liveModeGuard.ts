@@ -7,10 +7,11 @@ import type { AppMode } from '@/stores/themeStore'
  */
 export async function checkModeToggle(
   getMode: () => AppMode,
-  syncMode: () => Promise<void>
+  syncMode: () => Promise<boolean>
 ): Promise<string | null> {
   const shown = getMode()
-  await syncMode()
+  // An unread server mode proves nothing about the badge: a blind toggle could go live unasked.
+  if (!(await syncMode())) return 'Could not read the current mode from the server. Nothing was switched.'
   if (getMode() !== shown) return 'Mode had already changed on the server. Check the badge.'
   if (shown === 'live') return null
   return window.confirm('Switch to LIVE mode? Orders will reach your broker with real money.')
