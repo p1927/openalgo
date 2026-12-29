@@ -243,7 +243,7 @@ def get_expiries_override(underlying: str, exchange: str) -> dict[str, Any] | No
         # falls through to the stale symtoken path.
         return _live_expiries_override(underlying)
     if status.get("mode") == "off":
-        return None  # no replay instant to answer from (D638): the symtoken list, as search and strikes
+        return None  # no replay instant to answer from (D639): the symtoken list, as search and strikes
 
     try:
         from datetime import datetime
