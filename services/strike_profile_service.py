@@ -121,13 +121,14 @@ def _expiry_years(chain_response: dict[str, Any]) -> float:
     return max((expiry_ts - server_ts) / _SECONDS_PER_YEAR, 0.0)
 
 
-def _calendar_dte(expiry_ts: int | None) -> int | None:
-    """Whole calendar days from today (IST) to the expiry date."""
+def _calendar_dte(expiry_ts: int | None, api_key: str | None = None) -> int | None:
+    """Whole calendar days from today (IST; the simulator's day under replay) to the expiry date."""
     if not expiry_ts:
         return None
+    from broker.stock_simulator.api.expiry_reference import expiry_reference_date
+
     expiry_day = datetime.fromtimestamp(expiry_ts, INDIA_TZ).date()
-    today = datetime.now(INDIA_TZ).date()
-    return max((expiry_day - today).days, 0)
+    return max((expiry_day - expiry_reference_date(api_key)).days, 0)
 
 
 def find_gamma_flip(
@@ -371,7 +372,7 @@ def get_strike_profile(
                 {
                     "expiry": expiry,
                     "expiry_ts": expiry_ts,
-                    "dte": _calendar_dte(expiry_ts),
+                    "dte": _calendar_dte(expiry_ts, api_key),
                     "years": _round(years, 6),
                     "forward": _round(forward),
                     "lot_size": lot_size,
