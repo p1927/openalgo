@@ -80,6 +80,7 @@ def venue(monkeypatch):
         lambda user, api_type, data: state.queued.append(data) or len(state.queued),
     )
     monkeypatch.setattr(router, "emit_from_any_thread", lambda *a, **k: None)
+    monkeypatch.setattr(router, "get_analyze_mode", lambda: state.analyze)
     monkeypatch.setattr(basket, "get_auth_token_broker", lambda key: ("token", "zerodha"))
     monkeypatch.setattr(reduce_only, "get_analyze_mode", lambda: state.analyze)
 
