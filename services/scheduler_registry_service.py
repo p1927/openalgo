@@ -289,10 +289,11 @@ def stream_scheduler_run_log(job_id: str) -> Iterator[str]:
     ``is_disconnected()`` poll the way FastAPI's routes use.
     """
     from services.scheduler_run_log_buffer import get_logs_since
+    from utils import stream_registry
 
     last_seq = 0
     started = last_emit = time.monotonic()
-    while True:
+    while not stream_registry.should_stop():
         for entry in get_logs_since(job_id, last_seq):
             yield _sse_frame("log", entry)
             last_seq = entry["seq"]

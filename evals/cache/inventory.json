@@ -2238,6 +2238,47 @@
    "id": "websocket_proxy/device_auth.py:_pending_uses",
    "role": "state",
    "why": "Device last-use writes waiting for the writer."
-  }
- ]
+  },
+    {
+      "id": "broker/stock_simulator/api/expiry_reference.py:_NOW_CACHE",
+      "role": "cache",
+      "owner": "simulator clock",
+      "holds": "market-data",
+      "ttl_s": 1,
+      "maxsize": 64,
+      "lock": "_NOW_LOCK",
+      "invalidated_by": [],
+      "crosses_processes": false,
+      "why_no_invalidation": "A one-second memo of the simulator's instant, so a sweep does not ask once per order; a key rotation or a broker change shows within that second."
+    },
+    {
+      "id": "sandbox/replay_range.py:_since",
+      "role": "state",
+      "why": "The replay instant each resting order or GTT leg started resting; written by the sandbox itself and pruned to the pending orders on every sweep, not a copy of anything."
+    },
+    {
+      "id": "services/scheduler_run_log_buffer.py:_BUFFERS",
+      "role": "storage",
+      "why": "The only copy of each job's last 500 log lines, at most 1000 jobs."
+    },
+    {
+      "id": "services/scheduler_run_log_buffer.py:_SEQ_COUNTERS",
+      "role": "state",
+      "why": "The next line number of each job in _BUFFERS, dropped with its buffer."
+    },
+    {
+      "id": "utils/stock_simulator_session.py:_env_cache",
+      "role": "cache",
+      "owner": "simulator routing",
+      "holds": "mode",
+      "ttl_s": null,
+      "maxsize": "one entry: the .env file as last read",
+      "lock": "_env_lock",
+      "invalidated_by": [
+        "utils/stock_simulator_session.py:_env_file_broker"
+      ],
+      "crosses_processes": false,
+      "why_no_invalidation": "Keyed by the .env path and modification time, which every use compares, so a rewrite by any process is read on the next call."
+    }
+  ]
 }

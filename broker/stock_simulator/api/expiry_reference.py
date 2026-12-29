@@ -27,6 +27,10 @@ import time
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from cachetools import TTLCache
+
+from utils import real_threading
+
 _IST = ZoneInfo("Asia/Kolkata")
 
 
@@ -72,16 +76,20 @@ def expiry_reference_now(api_key: str | None = None) -> datetime:
 
 def _reference(api_key: str | None) -> tuple[datetime, bool]:
     """(now, whether it is the simulator's), one broker lookup and simulator call per key per second."""
-    cached = _NOW_CACHE.get(api_key)
-    if cached is not None and time.monotonic() - cached[0] < 1.0:
+    with _NOW_LOCK:
+        cached = _NOW_CACHE.get(api_key)
+    if cached is not None:
         return cached[1] + timedelta(seconds=time.monotonic() - cached[0]), cached[2]
     replaying = _broker_is_stock_simulator(api_key)
     now = simulator_now() if replaying else datetime.now(_IST)
-    _NOW_CACHE[api_key] = (time.monotonic(), now, replaying)
+    with _NOW_LOCK:
+        _NOW_CACHE[api_key] = (time.monotonic(), now, replaying)
     return now, replaying
 
 
-_NOW_CACHE: dict[str | None, tuple[float, datetime, bool]] = {}
+#: api key -> (when read, the instant, whether it is the simulator's)
+_NOW_CACHE: TTLCache = TTLCache(maxsize=64, ttl=1.0)
+_NOW_LOCK = real_threading.Lock()
 
 
 def replay_now(api_key: str | None = None) -> datetime | None:

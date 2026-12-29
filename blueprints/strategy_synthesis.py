@@ -10,7 +10,6 @@ import math
 import os
 
 from flask import Blueprint, jsonify, request, session
-from flask_cors import cross_origin
 
 from database.auth_db import get_api_key_for_tradingview, get_auth_token
 from limiter import limiter
@@ -29,7 +28,6 @@ STRATEGY_SYNTHESIS_LIMIT = os.getenv("STRATEGY_SYNTHESIS_LIMIT", "10 per minute"
 
 
 @strategy_synthesis_bp.route("/strategybuilder/api/synthesize", methods=["POST"])
-@cross_origin()
 @check_session_validity
 @limiter.limit(STRATEGY_SYNTHESIS_LIMIT)
 def strategy_synthesize():
