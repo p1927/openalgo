@@ -992,7 +992,7 @@ def _short_still_held(run_id: int) -> bool:
 _OPTION_SYMBOL = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}[\d.]+(CE|PE)$")
 #: (run_id, leg_id, stopping) of hedges already reported as held: a leg's stop fires again on every
 #: tick and a pending stop is retried every few seconds.
-_held_hedges: set[tuple[int, str, bool]] = set()
+_held_hedges: dict[tuple[int, str, bool], object] = {}
 #: (run_id, leg_id) -> why the account's positions held that sale, kept _ACCOUNT_REREAD_S. A breached stop
 #: fires on every tick, and each fire must not be another broker read.
 _ACCOUNT_REREAD_S = 5.0
@@ -1015,13 +1015,21 @@ def _sale_uncovers(run_id: int, sold: dict[str, Any]) -> bool:
         for held, superseded in ((leg, False), (leg.get("superseded") or {}, True)):
             if _cover_group(held) != group:
                 continue
-            if not superseded and held.get("status") != "open" and held.get("entry_status") not in ("pending", "open"):
+            if (
+                not superseded
+                and held.get("status") != "open"
+                and held.get("entry_status") not in ("pending", "open")
+            ):
                 continue
             quantity = int(held.get("qty") or held.get("quantity") or 0)
             if held.get("position") == "S":
                 short += quantity
-            elif (str(leg_id) != str(sold.get("leg_id")) and held.get("entry_status") != "pending"
-                  and held.get("entry_status") != "open" and not held.get("exit_claim_token")):
+            elif (
+                str(leg_id) != str(sold.get("leg_id"))
+                and held.get("entry_status") != "pending"
+                and held.get("entry_status") != "open"
+                and not held.get("exit_claim_token")
+            ):
                 cover += quantity
     quantity = int(sold.get("qty") or sold.get("quantity") or 0)
     return max(0, short - cover) > max(0, short - cover - quantity)
@@ -1100,8 +1108,10 @@ def report_held_sale(
     message = f"Long on leg {leg['leg_id']} {leg['symbol']} not sold: {reason}"
     stopping = bool((state.get_run_state(run_id) or {}).get("stopping"))
     held_key = (run_id, str(leg["leg_id"]), stopping)
-    if held_key not in _held_hedges:
-        _held_hedges.add(held_key)
+    first = object()
+    if (
+        _held_hedges.setdefault(held_key, first) is first
+    ):  # one atomic step: said once across threads
         _emit(
             strategy_id,
             user_id,
@@ -1116,7 +1126,8 @@ def report_held_sale(
 
 def sale_released(run_id: int, leg_id: Any) -> None:
     """The leg's sale is going out, so a later hold is news again."""
-    _held_hedges.difference_update({(run_id, str(leg_id), False), (run_id, str(leg_id), True)})
+    for stopping in (False, True):
+        _held_hedges.pop((run_id, str(leg_id), stopping), None)
 
 
 def _manage_failed_start(
@@ -1578,7 +1589,12 @@ def _exit_legs(
                     _reconcile_working_exits(run_id, mode, api_key, binding)
         # A click or an alert asks again, so it reads the positions again; a tick rule may wait.
         reason = sale_hold(
-            run_id, leg, mode, api_key, binding, reread=kind in ("exit_leg_manual", "exit_close_all")
+            run_id,
+            leg,
+            mode,
+            api_key,
+            binding,
+            reread=kind in ("exit_leg_manual", "exit_close_all"),
         )
         if reason:
             if exit_owner == "superseded":

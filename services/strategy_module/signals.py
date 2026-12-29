@@ -536,7 +536,7 @@ def _enter(strategy: Any, run_id: int, leg: dict, side: str) -> SignalResult:
 
 
 #: (run_id, leg_id) of short entries already reported as held: an alert engine repeats itself.
-_held_shorts: set[tuple[int, str]] = set()
+_held_shorts: dict[tuple[int, str], object] = {}
 
 
 def _unfilled_longs(strategy: Any, run_id: int, leg_id: Any) -> list[tuple[str, int | None]]:
@@ -599,7 +599,7 @@ def _wait_for_hedge(strategy: Any, run_id: int, leg_id: Any) -> str | None:
                     order_events.apply_order_snapshot(broker_order_id, status.order)
         waiting = _unfilled_longs(strategy, run_id, leg_id)
         if not waiting:
-            _held_shorts.discard((run_id, str(leg_id)))
+            _held_shorts.pop((run_id, str(leg_id)), None)
             return None
 
     message = (
@@ -607,8 +607,8 @@ def _wait_for_hedge(strategy: Any, run_id: int, leg_id: Any) -> str | None:
         "is not shown filled. Check that order; once it has filled (send its long entry again if it was "
         "refused), send this short alert again, or stop the run"
     )
-    if (run_id, str(leg_id)) not in _held_shorts:
-        _held_shorts.add((run_id, str(leg_id)))
+    first = object()
+    if _held_shorts.setdefault((run_id, str(leg_id)), first) is first:  # one atomic step
         store.record_event(
             int(strategy.id),
             user_id,
