@@ -2279,6 +2279,35 @@
       ],
       "crosses_processes": false,
       "why_no_invalidation": "Keyed by the .env path and modification time, which every use compares, so a rewrite by any process is read on the next call."
+    },
+    {
+      "id": "sandbox/depth_fill.py:_books",
+      "role": "cache",
+      "owner": "paper fills",
+      "holds": "market-data",
+      "ttl_s": 1,
+      "maxsize": 512,
+      "lock": "intrinsic",
+      "invalidated_by": [],
+      "crosses_processes": false,
+      "why_no_invalidation": "The broker's depth, re-read after a second; nothing in OpenAlgo writes it."
+    },
+    {
+      "id": "sandbox/depth_fill.py:_taken",
+      "role": "state",
+      "why": "How much of each book side paper fills already took; the only record of it, not a copy."
+    },
+    {
+      "id": "sandbox/price_bands.py:_cache",
+      "role": "cache",
+      "owner": "price bands",
+      "holds": "market-data",
+      "ttl_s": 60,
+      "maxsize": 512,
+      "lock": "intrinsic",
+      "invalidated_by": [],
+      "crosses_processes": false,
+      "why_no_invalidation": "The exchange's band as the broker quotes it, re-read after a minute; nothing in OpenAlgo writes it."
     }
   ]
 }
