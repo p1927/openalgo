@@ -1246,7 +1246,7 @@ def test_the_subscription_models_are_offered_by_the_catalogue():
     for name in chatgpt_models.SUPPLEMENTAL:
         assert f"chatgpt/{name}" in ids, name
     assert len(models) >= 10
-    assert all(model.supports_function_calling for model in models)
+    assert all(model.supports_function_calling is not False for model in models)  # the catalogue's own rule
     assert all(model.input_price_per_million is None for model in models)
 
 

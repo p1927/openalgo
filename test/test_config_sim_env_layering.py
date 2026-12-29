@@ -41,6 +41,10 @@ def _fake_load_dotenv(dotenv_path=None, override=False) -> bool:
 @pytest.mark.unit
 def test_openalgo_env_cannot_shadow_stale_sim_replay_speed(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("NSE_REPLAY_SPEED", raising=False)
+    # An explicit day and an empty data root: load_sim_config must not read the checkout's recorded (possibly
+    # LFS-pointer) files to pick a replay week.
+    monkeypatch.setenv("NSE_REPLAY_DATA_ROOT", str(tmp_path / "replay-data"))
+    monkeypatch.setenv("NSE_REPLAY_DATE", "2026-07-15")
     monkeypatch.setattr(env_check, "load_dotenv", _fake_load_dotenv)
     monkeypatch.setattr(openalgo_config, "load_dotenv", _fake_load_dotenv)
 

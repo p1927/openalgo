@@ -1393,6 +1393,56 @@ def register(mcpserver):
             return json.dumps({"status": "error", "error": str(e)}, indent=2)
 
 
+    @tool('marketdata', title='Get Hub FPI Flows', risk=RISK_BROKER_STRUCTURED)
+    def get_hub_fpi(
+        start_date: str | None = None,
+        end_date: str | None = None,
+        refresh: bool = False,
+        limit: int = 500,
+    ) -> str:
+        """
+        Daily FPI (NSDL foreign portfolio investor) net flows via the hub gateway.
+
+        Args:
+            start_date: YYYY-MM-DD (default ~30 days ago)
+            end_date: YYYY-MM-DD (default today)
+            refresh: Force live fetch even if hub cache is fresh
+            limit: Max rows returned
+
+        Returns:
+            JSON HubResult: status, data (daily FPI rows), source, as_of.
+        """
+        try:
+            _ensure_trade_stack_import()
+            from trade_integrations.tools.hub_gateway_tools import query_hub_fpi as _get
+
+            return _get(start_date, end_date, refresh=refresh, limit=limit)
+        except Exception as e:
+            logger.exception("get_hub_fpi failed: %s", e)
+            return json.dumps({"status": "error", "error": str(e)}, indent=2)
+
+
+    @tool('marketdata', title='Get Hub Participant OI', risk=RISK_BROKER_STRUCTURED)
+    def get_hub_participant_oi(day: str | None = None) -> str:
+        """
+        FII/DII/Pro/Client participant open interest for one trading day via the hub gateway.
+
+        Args:
+            day: YYYY-MM-DD (default today, Indian time)
+
+        Returns:
+            JSON HubResult: status, data (participant OI rows), source, as_of.
+        """
+        try:
+            _ensure_trade_stack_import()
+            from trade_integrations.tools.hub_gateway_tools import query_hub_participant_oi as _get
+
+            return _get(day)
+        except Exception as e:
+            logger.exception("get_hub_participant_oi failed: %s", e)
+            return json.dumps({"status": "error", "error": str(e)}, indent=2)
+
+
     @tool('marketdata', title='Get Hub Index History', risk=RISK_BROKER_STRUCTURED)
     def get_hub_index_history(
         index: str = "NIFTY",
