@@ -51,7 +51,8 @@ class SquareOffManager:
         # window between two, and its clock says nothing about live time or another pass.
         self._last_checked = {}
         self._run_id = None  # the pass running at the current check
-        self._overdue = set()  # ids of positions whose close failed: due again at the next check
+        # Per pass too: ids of positions whose close failed, due again at that pass's next check
+        self._overdue = {}
 
     def _due(self, exchange, now):
         """Is `exchange`'s MIS due at `now`: past today's square-off time, or an earlier day's passed unchecked."""
@@ -134,7 +135,7 @@ class SquareOffManager:
 
                     if not of_this_pass(position, run_id):
                         continue  # not this replay's: its clock does not square it off
-                    if position.id in self._overdue or self._due(exchange, now):
+                    if position.id in self._overdue.get(run_id, ()) or self._due(exchange, now):
                         positions_to_close.append(position)
             else:
                 logger.debug("No MIS positions to square-off")
@@ -145,7 +146,7 @@ class SquareOffManager:
                 failed = self._square_off_positions(positions_to_close)
             else:
                 logger.debug(f"No positions due for square-off at {now.strftime('%H:%M')}")
-            self._overdue = failed or set()
+            self._overdue[run_id] = failed or set()
             # always: a stuck close must not leave later days' new positions "missed"
             self._last_checked[run_id] = now
 

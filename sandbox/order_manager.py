@@ -26,7 +26,7 @@ from database.sandbox_db import SandboxOrders, SandboxPositions, SandboxTrades, 
 from database.symbol import SymToken
 from database.token_db import get_symbol_info
 from sandbox.fund_manager import FundManager
-from sandbox.replay_pass import end_previous_pass, gtt_stamp, held_contract_refusal
+from sandbox.replay_pass import FALLBACK, end_previous_pass, gtt_stamp, held_contract_refusal
 from utils.constants import VALID_EXCHANGES
 from utils.logging import get_logger
 from utils.symbol_utils import is_future, is_option
@@ -98,8 +98,14 @@ class OrderManager:
             # Before this order exists, so it is never taken for one of the earlier pass
             run_id = end_previous_pass()
             leg_id = order_data.get("gtt_leg_id")
-            replay_run_id = gtt_stamp(leg_id) if leg_id else run_id
-            refusal = held_contract_refusal(replay_run_id, self.user_id, symbol, exchange, product)
+            replay_run_id = run_id
+            if leg_id:
+                # An explicit GTT's child keeps its pass (ended: cancelled unfilled). One fired in
+                # live market time is a live order, even if the fallback made the GTT.
+                stamp = gtt_stamp(leg_id)
+                replay_run_id = None if stamp == FALLBACK and run_id is None else stamp
+            # Against the pass running now: nothing is refused in live market time
+            refusal = held_contract_refusal(run_id, self.user_id, symbol, exchange, product)
             if refusal:
                 return False, {"status": "error", "message": refusal, "mode": "analyze"}, 400
 

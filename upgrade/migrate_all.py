@@ -88,6 +88,7 @@ MIGRATIONS = [
     ("migrate_strategy_module.py", "Strategy Module (multi-leg options + RMS)"),
     ("migrate_strategy_universe_tab.py", "Strategy Module Universe Tab Normalization"),
     ("migrate_agent.py", "Agent Module (LLM chat and chart surfaces)"),
+    ("migrate_replay_run_id.py", "Sandbox Replay Ownership Columns"),
 ]
 
 # Legacy migrations historically used non-zero exits for best-effort warnings,
@@ -95,7 +96,9 @@ MIGRATIONS = [
 # required schema migrations are listed explicitly: their failure must reach
 # this runner's summary and process exit code instead of being reported as a
 # successful warning.
-REQUIRED_MIGRATIONS = frozenset({"migrate_strategy_module.py", "migrate_strategy_universe_tab.py"})
+REQUIRED_MIGRATIONS = frozenset(
+    {"migrate_strategy_module.py", "migrate_strategy_universe_tab.py", "migrate_replay_run_id.py"}
+)
 
 
 def run_migration(script_name, description):
