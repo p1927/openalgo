@@ -15,6 +15,7 @@ import { hasInvalidLimitPrice, rowFromLeg, useBasketSubmit } from '@/lib/basketE
 import { isLegClosed, isLegExecutable, type StrategyLeg } from '@/lib/strategyMath'
 import { chargeCurrencySymbol } from '@/lib/tradeCharges'
 import { cn } from '@/lib/utils'
+import { type AppMode, useThemeStore } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
 
 export interface PlanImplementationStep {
@@ -100,7 +101,10 @@ export function ExecutePlanWizard({
   const [availableCash, setAvailableCash] = useState<number | null>(null)
   const [fundsLoading, setFundsLoading] = useState(false)
   const [fundsChecked, setFundsChecked] = useState(false)
-  const [confirmed, setConfirmed] = useState(false)
+  // The box is ticked for one mode: a mode change unticks it.
+  const appMode = useThemeStore((s) => s.appMode)
+  const [confirmedIn, setConfirmedIn] = useState<AppMode | null>(null)
+  const confirmed = confirmedIn === appMode
   const [stockResults, setStockResults] = useState<BasketOrderResult[] | null>(null)
   const basket = useBasketSubmit()
   const resetBasket = basket.reset
@@ -127,6 +131,12 @@ export function ExecutePlanWizard({
   const basketRows = useMemo(() => activeLegs.map(rowFromLeg), [activeLegs])
   const missingTouchPrice = planKind !== 'stock' && hasInvalidLimitPrice(basketRows, 'LIMIT')
 
+  // What handleExecute sends: the legs as LIMIT, a stock order as the plan says (MARKET by default).
+  const priceNote =
+    planKind === 'stock'
+      ? `${String(executePayload?.pricetype || 'MARKET')} order`
+      : 'LIMIT at the touch price'
+
   const orderNotional = useMemo(() => {
     if (planKind !== 'stock' || !stockOrder) return null
     const px = stockOrder.entry ?? 0
@@ -140,7 +150,7 @@ export function ExecutePlanWizard({
     setMarginChecked(false)
     setAvailableCash(null)
     setFundsChecked(false)
-    setConfirmed(false)
+    setConfirmedIn(null)
     setStockResults(null)
     resetBasket()
   }, [open, planName, planKind, resetBasket])
@@ -439,15 +449,20 @@ export function ExecutePlanWizard({
               <input
                 type="checkbox"
                 checked={confirmed}
-                onChange={(e) => setConfirmed(e.target.checked)}
+                onChange={(e) => setConfirmedIn(e.target.checked ? appMode : null)}
                 className="mt-1"
               />
               <span>
-                I confirm live execution of <strong>{planName.replace(/_/g, ' ')}</strong>
+                I confirm {appMode === 'analyzer' ? 'paper' : 'live'} execution of{' '}
+                <strong>{planName.replace(/_/g, ' ')}</strong>
                 {planKind === 'stock' && stockOrder
                   ? ` — ${stockOrder.action} ${stockOrder.quantity} ${stockOrder.symbol} on ${stockOrder.exchange}`
                   : ` with ${activeLegs.length} legs on ${exchange}`}
-                . I understand this places real orders (LIMIT at the touch price).
+                .{' '}
+                {appMode === 'analyzer'
+                  ? 'Analyze mode: no real orders'
+                  : 'I understand this places real orders'}{' '}
+                ({priceNote}).
               </span>
             </label>
           )}

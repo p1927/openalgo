@@ -9,6 +9,7 @@ import type {
   UnderlyingsResponse,
 } from '@/types/scalping'
 import { webClient } from './client'
+import { sendConfirmedOrder } from './trading'
 
 // Scalping terminal API. Endpoints are served by blueprints/scalping.py under
 // the root path (not /api/v1), so we use webClient (session + CSRF aware).
@@ -105,10 +106,8 @@ export const scalpingApi = {
     return response.data
   },
 
-  placeOrder: async (req: ScalpingOrderRequest): Promise<ScalpingOrderResponse> => {
-    const response = await webClient.post<ScalpingOrderResponse>('/scalping/api/order', req)
-    return response.data
-  },
+  placeOrder: async (req: ScalpingOrderRequest): Promise<ScalpingOrderResponse> =>
+    sendConfirmedOrder<ScalpingOrderResponse>('/scalping/api/order', req, webClient),
 
   // Risk-reducing single-leg exit (trailing-SL). Bypasses the entry lot cap and
   // splits oversized exits on the server, so a >20-lot position can always flatten.
