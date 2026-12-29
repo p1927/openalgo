@@ -295,8 +295,9 @@ class OrderManager:
 
                         # Allow if reducing existing position
                         # BUY reduces short position (negative qty), SELL reduces long position (positive qty)
+                        # No more than is held: a bigger one would open the other side.
                         is_reducing = False
-                        if existing_position:
+                        if existing_position and quantity <= abs(existing_position.quantity):
                             if action == "BUY" and existing_position.quantity < 0:
                                 is_reducing = True  # Covering short
                             elif action == "SELL" and existing_position.quantity > 0:

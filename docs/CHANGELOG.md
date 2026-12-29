@@ -8,6 +8,16 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### An approval never changes between Sandbox and Live
+
+- **An order queued in the Action Center goes only to the mode it was queued
+  in.** If the mode was switched since, approving it sends nothing and says so.
+- A reduce-only exit sends nothing when the mode is switched while its position
+  is being checked, and only the quantity that was checked goes out in freeze
+  slices.
+- A sandbox MIS order after the square-off time may be no bigger than the
+  position it closes.
+
 ### A quantity must be a whole number
 
 - **A fraction or `true`/`false` in a quantity, split size, disclosed quantity
