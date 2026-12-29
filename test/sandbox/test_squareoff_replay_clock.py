@@ -21,7 +21,7 @@ def test_square_off_reads_the_replay_clock(monkeypatch, sim_time, due):
 
 
 def test_square_off_closes_only_when_the_replay_clock_is_past(monkeypatch):
-    position = SimpleNamespace(exchange="NFO", symbol="X")
+    position = SimpleNamespace(id=1, exchange="NFO", symbol="X")
     query = SimpleNamespace(filter=lambda *a: SimpleNamespace(all=lambda: [position]))
     monkeypatch.setattr(so, "SandboxPositions", SimpleNamespace(
         query=SimpleNamespace(filter_by=lambda **k: query), quantity=0))
@@ -42,7 +42,7 @@ def test_square_off_closes_only_when_the_replay_clock_is_past(monkeypatch):
 
 def test_square_off_window_passed_between_two_checks_still_closes(monkeypatch):
     # above 15x the 15:15-15:30 window fits between two checks: the next one is already on the next sim morning
-    position = SimpleNamespace(exchange="NFO", symbol="X")
+    position = SimpleNamespace(id=1, exchange="NFO", symbol="X")
     query = SimpleNamespace(filter=lambda *a: SimpleNamespace(all=lambda: [position]))
     monkeypatch.setattr(so, "SandboxPositions", SimpleNamespace(
         query=SimpleNamespace(filter_by=lambda **k: query), quantity=0))
@@ -59,3 +59,24 @@ def test_square_off_window_passed_between_two_checks_still_closes(monkeypatch):
     assert closed == [position]
     som.check_and_square_off()  # the new day's own positions wait for its 15:15
     assert closed == [position]
+
+
+def test_a_stuck_close_does_not_square_off_later_positions_early(monkeypatch):
+    stuck, new = (SimpleNamespace(id=i, exchange="NFO", symbol=str(i)) for i in (1, 2))
+    held = [stuck]
+    query = SimpleNamespace(filter=lambda *a: SimpleNamespace(all=lambda: list(held)))
+    monkeypatch.setattr(so, "SandboxPositions", SimpleNamespace(
+        query=SimpleNamespace(filter_by=lambda **k: query), quantity=0))
+    monkeypatch.setattr("sandbox.position_manager.cleanup_expired_contracts", lambda: None)
+    som = so.SquareOffManager()
+    monkeypatch.setattr(som, "_cancel_open_mis_orders", lambda t: 0)
+    monkeypatch.setattr(som, "_cancel_expired_contract_orders", lambda: 0)
+    tried = []
+    monkeypatch.setattr(som, "_square_off_positions", lambda ps: tried.append([p.id for p in ps]) or {1} & set(tried[-1]))
+
+    for day, hour in ((2, 14), (3, 10), (3, 11)):  # day 2's window is missed, and position 1 never closes
+        if hour == 11:
+            held.append(new)  # opened on day 3, before its 15:15
+        monkeypatch.setattr(so, "expiry_reference_now", lambda *a, d=day, h=hour: datetime(2026, 3, d, h, 0, tzinfo=IST))
+        som.check_and_square_off()
+    assert tried == [[1], [1]]  # the stuck one is retried; the new one is left alone

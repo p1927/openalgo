@@ -12,6 +12,7 @@ Features:
 
 import os
 import sys
+import threading
 from datetime import datetime, time
 from decimal import Decimal
 
@@ -24,6 +25,9 @@ from sandbox.position_manager import PositionManager
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+# One square-off pass at a time, across every manager instance
+_CHECK_LOCK = threading.Lock()
 
 
 class SquareOffManager:
@@ -44,6 +48,7 @@ class SquareOffManager:
         }
         # The broker clock at the last completed check: a replay can cross a whole square-off window between two.
         self._last_checked = None
+        self._overdue = set()  # ids of positions whose close failed: due again at the next check
 
     def _due(self, exchange, now):
         """Is `exchange`'s MIS due at `now`: past today's square-off time, or an earlier day's passed unchecked."""
@@ -69,6 +74,10 @@ class SquareOffManager:
         Check if it's time to square-off positions and execute
         Should be called frequently (e.g., every minute)
         """
+        with _CHECK_LOCK:  # the cron and backup jobs overlap: two passes would close a position twice
+            self._check_and_square_off()
+
+    def _check_and_square_off(self):
         try:
             # The broker's own "now": the replay clock under stock_simulator, else the wall clock.
             now = expiry_reference_now()
@@ -115,19 +124,19 @@ class SquareOffManager:
                         logger.warning(f"No square-off time configured for exchange {exchange}")
                         continue
 
-                    if self._due(exchange, now):
+                    if position.id in self._overdue or self._due(exchange, now):
                         positions_to_close.append(position)
             else:
                 logger.debug("No MIS positions to square-off")
 
-            failed = 0
+            failed = None
             if positions_to_close:
                 logger.info(f"Found {len(positions_to_close)} MIS positions to square-off")
                 failed = self._square_off_positions(positions_to_close)
             else:
                 logger.debug(f"No positions due for square-off at {now.strftime('%H:%M')}")
-            if not failed:  # a failed close stays due on the next check
-                self._last_checked = now
+            self._overdue = failed or set()
+            self._last_checked = now  # always: a stuck close must not leave later days' new positions "missed"
 
             # Notify UI if anything changed. The per-position close goes through
             # _execute_order (already publishes SandboxOrderFilledEvent), so
@@ -265,9 +274,9 @@ class SquareOffManager:
         return cancelled_count
 
     def _square_off_positions(self, positions):
-        """Square-off a list of positions"""
+        """Square-off a list of positions; returns the ids of the ones that failed"""
         success_count = 0
-        error_count = 0
+        failed = set()
 
         for position in positions:
             try:
@@ -287,14 +296,14 @@ class SquareOffManager:
                         f"Failed to square-off {position.symbol} for user {position.user_id}: "
                         f"{response.get('message', 'Unknown error')}"
                     )
-                    error_count += 1
+                    failed.add(position.id)
 
             except Exception as e:
                 logger.exception(f"Error squaring-off position {position.symbol}: {e}")
-                error_count += 1
+                failed.add(position.id)
 
-        logger.info(f"Square-off completed: {success_count} successful, {error_count} failed")
-        return error_count
+        logger.info(f"Square-off completed: {success_count} successful, {len(failed)} failed")
+        return failed
 
     def force_square_off_all_mis(self):
         """Force square-off all MIS positions immediately"""
