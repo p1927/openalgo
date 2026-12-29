@@ -256,14 +256,14 @@ class BrokerData:
         # A day's candle is the aggregate of that day's minute bars, clipped to the sim clock like the
         # intraday path. It used to be the single 15:25 minute bar (open ~ close, one minute of volume)
         # and ignored the clock, so a replay at 10:00 drew the finished close of its own day.
-        from trade_integrations.stock_simulator.quotes import clip_forming_bars
+        from trade_integrations.stock_simulator.quotes import bar_tick, clip_forming_bars
 
         frame = catalog.frame(symbol, exchange)
         if frame.empty:
             return []
         day_frame = frame[(frame["day"] >= start) & (frame["day"] <= end)]
         if until is not None:
-            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until)
+            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until, tick=bar_tick(exchange))
         if day_frame.empty:
             return []
         daily = (
@@ -312,10 +312,10 @@ class BrokerData:
         # not-yet-reached minutes (the catalog may hold a full day even
         # though sim_now is only partway through it) never render as
         # "future" candles ahead of where the simulator actually is.
-        from trade_integrations.stock_simulator.quotes import clip_forming_bars
+        from trade_integrations.stock_simulator.quotes import bar_tick, clip_forming_bars
 
         if until is not None:
-            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until)
+            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until, tick=bar_tick(exchange))
         if day_frame.empty:
             return []
 

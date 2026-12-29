@@ -644,7 +644,7 @@ def test_a_single_gtt_is_created_as_the_docs_show(monkeypatch, master):
 
 @pytest.mark.parametrize(
     ("action", "trigger", "expected"),
-    [("BUY", 13.6, 13.87), ("SELL", 1480.0, 1472.6)],
+    [("BUY", 13.6, 13.88), ("SELL", 1480.0, 1472.6)],
 )
 def test_a_market_gtt_is_a_limit_protected_from_its_trigger(
     monkeypatch, master, action, trigger, expected
@@ -662,6 +662,7 @@ def test_a_market_gtt_is_a_limit_protected_from_its_trigger(
     assert sent["trigger_price"] == trigger
     # Measured from the trigger, where the child order is placed: a BUY above
     # it, a SELL below it (IDEA 2% on a 0.01 tick, TCS 0.5% on a 0.10 tick).
+    # Off-tick rounds away from the trigger: 13.872 buys at 13.88, not 13.87.
     assert sent["price"] == expected
 
 

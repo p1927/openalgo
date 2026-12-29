@@ -229,6 +229,8 @@ def get_oi_data(
                 "atm_strike": atm_strike,
                 "expiry_date": expiry_date,
                 "chain": oi_chain,
+                # A replayed chain stays labelled for whoever files these figures.
+                **({"simulated": chain_response["simulated"]} if "simulated" in chain_response else {}),
             },
             200,
         )
@@ -346,6 +348,7 @@ def calculate_max_pain(
                 "pcr_volume": oi_response.get("pcr_volume"),
                 "expiry_date": expiry_date,
                 "pain_data": pain_data,
+                **({"simulated": oi_response["simulated"]} if "simulated" in oi_response else {}),
             },
             200,
         )
