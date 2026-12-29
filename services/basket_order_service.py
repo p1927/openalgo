@@ -20,6 +20,7 @@ from utils.constants import (
 from utils.event_bus import bus
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
+from utils.order_outcome import refusal_reason, refused_reply
 from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
@@ -121,15 +122,23 @@ def validate_order(order_data: dict[str, Any]) -> tuple[bool, str | None]:
 #: exchanges where a SELL can open a short that the basket's BUY legs were there to cover
 _DERIVATIVE_EXCHANGES = ("NFO", "BFO", "CDS", "BCD", "MCX", "NCO", "NCDEX")
 _WITHHELD = (
-    "Not sent: a buy in this basket was not accepted, and selling without it could leave an uncovered short. "
+    "Not sent: a buy in this order was not accepted, and selling without it could leave an uncovered short. "
     "Check the buy, then send the sell again if you still want it."
 )
 
 
+def leg_accepted(row: dict[str, Any]) -> bool:
+    """A result row the broker confirmed: success, with an order id."""
+    return bool(
+        row.get("status") == "success" and row.get("orderid") and not row.get("outcome_unknown")
+    )
+
+
 def _hedge_not_accepted(buys: list[dict[str, Any]], results: list[dict[str, Any]]) -> bool:
-    """Whether any derivative BUY of the basket is not confirmed accepted (refused, or its reply lost)."""
+    """Whether any derivative BUY of the basket is not confirmed accepted (refused, its reply lost, or
+    no order id)."""
     wanted = [o.get("symbol") for o in buys if o.get("exchange") in _DERIVATIVE_EXCHANGES]
-    accepted = [r.get("symbol") for r in results if r.get("status") == "success"]
+    accepted = [r.get("symbol") for r in results if leg_accepted(r)]
     return any(accepted.count(symbol) < wanted.count(symbol) for symbol in wanted)
 
 
@@ -180,7 +189,8 @@ def place_single_order(
                 broker_module, order_data, auth_token, broker, order_data.get("apikey")
             )
 
-        if res.status == 200:
+        refused = refused_reply(response_data, order_id)
+        if res.status == 200 and not refused:
             # No per-order event emission - a summary event is emitted at the end of all orders.
             # exchange/product identify the leg: a basket spans several contracts, so the
             # summary event cannot supply them and subscribers have only this dict to key on.
@@ -200,18 +210,14 @@ def place_single_order(
                 **unknown_mark(True, res.status, order_id),
             }
         else:
-            message = (
-                response_data.get("message", "Failed to place order")
-                if isinstance(response_data, dict)
-                else "Failed to place order"
-            )
+            message = refusal_reason(response_data) or "Failed to place order"
             if unanswered:
                 message = UNANSWERED_ORDER_MESSAGE
             result = {
                 "symbol": order_data["symbol"],
                 "status": "error",
                 "message": message,
-                **unknown_mark(False, res.status, None),
+                **unknown_mark(False, 400 if refused else res.status, None),
             }
             if unanswered:
                 result["outcome_unknown"] = True

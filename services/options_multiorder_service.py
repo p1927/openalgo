@@ -15,7 +15,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, MultiOrderCompletedEvent
-from services.basket_order_service import unknown_mark
+from services.basket_order_service import (
+    _DERIVATIVE_EXCHANGES,
+    _WITHHELD,
+    leg_accepted,
+    unknown_mark,
+)
 from services.option_symbol_service import (
     NO_SPOT_EXCHANGES,
     construct_option_symbol,
@@ -718,8 +723,29 @@ def process_multiorder_with_auth(
         if result:
             results.append(result)
 
+    # A sell is not sent unless every derivative buy (each of its split orders too) is confirmed:
+    # it could be an uncovered short. A leg that never resolved has no exchange and counts.
+    unhedged = any(
+        not all(leg_accepted(row) for row in r.get("split_results") or [r])
+        for r in results
+        if not r.get("exchange") or r["exchange"] in _DERIVATIVE_EXCHANGES
+    )
+
     # Then process SELL legs
     for i, (orig_idx, leg) in enumerate(sell_legs):
+        if unhedged:
+            results.append(
+                {
+                    "leg": orig_idx + 1,
+                    "offset": leg.get("offset"),
+                    "strike": leg.get("strike"),
+                    "option_type": str(leg.get("option_type") or "").upper(),
+                    "action": "SELL",
+                    "status": "error",
+                    "message": _WITHHELD,
+                }
+            )
+            continue
         if order_delay and (i > 0 or buy_legs):
             time.sleep(order_delay)
         result = resolve_and_place_leg(

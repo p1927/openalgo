@@ -2517,22 +2517,44 @@ export class TradingTerminal {
       return
     }
     this.exiting = true
-    const qty = Math.abs(this.position.net)
-    const side: OrderSide = this.position.net > 0 ? 'SELL' : 'BUY'
+    const { net, product: held } = this.position
+    const side: OrderSide = net > 0 ? 'SELL' : 'BUY'
+    const product = (held || this.product) as 'CNC' | 'NRML' | 'MIS'
+    const { symbol, exchange } = this.sym
     try {
+      // A MARKET close still waiting to fill has spoken for that much of the position.
+      let qty = Math.abs(net)
+      try {
+        for (const o of await this.trade.getOrders())
+          if (
+            (o.status === 'working' || o.status === 'pending') &&
+            o.type === 'MARKET' &&
+            o.side === side &&
+            o.symbol === symbol &&
+            o.exchange === exchange &&
+            o.product === product
+          )
+            qty -= o.qty - o.filledQty
+      } catch {
+        /* an unreadable order book must not block an exit */
+      }
+      if (qty <= 0) {
+        this.toast('A close order is already waiting to fill. Check the order book.', 'err')
+        return
+      }
       // Square off with a plain market placeorder (opposite side, position qty) —
       // never placesmartorder.
       await this.trade.place({
-        symbol: this.sym.symbol,
-        exchange: this.sym.exchange,
+        symbol,
+        exchange,
         side,
         type: 'MARKET',
         qty,
-        product: (this.position.product || this.product) as 'CNC' | 'NRML' | 'MIS',
+        product,
         mode: this.tradeMode(),
       })
       this.closeSent.set(key, shown)
-      this.toast('position closed', 'ok')
+      this.toast('close order sent', 'ok')
       // Held until the book is re-read, so the next click sees the closed position.
       await this.pollBook()
     } catch (e) {
