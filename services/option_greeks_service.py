@@ -501,6 +501,15 @@ def _resolve_forward_price(
     return price
 
 
+def market_now() -> datetime:
+    """IST now on the clock the contracts live on: the simulator's instant when stock_simulator
+    is the broker (a replayed contract is live there although its expiry is past on the wall
+    clock), else the wall clock."""
+    from broker.stock_simulator.api.expiry_reference import replay_now
+
+    return replay_now() or datetime.now(INDIA_TZ)
+
+
 def calculate_time_to_expiry(expiry: datetime) -> tuple[float, float]:
     """
     Calculate time to expiry in years (for the Black-76 model).
@@ -514,10 +523,9 @@ def calculate_time_to_expiry(expiry: datetime) -> tuple[float, float]:
     """
     if expiry.tzinfo is None:
         expiry_for_calc = expiry.replace(tzinfo=INDIA_TZ)
-        current_time = datetime.now(INDIA_TZ)
     else:
         expiry_for_calc = expiry
-        current_time = datetime.now(expiry.tzinfo)
+    current_time = market_now()
 
     if expiry_for_calc <= current_time:
         logger.warning(f"Expiry cut-off has passed: {expiry_for_calc}")
@@ -546,7 +554,7 @@ def expiry_session_is_over(exchange: str, expiry: datetime) -> bool:
     """
     cutoff = expiry.replace(tzinfo=INDIA_TZ) if expiry.tzinfo is None else expiry
     close = session_close(exchange, cutoff.astimezone(INDIA_TZ).date())
-    return close is None or datetime.now(INDIA_TZ) > close
+    return close is None or market_now() > close
 
 
 def _expired_option_greeks_response(

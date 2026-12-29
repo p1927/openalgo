@@ -15,6 +15,7 @@ from services.option_chain_service import _checked_forward_from_chain
 from services.option_greeks_service import (
     calculate_greeks,
     get_expiry_datetime,
+    market_now,
     parse_option_symbol,
 )
 from services.option_symbol_service import (
@@ -303,8 +304,7 @@ def get_vol_surface_data(
             try:
                 test_sym = _build_sym(base_symbol, expiry, common_strikes[0], "CE")
                 _, expiry_dt, _, _ = parse_option_symbol(test_sym, options_exchange)
-                from datetime import datetime
-                dte = round(max(0, (expiry_dt - datetime.now()).total_seconds() / 86400), 1)
+                dte = round(max(0, (expiry_dt - market_now().replace(tzinfo=None)).total_seconds() / 86400), 1)
             except Exception:
                 dte = 0
             expiry_info.append({

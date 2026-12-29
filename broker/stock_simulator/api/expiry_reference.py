@@ -33,9 +33,9 @@ _IST = ZoneInfo("Asia/Kolkata")
 def _broker_is_stock_simulator(api_key: str | None) -> bool:
     if os.getenv("STOCK_SIMULATOR_MODE", "").strip().lower() == "replay":
         return True
-    from database.auth_db import get_broker_name, get_first_available_api_key
-
     from flask import has_request_context, session
+
+    from database.auth_db import get_broker_name, get_first_available_api_key
 
     if has_request_context() and session.get("broker") == "stock_simulator":
         return True
@@ -82,6 +82,14 @@ def _expiry_reference_now_uncached(api_key: str | None) -> datetime:
     if _broker_is_stock_simulator(api_key):
         return simulator_now()
     return datetime.now(_IST)
+
+
+def replay_now(api_key: str | None = None) -> datetime | None:
+    """The simulator's instant when stock_simulator is the broker, else None (a live broker: the
+    caller's own wall clock). For the option pricing paths, which measure time to expiry."""
+    if not _broker_is_stock_simulator(api_key):
+        return None
+    return expiry_reference_now(api_key)
 
 
 def expiry_reference_date(api_key: str | None) -> date:
