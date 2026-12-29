@@ -523,7 +523,8 @@ class TestRoutineManage:
 
         assert "schedule" not in manage and "when" in manage
         for event in (manage["event"], code["event"]):
-            assert event["additionalProperties"] == {"type": "string"}
+            fields = next(one for one in event["anyOf"] if one.get("type") == "object")
+            assert fields["additionalProperties"] == {"type": "string"}
 
 
 class TestAnsweredAsItOpens:

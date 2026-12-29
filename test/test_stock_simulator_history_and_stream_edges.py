@@ -6,6 +6,7 @@ Backlog: 2026-10-13-sim-stream-adapter-quiet-edges.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 
 import pandas as pd
@@ -71,7 +72,7 @@ def test_option_history_in_live_mode_is_plain_replay_not_a_failure(monkeypatch):
 
 
 @pytest.mark.unit
-def test_unconfigured_stream_logs_once_and_idles(monkeypatch, caplog):
+def test_unconfigured_stream_logs_once_and_idles(monkeypatch, caplog, module_sleep):
     """No control token: the stream used to sleep forever with no line saying why."""
     from trade_integrations.stock_simulator import client as sim_client
 
@@ -85,7 +86,7 @@ def test_unconfigured_stream_logs_once_and_idles(monkeypatch, caplog):
         if len(sleeps) >= 3:
             adapter.running = False
 
-    monkeypatch.setattr("broker.stock_simulator.streaming.stock_simulator_adapter.time.sleep", fake_sleep)
+    module_sleep(sys.modules[Stock_simulatorWebSocketAdapter.__module__], fake_sleep)
     with caplog.at_level(logging.WARNING, logger="stock_simulator_websocket"):
         adapter._stream_loop(1)
     warnings = [r for r in caplog.records if "no control token" in r.getMessage()]
