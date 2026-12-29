@@ -82,6 +82,7 @@ export async function closeDockPosition(
     if (!ok && ctx.appMode === 'live') {
       showToast.error(res.message || 'Close failed', 'orders')
     }
+    if (ok && res.warning) showToast.warning(res.warning, 'orders')
   } catch (e) {
     if (!handledGlobally(ctx, e)) showToast.error(apiErrorMessage(e), 'orders')
   }

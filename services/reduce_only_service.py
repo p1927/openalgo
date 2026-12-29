@@ -340,6 +340,70 @@ def _cancel_advice(
     )
 
 
+def leftover_stops(
+    api_key: str,
+    auth_token: str,
+    broker: str,
+    analyze: bool,
+    symbol: str,
+    exchange: str,
+    product: str,
+) -> str:
+    """What still rests on a position that was just closed in full, or "": unfinished LIMIT/SL
+    orders and active GTTs, which would open a new position when they fill. Nothing is
+    cancelled, and a book that cannot be read is said so, never passed as clean."""
+    key = (_text(symbol), _text(exchange), _text(product or "MIS"))
+    named, unread = [], []
+    try:
+        for row in _orders(api_key, auth_token, broker, analyze):
+            if (
+                _text(row.get("order_status")).lower() in _DONE
+                or _text(row.get("pricetype")) == "MARKET"
+                or not _on_leg(row, (*key, _text(row.get("action"))))
+            ):
+                continue
+            named.append(
+                f"order {_order_id(row)} ({_text(row.get('action'))} {_pending(row):g} "
+                f"{_text(row.get('pricetype'))})"
+            )
+    except Exception:
+        logger.exception("Order book not read for resting stops")
+        unread.append("order book")
+    try:
+        from services.gtt_orderbook_service import get_gtt_orderbook_with_auth
+
+        ok, response, status = get_gtt_orderbook_with_auth(auth_token, broker, {"apikey": api_key})
+        if not ok and status != 501:  # 501: this broker has no GTT
+            raise _Unreadable(response.get("message"))
+        for gtt in (response.get("data") or []) if ok else []:
+            if (
+                _text(gtt.get("status")) != "ACTIVE"
+                or _text(gtt.get("symbol")) != key[0]
+                or _text(gtt.get("exchange")) not in ("", key[1])
+            ):
+                continue
+            legs = [
+                f"{_text(leg.get('action'))} {leg.get('quantity')}"
+                for leg in gtt.get("legs") or []
+                if _text(leg.get("product")) in ("", key[2])
+            ]
+            if legs:
+                named.append(f"GTT {gtt.get('trigger_id')} ({' or '.join(legs)})")
+    except Exception:
+        logger.exception("GTT book not read for resting stops")
+        unread.append("GTT book")
+
+    text = ""
+    if named:
+        text = (
+            f" Still resting on {key[0]}: {', '.join(named)}. Nothing was cancelled, and it can "
+            "open a new position when it fills: cancel it if it belonged to this position."
+        )
+    if unread:
+        text += f" The {' and '.join(unread)} could not be read: check for a resting stop."
+    return text
+
+
 def refusal(
     orders: list[dict[str, Any]],
     user_id: str,
@@ -457,6 +521,9 @@ def send_reduce_only(
     """``(refusal, None)`` when not provably reduce-only and nothing was sent, else
     ``(None, send(analyze))``. One lock covers the check and the send.
 
+    A leg closed in full with a stop or target still resting on it puts ``warning`` in the
+    response (:func:`leftover_stops`).
+
     ``analyze`` is the venue the orders were measured against. When it is the sandbox, ``send``
     must refuse the live pipe: a mode switched in between would send a real order sized against
     a paper position."""
@@ -486,7 +553,19 @@ def send_reduce_only(
                         del unsliced[i]
                         break
             note_sent(user_id, unsliced, response, measured, analyze)
-        return None, result
+
+    if result[0] and isinstance(response, dict):  # outside the lock: it only reads
+        need: dict[tuple[str, str, str, str], float] = {}
+        for order in orders:
+            need[_leg_key(order)] = need.get(_leg_key(order), 0.0) + float(order["quantity"])
+        warning = "".join(
+            leftover_stops(api_key, auth_token, broker, analyze, *key[:3])
+            for key, quantity in need.items()
+            if quantity >= measured[key][0] - 1e-9
+        )
+        if warning:
+            response["warning"] = warning.strip()
+    return None, result
 
 
 def _freeze_sizes(order: dict[str, Any]) -> list[int]:
