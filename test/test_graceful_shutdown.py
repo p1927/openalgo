@@ -87,6 +87,12 @@ def _no_real_schedulers(monkeypatch):
     for name in _STEP_NAMES:
         if name != "_remove_all_scoped_sessions":
             monkeypatch.setattr(shutdown_mod, name, lambda: None)
+    # The same for what the rest of the suite registered or shares: the hooks
+    # stop the shared executors for good, and the stream stop flag stays set, so
+    # every later test in this process would send no exit order.
+    monkeypatch.setattr(shutdown_mod, "_hooks", [])
+    monkeypatch.setattr(shutdown_mod, "_early_started", None)
+    monkeypatch.setattr(shutdown_mod, "_signal_streams_to_stop", lambda: None)
 
 
 def test_the_collector_is_stopped_before_sessions_are_released(monkeypatch):
