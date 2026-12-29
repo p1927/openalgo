@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog'
 import { hasInvalidLimitPrice, rowFromLeg, useBasketSubmit } from '@/lib/basketExecution'
 import { isLegClosed, isLegExecutable, type StrategyLeg } from '@/lib/strategyMath'
+import { chargeCurrencySymbol } from '@/lib/tradeCharges'
 import { cn } from '@/lib/utils'
 import { showToast } from '@/utils/toast'
 
@@ -48,6 +49,7 @@ export interface ExecutePlanWizardProps {
     total?: { total_charges?: number }
     net_debit_credit?: number
     round_trip_charges?: number
+    currency?: string
   } | null
   netPnl?: {
     net_max_profit?: number | null
@@ -258,10 +260,14 @@ export function ExecutePlanWizard({
   }
 
   const canNext =
-    (current === 'preview') ||
+    current === 'preview' ||
     (current === 'margin' && marginChecked && !marginLoading) ||
     (current === 'funds' && fundsChecked && !fundsLoading) ||
-    (current === 'confirm' && confirmed && unresolvedLegs === 0 && !missingTouchPrice && (planKind === 'stock' || activeLegs.length > 0)) ||
+    (current === 'confirm' &&
+      confirmed &&
+      unresolvedLegs === 0 &&
+      !missingTouchPrice &&
+      (planKind === 'stock' || activeLegs.length > 0)) ||
     current === 'execute'
 
   const goNext = () => {
@@ -280,9 +286,7 @@ export function ExecutePlanWizard({
     if (idx > 0) setIdx(idx - 1)
   }
 
-  const stepMeta = implementationSteps.find((s) =>
-    HUB_ACTION_FOR_STEP[current].includes(s.action)
-  )
+  const stepMeta = implementationSteps.find((s) => HUB_ACTION_FOR_STEP[current].includes(s.action))
 
   const insufficientCash =
     planKind === 'stock' &&
@@ -318,7 +322,10 @@ export function ExecutePlanWizard({
               </div>
               {charges && (
                 <div className="grid grid-cols-2 gap-2 text-xs">
-                  <span>Entry charges: ₹{charges.total?.total_charges ?? '—'}</span>
+                  <span>
+                    Entry charges: {chargeCurrencySymbol(charges.currency)}
+                    {charges.total?.total_charges ?? '—'}
+                  </span>
                 </div>
               )}
             </>
@@ -344,15 +351,24 @@ export function ExecutePlanWizard({
               )}
               {missingTouchPrice && (
                 <div className="rounded-lg border border-rose-500/40 bg-rose-500/5 p-3 text-xs text-rose-600">
-                  A leg has no valid touch price, so this plan cannot be executed as LIMIT.
-                  Refresh the quotes or fix the legs in the builder.
+                  A leg has no valid touch price, so this plan cannot be executed as LIMIT. Refresh
+                  the quotes or fix the legs in the builder.
                 </div>
               )}
               {charges && (
                 <div className="grid grid-cols-2 gap-2 text-xs">
-                  <span>Entry charges: ₹{charges.total?.total_charges ?? '—'}</span>
-                  <span>Net debit/credit: ₹{charges.net_debit_credit ?? '—'}</span>
-                  <span>Round-trip: ₹{charges.round_trip_charges ?? '—'}</span>
+                  <span>
+                    Entry charges: {chargeCurrencySymbol(charges.currency)}
+                    {charges.total?.total_charges ?? '—'}
+                  </span>
+                  <span>
+                    Net debit/credit: {chargeCurrencySymbol(charges.currency)}
+                    {charges.net_debit_credit ?? '—'}
+                  </span>
+                  <span>
+                    Round-trip: {chargeCurrencySymbol(charges.currency)}
+                    {charges.round_trip_charges ?? '—'}
+                  </span>
                   {netPnl && (
                     <>
                       <span>Net max profit: ₹{netPnl.net_max_profit ?? '—'}</span>
@@ -445,8 +461,8 @@ export function ExecutePlanWizard({
                   className="rounded-lg border border-rose-500/40 bg-rose-500/5 p-3 text-xs text-rose-600"
                 >
                   Partial basket: {basket.unfilled.join(', ')} not placed. Any other leg may be
-                  working or filled, so a spread can be left with a naked leg. Review the order
-                  book and close it if needed.
+                  working or filled, so a spread can be left with a naked leg. Review the order book
+                  and close it if needed.
                 </div>
               )}
               {results.map((r, i) => (
