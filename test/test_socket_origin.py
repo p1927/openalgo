@@ -19,7 +19,10 @@ def _settings(monkeypatch):
         ("http://localhost:5890", {"HTTP_HOST": "localhost:5890"}),  # Vite dev proxy
         ("http://192.168.1.20:5000", {"HTTP_HOST": "192.168.1.20:5000"}),
         ("https://abc.ngrok.app", {"HTTP_HOST": "abc.ngrok.app:443"}),  # TLS ended upstream
-        ("https://t.example", {"HTTP_HOST": "127.0.0.1:5000", "HTTP_X_FORWARDED_HOST": "t.example"}),
+        (
+            "https://t.example",
+            {"HTTP_HOST": "127.0.0.1:5000", "HTTP_X_FORWARDED_HOST": "t.example"},
+        ),
         ("https://algo.example.com", {"HTTP_HOST": "127.0.0.1:5000"}),  # HOST_SERVER
         (None, {"HTTP_HOST": "127.0.0.1:5000"}),
     ],
