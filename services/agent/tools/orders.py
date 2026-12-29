@@ -598,6 +598,7 @@ class OrdersToolkit(OpenAlgoToolkit):
                 trigger_price=trigger_price,
             )
             order["orderid"] = identifier
+            self._hold_to_paper(order)
             verdict = self._guard().check_destructive(
                 "modify_order",
                 analyzer_mode=self._analyzer_mode(),
@@ -653,9 +654,11 @@ class OrdersToolkit(OpenAlgoToolkit):
                 analyzer_mode=self._analyzer_mode(),
                 orderid=identifier,
             )
+            held: dict[str, Any] = {}
+            self._hold_to_paper(held)
             return _Plan(
                 verdict=verdict,
-                dispatch=lambda: cancel_order_service(orderid=identifier, api_key=self.api_key),
+                dispatch=lambda: cancel_order_service(orderid=identifier, api_key=self.api_key, **held),
                 label="cancel_order_service.cancel_order",
                 extra={"order_id": identifier},
             )
@@ -688,11 +691,11 @@ class OrdersToolkit(OpenAlgoToolkit):
             verdict = self._guard().check_destructive(
                 "cancel_all_orders", analyzer_mode=self._analyzer_mode()
             )
+            data = {"strategy": self.strategy}
+            self._hold_to_paper(data)
             return _Plan(
                 verdict=verdict,
-                dispatch=lambda: cancel_all_orders_service(
-                    order_data={"strategy": self.strategy}, api_key=self.api_key
-                ),
+                dispatch=lambda: cancel_all_orders_service(order_data=dict(data), api_key=self.api_key),
                 label="cancel_all_order_service.cancel_all_orders",
             )
 
@@ -780,11 +783,11 @@ class OrdersToolkit(OpenAlgoToolkit):
             verdict = self._guard().check_destructive(
                 "close_all_positions", analyzer_mode=self._analyzer_mode()
             )
+            data = {"strategy": self.strategy}
+            self._hold_to_paper(data)
             return _Plan(
                 verdict=verdict,
-                dispatch=lambda: close_position_service(
-                    position_data={"strategy": self.strategy}, api_key=self.api_key
-                ),
+                dispatch=lambda: close_position_service(position_data=dict(data), api_key=self.api_key),
                 label="close_position_service.close_position",
             )
 

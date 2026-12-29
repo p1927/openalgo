@@ -63,7 +63,7 @@ def import_broker_module(broker_name: str) -> Any | None:
 
 
 def cancel_order_with_auth(
-    orderid: str, auth_token: str, broker: str, original_data: dict[str, Any]
+    orderid: str, auth_token: str, broker: str, original_data: dict[str, Any], require_analyze: bool = False
 ) -> tuple[bool, dict[str, Any], int]:
     """
     Cancel an order using provided auth token.
@@ -85,7 +85,8 @@ def cancel_order_with_auth(
         order_request_data.pop("apikey", None)
 
     # Alpaca US: analyze_mode cancels on Alpaca paper, not sandbox
-    if get_analyze_mode() and not has_own_paper_venue(broker):
+    analyze = get_analyze_mode()
+    if analyze and not has_own_paper_venue(broker):
         from services.sandbox_service import sandbox_cancel_order
 
         # Get API key from original data
@@ -119,6 +120,10 @@ def cancel_order_with_auth(
             ))
 
         return success, response, status_code
+
+    # On the branch that picks the live pipe, so a toggle after the caller's check cannot reach the broker (D582).
+    if require_analyze and not analyze:
+        return False, {"status": "error", "message": "Order mode is now LIVE; this cancel was sent as paper. Nothing was sent."}, 409
 
     broker_module = import_broker_module(broker)
     if broker_module is None:
@@ -178,6 +183,7 @@ def cancel_order(
     api_key: str | None = None,
     auth_token: str | None = None,
     broker: str | None = None,
+    require_analyze: bool = False,
 ) -> tuple[bool, dict[str, Any], int]:
     """
     Cancel an order.
@@ -243,11 +249,11 @@ def cancel_order(
             # Skip logging for invalid API keys to prevent database flooding
             return False, error_response, 403
 
-        return cancel_order_with_auth(orderid, AUTH_TOKEN, broker_name, original_data)
+        return cancel_order_with_auth(orderid, AUTH_TOKEN, broker_name, original_data, require_analyze)
 
     # Case 2: Direct internal call with auth_token and broker
     elif auth_token and broker:
-        return cancel_order_with_auth(orderid, auth_token, broker, original_data)
+        return cancel_order_with_auth(orderid, auth_token, broker, original_data, require_analyze)
 
     # Case 3: Invalid parameters
     else:

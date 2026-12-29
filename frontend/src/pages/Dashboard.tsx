@@ -30,10 +30,17 @@ interface MasterContractStatus {
   total_symbols?: number
 }
 
+const loadingPlaceholder = (
+  <output
+    aria-label="Loading"
+    className="inline-block h-7 w-24 animate-pulse rounded bg-muted align-middle"
+  />
+)
+
 // Format number in Indian format with Cr/L suffixes
 function formatIndianNumber(value: string | number): string {
   const num = typeof value === 'string' ? parseFloat(value) : value
-  if (Number.isNaN(num)) return '0.00'
+  if (Number.isNaN(num)) return '—'
 
   const isNegative = num < 0
   const absNum = Math.abs(num)
@@ -126,7 +133,8 @@ export default function Dashboard() {
   // Listen for mode changes and refresh data
   useEffect(() => {
     const unsubscribe = onModeChange(() => {
-      // Refresh funds data when mode changes
+      // Refresh funds data when mode changes; drop the other mode's figures first
+      setMarginData(null)
       fetchFundsData()
     })
     return () => unsubscribe()
@@ -354,11 +362,11 @@ export default function Dashboard() {
             <div className="space-y-1">
               <p className="text-sm text-muted-foreground">Available Balance</p>
               <p className="text-2xl font-bold text-primary">
-                {isLoading
-                  ? '...'
+                {isLoading && !marginData
+                  ? loadingPlaceholder
                   : marginData
                     ? formatIndianNumber(marginData.availablecash)
-                    : '0.00'}
+                    : '—'}
               </p>
               <Badge variant="secondary" className="mt-2">
                 Cash Balance
@@ -373,11 +381,11 @@ export default function Dashboard() {
             <div className="space-y-1">
               <p className="text-sm text-muted-foreground">Collateral</p>
               <p className="text-2xl font-bold text-violet-500 dark:text-violet-400">
-                {isLoading
-                  ? '...'
+                {isLoading && !marginData
+                  ? loadingPlaceholder
                   : marginData
                     ? formatIndianNumber(marginData.collateral)
-                    : '0.00'}
+                    : '—'}
               </p>
               <Badge variant="secondary" className="mt-2">
                 Total Collateral
@@ -397,11 +405,11 @@ export default function Dashboard() {
                   marginData ? getPnLColor(marginData.m2munrealized) : ''
                 )}
               >
-                {isLoading
-                  ? '...'
+                {isLoading && !marginData
+                  ? loadingPlaceholder
                   : marginData
                     ? formatIndianNumber(marginData.m2munrealized)
-                    : '0.00'}
+                    : '—'}
               </p>
               <Badge
                 variant={marginData ? getPnLBadgeVariant(marginData.m2munrealized) : 'secondary'}
@@ -424,11 +432,11 @@ export default function Dashboard() {
                   marginData ? getPnLColor(marginData.m2mrealized) : ''
                 )}
               >
-                {isLoading
-                  ? '...'
+                {isLoading && !marginData
+                  ? loadingPlaceholder
                   : marginData
                     ? formatIndianNumber(marginData.m2mrealized)
-                    : '0.00'}
+                    : '—'}
               </p>
               <Badge
                 variant={marginData ? getPnLBadgeVariant(marginData.m2mrealized) : 'secondary'}
@@ -446,11 +454,11 @@ export default function Dashboard() {
             <div className="space-y-1">
               <p className="text-sm text-muted-foreground">Utilised Margin</p>
               <p className="text-2xl font-bold text-cyan-500 dark:text-cyan-400">
-                {isLoading
-                  ? '...'
+                {isLoading && !marginData
+                  ? loadingPlaceholder
                   : marginData
                     ? formatIndianNumber(marginData.utiliseddebits)
-                    : '0.00'}
+                    : '—'}
               </p>
               <Badge
                 variant="outline"
