@@ -27,10 +27,10 @@ class _FlakyQuery:
         return self.real(*args, **kwargs)
 
 
-def test_retries_a_read_that_lost_the_lock_race(monkeypatch):
+def test_retries_a_read_that_lost_the_lock_race(monkeypatch, module_sleep):
     sid = _make()
     flaky = _FlakyQuery(failures=2)
-    monkeypatch.setattr(sched.time, "sleep", lambda _s: None)
+    module_sleep(sched, lambda _s: None)
     monkeypatch.setattr(store.db_session, "query", flaky)
 
     sched.sync_all_jobs()
@@ -39,11 +39,11 @@ def test_retries_a_read_that_lost_the_lock_race(monkeypatch):
     assert _job(sched.start_job_id(sid)) is not None
 
 
-def test_raises_when_every_attempt_fails_and_drops_nothing(monkeypatch):
+def test_raises_when_every_attempt_fails_and_drops_nothing(monkeypatch, module_sleep):
     sid = _make()
     sched.sync_strategy_jobs(sid)
     flaky = _FlakyQuery(failures=99)
-    monkeypatch.setattr(sched.time, "sleep", lambda _s: None)
+    module_sleep(sched, lambda _s: None)
     monkeypatch.setattr(store.db_session, "query", flaky)
 
     with pytest.raises(RuntimeError, match="NOT rebuilt"):

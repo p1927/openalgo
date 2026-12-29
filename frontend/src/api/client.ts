@@ -124,13 +124,21 @@ webClient.interceptors.request.use(
         const csrfToken = await fetchCSRFToken()
         if (!csrfToken) {
           // Reject request if CSRF token is empty - security requirement
-          return Promise.reject(new Error('CSRF token is required for this operation'))
+          // Nothing was sent: the outcome is not in doubt.
+          return Promise.reject(
+            Object.assign(new Error('CSRF token is required for this operation'), {
+              outcomeUnknown: false,
+            })
+          )
         }
         config.headers['X-CSRFToken'] = csrfToken
       } catch {
         // Reject request if CSRF token fetch fails - security requirement
         return Promise.reject(
-          new Error('Failed to fetch CSRF token. Please refresh the page and try again.')
+          Object.assign(
+            new Error('Failed to fetch CSRF token. Please refresh the page and try again.'),
+            { outcomeUnknown: false }
+          )
         )
       }
     }

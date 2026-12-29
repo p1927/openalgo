@@ -2,11 +2,13 @@ import copy
 import importlib
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, BasketCompletedEvent, OrderFailedEvent
+from services.reduce_only_service import send_freeze_safe
 from utils.broker_backpressure import BrokerBusyError
 from utils.constants import (
     REQUIRED_ORDER_FIELDS,
@@ -18,6 +20,7 @@ from utils.constants import (
 from utils.event_bus import bus
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
+from utils.order_outcome import refusal_reason, refused_reply
 from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
@@ -116,6 +119,34 @@ def validate_order(order_data: dict[str, Any]) -> tuple[bool, str | None]:
     return True, None
 
 
+#: exchanges where a SELL can open a short that the basket's BUY legs were there to cover
+_DERIVATIVE_EXCHANGES = ("NFO", "BFO", "CDS", "BCD", "MCX", "NCO", "NCDEX")
+_WITHHELD = (
+    "Not sent: a buy in this order was not accepted, and selling without it could leave an uncovered short. "
+    "Check the buy, then send the sell again if you still want it."
+)
+
+
+def leg_accepted(row: dict[str, Any]) -> bool:
+    """A result row the broker confirmed: success, with an order id."""
+    return bool(
+        row.get("status") == "success" and row.get("orderid") and not row.get("outcome_unknown")
+    )
+
+
+def _hedge_not_accepted(buys: list[dict[str, Any]], results: list[dict[str, Any]]) -> bool:
+    """Whether any derivative BUY of the basket is not confirmed accepted (refused, its reply lost, or
+    no order id)."""
+    wanted = [o.get("symbol") for o in buys if o.get("exchange") in _DERIVATIVE_EXCHANGES]
+    accepted = [r.get("symbol") for r in results if leg_accepted(r)]
+    return any(accepted.count(symbol) < wanted.count(symbol) for symbol in wanted)
+
+
+def _withheld_row(order: dict[str, Any]) -> dict[str, Any]:
+    return {"symbol": order.get("symbol", "Unknown"), "exchange": order.get("exchange", ""),
+            "status": "error", "message": _WITHHELD}
+
+
 def refused_by(status: Any) -> bool:
     """True only for a 4xx answer (a timeout excepted): anything else that is not a success may
     have been placed, so its result row says ``outcome_unknown``."""
@@ -135,6 +166,7 @@ def place_single_order(
     auth_token: str,
     total_orders: int,
     order_index: int,
+    broker: str | None = None,
 ) -> dict[str, Any]:
     """
     Place a single order (no per-order event emission - summary event emitted at end)
@@ -153,9 +185,12 @@ def place_single_order(
     try:
         # Place the order
         with watch_for_unanswered_writes() as unanswered:
-            res, response_data, order_id = broker_module.place_order_api(order_data, auth_token)
+            res, response_data, order_id = send_freeze_safe(
+                broker_module, order_data, auth_token, broker, order_data.get("apikey")
+            )
 
-        if res.status == 200:
+        refused = refused_reply(response_data, order_id)
+        if res.status == 200 and not refused:
             # No per-order event emission - a summary event is emitted at the end of all orders.
             # exchange/product identify the leg: a basket spans several contracts, so the
             # summary event cannot supply them and subscribers have only this dict to key on.
@@ -167,21 +202,22 @@ def place_single_order(
                 "quantity": order_data.get("quantity"),
                 "status": "success",
                 "orderid": order_id,
+                **(
+                    {"orderids": response_data["orderids"]}  # freeze slices
+                    if isinstance(response_data, dict) and response_data.get("orderids")
+                    else {}
+                ),
                 **unknown_mark(True, res.status, order_id),
             }
         else:
-            message = (
-                response_data.get("message", "Failed to place order")
-                if isinstance(response_data, dict)
-                else "Failed to place order"
-            )
+            message = refusal_reason(response_data) or "Failed to place order"
             if unanswered:
                 message = UNANSWERED_ORDER_MESSAGE
             result = {
                 "symbol": order_data["symbol"],
                 "status": "error",
                 "message": message,
-                **unknown_mark(False, res.status, None),
+                **unknown_mark(False, 400 if refused else res.status, None),
             }
             if unanswered:
                 result["outcome_unknown"] = True
@@ -282,6 +318,13 @@ def process_basket_order_with_auth(
             logger.debug(f"Multiquotes pre-fetch failed, falling back to per-order fetch: {e}")
 
         for i, order in enumerate(sorted_orders):
+            if (
+                i >= len(buy_orders)
+                and order.get("exchange") in _DERIVATIVE_EXCHANGES
+                and _hedge_not_accepted(buy_orders, analyze_results)
+            ):
+                analyze_results.append(_withheld_row(order))
+                continue
             # Create order data with common fields from basket order
             order_with_auth = order.copy()
             order_with_auth["apikey"] = api_key
@@ -390,28 +433,40 @@ def process_basket_order_with_auth(
         for order in sorted_orders
     ]
 
-    # Place orders concurrently in batches of 10 with 1s delay between batches
+    # Place orders concurrently in batches of 10 with 1s delay between batches. Every BUY is
+    # answered before the first SELL goes out: a short must not reach the broker ahead of,
+    # or without, the leg that covers it.
     BATCH_SIZE = 10
     results = []
+    bought = len(buy_orders)
 
-    for batch_start in range(0, total_orders, BATCH_SIZE):
-        if batch_start > 0:
-            time.sleep(1.0)  # Rate limit delay between batches
+    for phase_start, phase_end in ((0, bought), (bought, total_orders)):
+        phase = orders_with_auth[phase_start:phase_end]
+        if phase_start == bought and _hedge_not_accepted(buy_orders, results):
+            results += [_withheld_row(o) for o in phase if o.get("exchange") in _DERIVATIVE_EXCHANGES]
+            phase = [o for o in phase if o.get("exchange") not in _DERIVATIVE_EXCHANGES]
 
-        batch = orders_with_auth[batch_start : batch_start + BATCH_SIZE]
+        for batch_start in range(0, len(phase), BATCH_SIZE):
+            if batch_start > 0 or (phase_start and bought):
+                time.sleep(1.0)  # Rate limit delay between batches
 
-        with ThreadPoolExecutor(max_workers=len(batch)) as executor:
-            future_to_order = {
-                executor.submit(
-                    place_single_order, order_data, broker_module, auth_token, total_orders, batch_start + idx
-                ): order_data
-                for idx, order_data in enumerate(batch)
-            }
+            batch = phase[batch_start : batch_start + BATCH_SIZE]
 
-            for future in as_completed(future_to_order):
-                result = future.result()
-                if result:
-                    results.append(result)
+            with ThreadPoolExecutor(max_workers=len(batch)) as executor:
+                future_to_order = {
+                    executor.submit(
+                        # The reduce-only proof, if any, goes with the thread.
+                        copy_context().run,
+                        place_single_order, order_data, broker_module, auth_token, total_orders,
+                        phase_start + batch_start + idx, broker,
+                    ): order_data
+                    for idx, order_data in enumerate(batch)
+                }
+
+                for future in as_completed(future_to_order):
+                    result = future.result()
+                    if result:
+                        results.append(result)
 
     # Log the basket order results
     response_data = {"status": "success", "results": results}

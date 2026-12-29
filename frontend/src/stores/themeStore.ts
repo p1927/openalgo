@@ -67,7 +67,7 @@ interface ThemeStore {
   setAppMode: (appMode: AppMode) => void
   toggleMode: () => void
   toggleAppMode: () => Promise<{ success: boolean; message?: string }>
-  syncAppMode: () => Promise<void>
+  syncAppMode: () => Promise<boolean>
 }
 
 export const useThemeStore = create<ThemeStore>()(
@@ -205,6 +205,7 @@ export const useThemeStore = create<ThemeStore>()(
               if (currentMode !== backendMode) {
                 get().setAppMode(backendMode)
               }
+              return true
             }
             // If backend returns error status but response.ok, keep current appMode
           }
@@ -213,6 +214,7 @@ export const useThemeStore = create<ThemeStore>()(
         } catch (_error) {
           // On error, keep current appMode - preserves theme across logout
         }
+        return false
       },
     }),
     {

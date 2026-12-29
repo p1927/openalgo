@@ -22,7 +22,7 @@ describe('syncBrokerSession', () => {
   beforeEach(() => {
     useAuthStore.setState({ user: null, apiKey: null, isAuthenticated: false })
     vi.spyOn(useBrokerStore.getState(), 'fetchCapabilities').mockResolvedValue()
-    vi.spyOn(useThemeStore.getState(), 'syncAppMode').mockResolvedValue()
+    vi.spyOn(useThemeStore.getState(), 'syncAppMode').mockResolvedValue(true)
   })
 
   afterEach(() => {

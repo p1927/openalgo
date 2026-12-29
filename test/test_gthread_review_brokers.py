@@ -89,7 +89,7 @@ def test_upstox_close_all_reports_refused_legs(gthread, monkeypatch):
         lambda auth: {
             "status": "success",
             "data": [
-                {"quantity": "50", "instrument_token": "t1", "exchange": "NFO", "product": "D"},
+                {"quantity": "-50", "instrument_token": "t1", "exchange": "NFO", "product": "D"},
                 {"quantity": "-75", "instrument_token": "t2", "exchange": "NFO", "product": "D"},
             ],
         },
@@ -163,7 +163,7 @@ def test_indmoney_close_all_reports_refused_legs(gthread, monkeypatch):
     monkeypatch.setattr(
         indmoney,
         "get_positions",
-        lambda auth, include_ltp=True: [
+        lambda auth, include_ltp=True, strict=False: [
             {"net_qty": 50, "security_id": "1", "query_product": "margin"},
         ],
     )

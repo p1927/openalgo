@@ -24,6 +24,7 @@ from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -523,7 +524,12 @@ def close_all_positions(current_api_key, auth):
     # Loop through each position to close (throttled to 10 ops/sec per Nubra rate limit)
     positions_closed = 0
     failed_to_close = []
-    for position in positions:
+    book = SquareOff(
+        positions,
+        position_net_qty,
+        lambda p: resolve_position(p)[1],
+    )
+    for position in book:
         net_qty = position_net_qty(position)
 
         # Skip if quantity is zero
@@ -545,6 +551,7 @@ def close_all_positions(current_api_key, auth):
                 f"refId={position.get('refId')!r} to an OpenAlgo symbol"
             )
             failed_to_close.append(str(position.get("refId", "")))
+            book.sent(False)
             continue
 
         logger.debug(f"Closing position - Symbol: {symbol}, Exchange: {exchange}, Qty: {quantity}, Action: {action}")
@@ -567,6 +574,7 @@ def close_all_positions(current_api_key, auth):
 
         # Place the order to close the position
         res, response, orderid = place_order_api(place_order_payload, auth)
+        book.sent(orderid)
 
         if orderid:
             positions_closed += 1
@@ -578,6 +586,8 @@ def close_all_positions(current_api_key, auth):
 
         # Rate limit: 10 ops/sec = 100ms gap between requests
         time.sleep(0.1)
+    if book.held:
+        failed_to_close.append(book.held_message())
 
     # Report what actually happened rather than asserting success. A run where
     # every row had a zero net quantity, or where every square-off order was

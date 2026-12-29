@@ -4,6 +4,7 @@ from typing import Any
 from database.auth_db import get_auth_token_broker
 from services.broker_busy import BrokerBusyError, broker_busy_result
 from utils.logging import get_logger
+from utils.position_read import says_no_positions
 from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
@@ -109,12 +110,18 @@ def get_holdings_with_auth(
         # Get holdings using broker functions
         holdings = broker_funcs["get_holdings"](auth_token)
 
-        if "status" in holdings and holdings["status"] == "error":
+        failed = "status" in holdings and (
+            holdings["status"] == "error"
+            or (holdings["status"] == "failure" and not says_no_positions(holdings))
+        )
+        if failed:
             return (
                 False,
                 {
                     "status": "error",
-                    "message": holdings.get("message", "Error fetching holdings data"),
+                    "message": holdings.get("message")
+                    or (holdings.get("error") or {}).get("msg")
+                    or "Error fetching holdings data",
                 },
                 500,
             )

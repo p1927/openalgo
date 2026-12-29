@@ -21,7 +21,13 @@ from utils.event_bus import bus
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
 from utils.sandbox_routing import has_own_paper_venue
-from utils.order_outcome import last_order_is_unclear, note_sandbox_order, send_order
+from services.reduce_only_service import send_freeze_safe
+from utils.order_outcome import (
+    last_order_is_unclear,
+    note_sandbox_order,
+    refusal_reason,
+    refused_reply,
+)
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -97,6 +103,7 @@ def place_single_order(
     auth_token: str,
     order_num: int,
     total_orders: int,
+    broker: str | None = None,
 ) -> dict[str, Any]:
     """
     Place a single order (no per-order event emission - summary event emitted at end)
@@ -115,9 +122,12 @@ def place_single_order(
     try:
         # Place the order using place_order_api
         with watch_for_unanswered_writes() as unanswered:
-            res, response_data, order_id = send_order(broker_module, order_data, auth_token)
+            res, response_data, order_id = send_freeze_safe(
+                broker_module, order_data, auth_token, broker, order_data.get("apikey")
+            )
 
-        if res.status == 200:
+        refused = refused_reply(response_data, order_id)
+        if res.status == 200 and not refused:
             # No per-order event emission - a summary event is emitted at the end of all orders
             return {
                 "order_num": order_num,
@@ -127,11 +137,7 @@ def place_single_order(
                 **unknown_mark(True, res.status, order_id),
             }
         else:
-            message = (
-                response_data.get("message", "Failed to place order")
-                if isinstance(response_data, dict)
-                else "Failed to place order"
-            )
+            message = refusal_reason(response_data) or "Failed to place order"
             if unanswered:
                 message = UNANSWERED_ORDER_MESSAGE
             return {
@@ -139,7 +145,7 @@ def place_single_order(
                 "quantity": int(order_data["quantity"]),
                 "status": "error",
                 "message": message,
-                **unknown_mark(False, res.status, None),
+                **unknown_mark(False, 400 if refused else res.status, None),
             }
 
     except BrokerBusyError as e:
@@ -427,7 +433,7 @@ def split_order_with_auth(
             break
         order_data = copy.deepcopy(split_data)
         order_data["quantity"] = str(split_size)
-        result = place_single_order(order_data, broker_module, auth_token, i + 1, total_orders)
+        result = place_single_order(order_data, broker_module, auth_token, i + 1, total_orders, broker)
         results.append(_marked(result))
 
     # Place remaining quantity order if any
@@ -439,7 +445,7 @@ def split_order_with_auth(
             order_data = copy.deepcopy(split_data)
             order_data["quantity"] = str(remaining_qty)
             result = place_single_order(
-                order_data, broker_module, auth_token, total_orders, total_orders
+                order_data, broker_module, auth_token, total_orders, total_orders, broker
             )
             results.append(_marked(result))
 

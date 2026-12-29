@@ -51,6 +51,8 @@ interface AnalyzerUpdateData {
     message?: string
     orderid?: string
     canceled_orders?: string[]
+    action?: string
+    quantity?: number
   }
 }
 
@@ -265,9 +267,10 @@ export function useSocket() {
       let type: 'success' | 'error' | 'info' =
         data.response.status === 'success' ? 'success' : 'error'
 
-      const action = data.request.action || ''
+      // A smart order's side and size come from the position, so what was sent is in the reply.
+      const action = data.response.action || data.request.action || ''
       const symbol = data.request.symbol || ''
-      const quantity = data.request.quantity || ''
+      const quantity = data.response.quantity || data.request.quantity || ''
       const orderid = data.response.orderid || data.request.orderid || ''
       const apiType = data.request.api_type || ''
 
@@ -300,7 +303,7 @@ export function useSocket() {
           if (quantity) message += `, Qty: ${quantity}`
           if (orderid) message += `, Order ID: ${orderid}`
 
-          if (apiType === 'placesmartorder' && data.request.position_size) {
+          if (apiType === 'placesmartorder' && Number(data.request.position_size)) {
             message += `, Size: ${data.request.position_size}`
           }
         } else if (orderid) {

@@ -171,7 +171,8 @@ export function PositionsPanel({
   ]
   const entryCharges = planCharges?.total?.total_charges
   if (entryCharges !== undefined) {
-    const net = totalPnl - entryCharges
+    // Closed legs' P&L is in the total, so their round-trip charges come off it too.
+    const net = totalPnl - entryCharges - (planCharges?.closed?.total_charges ?? 0)
     metricItems.push({
       label: 'Net P&L (after entry chg.)',
       value: formatCurrency(net),

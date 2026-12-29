@@ -20,15 +20,19 @@ from broker.indmoney.mapping.transform_data import (
 )
 from database.token_db import get_br_symbol, get_symbol, get_token
 from utils.broker_backpressure import BrokerBusyError, BusyResponse, busy_response
+from utils.constants import FNO_EXCHANGES
+from utils.freeze_slices import exit_slices, send_exit_slices
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
     PositionReadError,
+    position_read_failed_message,
     read_position_book,
     refuse_smart_order_on_read_failure,
     says_no_positions,
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -137,7 +141,7 @@ def get_order_book(auth):
         raise  # never sent: [] would read as "no orders" (cancel all would do nothing and say so)
     except Exception as e:
         logger.error(f"Exception in get_order_book: {e}")
-        return []
+        return {"status": "error", "message": f"Could not read the order book: {e}"}
 
 
 def get_trade_book(auth):
@@ -148,18 +152,24 @@ def get_trade_book(auth):
     """
     try:
         all_trades = []
+        failed = {
+            "status": "error",
+            "message": "OpenAlgo could not read your trade book from IndMoney. "
+            "Check your trades in IndMoney and try again.",
+        }
 
         # /trade-book takes one segment per call (docs 09-order-management).
         for segment in ("EQUITY", "DERIVATIVE", "COMMODITY"):
             result = get_api_response("/trade-book", auth, params={"segment": segment})
-            if result and isinstance(result, list):
-                # Tag each trade with segment info for later mapping
-                for trade in result:
-                    if isinstance(trade, dict):
-                        trade["segment"] = segment
-                all_trades.extend(result)
-            elif result and isinstance(result, dict) and result.get("status") != "error":
-                logger.warning(f"Unexpected {segment} trade response format: {result}")
+            rows = _book_rows(result)
+            if rows is None:
+                logger.error(f"IndMoney {segment} trade book not read: {str(result)[:200]}")
+                return failed
+            # Tag each trade with segment info for later mapping
+            for trade in rows:
+                if isinstance(trade, dict):
+                    trade["segment"] = segment
+            all_trades.extend(rows)
 
         # Fetch order book to enrich trade data with product and transaction type
         order_book = get_order_book(auth)
@@ -210,9 +220,11 @@ def get_trade_book(auth):
             f"Fetched {len(all_trades)} total trades (all segments), enriched with order book data"
         )
         return all_trades
-    except Exception as e:
-        logger.error(f"Exception in get_trade_book: {e}")
-        return []
+    except BrokerBusyError:
+        raise  # never sent: [] would read as "no trades"
+    except Exception:
+        logger.exception("Exception in get_trade_book")
+        return failed
 
 
 # Scrip-code segment prefixes for the quote API, keyed by OpenAlgo exchange.
@@ -330,11 +342,11 @@ def get_positions(auth, include_ltp=True, strict=False):
         include_ltp: Attach live prices so the position book can show market
             value and MTM. Skipped on the smart-order path, which only needs
             net quantity and should not pay for an extra quote round trip.
-        strict: Report a query that failed instead of leaving its rows out.
-            The position book leaves them out; the smart order passes True,
-            because a missing row reads as flat. The rows come back as a
-            _PositionRows naming the segments that failed, and a read in which
-            no segment worked raises PositionReadError.
+        strict: A failed query never reads as flat. Without strict (the
+            position book) any failure answers {"status": "error"}. With it
+            (the smart order, close all) the rows come back as a _PositionRows
+            naming the segments that failed, and a read in which no segment
+            worked raises PositionReadError.
     """
     try:
         all_positions = []
@@ -358,7 +370,7 @@ def get_positions(auth, include_ltp=True, strict=False):
             # Debug: Log the actual API response to understand the structure
             logger.debug(f"Positions API response for {query}: {result}")
 
-            if strict and _position_query_failed(result):
+            if _position_query_failed(result):
                 failed_segments.add(query["segment"])
                 failures.append(f"{query}: {str(result)[:200]}")
                 continue
@@ -395,6 +407,9 @@ def get_positions(auth, include_ltp=True, strict=False):
 
         if failed_segments:
             detail = "; ".join(failures)
+            if not strict:
+                logger.error(f"IndMoney position book not read: {detail}")
+                return {"status": "error", "message": position_read_failed_message("indmoney")}
             if failed_segments >= set(_SEGMENT_BY_EXCHANGE.values()):
                 raise PositionReadError("indmoney", detail)
             logger.warning(
@@ -415,7 +430,7 @@ def get_positions(auth, include_ltp=True, strict=False):
         logger.error(f"Exception in get_positions: {e}")
         if strict:
             raise
-        return []
+        return {"status": "error", "message": position_read_failed_message("indmoney")}
 
 
 def _position_query_failed(result):
@@ -428,22 +443,52 @@ def _position_query_failed(result):
         return False
     if not isinstance(result, dict):
         return True
-    if result.get("status") in ("error", "failure") or result.get("success") is False:
-        return not says_no_positions(result)
-    return False
+    failed = result.get("status") in ("error", "failure") or result.get("success") is False
+    # The only dict that is a book is the older net/day grouping. Any other one
+    # (a 200 carrying {} or a maintenance notice) must not read as flat.
+    grouped = any(isinstance(result.get(k), list) for k in ("net_positions", "day_positions"))
+    return (failed or not grouped) and not says_no_positions(result)
+
+
+def _book_rows(result):
+    """The rows of one trade-book or holdings read, or None when it failed.
+
+    Empty is what get_api_response gives for a success with no data (None, or a
+    success envelope without rows) and a failure whose message says there is
+    nothing to report. Anything else that is not a list was not read.
+    """
+    if result is None:
+        return []
+    if isinstance(result, list):
+        return result
+    if isinstance(result, dict):
+        if result.get("status") == "success":
+            return []
+        if (
+            result.get("status") in ("error", "failure") or result.get("success") is False
+        ) and says_no_positions(result):
+            return []
+    return None
 
 
 def get_holdings(auth):
+    failed = {
+        "status": "error",
+        "message": "OpenAlgo could not read your holdings from IndMoney. "
+        "Check your holdings in IndMoney and try again.",
+    }
     try:
         result = get_api_response("/portfolio/holdings", auth)
-        # Ensure we never return None
-        if result is None:
-            logger.warning("get_api_response returned None for holdings, returning empty list")
-            return []
-        return result
-    except Exception as e:
-        logger.error(f"Exception in get_holdings: {e}")
-        return []
+        rows = _book_rows(result)
+        if rows is None:
+            logger.error(f"IndMoney holdings not read: {str(result)[:200]}")
+            return failed
+        return rows
+    except BrokerBusyError:
+        raise  # never sent: [] would read as "no holdings"
+    except Exception:
+        logger.exception("Exception in get_holdings")
+        return failed
 
 
 # --- Per-Symbol Smart Order Lock ---
@@ -513,6 +558,7 @@ def get_open_position(tradingsymbol, exchange, product, auth):
     # Resolve the reliable security_id (token) for the requested symbol before
     # converting to broker symbol format for the fallback name match.
     target_token = str(get_token(tradingsymbol, exchange) or "")
+    target_product = map_product_type(product)  # IndMoney's word: MARGIN / INTRADAY / CNC
     tradingsymbol = get_br_symbol(tradingsymbol, exchange)
     positions_response = _get_cached_positions(auth)
     failed_segments = getattr(positions_response, "failed_segments", frozenset())
@@ -562,12 +608,19 @@ def get_open_position(tradingsymbol, exchange, product, auth):
             # but matched a BFO position against a BSE request and vice versa.
             position_exchange = _position_exchange(position)
 
+            # The same contract held under another product is another position: an MIS
+            # exit must never be sized from the NRML quantity.
+            position_product = position.get("query_product") or position.get("product", "")
+            if str(position_product).upper() != target_product:
+                continue
+
             # Prefer a reliable security_id match; fall back to symbol match
             token_match = target_token and position_token == target_token
             symbol_match = position_symbol == tradingsymbol
             if (token_match or symbol_match) and position_exchange == str(exchange).upper():
                 net_qty = str(position_qty)
-                break  # Return the first match
+                if str(net_qty).strip() not in ("0", "0.0"):
+                    break  # a closed (zero) row must not hide an open one
 
     return net_qty
 
@@ -827,9 +880,16 @@ def place_smartorder_api(data, auth):
             order_data["action"] = action
             order_data["quantity"] = str(quantity)
 
+            # Fork (Trade D676): an exit above the freeze quantity goes in slices; an entry or a reversal
+            # stays one order, so the exchange's limit still applies to it.
+            reducing = quantity <= abs(current_position) and (action == "SELL") == (current_position > 0)
+            sizes = exit_slices(symbol, exchange, quantity) if reducing else [quantity]
+
             # Place the order
-            res, response, orderid = place_order_api(order_data, AUTH_TOKEN)
-            _invalidate_position_cache(AUTH_TOKEN)
+            try:
+                res, response, orderid = send_exit_slices(place_order_api, order_data, AUTH_TOKEN, sizes)
+            finally:
+                _invalidate_position_cache(AUTH_TOKEN)
 
             return res, response, orderid
         else:
@@ -869,9 +929,13 @@ def close_all_positions(current_api_key, auth):
     refused = 0
     attempted = 0
     failed = []  # positions still open (or unknown), with why
+    book = SquareOff(
+        all_positions,
+        lambda p: p.get("net_qty", p.get("net_quantity", 0)),
+        _position_exchange,
+    )
     if all_positions:
-        # Loop through each position to close
-        for position in all_positions:
+        for position in book:
             if not isinstance(position, dict):
                 continue
 
@@ -885,7 +949,6 @@ def close_all_positions(current_api_key, auth):
             quantity = abs(int(net_qty))
 
             exchange = _position_exchange(position)
-
             # get openalgo symbol to send to placeorder function
             symbol = get_symbol(position["security_id"], exchange)
             if not symbol:
@@ -894,8 +957,18 @@ def close_all_positions(current_api_key, auth):
                     "symbol not found in the master contract; skipping"
                 )
                 failed.append(f"{position.get('security_id')} on {exchange}: unknown symbol.")
+                book.sent(False)
                 continue
             logger.debug(f"The Symbol is {symbol}")
+            if (
+                action == "SELL"
+                and exchange in FNO_EXCHANGES
+                and _SEGMENT_BY_EXCHANGE.get(exchange) in unread
+            ):
+                failed.append(
+                    f"{symbol}: not sold, a short it may cover was not bought back."
+                )
+                continue
 
             # Determine product type. get_positions() tags each item with the
             # query_product it was fetched under (cnc/intraday/margin); fall back
@@ -921,11 +994,20 @@ def close_all_positions(current_api_key, auth):
             # Place the order to close the position. One failure must not stop the others.
             attempted += 1
             try:
-                res, api_response, _ = place_order_api(place_order_payload, AUTH_TOKEN)
+                res, api_response, orderid = send_exit_slices(
+                    place_order_api, place_order_payload, AUTH_TOKEN,
+                    exit_slices(symbol, exchange, quantity),
+                )
             except Exception as exc:
                 logger.exception(f"Close position order for {symbol} got no answer")
                 failed.append(f"{symbol}: no answer ({exc}), the order may have been placed.")
+                book.sent(False)
                 continue
+            book.sent(
+                orderid
+                and isinstance(api_response, dict)
+                and api_response.get("status") == "success"
+            )
             if isinstance(res, BusyResponse):
                 refused += 1
             elif not (isinstance(api_response, dict) and api_response.get("status") == "success"):
@@ -938,6 +1020,10 @@ def close_all_positions(current_api_key, auth):
                 failed.append(f"{symbol}: {reason}.")
 
             logger.debug(f"Close position response: {api_response}")
+
+    for position in book.held:
+        symbol = get_symbol(position["security_id"], _position_exchange(position))
+        failed.append(f"{symbol}: not sold, a short it may cover was not bought back.")
 
     if attempted:
         _invalidate_position_cache(AUTH_TOKEN)

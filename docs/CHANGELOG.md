@@ -8,6 +8,96 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Charges and books on the money screens
+
+- **Banked profit and Safe to Withdraw are net of charges.** They showed gross
+  profit, so more looked free to take out than the account held.
+- **Win rate, expectancy and Net P&L of strategy performance are after
+  charges,** worked out for each closed trade under the saved charge plan. A
+  trade that made less than it cost is a loss. `total_charges` is new.
+- **Strategy performance no longer adds paper and live trades together.** It
+  follows Analyze mode. A trade recorded before this is counted in the book its
+  position is in, and in both only when that cannot be told.
+- **Strategy Builder Net P&L takes off the charges of closed legs,** entry and
+  exit. A new nullable column, `strategy_closed_trades.mode`, is added at start.
+
+### IndMoney reads and protected prices
+
+- **A trade book or holdings that IndMoney did not answer now says so** instead
+  of showing an empty list.
+- **The protected limit of a market or stop order rounds away from the market
+  price,** a BUY up and a SELL down, for every broker that uses it. Rounding to
+  the nearest tick could remove the whole buffer on a cheap contract.
+
+### Order actions under the dev server
+
+- **Cancel, modify, close and other actions work under `npm run dev` again.**
+  The dev server forwarded a list of routes and these were not on it, so they
+  failed with "not found". A built install was not affected.
+
+### Replayed GTT triggers
+
+- **In a replay, a live tick no longer fires ahead of an earlier bar.** The
+  default WebSocket engine could fire an OCO's target although the stop had
+  traded first.
+- **The login and restart catch-up fires no GTT on a stale price,** which could
+  cancel the other leg of an OCO.
+
+### Changing a GTT, and closing a position from the chart
+
+- **Saving a single-trigger GTT keeps its trigger on the side it was on.** The
+  GTT tab turned an above trigger (a sell target, say) into a below one, which
+  in Sandbox mode fired at once, even when only the quantity was changed.
+- **Two clicks on the chart's position close send one order.** The second used
+  to send another and could reverse the position.
+- **An Upstox GTT reports which side its trigger is on**, so the GTT tab keeps
+  an above trigger above even when the price lookup on save fails.
+
+### Repeating a close that is waiting for a price
+
+- **A second close or smart order no longer sends the same quantity again.** A
+  sandbox market order with no usable quote waits for one. Closing again used to
+  place a second order, and both filled, reversing the position.
+
+### Sandbox DAY orders
+
+- **A resting sandbox order now dies when its exchange closes for the day.** A CNC
+  or NRML limit or stop order used to stay open and could fill days later. An
+  order placed after the close belongs to the next trading day. Under a replay
+  the replay's clock decides. Use a GTT for an order that should last longer.
+  Upgrades add one column (`upgrade/migrate_broker_timestamp.py`, also run at
+  startup).
+
+### Index freeze limits from 30 November 2026
+
+- **BANKNIFTY is 600 and FINNIFTY 1,200** (NSE's F&O contract file).
+  `upgrade/migrate_qty_freeze_dec_2026.py` replaces the November migration,
+  which put 900 and 1,800 back on every upgrade.
+
+### Stops and limits inside a replayed bar
+
+- **During a replay a resting stop or limit now fills when a one-minute bar's
+  high or low reached it**, not only when a quote showed that price. A stop
+  triggers at its trigger, or at the bar's open when the bar gapped past it. The bar
+  already forming when the order was placed or changed is not counted.
+- **GTT triggers are reached by bars too.** The order a leg places is priced at
+  the touched level, and of an OCO pair the leg reached first fires.
+
+### Sandbox MIS catch-up square-off
+
+- **A MIS position squared off after a restart is now a real fill.** It closes at
+  the last price before that day's square-off time, shows in the order and trade
+  books on that day, and pays charges. If that price cannot be read it closes at
+  the last price the sandbox saw, as before.
+
+### Local history during a replay
+
+- **History with `source='db'` is now refused while you replay.** The local
+  Historify store is not cut at the replay time, so it would show later bars.
+  It is refused when the simulator is your broker, or when a replay was started
+  by hand. Use the default source instead. It was already refused through MCP;
+  the same rule now covers the REST API, Flow and every other caller.
+
 ### Sandbox P&L, exercise STT and average price
 
 - **A sandbox fill updates the unrealized P&L of the position and of the funds

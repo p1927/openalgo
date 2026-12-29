@@ -29,6 +29,7 @@ from utils.position_read import (
     refuse_smart_order_on_read_failure,
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -705,7 +706,12 @@ def close_all_positions(current_api_key, auth):
     if not positions:
         return {"message": "No Open Positions Found"}, 200
 
-    for pos in positions:
+    book = SquareOff(
+        positions,
+        lambda p: p.get("size"),
+        lambda p: "CRYPTO",
+    )
+    for pos in book:
         if not isinstance(pos, dict):
             continue
         is_spot = pos.get("_is_spot", False)
@@ -742,7 +748,10 @@ def close_all_positions(current_api_key, auth):
             "product": "CNC" if is_spot else "NRML",
             "quantity": str(quantity),
         }
-        _, api_response, _ = place_order_api(order_payload, auth)
+        _, api_response, orderid = place_order_api(order_payload, auth)
+        book.sent(orderid)
         logger.debug(f"[DeltaExchange] Close response: {api_response}")
+    if book.refused:
+        return {"status": "error", "message": book.problem()}, 500
 
     return {"status": "success", "message": "All Open Positions SquaredOff"}, 200

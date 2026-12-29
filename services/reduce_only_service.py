@@ -4,8 +4,9 @@ Two order paths may act on a position without a fresh human decision about its s
 ask this module first:
 
 * a stop-loss exit in semi-auto mode (``stop_loss_exit``) skips the Action Center, and
-* a queued close approved later (``reduce_only`` on the basket, or on the closing legs of a
-  basket that also opens something) is executed only if it still closes something.
+* a queued close approved later (``reduce_only`` on a single order or a basket, or on the
+  closing legs of a basket that also opens something) is executed only if it still closes
+  something.
 
 The client flag is a request, never proof. Every checked leg must be opposite to the live
 position of the same symbol, exchange and product, and no bigger than that position less the
@@ -18,16 +19,25 @@ lost. Anything that cannot be read is a refusal, so nothing can grow or flip a p
 
 The check and the send run under :data:`LOCK` (:func:`send_reduce_only`), so two exits cannot
 both be measured against the same open quantity.
+
+The same proof lets an order above the exchange's freeze quantity go out in slices
+(:func:`send_freeze_safe`, the one live send behind place, split and basket orders). An order
+that is not proven reducing is sent exactly as it came.
 """
 
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any
 
 from database.settings_db import get_analyze_mode
+from utils.constants import CRYPTO_EXCHANGES
+from utils.freeze_slices import exit_slices, send_exit_slices
 from utils.logging import get_logger
+from utils.order_outcome import send_order
+from utils.sandbox_routing import has_own_paper_venue
 
 logger = get_logger(__name__)
 
@@ -69,6 +79,21 @@ _recent: list[_Sent] = []
 _Measured = dict[tuple[str, str, str, str], tuple[float, frozenset[str]]]
 
 
+@dataclass
+class _Proof:
+    """What :func:`send_reduce_only` proved, for the sends it makes while holding :data:`LOCK`."""
+
+    user_id: str
+    measured: _Measured
+    #: (order, slice orders attempted, their accepted results) for each leg that was sliced.
+    sliced: list[tuple[dict, list[dict], list[dict]]] = field(default_factory=list)
+
+
+#: Set while :data:`LOCK` is held around a reduce-only send. A thread pool doing the sending
+#: must carry it over (``contextvars.copy_context``).
+_PROOF: ContextVar[_Proof | None] = ContextVar("reduce_only_proof", default=None)
+
+
 class _Unreadable(Exception):
     """A position or order figure that cannot be read, so nothing can be proven."""
 
@@ -88,8 +113,9 @@ def _number(value: Any, what: str) -> float:
 
 
 def _positions(api_key: str, auth_token: str, broker: str, analyze: bool) -> list[dict[str, Any]]:
-    """The position book of the venue the order will go to (sandbox in analyze mode)."""
-    if analyze:
+    """The position book of the venue the order will go to (sandbox in analyze mode, unless the
+    broker has its own paper account)."""
+    if analyze and not has_own_paper_venue(broker):
         from services.sandbox_service import sandbox_get_positions
 
         ok, response, _ = sandbox_get_positions(api_key, {"apikey": api_key})
@@ -104,7 +130,7 @@ def _positions(api_key: str, auth_token: str, broker: str, analyze: bool) -> lis
 
 
 def _orders(api_key: str, auth_token: str, broker: str, analyze: bool) -> list[dict[str, Any]]:
-    if analyze:
+    if analyze and not has_own_paper_venue(broker):
         from services.sandbox_service import sandbox_get_orderbook
 
         ok, response, _ = sandbox_get_orderbook(api_key, {"apikey": api_key})
@@ -305,7 +331,7 @@ def refusal(
             if market_only and _text(order.get("pricetype") or "MARKET") != "MARKET":
                 return f"{key[0]}: only a MARKET order can be proven to reduce the position"
             quantity = _number(order.get("quantity"), "order quantity")
-            if quantity <= 0 or quantity != int(quantity):
+            if quantity <= 0 or (key[1] not in CRYPTO_EXCHANGES and quantity != int(quantity)):
                 return f"{key[0]}: quantity must be a positive whole number"
             need[key] = need.get(key, 0.0) + quantity
 
@@ -330,7 +356,7 @@ def refusal(
             if measured is not None:
                 measured[key] = (open_quantity, resting_ids)
             in_flight = resting + sent
-            if quantity > open_quantity - in_flight:
+            if quantity > open_quantity - in_flight + 1e-9:  # fractional (crypto) float error
                 return (
                     f"{symbol}: {action} {quantity:g} is more than the {open_quantity:g} open "
                     f"less {in_flight:g} already exiting"
@@ -354,6 +380,8 @@ def note_sent(
     now = time.monotonic()
     _recent[:] = [s for s in _recent if s.at >= now - _KEEP_SECONDS]
     results = response.get("results") if isinstance(response, dict) else None
+    if results is None and len(orders) == 1 and _order_id(response):  # a single placeorder
+        results = [{**orders[0], "status": "success", "orderid": response["orderid"]}]
     # Matched on size too: freeze slices share a symbol and reply in any order, and an id on the
     # wrong slice would count a lost one as smaller than it is.
     accepted: dict[tuple[str, float], list[str]] = {}
@@ -404,14 +432,108 @@ def send_reduce_only(
         )
         if reason:
             return reason, None
+        proof = _Proof(user_id, measured)
+        token = _PROOF.set(proof)
+        response: dict[str, Any] = {}  # stays empty when send raises: all of it may be on its way
         try:
             result = send(analyze)
-        except Exception:
-            # It may have reached the broker: count the whole basket as on its way.
-            note_sent(user_id, orders, {}, measured, analyze)
-            raise
-        note_sent(user_id, orders, result[1], measured, analyze)
+            response = result[1]
+        finally:
+            _PROOF.reset(token)
+            unsliced = list(orders)
+            for order, slices, accepted in proof.sliced:
+                note_sent(user_id, slices, {"results": accepted}, measured, analyze)
+                for i, leg in enumerate(unsliced):
+                    if _leg_key(leg) == _leg_key(order) and str(leg.get("quantity")) == str(
+                        order.get("quantity")
+                    ):
+                        del unsliced[i]
+                        break
+            note_sent(user_id, unsliced, response, measured, analyze)
         return None, result
+
+
+def _freeze_sizes(order: dict[str, Any]) -> list[int]:
+    """The slices a live order would need. One entry: it goes as it came."""
+    try:
+        quantity = float(order["quantity"])
+        if quantity != int(quantity):
+            return [0]
+        return exit_slices(order.get("symbol"), order.get("exchange"), int(quantity))
+    except Exception as exc:
+        logger.debug(f"No freeze slicing for {order.get('symbol')}: {exc}")
+        return [0]
+
+
+def _send_slices(
+    broker_module: Any, order: dict[str, Any], auth_token: str, sizes: list[int]
+) -> tuple[list[dict], list[dict], Callable[[], tuple]]:
+    """``(attempted, accepted, send)``: ``send()`` fills the two lists as the slices go."""
+    attempted: list[dict] = []
+    accepted: list[dict] = []
+
+    def place(data: dict, auth: str):
+        attempted.append(data)
+        answer = send_order(broker_module, data, auth)
+        response, _, orderid = answer
+        if getattr(response, "status", None) in (200, 201) and orderid:
+            accepted.append(
+                {
+                    "symbol": data.get("symbol"),
+                    "quantity": data["quantity"],
+                    "status": "success",
+                    "orderid": orderid,
+                }
+            )
+        return answer
+
+    return attempted, accepted, lambda: send_exit_slices(place, order, auth_token, sizes)
+
+
+def send_freeze_safe(
+    broker_module: Any,
+    order_data: dict[str, Any],
+    auth_token: str,
+    broker: str | None,
+    api_key: str | None,
+) -> tuple:
+    """Send one live order through the plugin: ``(response, data, orderid)``.
+
+    Above the freeze quantity, an order that only reduces the live position goes in whole-lot
+    slices (utils/freeze_slices.py). Anything not proven reducing is sent unaltered, and the
+    exchange's limit applies to it."""
+    sizes = _freeze_sizes(order_data)
+    if len(sizes) == 1 or not broker:
+        return send_order(broker_module, order_data, auth_token)
+
+    proof = _PROOF.get()
+    if proof is not None:  # LOCK is held, and only the proven legs may be sliced
+        if _leg_key(order_data) not in proof.measured:
+            return send_order(broker_module, order_data, auth_token)
+        attempted, accepted, send = _send_slices(broker_module, order_data, auth_token, sizes)
+        try:
+            return send()
+        finally:
+            proof.sliced.append((order_data, attempted, accepted))
+
+    from database.auth_db import get_username_by_apikey
+
+    user_id = (get_username_by_apikey(api_key) if api_key else None) or ""
+    measured: _Measured = {}
+    with LOCK:
+        # A resting price or stop is fine here: the caller asked for this order, and slicing
+        # adds nothing to it.
+        reason = refusal(
+            [order_data], user_id, api_key, auth_token, broker, False, False, measured
+        )
+        if not reason:
+            attempted, accepted, send = _send_slices(broker_module, order_data, auth_token, sizes)
+            try:
+                return send()
+            finally:
+                note_sent(user_id, attempted, {"results": accepted}, measured, False)
+    logger.info(f"{order_data.get('symbol')}: above the freeze quantity, not sliced: {reason}")
+    return send_order(broker_module, order_data, auth_token)
 
 
 def reset_recent() -> None:

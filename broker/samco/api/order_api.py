@@ -16,6 +16,7 @@ from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -398,7 +399,12 @@ def close_all_positions(current_api_key, auth):
     if not positions:
         return {"message": "No Open Positions Found"}, 200
 
-    for position in positions:
+    book = SquareOff(
+        positions,
+        lambda p: int(p.get("netQuantity", 0)) * (-1 if p.get("transactionType") == "SELL" else 1),
+        lambda p: p.get("exchange"),
+    )
+    for position in book:
         # Get net quantity and handle Samco's direction via transactionType
         net_qty = int(position.get("netQuantity", 0))
         if net_qty == 0:
@@ -433,6 +439,9 @@ def close_all_positions(current_api_key, auth):
         logger.debug(f"Close position payload: {place_order_payload}")
 
         res, response, orderid = place_order_api(place_order_payload, auth)
+        book.sent(orderid)
+    if book.refused:
+        return {"status": "error", "message": book.problem()}, 500
 
     return {"status": "success", "message": "All Open Positions SquaredOff"}, 200
 

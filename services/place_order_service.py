@@ -18,7 +18,12 @@ from utils.event_bus import bus
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
 from utils.sandbox_routing import has_own_paper_venue
-from utils.order_outcome import note_sandbox_order, send_order
+from services.reduce_only_service import send_freeze_safe
+from utils.order_outcome import (
+    note_sandbox_order,
+    refusal_reason,
+    refused_reply,
+)
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -233,7 +238,9 @@ def place_order_with_auth(
     unanswered: list[str] = []
     try:
         with watch_for_unanswered_writes() as unanswered:
-            res, response_data, order_id = send_order(broker_module, order_data, auth_token)
+            res, response_data, order_id = send_freeze_safe(
+                broker_module, order_data, auth_token, broker, api_key
+            )
     except BrokerBusyError as e:
         # Refused before it was sent: the broker's request queue was longer
         # than a caller may wait under the gthread worker. Never raised under
@@ -275,8 +282,10 @@ def place_order_with_auth(
         )
         return False, error_response, 502 if unanswered else 500
 
-    if res.status == 200:
+    if res.status == 200 and not refused_reply(response_data, order_id):
         order_response_data = {"status": "success", "orderid": order_id}
+        if isinstance(response_data, dict) and response_data.get("orderids"):
+            order_response_data["orderids"] = response_data["orderids"]  # freeze slices
 
         if emit_event:
             bus.publish(
@@ -299,11 +308,7 @@ def place_order_with_auth(
 
         return True, order_response_data, 200
     else:
-        message = (
-            response_data.get("message", "Failed to place order")
-            if isinstance(response_data, dict)
-            else "Failed to place order"
-        )
+        message = refusal_reason(response_data) or "Failed to place order"
         if unanswered:
             # The broker caught the lost response itself and reported a failure.
             message = UNANSWERED_ORDER_MESSAGE
@@ -322,7 +327,7 @@ def place_order_with_auth(
         )
         if unanswered:
             return False, error_response, 502
-        return False, error_response, res.status if res.status != 200 else 500
+        return False, error_response, res.status if res.status != 200 else 400
 
 
 def place_order(

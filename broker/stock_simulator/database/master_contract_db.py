@@ -40,9 +40,15 @@ def delete_matching_symtoken_rows(keys: list[tuple[str, str]]) -> None:
     # Coarse pre-filter on indexed columns (exchange, symbol), then exact
     # (symbol, exchange) match in Python -- avoids one DELETE per row while
     # still only touching rows this rebuild actually owns.
-    candidates = SymToken.query.filter(
-        SymToken.exchange.in_(exchanges), SymToken.symbol.in_(symbols)
-    ).all()
+    # In slices: SQLite binds at most 32766 variables a statement, and a wide option chain has more symbols.
+    symbol_list, step = sorted(symbols), 10_000
+    candidates = [
+        row
+        for i in range(0, len(symbol_list), step)
+        for row in SymToken.query.filter(
+            SymToken.exchange.in_(exchanges), SymToken.symbol.in_(symbol_list[i : i + step])
+        ).all()
+    ]
     key_set = set(keys)
     to_delete_ids = [row.id for row in candidates if (row.symbol, row.exchange) in key_set]
     other_rows = len(candidates) - len(to_delete_ids)
@@ -50,8 +56,8 @@ def delete_matching_symtoken_rows(keys: list[tuple[str, str]]) -> None:
         f"Deleting {own} simulator and {len(to_delete_ids)} same-key symtoken rows before "
         f"rebuild (leaving {other_rows} other rows untouched)"
     )
-    if to_delete_ids:
-        SymToken.query.filter(SymToken.id.in_(to_delete_ids)).delete(synchronize_session=False)
+    for i in range(0, len(to_delete_ids), step):
+        SymToken.query.filter(SymToken.id.in_(to_delete_ids[i : i + step])).delete(synchronize_session=False)
     db_session.commit()
 
 
@@ -88,18 +94,19 @@ def master_contract_download():
         mc_cache_fingerprint,
     )
 
-    cfg = load_sim_config()
+    from broker.stock_simulator.api.mc_freshness import listing_window
+
+    data_root = load_sim_config().data_root
     broker = "stock_simulator"
     started = time.time()
     update_status(broker, "downloading", "Building simulator master contract from HF replay")
 
     try:
         init_db()
-        rows = build_symtoken_rows(
-            data_root=cfg.data_root, replay_date=cfg.replay_date, window_end=cfg.window_end
-        )
+        replay_date, window_end = listing_window()
+        rows = build_symtoken_rows(data_root=data_root, replay_date=replay_date, window_end=window_end)
         if not rows:
-            msg = f"No symtoken rows for replay_date={cfg.replay_date}"
+            msg = f"No symtoken rows for replay_date={replay_date}"
             update_status(broker, "error", msg)
             return _safe_socketio_emit("master_contract_download", {"status": "error", "message": msg})
 
@@ -109,8 +116,8 @@ def master_contract_download():
         copy_from_dataframe(df, broker=broker)
 
         fingerprint = mc_cache_fingerprint(
-            replay_date=cfg.replay_date, underlyings=load_mc_underlyings(), data_root=cfg.data_root,
-            window_end=cfg.window_end,
+            replay_date=replay_date, underlyings=load_mc_underlyings(), data_root=data_root,
+            window_end=window_end,
         )
         duration = int(time.time() - started)
         exchange_stats = {
@@ -119,7 +126,7 @@ def master_contract_download():
         }
         update_download_stats(broker, duration, exchange_stats=exchange_stats)
 
-        msg = f"Built {len(rows)} simulator symbols for {cfg.replay_date}"
+        msg = f"Built {len(rows)} simulator symbols for {replay_date}"
         update_status(broker, "success", msg, total_symbols=len(rows))
         return _safe_socketio_emit("master_contract_download", {"status": "success", "message": msg})
     except Exception as exc:

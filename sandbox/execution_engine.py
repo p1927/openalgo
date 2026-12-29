@@ -34,8 +34,10 @@ from database.sandbox_db import (
     db_session,
 )
 from database.token_db import get_symbol_info
+from sandbox import replay_range, session_boundary
 from sandbox.charges import CHARGE_COLUMNS, NO_CHARGES
 from sandbox.replay_pass import end_previous_pass, held_contract_refusal, of_this_pass
+from sandbox.session_boundary import day_order_lapsed
 from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.logging import get_logger
@@ -111,7 +113,12 @@ def quote_looks_stale(quote) -> bool:
     quote is live by construction, and blocking every pre-first-trade fill
     would stall legitimate orders. The truly-untraded stale case needs quote
     timestamps, which the broker quote contract does not carry today.
+
+    Fork (Trade D671): a quote whose source marks it ``stale`` (a replay bar that
+    ended minutes ago: no print since) is stale whatever its range says.
     """
+    if quote.get("stale"):
+        return True
     try:
         ltp = Decimal(str(quote.get("ltp", 0)))
         high = Decimal(str(quote.get("high", 0)))
@@ -121,6 +128,27 @@ def quote_looks_stale(quote) -> bool:
     if ltp <= 0 or high <= 0 or low <= 0:
         return False
     return not (low <= ltp <= high)
+
+
+def taker_price(action, quote) -> Decimal | None:
+    """What an order that takes liquidity gets now: a BUY the ask, a SELL the bid; the LTP where the
+    quote carries no book. None when the book shows nobody on the other side (upper or lower circuit).
+    """
+    bid = Decimal(str(quote.get("bid") or 0))
+    ask = Decimal(str(quote.get("ask") or 0))
+    side = ask if action == "BUY" else bid
+    if side > 0:
+        return side
+    if bid > 0 or ask > 0:
+        return None
+    return Decimal(str(quote.get("ltp", 0)))
+
+
+def within_limit(order, price) -> bool:
+    """Is there a price (None: nobody to trade with) and does the order's limit allow it?"""
+    if price is None:
+        return False
+    return price <= order.price if order.action == "BUY" else price >= order.price
 
 
 class ExecutionEngine:
@@ -148,6 +176,12 @@ class ExecutionEngine:
         try:
             end_previous_pass()
 
+            # First, so a level a replayed bar crossed fills before the later LTP is looked at.
+            try:
+                replay_range.sweep(self)
+            except Exception as e:
+                logger.exception(f"Error checking replayed bar ranges: {e}")
+
             # Get all pending orders - "open" (resting in the regular book) and
             # "trigger pending" (SL/SL-M resting in the exchange's Stop-Loss
             # book, not yet released) both need tick-by-tick monitoring.
@@ -155,11 +189,9 @@ class ExecutionEngine:
                 SandboxOrders.order_status.in_(["open", "trigger pending"])
             ).all()
 
-            if not pending_orders:
-                logger.debug("No pending orders to process")
-                return
-
-            logger.info(f"Processing {len(pending_orders)} pending orders")
+            # No early return with nothing pending: the GTT check below must still run.
+            if pending_orders:
+                logger.info(f"Processing {len(pending_orders)} pending orders")
 
             # Group orders by user and symbol for efficient quote fetching
             orders_by_symbol = {}
@@ -216,7 +248,8 @@ class ExecutionEngine:
                 if position % self.order_rate_limit == 0:
                     time.sleep(0)
 
-            logger.info(f"Processed {orders_processed} orders")
+            if pending_orders:
+                logger.info(f"Processed {orders_processed} orders")
 
         except Exception as e:
             logger.exception(f"Error in execution engine: {e}")
@@ -249,7 +282,7 @@ class ExecutionEngine:
 
         for leg, gtt in rows:
             quote = quote_cache.get((gtt.symbol, gtt.exchange))
-            if not quote:
+            if not quote or quote_looks_stale(quote):
                 continue
             ltp = quote.get("ltp")
             if not gtt_manager.leg_is_triggered_by(leg.trigger_direction, leg.trigger_price, ltp):
@@ -490,8 +523,8 @@ class ExecutionEngine:
                 return
 
             ltp = Decimal(str(quote.get("ltp", 0)))
-            bid = Decimal(str(quote.get("bid", 0)))
-            ask = Decimal(str(quote.get("ask", 0)))
+            # What a market order (MARKET, or a triggered SL-M) gets
+            market_price = taker_price(order.action, quote)
 
             if ltp <= 0:
                 logger.warning(f"Invalid LTP for order {order.orderid}: {ltp}")
@@ -504,9 +537,9 @@ class ExecutionEngine:
             # here.
             if quote_looks_stale(quote):
                 logger.warning(
-                    f"Deferring order {order.orderid} ({order.symbol}): quote LTP {ltp} "
-                    f"is outside its own day range [{quote.get('low')}, {quote.get('high')}] "
-                    f"-- treating as stale (see issue #1638)"
+                    f"Deferring order {order.orderid} ({order.symbol}): quote LTP {ltp} is stale "
+                    f"(no recent print, or outside its own day range "
+                    f"[{quote.get('low')}, {quote.get('high')}], issue #1638)"
                 )
                 return
 
@@ -515,7 +548,7 @@ class ExecutionEngine:
             # the full open-order price-type logic below, which assumes an
             # order that is already live in the regular book.
             if order.order_status == "trigger pending":
-                self._process_trigger_pending_order(order, ltp)
+                self._process_trigger_pending_order(order, ltp, market_price)
                 return
 
             # Determine if order should be executed based on price type
@@ -524,14 +557,8 @@ class ExecutionEngine:
 
             if order.price_type == "MARKET":
                 # Market orders execute immediately at bid/ask (more realistic)
-                # BUY: Execute at ask price (pay seller's asking price)
-                # SELL: Execute at bid price (receive buyer's bid price)
-                # If bid/ask is 0, fall back to LTP
-                should_execute = True
-                if order.action == "BUY":
-                    execution_price = ask if ask > 0 else ltp
-                else:  # SELL
-                    execution_price = bid if bid > 0 else ltp
+                should_execute = market_price is not None
+                execution_price = market_price
 
             elif order.price_type == "LIMIT":
                 # Limit BUY: Execute if LTP <= Limit Price, fill at limit price
@@ -561,11 +588,11 @@ class ExecutionEngine:
                 # BUY: Execute at market when LTP >= trigger price
                 # SELL: Execute at market when LTP <= trigger price
                 if order.action == "BUY" and ltp >= order.trigger_price:
-                    should_execute = True
-                    execution_price = ltp
+                    should_execute = market_price is not None
+                    execution_price = market_price
                 elif order.action == "SELL" and ltp <= order.trigger_price:
-                    should_execute = True
-                    execution_price = ltp
+                    should_execute = market_price is not None
+                    execution_price = market_price
 
             # Execute the order if conditions are met
             if should_execute:
@@ -574,10 +601,23 @@ class ExecutionEngine:
         except Exception as e:
             logger.exception(f"Error processing order {order.orderid}: {e}")
 
-    def _process_trigger_pending_order(self, order, ltp):
+    def fill_on_arrival(self, order, quote):
+        """Fill what an order can take the moment it arrives; otherwise it rests in the book.
+
+        An incoming LIMIT (or SL already triggered) takes the best offer within its limit, not the
+        last traded price; once resting it fills at its limit (``_process_order``).
+        """
+        if order.price_type not in ("LIMIT", "SL"):
+            self._process_order(order, quote)
+            return
+        price = taker_price(order.action, quote)
+        if within_limit(order, price) and price > 0:
+            self._execute_order(order, price)
+
+    def _process_trigger_pending_order(self, order, ltp, market_price=None):
         """
         Check an SL/SL-M order resting in "trigger pending" against the
-        current LTP and release it from the Stop-Loss book once triggered.
+        current LTP (``market_price``: the other side of the book, None if empty) and release it from the Stop-Loss book once triggered.
 
         SL-M has no resting phase once triggered: a real exchange converts it
         straight to a market order, so it goes directly to "complete" here.
@@ -606,20 +646,18 @@ class ExecutionEngine:
                     f"SL-M order {order.orderid} triggered at LTP {ltp} "
                     f"(trigger={order.trigger_price}) - executing at market"
                 )
-                self._execute_order(order, ltp)
+                # Nobody on the other side: it stays pending and is tried again on the next quote
+                if market_price is not None:
+                    self._execute_order(order, market_price)
                 return
 
-            # SL: triggered - check whether the limit price is also
-            # satisfiable right now, same tick.
-            limit_met = (order.action == "BUY" and ltp <= order.price) or (
-                order.action == "SELL" and ltp >= order.price
-            )
-            if limit_met:
+            # SL: triggered - it enters the book now, so it takes the other side if its limit allows
+            if within_limit(order, market_price):
                 logger.info(
                     f"SL order {order.orderid} triggered and limit satisfied at LTP {ltp} "
                     f"(trigger={order.trigger_price}, limit={order.price}) - executing"
                 )
-                self._execute_order(order, ltp)
+                self._execute_order(order, market_price)
                 return
 
             logger.info(
@@ -736,6 +774,19 @@ class ExecutionEngine:
                     run_id, order.user_id, order.symbol, order.exchange, order.product
                 ):
                     return  # rested since before the user came to hold it: it waits
+            # Its day closed before a sweep reached it (the app was down): it does not fill
+            # ponytail: judged at the clock's now, so a level a replayed bar crossed just before the
+            # close but swept after it is cancelled too; pass the bar's instant here to fill those.
+            from broker.stock_simulator.api.expiry_reference import expiry_reference_now
+
+            now = expiry_reference_now()
+            if day_order_lapsed(order, now):
+                from sandbox.order_manager import OrderManager
+
+                OrderManager(order.user_id).cancel_order(order.orderid)
+                return
+            if session_boundary.market_closed(order.symbol, order.exchange, now):
+                return  # it rests until the exchange opens
         except Exception:
             db_session.rollback()
             logger.exception(f"Replay pass check failed; order {order.orderid} stays pending")

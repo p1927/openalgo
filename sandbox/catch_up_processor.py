@@ -27,6 +27,136 @@ IST = pytz.timezone("Asia/Kolkata")
 _catch_up_lock = threading.Lock()
 
 
+def _missed_square_off(position, square_off_time):
+    """When the missed square-off was due (naive IST) and the last 1m close before it.
+
+    The session is that of the position's last fill. The price is None when it cannot be read: an
+    explicit or fallback replay's row (history answers another pass's tape), a replay running that
+    has not reached that square-off, or no candle served.
+    """
+    from database.auth_db import ApiKeys, decrypt_token
+    from database.sandbox_db import SandboxTrades
+    from sandbox.replay_range import replay_now
+    from services.history_service import get_history
+
+    contract = {
+        "user_id": position.user_id,
+        "symbol": position.symbol,
+        "exchange": position.exchange,
+        "product": position.product,
+    }
+    last_fill = (
+        SandboxTrades.query.filter_by(**contract)
+        .order_by(SandboxTrades.trade_timestamp.desc())
+        .first()
+    )
+    if last_fill:
+        day = last_fill.trade_timestamp.date()  # stored as IST wall time
+    else:
+        day = pytz.utc.localize(position.updated_at).astimezone(IST).date()  # database clock
+    due = datetime.combine(day, square_off_time)
+
+    if position.replay_run_id is not None:
+        return due, None
+    try:
+        due_epoch = IST.localize(due).timestamp()
+        now = replay_now()
+        if now is not None and now < due_epoch:
+            return due, None  # history is cut at, or moved to, the replay's clock
+        key = ApiKeys.query.first()
+        if key is None:
+            return due, None
+        ok, response, _status = get_history(
+            position.symbol,
+            position.exchange,
+            "1m",
+            day.isoformat(),
+            day.isoformat(),
+            api_key=decrypt_token(key.api_key_encrypted),
+            background=True,
+        )
+        if not ok:
+            logger.warning(f"Catch-up: no history for {position.symbol}: {response.get('message')}")
+            return due, None
+        before = [b for b in response["data"] if b["timestamp"] < due_epoch and b["close"] > 0]
+        if not before:
+            return due, None
+        return due, Decimal(str(max(before, key=lambda b: b["timestamp"])["close"]))
+    except Exception:  # the square-off must still happen
+        logger.exception(f"Catch-up: could not read the square-off price of {position.symbol}")
+        return due, None
+
+
+def _stage_square_off_fill(position, quantity, price, when):
+    """The order, trade and charges of a catch-up close, committed by the caller with the position."""
+    from sqlalchemy import null
+
+    from database.sandbox_db import SandboxOrders, SandboxTrades, db_session
+    from sandbox.execution_engine import ExecutionEngine
+    from sandbox.fund_manager import FundManager
+    from sandbox.order_manager import OrderManager
+
+    fill = {
+        "user_id": position.user_id,
+        "symbol": position.symbol,
+        "exchange": position.exchange,
+        "product": position.product,
+        "action": "SELL" if quantity > 0 else "BUY",
+        "quantity": abs(quantity),
+        "strategy": "AUTO_SQUARE_OFF",
+    }
+    orderid = OrderManager(position.user_id)._generate_order_id()
+    order = SandboxOrders(
+        orderid=orderid,
+        price_type="MARKET",
+        price=price,
+        order_status="complete",
+        average_price=price,
+        filled_quantity=abs(quantity),
+        pending_quantity=0,
+        margin_blocked=null(),
+        replay_run_id=position.replay_run_id,
+        order_timestamp=when,
+        update_timestamp=when,
+        **fill,
+    )
+    db_session.add(order)
+    charges = ExecutionEngine._charges_for_fill(order, price)
+    db_session.add(
+        SandboxTrades(
+            tradeid=ExecutionEngine()._generate_trade_id(),
+            orderid=orderid,
+            price=price,
+            trade_timestamp=when,
+            **fill,
+            **charges.as_columns(),
+        )
+    )
+    if charges.total > 0:
+        ok, reason = FundManager(position.user_id).stage_charges(
+            charges.total, f"Catch-up MIS square-off: {position.symbol}", count_today=False
+        )
+        if not ok:
+            raise RuntimeError(f"charges not debited: {reason}")
+
+
+def _cancel_resting_closes(position, action):
+    """A close still waiting for the exchange to open would open the opposite position now."""
+    from database.sandbox_db import SandboxOrders
+    from sandbox.order_manager import OrderManager
+
+    resting = SandboxOrders.query.filter(
+        SandboxOrders.user_id == position.user_id,
+        SandboxOrders.symbol == position.symbol,
+        SandboxOrders.exchange == position.exchange,
+        SandboxOrders.product == "MIS",
+        SandboxOrders.action == action,
+        SandboxOrders.order_status.in_(("open", "trigger pending")),
+    ).all()
+    for order in resting:
+        OrderManager(position.user_id).cancel_order(order.orderid)
+
+
 def catch_up_mis_squareoff():
     """
     Check and square-off any MIS positions from previous days
@@ -92,6 +222,11 @@ def catch_up_mis_squareoff():
                 continue
 
             try:
+                # Read before the claim: no broker call while the write lock is held.
+                when, missed_price = _missed_square_off(
+                    position, squareoff_manager.square_off_times[position.exchange]
+                )
+
                 # Claim the row first: a second catch-up (another device's
                 # login) or a fill may be acting on it too. The boundary test
                 # is repeated under the claim, so a position traded since the
@@ -113,11 +248,18 @@ def catch_up_mis_squareoff():
                 avg_price = Decimal(str(position.average_price))
                 margin_blocked = Decimal(str(position.margin_blocked or 0))
 
-                # Get current LTP for settlement (use last known LTP or avg price)
-                if position.ltp and Decimal(str(position.ltp)) > 0:
-                    settlement_price = Decimal(str(position.ltp))
-                else:
-                    settlement_price = avg_price
+                if missed_price:
+                    settlement_price = missed_price
+                else:  # MIS may not carry over: close at the last price the sandbox saw
+                    settlement_price = (
+                        Decimal(str(position.ltp))
+                        if position.ltp and Decimal(str(position.ltp)) > 0
+                        else avg_price
+                    )
+                    logger.warning(
+                        f"Catch-up: no square-off price for {symbol} on {when:%Y-%m-%d}; "
+                        f"closing at the last known {settlement_price}"
+                    )
 
                 # Calculate realized P&L (apply contract_value for crypto, e.g. 0.01 for ETHUSD.P)
                 from database.token_db import get_symbol_info as _get_sym_info
@@ -150,7 +292,10 @@ def catch_up_mis_squareoff():
                     count_today=False,
                 )
 
+                _stage_square_off_fill(position, quantity, settlement_price, when)
+
                 # Update position to closed state
+                position.ltp = settlement_price
                 position.quantity = 0
                 position.margin_blocked = Decimal("0.00")
                 position.pnl = realized_pnl
@@ -159,9 +304,11 @@ def catch_up_mis_squareoff():
                 ) + realized_pnl
                 # DO NOT update today_realized_pnl since this is from a previous day
                 position.today_realized_pnl = Decimal("0.00")
+                FundManager(user_id).stage_unrealized_pnl()  # or funds count it realized and unrealized
 
                 db_session.commit()
                 logger.info(f"Catch-up: Settled stale MIS position {symbol} for {user_id}")
+                _cancel_resting_closes(position, "SELL" if quantity > 0 else "BUY")
 
             except Exception as e:
                 db_session.rollback()
@@ -453,42 +600,17 @@ def catch_up_gtts():
     either, so adding one here would make GTTs behave differently from every
     other resting order.
 
-    Stranded claims are reverted first. A leg left in ``triggering`` by the
-    crash that took the app down is invisible to the pending scan below, so
-    without this step the very restart meant to recover it would skip it.
+    The polling engine's own GTT check does it, so a stale price fires nothing
+    here either; it also reverts claims stranded by the crash that took the app
+    down. Under replay, bars crossed in the meantime fill first.
     """
     try:
-        from sandbox import gtt_manager
-
-        reclaimed = gtt_manager.reclaim_stranded_legs()
-        if reclaimed:
-            logger.info(f"Catch-up reverted {reclaimed} stranded GTT leg(s)")
-
-        rows = gtt_manager.get_active_legs()
-        if not rows:
-            logger.debug("No active GTT legs to catch up")
-            return
-
+        from sandbox import replay_range
         from sandbox.execution_engine import ExecutionEngine
 
         engine = ExecutionEngine()
-        symbols = list({(gtt.symbol, gtt.exchange) for _leg, gtt in rows})
-        quotes = engine._fetch_quotes_batch(symbols)
-
-        fired = 0
-        for leg, gtt in rows:
-            quote = quotes.get((gtt.symbol, gtt.exchange))
-            if not quote:
-                continue
-            ltp = quote.get("ltp")
-            if not gtt_manager.leg_is_triggered_by(leg.trigger_direction, leg.trigger_price, ltp):
-                continue
-            if gtt_manager.try_claim_trigger(leg.id):
-                if gtt_manager.fire_leg(leg.id, execution_price=ltp):
-                    fired += 1
-
-        if fired:
-            logger.info(f"Catch-up fired {fired} GTT(s) crossed while the app was down")
+        replay_range.sweep_new_bar(engine)
+        engine._check_pending_gtts()
 
     except Exception as e:
         logger.exception(f"Error in GTT catch-up: {e}")

@@ -10,6 +10,7 @@ sandbox trading environment instead of the live broker.
 from typing import Any
 
 from database.auth_db import verify_api_key
+from database.qty_freeze_db import get_freeze_qty_for_option
 from database.settings_db import get_analyze_mode
 from sandbox.fund_manager import FundManager, get_user_funds
 from sandbox.holdings_manager import HoldingsManager
@@ -17,7 +18,8 @@ from sandbox.holdings_manager import HoldingsManager
 # Import sandbox managers
 from sandbox.order_manager import OrderManager
 from sandbox.position_locks import position_busy_response, position_lock
-from sandbox.position_manager import PositionManager
+from sandbox.position_manager import PositionManager, resting_market_orders, signed_quantity
+from utils.freeze_slices import exit_slices
 from utils.keyed_locks import LockBusy
 from utils.logging import get_logger
 
@@ -37,6 +39,17 @@ def get_user_id_from_apikey(api_key: str) -> str | None:
     except Exception as e:
         logger.exception(f"Error getting user ID from API key: {e}")
         return None
+
+
+def _freeze_refusal(order_data: dict[str, Any], quantity: Any):
+    """Fork (Trade D667): the exchange refuses a single order above its freeze quantity, so paper does too; a
+    fill the broker could never give would overstate what live can do. 0: no limit known. None: allowed."""
+    freeze = get_freeze_qty_for_option(str(order_data.get("symbol") or ""), str(order_data.get("exchange") or ""))
+    quantity = float(quantity or 0)
+    if not 0 < freeze < quantity:
+        return None
+    message = f"Quantity {quantity:g} is above the exchange freeze quantity {freeze}: split the order"
+    return False, {"status": "error", "message": message, "mode": "analyze"}, 400
 
 
 def sandbox_place_order(
@@ -69,6 +82,10 @@ def sandbox_place_order(
         user_id = get_user_id_from_apikey(api_key)
         if not user_id:
             return False, {"status": "error", "message": "Invalid API key", "mode": "analyze"}, 403
+
+        refusal = _freeze_refusal(order_data, order_data.get("quantity"))
+        if refusal:
+            return refusal
 
         # Initialize order manager for user
         order_manager = OrderManager(user_id)
@@ -127,6 +144,10 @@ def sandbox_modify_order(
             new_data["price"] = order_data["price"]
         if "trigger_price" in order_data:
             new_data["trigger_price"] = order_data["trigger_price"]
+
+        refusal = _freeze_refusal(order_data, new_data.get("quantity"))
+        if refusal:
+            return refusal
 
         success, response, status_code = order_manager.modify_order(orderid, new_data)
 
@@ -446,6 +467,7 @@ def sandbox_place_smart_order(
                     product,
                     target_quantity,
                     original_quantity,
+                    user_id,
                 )
         except LockBusy:
             logger.warning(
@@ -476,6 +498,7 @@ def _place_smart_order_locked(
     product,
     target_quantity,
     original_quantity,
+    user_id: str = "",
 ):
     """The body of sandbox_place_smart_order, run holding the position's lock."""
     original_action = order_data.get("action")
@@ -497,8 +520,11 @@ def _place_smart_order_locked(
             current_quantity = pos.get("quantity", 0)
             break
 
+    resting = resting_market_orders(user_id, symbol, exchange, product)
+    current_quantity += sum(map(signed_quantity, resting))
+
     # Special case: position_size=0 with quantity!=0 means fresh trade
-    if target_quantity == 0 and current_quantity == 0 and original_quantity != 0:
+    if target_quantity == 0 and current_quantity == 0 and original_quantity != 0 and not resting:
         # Use the original action and quantity for fresh trade
         action = original_action
         quantity = original_quantity
@@ -531,20 +557,41 @@ def _place_smart_order_locked(
             action = "SELL"
             quantity = abs(quantity_diff)
 
-    # Place the order to reach target position
-    sandbox_order_data = {
-        "symbol": symbol,
-        "exchange": exchange,
-        "action": action,
-        "quantity": quantity,
-        "price": order_data.get("price", 0),
-        "trigger_price": order_data.get("trigger_price", 0),
-        "price_type": order_data.get("price_type", "MARKET"),
-        "product": product,
-        "strategy": order_data.get("strategy", ""),
-    }
+    reducing = quantity <= abs(current_quantity) and (action == "SELL") == (current_quantity > 0)
+    slices = exit_slices(symbol, exchange, int(quantity)) if reducing else [quantity]
+    for size in slices:
+        refusal = _freeze_refusal(order_data, size)
+        if refusal:
+            return refusal
 
-    success, response, status_code = order_manager.place_order(sandbox_order_data)
+    # Place the order to reach target position
+    orderids: list[Any] = []
+    closed = 0
+    for size in slices:
+        sandbox_order_data = {
+            "symbol": symbol,
+            "exchange": exchange,
+            "action": action,
+            "quantity": size,
+            "price": order_data.get("price", 0),
+            "trigger_price": order_data.get("trigger_price", 0),
+            "price_type": order_data.get("price_type", "MARKET"),
+            "product": product,
+            "strategy": order_data.get("strategy", ""),
+        }
+        success, response, status_code = order_manager.place_order(sandbox_order_data)
+        if not success:
+            if closed:
+                response = {**response, "closed_quantity": closed, "orderids": orderids}
+            return success, response, status_code
+        closed += size
+        orderids.append(response.get("orderid"))
+
+    # The side and size come from the position, not from the request: say what was sent, so the
+    # order alert does not repeat the request's placeholder ("BUY, Qty: 0" for an exit).
+    response = {**response, "action": action, "quantity": quantity}
+    if len(slices) > 1:
+        response["orderids"] = orderids
 
     return success, response, status_code
 
@@ -794,11 +841,15 @@ def sandbox_place_gtt_order(
 
     from sandbox.gtt_manager import GTTManager
 
+    refusal = _freeze_refusal(gtt_data, gtt_data.get("quantity"))
+    if refusal:
+        return refusal
+
     return GTTManager(user_id).place_gtt(gtt_data, last_price)
 
 
 def sandbox_modify_gtt_order(
-    trigger_id: str, gtt_data: dict[str, Any], api_key: str
+    trigger_id: str, gtt_data: dict[str, Any], api_key: str, last_price: float = 0
 ) -> tuple[bool, dict[str, Any], int]:
     """Modify an active sandbox GTT."""
     user_id = get_user_id_from_apikey(api_key)
@@ -807,7 +858,11 @@ def sandbox_modify_gtt_order(
 
     from sandbox.gtt_manager import GTTManager
 
-    return GTTManager(user_id).modify_gtt(trigger_id, gtt_data)
+    refusal = _freeze_refusal(gtt_data, gtt_data.get("quantity"))
+    if refusal:
+        return refusal
+
+    return GTTManager(user_id).modify_gtt(trigger_id, gtt_data, last_price)
 
 
 def sandbox_cancel_gtt_order(trigger_id: str, api_key: str) -> tuple[bool, dict[str, Any], int]:

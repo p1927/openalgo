@@ -19,6 +19,7 @@ from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -311,7 +312,12 @@ def close_all_positions(current_api_key, auth):
 
     if positions_response:
         # Loop through each position to close
-        for position in positions_response:
+        book = SquareOff(
+            positions_response,
+            lambda p: p["netqty"],
+            lambda p: p["exch"],
+        )
+        for position in book:
             # Skip if net quantity is zero
             if int(position["netqty"]) == 0:
                 continue
@@ -340,6 +346,9 @@ def close_all_positions(current_api_key, auth):
 
             # Place the order to close the position
             res, response, orderid = place_order_api(place_order_payload, auth)
+            book.sent(orderid)
+        if book.refused:
+            return {"status": "error", "message": book.problem()}, 500
 
     return {"status": "success", "message": "All Open Positions SquaredOff"}, 200
 

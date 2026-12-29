@@ -148,8 +148,11 @@ def test_the_book_reads_each_legs_order_type(monkeypatch):
         "qty2": 3,
         "ord_type2": 1,
     }
-    legs = gtt_data.map_gtt_book({"orderBook": [row]})[0]["legs"]
-    assert [leg["pricetype"] for leg in legs] == ["MARKET", "LIMIT"]
+    # The book is presented low -> high trigger, each leg with its own type:
+    # Fyers' leg2 (700, Limit) comes before leg1 (900, Market).
+    book = gtt_data.map_gtt_book({"orderBook": [row]})[0]
+    assert book["trigger_prices"] == [700.0, 900.0]
+    assert [leg["pricetype"] for leg in book["legs"]] == ["LIMIT", "MARKET"]
 
     # A book from before the field existed reads as Limit.
     del row["ord_type"], row["ord_type2"]

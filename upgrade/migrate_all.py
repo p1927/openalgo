@@ -99,7 +99,7 @@ MIGRATIONS = [
         "Sign in with ChatGPT (removes the retired ChatGPT device sign-in)",
     ),
     ("migrate_alert_log.py", "Chart Alert Log (/trading alerts history)"),
-    ("migrate_qty_freeze_nov_2026.py", "NSE Index Freeze Limits (2 November 2026)"),
+    ("migrate_qty_freeze_dec_2026.py", "NSE Index Freeze Limits (30 November 2026)"),
     ("migrate_muhurat_2026.py", "Diwali Muhurat 2026 Published Timings"),
     ("migrate_broker_keys.py", "Broker Keys, Session Sign-out, Broker Login State and API Plans"),
     ("migrate_alert_channels.py", "Alert Channels (/alerts, Slack and Discord webhooks)"),
@@ -110,7 +110,6 @@ MIGRATIONS = [
     ("migrate_password_reset_grants.py", "Password Reset Grants (single-use, expiring resets)"),
     ("migrate_sandbox_charges.py", "Sandbox Brokerage and Statutory Charges"),
     ("migrate_device_auth.py", "Device Sign-in (mobile and TV apps; off until Admin turns it on)"),
-    ("migrate_chart_sync.py", "Chart Sync (web chart setup for devices)"),
     ("migrate_fo_close_dec_2026.py", "NFO and BFO Close at 15:45 (7 December 2026)"),
     ("migrate_alert_openalgo_updates.py", "OpenAlgo Updates Alert Group on Saved Channels"),
     ("migrate_agent_approval_levels.py", "Agent Approval Levels for Every Tool"),
@@ -118,6 +117,8 @@ MIGRATIONS = [
     ("migrate_strategy_book_modes.py", "Strategy Book Keeps Live and Sandbox Apart"),
     ("migrate_replay_run_id.py", "Sandbox Replay Ownership Columns"),
     ("migrate_sandbox_average_price.py", "Sandbox Average Price Precision"),
+    ("migrate_broker_timestamp.py", "Sandbox DAY Order Session Column"),
+    ("migrate_chart_sync.py", "Chart Sync (web chart setup for devices)"),
 ]
 
 # Legacy migrations historically used non-zero exits for best-effort warnings,
@@ -145,6 +146,8 @@ REQUIRED_MIGRATIONS = frozenset(
         "migrate_agent_send_places.py",
         # Without its columns every sandbox order is refused.
         "migrate_replay_run_id.py",
+        # Without its column every sandbox order is refused.
+        "migrate_broker_timestamp.py",
         # Not migrate_chart_sync.py: the app creates its tables at startup, and
         # a feature traders without a device never use must not stop an
         # upgrade or a Docker start when its script fails.

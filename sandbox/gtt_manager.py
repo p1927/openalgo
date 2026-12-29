@@ -46,6 +46,7 @@ from sandbox.position_locks import try_position_lock
 from sandbox.position_manager import expired_contract_refusal
 from sandbox.replay_pass import end_previous_pass, held_contract_refusal
 from utils.logging import get_logger
+from utils.symbol_utils import is_future, is_option
 
 logger = get_logger(__name__)
 
@@ -75,6 +76,13 @@ def _claim_timeout_seconds() -> int:
             f"gtt_claim_timeout_sec is not an integer; using {DEFAULT_CLAIM_TIMEOUT_SEC}s"
         )
         return DEFAULT_CLAIM_TIMEOUT_SEC
+
+
+def _leg_refusal(symbol, exchange, legs) -> str | None:
+    """A GTT the exchange's rules refuse (an index, a price off the tick), before anything is staged."""
+    from sandbox.order_manager import exchange_rule_refusal
+
+    return exchange_rule_refusal(symbol, exchange, *(leg[k] for leg in legs for k in ("trigger_price", "price")))
 
 
 def _oco_margin_mode() -> str:
@@ -162,20 +170,27 @@ class GTTManager:
     # -- placement ---------------------------------------------------------
 
     def _leg_margin(self, symbol, exchange, product, quantity, price, action):
-        """Margin one leg would need if it fired.
+        """Margin one leg would need if it fired: the order rule, so a leg that only closes a
+        held position reserves nothing and a protective exit is never refused (D677).
 
         ``price`` must already be a realistic execution price. A MARKET leg
         carries no limit price, so pricing it at 0 reserves nothing and the GTT
         promises an order it cannot fund - see ``_pricing_basis``.
         """
-        margin, error = self.fund_manager.calculate_margin_required(
-            symbol=symbol,
-            exchange=exchange,
-            product=product,
-            quantity=quantity,
-            price=price,
-            action=action,
-        )
+        orders = OrderManager(self.user_id)
+        # A CNC SELL of shares that are not held exits nothing, so it keeps the full reservation.
+        if (
+            action == "SELL"
+            and product == "CNC"
+            and not is_option(symbol, exchange)
+            and not is_future(symbol, exchange)
+            and orders._cnc_sell_rejection(symbol, exchange, product, quantity)
+        ):
+            margin, error = self.fund_manager.calculate_margin_required(
+                symbol, exchange, product, quantity, price, action
+            )
+        else:
+            margin, error = orders._margin_to_block(symbol, exchange, action, product, quantity, price)
         if margin is None:
             return None, error
         return Decimal(str(margin)), None
@@ -212,7 +227,12 @@ class GTTManager:
             symbol = gtt_data.get("symbol")
             exchange = gtt_data.get("exchange")
             product = gtt_data.get("product")
+            refusal = _leg_refusal(symbol, exchange, legs)
+            if refusal:
+                return False, {"status": "error", "mode": "analyze", "message": refusal}, 400
             trigger_type = "two-leg" if len(legs) == 2 else "single"
+            if trigger_type == "single":
+                _take_side_of_price(legs[0], last_price)
 
             refusal = expired_contract_refusal(symbol, exchange)
             if refusal:
@@ -309,6 +329,9 @@ class GTTManager:
                 f"Sandbox GTT {gtt_id} placed for {self.user_id}: {trigger_type} "
                 f"{symbol}/{exchange}, margin blocked {blocked}"
             )
+            from sandbox.replay_range import note_gtt
+
+            note_gtt(gtt)
             _notify_websocket_engine(gtt)
             return True, {"status": "success", "mode": "analyze", "trigger_id": gtt_id}, 200
 
@@ -387,8 +410,15 @@ class GTTManager:
 
     # -- modify / cancel / list -------------------------------------------
 
-    def modify_gtt(self, trigger_id: str, gtt_data: dict) -> tuple[bool, dict, int]:
-        """Re-price an active GTT, reconciling the margin difference."""
+    def modify_gtt(
+        self, trigger_id: str, gtt_data: dict, last_price: float = 0
+    ) -> tuple[bool, dict, int]:
+        """Re-price an active GTT, reconciling the margin difference.
+
+        ``last_price`` is the current LTP, 0 when unknown. A SINGLE trigger that
+        is moved takes its side from it, as a broker comparing with the last
+        price would; otherwise a trigger moved across the market fires at once.
+        """
         try:
             gtt = self._get_active_gtt(trigger_id)
             if gtt is None:
@@ -413,6 +443,10 @@ class GTTManager:
                     400,
                 )
 
+            refusal = _leg_refusal(gtt.symbol, gtt.exchange, legs)
+            if refusal:
+                return False, {"status": "error", "mode": "analyze", "message": refusal}, 400
+
             for leg in legs:
                 margin, error = self._leg_margin(
                     gtt.symbol,
@@ -425,6 +459,10 @@ class GTTManager:
                 if margin is None:
                     return False, {"status": "error", "mode": "analyze", "message": error}, 400
                 leg["margin"] = margin
+
+            # An unmoved trigger keeps its side: it may be crossed and waiting to fire.
+            if gtt.trigger_type == "single" and Decimal(str(legs[0]["trigger_price"])) != gtt.legs[0].trigger_price:
+                _take_side_of_price(legs[0], last_price)
 
             margins = [leg["margin"] for leg in legs]
             if gtt.trigger_type == "two-leg" and _oco_margin_mode() == "max":
@@ -497,6 +535,9 @@ class GTTManager:
                 raise
 
             logger.info(f"Sandbox GTT {trigger_id} modified; margin now {new_blocked}")
+            from sandbox.replay_range import note_gtt
+
+            note_gtt(gtt)
             return True, {"status": "success", "mode": "analyze", "trigger_id": trigger_id}, 200
 
         except Exception as e:
@@ -697,6 +738,7 @@ class GTTManager:
                     "quantity": leg.quantity,
                     "price": float(leg.price or 0),
                     "pricetype": leg.pricetype,
+                    "direction": leg.trigger_direction,
                     "product": leg.product,
                     # The sandbox order this leg placed when it fired; null
                     # until then. Lets the GTT tab show what a trigger produced.
@@ -809,6 +851,14 @@ def try_claim_trigger(leg_id: int) -> bool:
         return False
 
 
+def _take_side_of_price(leg: dict, last_price) -> None:
+    """A SINGLE trigger waits on the side of the market it is on, as a broker comparing it with the last price reads
+    it; otherwise one on the other side of its field's name fires at once. Unknown price: the field's side stands."""
+    price, ltp = Decimal(str(leg["trigger_price"])), Decimal(str(last_price or 0))
+    if ltp > 0 and price != ltp:
+        leg["direction"] = "above" if price > ltp else "below"
+
+
 def _compensate_failed_fire(gtt, leg_id: int, released: Decimal, order_committed: bool) -> None:
     """Undo a fire that did not complete, on every failure path.
 
@@ -871,6 +921,9 @@ def _compensate_failed_fire(gtt, leg_id: int, released: Decimal, order_committed
 
     _revert_parent(gtt.gtt_id)
     _revert_claim(leg_id)
+    from sandbox.replay_range import note_gtt
+
+    note_gtt(gtt)  # rests afresh: the bar that fired it must not fire it again
 
 
 def self_release(gtt, amount: Decimal) -> tuple[bool, str]:
@@ -939,10 +992,13 @@ def _revert_claim(leg_id: int) -> None:
         logger.exception(f"Error reverting GTT leg {leg_id} claim: {e}")
 
 
-def fire_leg(leg_id: int, execution_price=None) -> bool:
+def fire_leg(leg_id: int, execution_price=None, quote=None) -> bool:
     """Place the order for a leg this caller has already claimed.
 
     Must only be called after ``try_claim_trigger(leg_id)`` returned True.
+
+    ``quote`` is the market to place the child order against (a replayed bar's touched
+    price); without it the order reads the current quote.
 
     On success the leg becomes ``triggered``, its sibling (OCO) is cancelled,
     the parent becomes ``triggered`` and the GTT's margin is released - the
@@ -982,10 +1038,10 @@ def fire_leg(leg_id: int, execution_price=None) -> bool:
             )
             _revert_claim(leg_id)
             return False
-        return _fire_claimed_leg(leg, gtt, leg_id, execution_price)
+        return _fire_claimed_leg(leg, gtt, leg_id, execution_price, quote)
 
 
-def _fire_claimed_leg(leg, gtt, leg_id: int, execution_price) -> bool:
+def _fire_claimed_leg(leg, gtt, leg_id: int, execution_price, quote) -> bool:
     """The body of :func:`fire_leg`, run holding the position's lock."""
     # Take the parent atomically, before any irreversible step. Reading
     # gtt_status here would be check-then-act: a cancel landing between the read
@@ -1070,7 +1126,9 @@ def _fire_claimed_leg(leg, gtt, leg_id: int, execution_price) -> bool:
                 return False
             released_ok = True
 
-        success, response, _status = order_manager.place_order(order_payload)
+        success, response, _status = order_manager.place_order(
+            order_payload, prefetched_quote=quote
+        )
 
         if not success:
             message = response.get("message") if isinstance(response, dict) else response

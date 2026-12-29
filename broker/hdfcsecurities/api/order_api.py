@@ -43,6 +43,7 @@ from utils.position_read import (
     refuse_smart_order_on_read_failure,
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -408,7 +409,12 @@ def close_all_positions(current_api_key, auth):
 
     closed = []
     failed = []
-    for position in positions:
+    book = SquareOff(
+        positions,
+        lambda p: p.get("net_qty"),
+        lambda p: _position_symbol(p)[0],
+    )
+    for position in book:
         net_qty = int(float(position.get("net_qty", 0) or 0))
         if net_qty == 0:
             continue
@@ -418,6 +424,7 @@ def close_all_positions(current_api_key, auth):
             security_id = position.get("security_id")
             logger.warning(f"Skipping unresolvable position: {security_id}")
             failed.append(f"{exchange}:{security_id} (symbol not resolvable)")
+            book.sent(False)
             continue
 
         payload = {
@@ -433,6 +440,7 @@ def close_all_positions(current_api_key, auth):
         logger.debug(f"Close position payload: {payload}")
         try:
             response, api_response, orderid = place_order_api(payload, auth)
+            book.sent(orderid)
             logger.debug(f"Close position response: {api_response}")
             # place_order_api rewrites the status code when InvestRight returns
             # an error payload under HTTP 200, so both checks are meaningful.
@@ -443,8 +451,11 @@ def close_all_positions(current_api_key, auth):
                 logger.error(f"Square-off rejected for {exchange}:{symbol}: {reason}")
                 failed.append(f"{exchange}:{symbol} ({reason})")
         except Exception as e:
+            book.sent(False)
             logger.exception(f"Error squaring off {exchange}:{symbol}: {e}")
             failed.append(f"{exchange}:{symbol} ({e})")
+    if book.held:
+        failed.append(book.held_message())
 
     _invalidate_position_cache(auth)
 

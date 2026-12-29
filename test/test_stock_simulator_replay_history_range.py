@@ -24,7 +24,11 @@ class _Client:
 
 
 @pytest.fixture
-def broker(monkeypatch):
+def broker(monkeypatch, tmp_path):
+    # load_sim_config() needs a declared hub, data root and replay day; the bars come from the stub above.
+    monkeypatch.setenv("TRADE_STACK_HUB_DIR", str(tmp_path))
+    monkeypatch.setenv("NSE_REPLAY_DATE", SIM_NOW[:10])
+    monkeypatch.setenv("NSE_REPLAY_DATA_ROOT", str(tmp_path))
     from trade_integrations.stock_simulator.catalog import ReplayCatalog
 
     stamps = pd.to_datetime([f"{d} 10:00" for d in DAYS]).tz_localize("Asia/Kolkata")

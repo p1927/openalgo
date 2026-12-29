@@ -192,6 +192,22 @@ function refused(err: unknown): boolean {
   return status !== undefined && status >= 400 && status < 500 && status !== 408
 }
 
+export const UNKNOWN_CHANGE_NOTICE =
+  'No clear answer from the server: the request may have gone through. Check the order book and positions before sending it again.'
+
+/**
+ * What to say when a change to an order or a position (modify, cancel, close, approve) failed: the server's
+ * own words when it gave some, `fallback` when it clearly refused, and otherwise that it may have happened.
+ */
+export function failedChange(
+  error: unknown,
+  said: string | null | undefined,
+  fallback: string
+): string {
+  if (said) return said
+  return refused(error) ? fallback : UNKNOWN_CHANGE_NOTICE
+}
+
 export function useBasketSubmit() {
   const [submitting, setSubmitting] = useState(false)
   const [sent, setSent] = useState(false)

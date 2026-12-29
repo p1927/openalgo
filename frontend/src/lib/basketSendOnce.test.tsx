@@ -1,8 +1,10 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { apiClient } from '@/api/client'
 import { tradingApi } from '@/api/trading'
 import { ExecutePlanWizard } from '@/components/strategy-builder/ExecutePlanWizard'
 import { ExecuteBasketDialog } from '@/components/trading/ExecuteBasketDialog'
+import { failedChange } from '@/lib/basketExecution'
 import type { StrategyLeg } from '@/lib/strategyMath'
 import { showToast } from '@/utils/toast'
 
@@ -156,5 +158,72 @@ describe('a basket is sent once', () => {
     expect(showToast.success).not.toHaveBeenCalled()
     tryAgain()
     expect(single).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the plan wizard', () => {
+  beforeEach(() => {
+    vi.mocked(apiClient.post).mockClear()
+    single.mockReset()
+  })
+
+  it('asks for margin with the account key, as the endpoint requires', async () => {
+    await wizardToConfirm()
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/margin',
+      expect.objectContaining({ apikey: 'k', positions: expect.any(Array) })
+    )
+  })
+
+  it('asks for margin once while only the prices move', async () => {
+    const wizard = (price: number) => (
+      <ExecutePlanWizard
+        open
+        onOpenChange={vi.fn()}
+        legs={[{ ...leg, price }]}
+        exchange="NFO"
+        planName="plan"
+        implementationSteps={[]}
+        planKind="options"
+        apiKey="k"
+      />
+    )
+    const view = render(wizard(10))
+    await next()
+    view.rerender(wizard(11))
+    view.rerender(wizard(12))
+    await screen.findByText('₹1,000')
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+  })
+
+  it('names the stock order it placed', async () => {
+    single.mockResolvedValue({ status: 'success', orderid: '2612' } as never)
+    await wizardToConfirm('stock')
+    fireEvent.click(screen.getByRole('button', { name: 'Place order' }))
+    expect(await screen.findByText('Order 2612')).toBeInTheDocument()
+  })
+})
+
+describe('what a failed order change says', () => {
+  const answered = (status: number) => ({ response: { status } })
+
+  it('gives the words of the server when it has them', () => {
+    expect(failedChange(answered(500), 'No such order', 'Failed')).toBe('No such order')
+  })
+
+  it('says it was refused only on a clear refusal', () => {
+    expect(failedChange(answered(400), undefined, 'Failed to cancel order')).toBe(
+      'Failed to cancel order'
+    )
+  })
+
+  it.each([
+    new Error('Network Error'),
+    answered(500),
+    answered(408),
+  ])('says the outcome is unknown for a lost or broken reply', (error) => {
+    expect(failedChange(error, undefined, 'Failed to cancel order')).toMatch(
+      /may have gone through/
+    )
   })
 })

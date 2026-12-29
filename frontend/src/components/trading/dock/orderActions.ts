@@ -15,6 +15,7 @@
  */
 
 import { tradingApi } from '@/api/trading'
+import { failedChange } from '@/lib/basketExecution'
 import type { AppMode } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
 import type { DockOrder, DockPosition } from './blotter'
@@ -31,12 +32,12 @@ export interface OrderActionContext {
 }
 
 /**
- * The trader-facing reason out of an API error, falling back to the
- * transport's message.
+ * The trader-facing reason out of an API error. With no words from the server it
+ * is the transport's message for a clear refusal, else that it may have happened.
  */
 export function apiErrorMessage(e: unknown): string {
   const err = e as { response?: { data?: { message?: string } }; message?: string }
-  return err.response?.data?.message || err.message || 'Request failed'
+  return failedChange(e, err.response?.data?.message, err.message || 'Request failed')
 }
 
 /** Whether the analyzer_update handler already toasts this failure. */

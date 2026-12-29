@@ -23,12 +23,23 @@ from sqlalchemy import update
 # Add parent directory to path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from database.sandbox_db import SandboxPositions, SandboxTrades, db_session, get_config
+from database.sandbox_db import (
+    SandboxOrders,
+    SandboxPositions,
+    SandboxTrades,
+    db_session,
+    get_config,
+)
 from database.token_db import get_symbol_info
 from sandbox.fund_manager import FundManager
 from sandbox.holdings_manager import HoldingsManager
 from sandbox.position_locks import holds_position_lock, position_lock  # noqa: F401 (re-exported)
-from sandbox.session_boundary import IST, last_session_expiry_local, last_session_expiry_utc
+from sandbox.session_boundary import (
+    IST,
+    day_order_lapsed,
+    last_session_expiry_local,
+    last_session_expiry_utc,
+)
 from services.contract_session import EXPIRY_DAY_RULE_EXCHANGES, contract_session_window
 from services.market_data_service import get_market_data_service
 from services.quotes_service import get_multiquotes, get_quotes
@@ -436,9 +447,9 @@ def settle_expired_position(position) -> bool:
         logger.info(f"Expired position {position.symbol} was settled or changed elsewhere")
         return False
 
-    from sandbox.replay_pass import of_current_pass
+    from sandbox.replay_pass import may_settle_expired
 
-    if not of_current_pass(position):
+    if not may_settle_expired(position):
         db_session.rollback()  # release the claim's write lock
         return False  # a replay's clock does not expire what it did not make
 
@@ -460,6 +471,26 @@ def settle_expired_position(position) -> bool:
     logger.info(f"Expired position {symbol} settled for user {position.user_id}")
     _notify_position_feed_closed(position.user_id, symbol, position.exchange)
     return True
+
+
+def resting_market_orders(user_id, symbol, exchange, product) -> list:
+    """MARKET orders accepted but not yet filled (no usable quote yet, Trade D671). They are on their way to the
+    position, so a close or a smart order counts them: sizing from the row alone sent the same quantity again."""
+    from broker.stock_simulator.api.expiry_reference import expiry_reference_now
+
+    rows = (
+        SandboxOrders.query.filter_by(
+            user_id=user_id, symbol=symbol, exchange=exchange, product=product,
+            price_type="MARKET", order_status="open",
+        )
+        .populate_existing()
+        .all()
+    )
+    return [order for order in rows if not day_order_lapsed(order, expiry_reference_now())]
+
+
+def signed_quantity(order) -> int:
+    return order.quantity if order.action == "BUY" else -order.quantity
 
 
 class PositionManager:
@@ -1134,6 +1165,19 @@ class PositionManager:
             # Determine action (opposite of current position)
             action = "SELL" if position.quantity > 0 else "BUY"
             quantity = abs(position.quantity)
+            closing = [o for o in resting_market_orders(self.user_id, symbol, exchange, product) if o.action == action]
+            quantity -= sum(o.quantity for o in closing)
+            if quantity <= 0:
+                return (
+                    True,
+                    {
+                        "status": "success",
+                        "message": f"A close order for {symbol} is already waiting for a price",
+                        "orderid": closing[-1].orderid,
+                        "mode": "analyze",
+                    },
+                    200,
+                )
 
             # Create market order to close position
             from sandbox.order_manager import OrderManager

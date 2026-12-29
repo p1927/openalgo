@@ -26,7 +26,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 NOT_RUN = Path(__file__).with_name("ci_test_files_not_run.txt")
 
-REASONS = frozenset({"manual", "script", "unreviewed"})
+REASONS = frozenset({"manual", "script", "trade", "unreviewed"})
 
 _NAMED = re.compile(r"(?<![\w.-])(?:\./)?(test/[\w*?\[\]/.-]+?\.py)(?![\w.])")
 

@@ -31,6 +31,7 @@ from utils.position_read import (
     refuse_smart_order_on_read_failure,
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -341,13 +342,19 @@ def close_all_positions(current_api_key, auth):
         return {"message": "No Open Positions Found"}, 200
 
     failed = []
-    for position in positions:
+    book = SquareOff(
+        positions,
+        lambda p: _f(p.get("quantity")),
+        lambda p: oa_exchange_for(p.get("exchange")),
+    )
+    for position in book:
         ticker = position.get("ticker")
         oa_exchange = oa_exchange_for(position.get("exchange"))
         symbol = get_oa_symbol(brsymbol=split_ticker(ticker), exchange=oa_exchange)
         if not symbol:
             logger.error(f"Square-off skipped, symbol not in master contract: {ticker}")
             failed.append(f"{ticker}: not in the master contract")
+            book.sent(False)
             continue
         quantity = from_vortex_quantity(
             position.get("quantity"),
@@ -365,9 +372,12 @@ def close_all_positions(current_api_key, auth):
             "quantity": str(abs(quantity)),
         }
         _, api_response, orderid = place_order_api(order, auth)
+        book.sent(orderid)
         logger.debug(f"Rupeezy square-off response: {api_response}")
         if not orderid:
             failed.append(f"{symbol}: {api_response.get('message', 'order rejected')}")
+    if book.held:
+        failed.append(book.held_message())
 
     _invalidate_position_cache(auth)
     if failed:

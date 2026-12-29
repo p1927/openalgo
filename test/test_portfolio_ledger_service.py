@@ -281,6 +281,11 @@ class TestClosedTradeLog:
 
 
 class TestGetStrategyPerformance:
+    @pytest.fixture(autouse=True)
+    def no_charges(self, monkeypatch):
+        """These check the statistics; test_portfolio_ledger_money.py checks the charges."""
+        monkeypatch.setattr("services.portfolio_ledger_service._round_trip_charges", lambda t, m: 0.0)
+
     def test_no_trades_returns_empty_shape_not_an_error(self, user_id):
         from services.portfolio_ledger_service import get_strategy_performance
 

@@ -40,7 +40,12 @@ from database.sandbox_db import (
 from database.strategy_book_db import clear_sandbox_book
 from database.token_db import get_symbol_info
 from utils.logging import get_logger
-from sandbox.margin_rule import MarginRuleError, positive_price, short_option_margin
+from sandbox.margin_rule import (
+    MarginRuleError,
+    expiry_day_elm,
+    positive_price,
+    short_option_margin,
+)
 from utils.symbol_utils import is_future, is_option
 
 logger = get_logger(__name__)
@@ -419,6 +424,50 @@ class FundManager:
         """
         return apply_funds_change(self.user_id, compute, ensure=self._ensure_funds_initialized)
 
+    def open_loss(self) -> Decimal:
+        """Mark-to-market loss on open positions that margin must still cover (zero or more).
+
+        A broker takes it out of available margin at once. Profits offset it and never add
+        headroom. A long option or delivery equity is paid for in full when bought, so its
+        loss is already covered; only its profit counts, as a hedge's offset.
+        """
+        net = Decimal("0")
+        p = SandboxPositions
+        # Columns, not entities: nothing a caller has changed and not flushed is reloaded.
+        rows = db_session.query(p.symbol, p.exchange, p.product, p.quantity, p.pnl).filter(
+            p.user_id == self.user_id, p.quantity != 0
+        )
+        for position in rows:
+            pnl = Decimal(str(position.pnl or 0))
+            if position.exchange in ("NSE", "BSE"):
+                paid_in_full = position.product != "MIS" and position.quantity > 0
+            else:
+                paid_in_full = position.quantity > 0 and is_option(position.symbol, position.exchange)
+            net += max(pnl, Decimal("0")) if paid_in_full else pnl
+        return max(-net, Decimal("0")) + self._unpaid_expiry_elm()
+
+    def _unpaid_expiry_elm(self) -> Decimal:
+        """The expiry-day ELM a short index option carried into today never paid (D677).
+
+        What today's sale would block, less what the position has blocked: a short sold today
+        already holds it, so owes nothing.
+        """
+        owed = Decimal("0")
+        p = SandboxPositions
+        rows = db_session.query(p.symbol, p.exchange, p.quantity, p.margin_blocked).filter(
+            p.user_id == self.user_id, p.quantity < 0
+        )
+        for symbol, exchange, quantity, blocked in rows:
+            # A strike of 1 only asks whether the contract owes any ELM today.
+            if not is_option(symbol, exchange) or not expiry_day_elm(symbol, exchange, 1, 1):
+                continue
+            strike = get_symbol_info(symbol, exchange).strike
+            required = short_option_margin(
+                strike, -quantity, Decimal("0"), get_config("option_sell_notional_leverage", "16")
+            ) + expiry_day_elm(symbol, exchange, strike, -quantity)
+            owed += max(required - Decimal(str(blocked or 0)), Decimal("0"))
+        return owed
+
     def check_margin_available(self, required_margin):
         """Check if user has sufficient margin available"""
         try:
@@ -429,13 +478,15 @@ class FundManager:
 
             required_margin = Decimal(str(required_margin))
 
-            if funds.available_balance >= required_margin:
+            loss = self.open_loss()
+            available = funds.available_balance - loss
+            if available >= required_margin:
                 return True, "Sufficient margin available"
             else:
-                shortage = required_margin - funds.available_balance
+                shortage = required_margin - available
                 return (
                     False,
-                    f"Insufficient funds. Required: ₹{required_margin}, Available: ₹{funds.available_balance}, Shortage: ₹{shortage}",
+                    f"Insufficient funds. Required: ₹{required_margin}, Available: ₹{available} (after ₹{loss} of open losses and unpaid expiry-day margin), Shortage: ₹{shortage}",
                 )
 
         except Exception as e:
@@ -483,7 +534,7 @@ class FundManager:
             # check-then-act, and rowcount tells us which of the two happened.
             stmt = update(SandboxFunds).where(SandboxFunds.user_id == self.user_id)
             if delta > 0:
-                stmt = stmt.where(SandboxFunds.available_balance >= delta)
+                stmt = stmt.where(SandboxFunds.available_balance >= delta + self.open_loss())
             else:
                 # Releasing more than is actually reserved would drive
                 # used_margin negative and credit the difference as available
@@ -774,7 +825,7 @@ class FundManager:
             logger.exception(f"Error crediting sale proceeds for user {self.user_id}: {e}")
             return False, f"Error crediting sale proceeds: {str(e)}"
 
-    def stage_charges(self, amount, description="", log=True):
+    def stage_charges(self, amount, description="", log=True, count_today=True):
         """Take a fill's brokerage and statutory charges out of the balance, WITHOUT committing.
 
         The execution engine stages this inside the transaction that claims the
@@ -797,6 +848,7 @@ class FundManager:
             amount: The charge; never negative.
             description: For the log line.
             log: Log the debit here.
+            count_today: False for a charge of an earlier session (MIS catch-up).
 
         Returns:
             ``(ok, message)``. Nothing is committed.
@@ -815,7 +867,8 @@ class FundManager:
                 {
                     "available_balance": funds["available_balance"] - amount,
                     "total_charges": (funds["total_charges"] or Decimal("0.00")) + amount,
-                    "today_charges": (funds["today_charges"] or Decimal("0.00")) + amount,
+                    "today_charges": (funds["today_charges"] or Decimal("0.00"))
+                    + (amount if count_today else Decimal("0.00")),
                 },
             )
 
@@ -912,7 +965,7 @@ class FundManager:
                     quantity,
                     trade_value,
                     get_config("option_sell_notional_leverage", "16"),
-                )
+                ) + expiry_day_elm(symbol, exchange, symbol_obj.strike, quantity)
 
             logger.debug(
                 f"Margin for {symbol} {exchange} {product} {action}: ₹{margin} (Trade value: ₹{trade_value}, Leverage: {leverage}x)"

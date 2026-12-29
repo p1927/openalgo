@@ -21,11 +21,13 @@ later cycle. The old code paid full price for doing nothing at all.
 import time
 import uuid
 from datetime import datetime
+from unittest.mock import MagicMock
 
 import pytest
 import pytz
 
 from database.sandbox_db import SandboxOrders, db_session
+from sandbox import execution_engine
 from sandbox.execution_engine import ExecutionEngine
 
 IST = pytz.timezone("Asia/Kolkata")
@@ -122,3 +124,16 @@ def test_cycle_cost_is_flat_in_queue_depth(backlog, offline_engine):
         f"cycle grew from {small:.2f}s at 10 orders to {large:.2f}s at "
         f"{BACKLOG_SIZE}; cost is scaling with queue depth again"
     )
+
+
+def test_gtts_are_checked_with_no_pending_order(monkeypatch):
+    """A GTT resting alone must still be evaluated on the polling engine."""
+    orders = MagicMock()
+    orders.query.filter.return_value.all.return_value = []
+    monkeypatch.setattr(execution_engine, "SandboxOrders", orders)
+    checked = []
+    monkeypatch.setattr(ExecutionEngine, "_check_pending_gtts", lambda self: checked.append(1))
+
+    ExecutionEngine().check_and_execute_pending_orders()
+
+    assert checked == [1]

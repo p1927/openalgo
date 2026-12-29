@@ -91,6 +91,7 @@ import {
   type WorkspacePane,
 } from 'openalgo-charts/workspace'
 import { API_BASE_URL } from '@/api/basePath'
+import { UNKNOWN_CHANGE_NOTICE } from '@/lib/basketExecution'
 import { deliverAlert, deliveryOf, readySound } from './alertDelivery'
 import { reportFire } from './alertLog'
 import type { AlertFacts } from './alertMessage'
@@ -226,7 +227,7 @@ export interface DrawStats {
 }
 
 import type { AgentChartCommand } from '@/lib/agent/stream'
-import type { AppMode, ThemeMode } from '@/stores/themeStore'
+import { type AppMode, type ThemeMode, useThemeStore } from '@/stores/themeStore'
 import {
   type AlertChart,
   type AlertDrawings,
@@ -339,22 +340,57 @@ export type ToastKind = 'ok' | 'err' | ''
 /** Semi-Auto took the order into Action Center: nothing is placed and nothing failed. */
 export class OrderQueued extends Error {}
 
+/** A chart read that has not answered by now is given up, so it cannot hold the exit button. */
+const READ_TIMEOUT_MS = 30_000
+
 /**
- * The trade feed's `fetch`. A Semi-Auto reply has no orderid, which the feed reports only as
- * "placeorder returned no orderid", so it is recognised here, while the reply body is still readable.
+ * The trade feed's `fetch`. An Analyze screen says so on every new order, as `sendConfirmedOrder`
+ * does, so the server refuses (409) rather than send it live if the mode was switched elsewhere.
+ * A Semi-Auto reply has no orderid, which the feed reports only as "placeorder returned no
+ * orderid", so it is recognised here, while the reply body is still readable.
+ * The feed's reads time out; its order sends never do.
  */
-export const queueAwareFetch: typeof fetch = async (input, init) => {
-  const res = await fetch(input, init)
-  if (res.ok && String(input).endsWith('/api/v1/placeorder')) {
-    const body = await res
-      .clone()
-      .json()
-      .catch(() => null)
-    if (body?.status === 'success' && body.mode === 'semi_auto') {
-      throw new OrderQueued(body.message || 'Order queued for approval in Action Center')
+export function orderFeedFetch(isPaper: () => boolean, closes = false): typeof fetch {
+  return async (input, init) => {
+    const newOrder = String(input).endsWith('/api/v1/placeorder')
+    const read = /\/api\/v1\/(orderbook|analyzer\/)$/.test(String(input))
+    const extra = {
+      ...(isPaper() && { require_analyze: true }),
+      // A queued close is checked against the position again when it is approved.
+      ...(closes && { reduce_only: true }),
     }
+    const res = await fetch(
+      input,
+      newOrder && Object.keys(extra).length
+        ? { ...init, body: JSON.stringify({ ...JSON.parse(String(init?.body)), ...extra }) }
+        : read
+          ? { ...init, signal: AbortSignal.timeout(READ_TIMEOUT_MS) }
+          : init
+    )
+    if (newOrder && res.status === 409) void useThemeStore.getState().syncAppMode()
+    if (newOrder && res.ok) {
+      const body = await res
+        .clone()
+        .json()
+        .catch(() => null)
+      if (body?.status === 'success' && body.mode === 'semi_auto') {
+        throw new OrderQueued(body.message || 'Order queued for approval in Action Center')
+      }
+    }
+    return res
   }
-  return res
+}
+
+/**
+ * A lost reply, a 408/5xx, or a reply without an orderid may have reached the server; the trade
+ * feed's other throws refused before or at the server.
+ */
+function outcomeUnknown(e: unknown): boolean {
+  const raw = String((e as Error)?.message ?? e)
+  return (
+    !raw.startsWith('openalgo-charts:') ||
+    /returned no orderid|(placeorder|modifyorder|cancelorder) failed \((408|5\d\d)\)/.test(raw)
+  )
 }
 
 /** Broker order shape stored per on-chart line (subset shared by book + WS). */
@@ -1302,6 +1338,7 @@ export class TradingTerminal {
   /** The request whose symbol/interval metadata the current chart was built for. */
   private chartDataKey: string | null = null
   private trade: TradeFeedInstance | null = null
+  private closer: TradeFeedInstance | null = null
   private builder: CandleBuilder | null = null
   /** The expression on the chart, when the pane shows a combination rather than an instrument. */
   private expr: SymbolExpression | null = null
@@ -1421,6 +1458,12 @@ export class TradingTerminal {
   private armed = false
   /** When the last armed order left, for the double-fire cooldown. */
   private lastFireAt = 0
+  /** A position close is on its way; a second click would reverse the position. */
+  private exiting = false
+  /** `exchange:symbol` to the `product:net` a close was sent for, while the book still shows it. */
+  private closeSent = new Map<string, string>()
+  /** The sent close a second click has been warned about; the click after may send again. */
+  private resendAsked = ''
   /** The theme the live chart was built with; the trade buttons derive from it. */
   private chartTheme: ChartTheme | null = null
 
@@ -1784,15 +1827,22 @@ export class TradingTerminal {
   /* ── OpenAlgo REST gateway (public /api/v1, apikey in body) ───────────── */
   async api<T = { status?: string; message?: string; data?: unknown; mode?: string }>(
     path: string,
-    body: Record<string, unknown> = {}
+    body: Record<string, unknown> = {},
+    signal?: AbortSignal
   ): Promise<T> {
     // react-doctor-disable-next-line react-doctor/no-fetch-response-used-without-status-check -- a failed status throws on the next line (!res.ok || j.status === 'error'); the body is read first only for the server's message
     const res = await fetch(`${API_BASE_URL}/api/v1/${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ apikey: this.apiKey, ...body }),
+      signal,
     })
-    const j = (await res.json().catch(() => ({}))) as T & { status?: string; message?: string }
+    const j = (await res.json().catch(() => {
+      signal?.throwIfAborted() // a body cut off by the timeout is not an empty reply
+      // Nor is any other unreadable body: read as one, a position book says flat.
+      if (res.ok) throw new Error(`${path} reply could not be read`)
+      return {}
+    })) as T & { status?: string; message?: string }
     if (!res.ok || j.status === 'error')
       throw new Error(j.message || `${path} failed (${res.status})`)
     return j
@@ -1821,6 +1871,14 @@ export class TradingTerminal {
   }
   private toast(msg: string, kind: ToastKind = '') {
     this.cb.onToast(msg, kind)
+  }
+
+  /** A failed order, modify or cancel from the chart, never worded as failed when it may not have. */
+  private toastSendError(e: unknown) {
+    if (e instanceof OrderQueued) return this.toast(this.cleanError(e))
+    const said = this.cleanError(e)
+    this.toast(outcomeUnknown(e) ? UNKNOWN_CHANGE_NOTICE : said, 'err')
+    this.pollBook()
   }
 
   private tradeMode(): AppMode {
@@ -2255,6 +2313,11 @@ export class TradingTerminal {
       this.chart.removePrimitive(this.posLine)
       this.posLine = null
     }
+    if (this.sym) {
+      const key = `${this.sym.exchange}:${this.sym.symbol}`
+      const shown = pos && `${pos.product ?? ''}:${Number(pos.quantity)}`
+      if (this.closeSent.get(key) !== shown) this.closeSent.delete(key)
+    }
     this.position = pos
       ? {
           net: Number(pos.quantity),
@@ -2312,18 +2375,27 @@ export class TradingTerminal {
       /* transient */
     }
     try {
-      const j = await this.api<{ data?: Record<string, unknown>[] }>('positionbook')
-      this.renderPosition(
-        (j.data || []).find(
-          (p) =>
-            p.symbol === this.sym!.symbol &&
-            p.exchange === this.sym!.exchange &&
-            Number(p.quantity) !== 0
-        )
-      )
+      this.renderPosition(await this.readPosition())
     } catch {
       /* transient */
     }
+  }
+
+  /** This chart's open position in the book, or undefined when flat. Throws when unreadable. */
+  private async readPosition() {
+    const j = await this.api<{ data?: Record<string, unknown>[] }>(
+      'positionbook',
+      {},
+      AbortSignal.timeout(READ_TIMEOUT_MS)
+    )
+    // A 200 with no list is not a flat book: read as one, the line goes and the close says it moved.
+    if (!Array.isArray(j.data)) throw new Error('positionbook reply could not be read')
+    return j.data.find(
+      (p) =>
+        p.symbol === this.sym!.symbol &&
+        p.exchange === this.sym!.exchange &&
+        Number(p.quantity) !== 0
+    )
   }
 
   /* real order quantity (lots × lotsize for derivatives) */
@@ -2420,7 +2492,7 @@ export class TradingTerminal {
       this.toast(`placed ${summary} (id ${r.orderId})`, 'ok')
       this.pollBook()
     } catch (e) {
-      this.toast(this.cleanError(e), e instanceof OrderQueued ? '' : 'err')
+      this.toastSendError(e)
     }
   }
 
@@ -2453,37 +2525,112 @@ export class TradingTerminal {
       return { orderId: r.orderId }
     } catch (e) {
       if (e instanceof OrderQueued) return { mode: 'semi_auto' }
-      // A lost reply, a 408/5xx, or a reply without an orderid may have
-      // reached the server; the feed's other throws refused before or at the server.
-      const raw = String((e as Error)?.message ?? e)
-      const outcomeUnknown =
-        !raw.startsWith('openalgo-charts:') ||
-        /returned no orderid|placeorder failed \((408|5\d\d)\)/.test(raw)
-      throw Object.assign(new Error(this.cleanError(e)), { outcomeUnknown })
+      throw Object.assign(new Error(this.cleanError(e)), { outcomeUnknown: outcomeUnknown(e) })
     }
   }
 
   async exitPosition() {
     if (this.refuseWhileReplaying()) return
-    if (!this.trade || !this.position || !this.sym) return
-    const qty = Math.abs(this.position.net)
-    const side: OrderSide = this.position.net > 0 ? 'SELL' : 'BUY'
+    if (!this.trade || !this.closer || !this.position || !this.sym) return
+    if (this.exiting) {
+      this.toast('Still checking the last close, so this click did nothing.', 'err')
+      return
+    }
+    const key = `${this.sym.exchange}:${this.sym.symbol}`
+    const shown = `${this.position.product}:${this.position.net}`
+    // A queued or unanswered close, or a lagging book, leaves the old position on
+    // screen: say so first, and send another only on the click after.
+    const resend = this.closeSent.get(key) === shown
+    if (resend && this.resendAsked !== `${key}:${shown}`) {
+      this.resendAsked = `${key}:${shown}`
+      this.toast(
+        'A close was already sent for this position. Check the order book (in semi-auto, the Action Center); close again to send another.',
+        'err'
+      )
+      return
+    }
+    this.exiting = true
+    // Another symbol on the chart by the time a read returns: its ticket must not be offered.
+    const moved = () => {
+      if (this.sym?.symbol === symbol && this.sym.exchange === exchange) return false
+      this.toast(`The chart moved off ${symbol}, so no close was sent for it.`, 'err')
+      return true
+    }
+    const { net, product: held } = this.position
+    const side: OrderSide = net > 0 ? 'SELL' : 'BUY'
+    const product = (held || this.product) as 'CNC' | 'NRML' | 'MIS'
+    const { symbol, exchange } = this.sym
     try {
+      // A MARKET close still waiting to fill has spoken for that much of the position.
+      let qty = Math.abs(net)
+      try {
+        for (const o of await this.trade.getOrders())
+          if (
+            (o.status === 'working' || o.status === 'pending') &&
+            o.type === 'MARKET' &&
+            o.side === side &&
+            o.symbol === symbol &&
+            o.exchange === exchange &&
+            o.product === product
+          )
+            qty -= o.qty - o.filledQty
+      } catch (e) {
+        // No answer in time: a close may be waiting there, so send nothing.
+        if ((e as Error).name === 'TimeoutError') {
+          this.toast(
+            'The order book did not answer, so no close was sent. Check it, then close again.',
+            'err'
+          )
+          return
+        }
+        /* an unreadable order book must not block an exit */
+      }
+      // The line may be stale (closed elsewhere, or an earlier close filled), and sending the
+      // shown size then would open a reverse position: read the position, or send nothing. Read
+      // after the order book, so a close that fills between the two reads shows as a change.
+      let now: Record<string, unknown> | undefined
+      try {
+        now = await this.readPosition()
+      } catch {
+        if (moved()) return
+        // Not the Positions page: its closes read the same book and refuse too.
+        this.toast(
+          `The position could not be read, so no close was sent. Close it in your broker's app, or place a ${side} order from this chart for no more than your broker shows ${net > 0 ? 'you hold' : 'you are short'}.`,
+          'err'
+        )
+        return
+      }
+      if (moved()) return
+      this.renderPosition(now)
+      if (!now || `${now.product ?? ''}:${Number(now.quantity)}` !== shown) {
+        this.toast('The position has changed, so no close was sent.', 'err')
+        return
+      }
+      this.resendAsked = ''
+      if (qty <= 0) {
+        this.toast('A close order is already waiting to fill. Check the order book.', 'err')
+        return
+      }
       // Square off with a plain market placeorder (opposite side, position qty) —
       // never placesmartorder.
-      await this.trade.place({
-        symbol: this.sym.symbol,
-        exchange: this.sym.exchange,
+      await this.closer.place({
+        symbol,
+        exchange,
         side,
         type: 'MARKET',
         qty,
-        product: (this.position.product || this.product) as 'CNC' | 'NRML' | 'MIS',
+        product,
         mode: this.tradeMode(),
       })
-      this.toast('position closed', 'ok')
-      this.pollBook()
+      this.closeSent.set(key, shown)
+      this.toast('close order sent', 'ok')
+      // Held until the book is re-read, so the next click sees the closed position.
+      await this.pollBook()
     } catch (e) {
-      this.toast(this.cleanError(e), e instanceof OrderQueued ? '' : 'err')
+      if (e instanceof OrderQueued || outcomeUnknown(e)) this.closeSent.set(key, shown)
+      this.toastSendError(e)
+    } finally {
+      this.exiting = false
     }
   }
 
@@ -2887,10 +3034,7 @@ export class TradingTerminal {
         const stop = rec.order.type === 'SL' || rec.order.type === 'SL-M'
         this.trade!.modify(oid, stop ? { triggerPrice: px } : { price: px })
           .then(() => this.pollBook())
-          .catch((e) => {
-            this.toast(this.cleanError(e), 'err')
-            this.pollBook()
-          })
+          .catch((e) => this.toastSendError(e))
       }
     )
     this.chart.subscribeClick((id) => {
@@ -2905,7 +3049,7 @@ export class TradingTerminal {
             this.toast(`order ${oid} cancelled`, 'ok')
             this.pollBook()
           })
-          .catch((e) => this.toast(this.cleanError(e), 'err'))
+          .catch((e) => this.toastSendError(e))
       }
     })
     if (this.cb.onContextMenu) {
@@ -8080,12 +8224,16 @@ export class TradingTerminal {
       },
     })
     this.cachedBars = withBarCache(this.rest, { ttlMs: 10 * 60_000 })
-    this.trade = new OpenAlgoTradeFeed({
-      baseUrl: '',
-      apiKey: this.apiKey,
-      strategy: STRATEGY,
-      fetchImpl: queueAwareFetch,
-    })
+    const feed = (closes: boolean) =>
+      new OpenAlgoTradeFeed({
+        baseUrl: '',
+        apiKey: this.apiKey,
+        strategy: STRATEGY,
+        fetchImpl: orderFeedFetch(() => this.tradeMode() === 'analyzer', closes),
+      })
+    this.trade = feed(false)
+    // The feed builds the order body itself, so closes go through one that marks them.
+    this.closer = feed(true)
 
     // broker-supported intervals → the timeframe dropdown
     let groups: IntervalGroup[]

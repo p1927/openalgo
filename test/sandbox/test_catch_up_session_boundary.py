@@ -260,3 +260,98 @@ def test_unconfigured_exchange_mis_positions_are_skipped():
     assert refreshed.quantity == 10
 
     _clear_test_user(user_id)
+
+
+def test_catch_up_square_off_leaves_no_unrealized_pnl_in_funds():
+    """The stale position's P&L becomes realized; left in unrealized too, funds showed it twice."""
+    from database.sandbox_db import SandboxFunds, db_session, init_db
+    from sandbox.catch_up_processor import catch_up_mis_squareoff
+    from sandbox.fund_manager import FundManager
+
+    init_db()
+    user = "catch-up-funds"
+    _clear_test_user(user)
+    FundManager(user).initialize_funds()
+    stale = _last_session_expiry() - timedelta(days=1)
+    position = _create_position(user, "SBIN", "NSE", "MIS", 100, 500, stale, stale)
+    position.ltp = Decimal("600")
+    position.pnl = Decimal("10000")
+    position.updated_at = stale - timedelta(hours=1)  # a changed value, or onupdate stamps it as today's
+    funds = SandboxFunds.query.filter_by(user_id=user).one()
+    funds.unrealized_pnl = funds.total_pnl = Decimal("10000")
+    db_session.commit()
+
+    catch_up_mis_squareoff()
+
+    db_session.expire_all()
+    funds = SandboxFunds.query.filter_by(user_id=user).one()
+    assert funds.unrealized_pnl == 0
+    assert funds.total_pnl == funds.realized_pnl
+    _clear_test_user(user)
+
+
+@pytest.mark.parametrize("replay_hour, filled_at", [(None, "210.00"), (10, "200.00")])
+def test_catch_up_square_off_fills_at_the_missed_sessions_price_and_charges(
+    monkeypatch, replay_hour, filled_at
+):
+    """The close is a real fill: the last 1m close before square-off, with a trade and charges.
+
+    A replay that has not reached that square-off cannot price it: the last seen price does.
+    """
+    from database.sandbox_db import (
+        SandboxFunds,
+        SandboxOrders,
+        SandboxPositions,
+        SandboxTrades,
+        db_session,
+    )
+    from sandbox import catch_up_processor
+    from sandbox.charges import Charges
+    from sandbox.fund_manager import FundManager
+
+    user_id = "test-catchup-price"
+    _clear_test_user(user_id)
+    for model in (SandboxOrders, SandboxTrades):
+        model.query.filter_by(user_id=user_id).delete()
+    db_session.commit()
+    FundManager(user_id).initialize_funds()
+    opened = _last_session_expiry() - timedelta(hours=12)
+    day = (opened + timedelta(hours=5, minutes=30)).date()
+    position = _create_position(user_id, "RELIANCE", "NSE", "MIS", 10, 200, opened, opened)
+
+    def epoch(hour, minute):
+        return datetime(day.year, day.month, day.day, hour, minute, tzinfo=IST).timestamp()
+
+    monkeypatch.setattr(
+        "sandbox.replay_range.replay_now",
+        lambda: None if replay_hour is None else epoch(replay_hour, 0),
+    )
+    bars = [
+        {"timestamp": epoch(15, 14), "close": 210.0},
+        {"timestamp": epoch(15, 29), "close": 250.0},  # after square-off
+    ]
+    monkeypatch.setattr(
+        "services.history_service.get_history", lambda *a, **k: (True, {"data": bars}, 200)
+    )
+    monkeypatch.setattr(
+        "database.auth_db.ApiKeys",
+        type("K", (), {"query": type("Q", (), {"first": staticmethod(lambda: type("R", (), {"api_key_encrypted": "x"}))})}),
+    )
+    monkeypatch.setattr("database.auth_db.decrypt_token", lambda _: "key")
+    fee = Charges(brokerage=Decimal("20"))
+    monkeypatch.setattr("sandbox.charge_manager.charges_for_fill", lambda *a, **k: fee)
+
+    catch_up_processor.catch_up_mis_squareoff()
+
+    db_session.expire_all()
+    trade = SandboxTrades.query.filter_by(user_id=user_id).one()
+    assert (trade.action, trade.quantity, trade.price) == ("SELL", 10, Decimal(filled_at))
+    assert trade.total_charges == Decimal("20.00")
+    assert trade.trade_timestamp.date() == day
+    assert SandboxOrders.query.filter_by(user_id=user_id).one().order_status == "complete"
+    row = SandboxPositions.query.filter_by(id=position.id).one()
+    assert (row.quantity, row.pnl) == (0, (Decimal(filled_at) - 200) * 10)
+    funds = SandboxFunds.query.filter_by(user_id=user_id).one()
+    assert (funds.total_charges, funds.today_charges) == (Decimal("20.00"), Decimal("0.00"))
+
+    _clear_test_user(user_id)

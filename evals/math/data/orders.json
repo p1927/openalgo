@@ -1,5 +1,5 @@
 {
- "about": "Prices with the tick multiples nearest to them (two at an exact tie), and market orders with the protected limit the published slabs give. Written by python -m evals.math.vectors.",
+ "about": "Prices with the tick multiples nearest to them (two at an exact tie), and market orders with the protected limit the published slabs give, rounded away from the LTP. Written by python -m evals.math.vectors.",
  "tick_rounding": [
   {
    "price": 102.0111,
@@ -178,7 +178,7 @@
    "type": "CE",
    "action": "BUY",
    "tick": 0.05,
-   "expected": 820.45
+   "expected": 820.5
   },
   {
    "ltp": 2450.6,

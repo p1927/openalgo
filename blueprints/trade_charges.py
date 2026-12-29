@@ -36,7 +36,9 @@ def post_trade_charges():
     """Return per-leg and total brokerage/STT/GST/stamp/exchange for strategy legs."""
     payload = request.get_json(silent=True) or {}
     legs = payload.get("legs")
-    if not isinstance(legs, list) or not legs:
+    # Legs already exited: charged both ways, in their own total so the per-leg rows stay the open ones'.
+    closed_legs = payload.get("closed_legs") or []
+    if not isinstance(legs, list) or not isinstance(closed_legs, list) or not (legs or closed_legs):
         return jsonify({"status": "error", "message": "legs array required"}), 400
 
     include_exit = bool(payload.get("include_exit", True))
@@ -59,10 +61,19 @@ def post_trade_charges():
         broker_preset = resolve_broker_preset(
             openalgo_session_broker=payload.get("broker_preset") or session.get("broker")
         )
-        if include_exit and spot_f > 0:
+        if not legs:
+            charges = {"per_leg": [], "total": {"total_charges": 0.0}}
+        elif include_exit and spot_f > 0:
             charges = calculate_charges_with_exit(legs, spot=spot_f, broker_preset=broker_preset, market=market)
         else:
             charges = calculate_charges(legs, broker_preset=broker_preset, market=market)
+        if closed_legs:
+            trips = list(closed_legs)
+            for leg in closed_legs:
+                if float(leg.get("exit_price") or 0) > 0:
+                    side = "SELL" if str(leg.get("side")).upper() == "BUY" else "BUY"
+                    trips.append({**leg, "side": side, "price": float(leg["exit_price"])})
+            charges["closed"] = calculate_charges(trips, broker_preset=broker_preset, market=market)["total"]
     except Exception as exc:
         logger.warning("trade charges failed: %s", exc)
         return jsonify({"status": "error", "message": str(exc)}), 500

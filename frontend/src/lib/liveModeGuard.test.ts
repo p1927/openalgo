@@ -3,7 +3,7 @@ import { checkModeToggle } from './liveModeGuard'
 
 describe('checkModeToggle', () => {
   afterEach(() => vi.restoreAllMocks())
-  const noSync = async () => {}
+  const noSync = async () => true
 
   it('blocks going live when the user declines', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(false)
@@ -23,8 +23,15 @@ describe('checkModeToggle', () => {
       () => mode,
       async () => {
         mode = 'analyzer'
+        return true
       }
     )
     expect(reason).toBeTruthy()
+  })
+
+  it('switches nothing when the server mode cannot be read', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    expect(await checkModeToggle(() => 'live', async () => false)).toBeTruthy()
+    expect(confirm).not.toHaveBeenCalled()
   })
 })

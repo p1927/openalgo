@@ -154,6 +154,13 @@ def nearest_tick(price: float, tick: float) -> tuple[Decimal, ...]:
     return (below, above)
 
 
+def outward_tick(price: float, tick: float, up: bool) -> Decimal:
+    """The first tick multiple at or past ``price``, upward or downward, never below one tick."""
+    value, step = dec(price), dec(tick)
+    rounding = "ROUND_CEILING" if up else "ROUND_FLOOR"
+    return max((value / step).to_integral_value(rounding=rounding), 1) * step
+
+
 def is_tick_multiple(price: float, tick: float) -> bool:
     """Whether the decimal a price prints as is a whole number of ticks."""
     return dec(str(price)) % dec(str(tick)) == 0

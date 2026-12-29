@@ -88,6 +88,19 @@ def of_current_pass(row) -> bool:
     return of_this_pass(row, _current_run_id())
 
 
+def may_settle_expired(row) -> bool:
+    """May this expired position be settled now? A row of the running pass, or a live-made one while the simulator
+    is ``off`` (stopped, market closed): the clock is then the wall clock and no replay runs to protect it from."""
+    run_id = _current_run_id()
+    if of_this_pass(row, run_id):
+        return True
+    if run_id != FALLBACK or row.replay_run_id is not None:
+        return False
+    from trade_integrations.stock_simulator.integration import simulator_status
+
+    return simulator_status().get("mode") == "off"
+
+
 def held_contract_refusal(
     run_id: str | None, user_id: str, symbol: str, exchange: str, product: str
 ) -> str | None:

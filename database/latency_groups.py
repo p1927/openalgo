@@ -167,6 +167,7 @@ GROUPS: tuple[Group, ...] = (
             Endpoint("CHART", "Chart preferences", ("chart",)),
             Endpoint("PING", "Ping", ("ping",)),
             Endpoint("PENDINGORDERSTATUS", "Pending order status", ("pendingorderstatus",)),
+            Endpoint("WITHDRAWPENDINGORDER", "Withdraw pending order", ("withdrawpendingorder",)),
             Endpoint("BROKERINFO", "Broker info", ("brokerinfo",)),
             Endpoint("MARKETCONTEXT", "Market context", ("marketcontext",)),
             Endpoint("SCHEDULER", "Scheduler registry", ("scheduler/registry",)),

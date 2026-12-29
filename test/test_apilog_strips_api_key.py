@@ -72,9 +72,14 @@ def test_a_body_that_is_not_an_object_is_stored_as_it_was(order_logs):
 
 
 @pytest.fixture
-def api_client(order_logs):
+def api_client(order_logs, monkeypatch):
     from limiter import limiter
-    from restx_api import api_v1_bp
+    from restx_api import api_v1_bp, openposition, orderstatus
+
+    # Live mode: analyze mode (the fork's default) logs to the analyzer log instead,
+    # and reading it needs a settings table only another test would have made.
+    for module in (openposition, orderstatus):
+        monkeypatch.setattr(module, "get_analyze_mode", lambda: False)
 
     enabled = limiter.enabled
     app = Flask(__name__)

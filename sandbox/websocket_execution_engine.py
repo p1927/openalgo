@@ -475,6 +475,8 @@ class WebSocketExecutionEngine:
 
             if not ltp or not symbol or not exchange:
                 return
+            if market_data.get("stale"):
+                return  # no recent print (Trade D671): nothing fills or triggers against it
 
             symbol_key = f"{exchange}:{symbol}"
 
@@ -484,9 +486,17 @@ class WebSocketExecutionEngine:
                 order_ids = self._pending_orders_index.get(symbol_key, []).copy()
                 leg_ids = self._pending_gtt_index.get(symbol_key, []).copy()
 
+            # Under replay, what an earlier bar reached fills before this later price.
+            if order_ids or leg_ids:
+                from sandbox import replay_range
+
+                replay_range.sweep_new_bar(self._execution_engine)
+
             for order_id in order_ids:
                 try:
-                    self._check_and_execute_order(order_id, Decimal(str(ltp)))
+                    self._check_and_execute_order(
+                        order_id, Decimal(str(ltp)), market_data.get("bid"), market_data.get("ask")
+                    )
                 except Exception as e:
                     logger.exception(f"Error processing order {order_id}: {e}")
 
@@ -594,7 +604,7 @@ class WebSocketExecutionEngine:
             _start_feed_calls()
             logger.debug(f"Subscribing {symbol_key} for GTT {gtt.gtt_id}")
 
-    def _check_and_execute_order(self, order_id: str, ltp: Decimal):
+    def _check_and_execute_order(self, order_id: str, ltp: Decimal, bid=None, ask=None):
         """
         Check if an order should execute at the current LTP and execute if conditions are met.
         """
@@ -619,8 +629,8 @@ class WebSocketExecutionEngine:
             # Create a mock quote for the execution engine's _process_order method
             quote = {
                 "ltp": float(ltp),
-                "bid": float(ltp),  # Use LTP as bid/ask fallback
-                "ask": float(ltp),
+                "bid": float(bid or 0),  # 0, 0 where the tick carries no book (taker_price)
+                "ask": float(ask or 0),
             }
 
             # Use the existing execution engine's order processing logic
@@ -659,6 +669,17 @@ class WebSocketExecutionEngine:
 
                 except Exception as e:
                     logger.exception(f"Error in health monitor: {e}")
+
+                # Ticks carry only the LTP; the polling fallback sweeps for itself.
+                if not self._fallback_running:
+                    try:
+                        from sandbox import replay_range
+
+                        replay_range.sweep(self._execution_engine)
+                    except Exception as e:
+                        logger.exception(f"Error checking replayed bar ranges: {e}")
+                    finally:
+                        db_session.remove()
 
                 time.sleep(5)  # Check every 5 seconds
 

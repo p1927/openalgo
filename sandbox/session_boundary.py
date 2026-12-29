@@ -20,6 +20,44 @@ logger = get_logger(__name__)
 IST = pytz.timezone("Asia/Kolkata")
 
 
+def day_order_lapsed(order, now):
+    """Is this order's session over at ``now``, the broker clock (the replay clock under
+    stock_simulator)? A resting order is a DAY order: it dies at the first close of its exchange
+    after it was placed, so one placed after the close belongs to the next trading day. Only a GTT
+    lives longer. Rows made before ``broker_timestamp`` existed are read from ``order_timestamp``.
+    """
+    from database.market_calendar_db import CRYPTO_EXCHANGES, get_effective_session_window
+
+    if order.exchange in CRYPTO_EXCHANGES:  # never closes
+        return False
+    placed = order.broker_timestamp or order.order_timestamp
+    now = now.astimezone(IST).replace(tzinfo=None)
+    day = placed.date()
+    while day <= now.date():
+        window = get_effective_session_window(day, order.exchange)
+        if window:
+            close = datetime.fromtimestamp(window["end_ms"] / 1000, IST).replace(tzinfo=None)
+            if close > placed:
+                return now >= close
+        day += timedelta(days=1)
+    return False
+
+
+def market_closed(symbol, exchange, now):
+    """Is this contract's market shut at ``now``, the broker clock? No exchange trades outside its
+    session, so paper fills nothing then: the order rests until it opens (Trade D686). An exchange the
+    calendar does not cover is never shut.
+    """
+    from database.market_calendar_db import CRYPTO_EXCHANGES, SUPPORTED_EXCHANGES
+    from services.contract_session import contract_session_window
+
+    if exchange not in SUPPORTED_EXCHANGES or exchange in CRYPTO_EXCHANGES:
+        return False
+    now = now.astimezone(IST)
+    window = contract_session_window(symbol, exchange, now.date())
+    return not window or not window["start_ms"] <= now.timestamp() * 1000 <= window["end_ms"]
+
+
 def as_db_utc(aware_local):
     """Convert a timezone-aware local datetime to the naive UTC the database stores.
 

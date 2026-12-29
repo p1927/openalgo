@@ -18,6 +18,7 @@ from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -424,7 +425,16 @@ def close_all_positions(current_api_key, auth):
         logger.info(f"Closing {len(positions_response['data'])} positions")
 
         # Loop through each position to close
-        for position in positions_response["data"]:
+        book = SquareOff(
+            positions_response["data"],
+            lambda p: p.get("netqty"),
+            lambda p: (
+                "NFO"
+                if p.get("instrumenttype") in ("OPTIDX", "OPTSTK", "FUTIDX", "FUTSTK")
+                else p["exchange"]
+            ),
+        )
+        for position in book:
             # Convert netqty to int (API returns string like "-500")
             try:
                 netqty = int(position.get("netqty", 0))
@@ -460,6 +470,7 @@ def close_all_positions(current_api_key, auth):
                 logger.warning(
                     f"Symbol not found for token {position['symboltoken']}, exchange {lookup_exchange} (original: {exchange}). Skipping position."
                 )
+                book.sent(False)
                 continue
 
             logger.info(
@@ -484,10 +495,14 @@ def close_all_positions(current_api_key, auth):
             # Place the order to close the position
             try:
                 res, response, orderid = place_order_api(place_order_payload, auth)
+                book.sent(orderid)
                 logger.info(f"Position closed - OrderID: {orderid}, Response: {response}")
             except Exception as e:
+                book.sent(False)
                 logger.error(f"Error closing position for {symbol}: {e}")
                 continue
+        if book.refused:
+            return {"status": "error", "message": book.problem()}, 500
 
     return {"status": "success", "message": "All Open Positions SquaredOff"}, 200
 
