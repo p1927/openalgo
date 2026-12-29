@@ -1346,6 +1346,11 @@ def approve_all_pending_orders():
             "from another screen and not sent again"
         )
 
+    # The page shows only ``message``: a refused close says why, and what to cancel, only here.
+    for failed in failed_executions:
+        if str(failed["error"]).startswith("Exit not sent:"):
+            message += f". Order {failed['order_id']}: {failed['error']}"
+
     result = {
         "status": status,
         "message": message,

@@ -333,10 +333,13 @@ def _cancel_advice(
         named.append(f"order {orderid} ({key[3]} {pending:g} {pricetype}{at})".replace("  ", " "))
     if not named or quantity > free + 1e-9:
         return ""
+    them = "it" if len(named) == 1 else "them"
     return (
-        f". Nothing was cancelled or sent: {' and '.join(named)} is still resting. To close now, "
-        "cancel it in the Order Book, then send the close again. From that cancel until the new "
-        "close fills, the position has no stop or target"
+        f". Nothing was cancelled or sent: {' and '.join(named)} still resting. To close now, "
+        f"cancel {them} in the Order Book, then send the close again. If the Order Book shows "
+        f"{them} filled or part filled, check the position before sending anything. From that "
+        "cancel the position has no stop or target until the new close fills, and whatever it "
+        "leaves open stays without one until you place it again"
     )
 
 

@@ -403,6 +403,9 @@ def test_a_close_refused_while_a_stop_rests_says_which_order_to_cancel(venue, mo
     assert "order 9 (SELL 75 SL-M, trigger 90)" in response["message"]
     assert "Nothing was cancelled or sent" in response["message"]
     assert "the position has no stop or target" in response["message"]
+    # A stop that filled must not be closed over, and a part close leaves the rest bare.
+    assert "filled or part filled, check the position" in response["message"]
+    assert "stays without one until you place it again" in response["message"]
     # A MARKET close already on its way is not something to cancel, and neither is a stop
     # whose cancelling would still not make the close fit.
     for orders, held in (([{**stop, "pricetype": "MARKET"}], 75), ([stop], 50)):
