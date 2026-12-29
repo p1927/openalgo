@@ -51,3 +51,19 @@ def test_half_a_book_is_an_error(monkeypatch, failed):
     book = samco.get_positions("auth")
     assert book["status"] == "error"
     assert failed in book["message"]
+
+
+@pytest.mark.parametrize("empty", ["DAY", "NET"])
+def test_a_half_samco_calls_empty_does_not_block_the_exit(monkeypatch, empty):
+    _books(monkeypatch, [_row(75)], [_row(75)])
+    stub = samco.get_httpx_client()
+
+    def get(url, headers=None, params=None):
+        if params["positionType"] != empty:
+            return stub.get(url, headers, params)
+        body = {"status": "Failure", "statusMessage": "No data found"}
+        return SimpleNamespace(text="x", json=lambda: body)
+
+    monkeypatch.setattr(samco, "get_httpx_client", lambda: SimpleNamespace(get=get))
+    assert samco.get_open_position("NIFTY", "NFO", "NRML", "auth") == "75"
+    assert samco.get_positions("auth")["status"] == "Success"
