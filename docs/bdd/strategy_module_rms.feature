@@ -25,7 +25,7 @@ Feature: Strategy module and risk management
     Then the plaintext token appears in none of them
     And only its digest is used for lookup and rate-limit identity
 
-  # Source: test/test_strategy_module_qa_edges.py:646
+  # Source: test/test_strategy_module_qa_edges.py:661
   Scenario: Two starts racing produce exactly one run
     Given a stopped strategy
     When two callers start it at the same instant
@@ -85,7 +85,7 @@ Feature: Strategy module and risk management
     Then claim and duplicate detection happen under one run-lock hold
     And exactly one covering order is placed
 
-  # Source: test/test_strategy_module_qa_edges.py:754
+  # Source: test/test_strategy_module_qa_edges.py:769
   Scenario: An accepted stop remains pending until confirmed flat
     Given a running strategy with filled positions
     When its stop request and exit acknowledgements succeed
@@ -93,7 +93,7 @@ Feature: Strategy module and risk management
     And the response says stop_pending true while exits are working
     And the run stays current, subscribed and managed
 
-  # Source: test/test_strategy_module_qa_edges.py:961
+  # Source: test/test_strategy_module_qa_edges.py:976
   Scenario: The final exit fill performs terminal stop finalization
     Given a run has a durable pending stop
     When the last exact owner quantity fills flat
@@ -145,7 +145,7 @@ Feature: Strategy module and risk management
     Then the adapter translates both levels into the shared risk types
     And the shared position and aggregate evaluators make the decisions
 
-  # Source: test/test_strategy_module_qa_edges.py:812, frontend/src/pages/strategy/Detail.test.tsx:527
+  # Source: test/test_strategy_module_qa_edges.py:827, frontend/src/pages/strategy/Detail.test.tsx:527
   Scenario: An overall target preserves trigger, execution and terminal truth
     Given a multi-leg basket is marked from rolling latest-known one-symbol ticks
     And those marks reach its overall target without promising a simultaneous snapshot
@@ -155,7 +155,7 @@ Feature: Strategy module and risk management
     And the finalized run keeps fill-derived realized P&L separately from its marked peak
     And stopped views show zero unrealized and ignore an older checkpoint
 
-  # Source: test/test_strategy_module_qa_edges.py:547
+  # Source: test/test_strategy_module_qa_edges.py:562
   Scenario: The daily loss limit spans the platform session
     Given earlier runs already reached the strategy daily loss limit
     When a later run receives a price

@@ -34,6 +34,7 @@ from closed ones.
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as dt_time
@@ -43,8 +44,10 @@ import pytz
 
 from database import strategy_module_db as store
 from services.strategy_module import broker_binding, order_dispatch, session, state
+from services.strategy_module.symbol_resolver import DERIVATIVE_EXCHANGES
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
+from utils.order_outcome import FILL_WAITS_S
 
 logger = get_logger(__name__)
 
@@ -484,6 +487,12 @@ def _enter(strategy: Any, run_id: int, leg: dict, side: str) -> SignalResult:
         if short_error:
             return SignalResult(ok=False, leg_id=leg_id, error=f"Leg {leg_id}: {short_error}")
 
+        # Before the flip, for the same reason: a short that will not be sent squares nothing.
+        if side == _SHORT and str(leg.get("exchange") or "").upper() in DERIVATIVE_EXCHANGES:
+            hedge_error = _wait_for_hedge(strategy, run_id, leg_id)
+            if hedge_error:
+                return SignalResult(ok=False, leg_id=leg_id, run_id=run_id, error=hedge_error)
+
         flipped = False
         if held is not None:
             # Opposite side: square first, then open. Reversing without closing
@@ -526,6 +535,92 @@ def _enter(strategy: Any, run_id: int, leg: dict, side: str) -> SignalResult:
             engine.reconcile_pending_stop(run_id)
 
 
+#: (run_id, leg_id) of short entries already reported as held: an alert engine repeats itself.
+_held_shorts: set[tuple[int, str]] = set()
+
+
+def _unfilled_longs(strategy: Any, run_id: int, leg_id: Any) -> list[tuple[str, int | None]]:
+    """``(symbol, entry order row id)`` of each derivative long of this run that is not shown filled:
+    claimed by an alert still being placed, resting, part filled, refused or unanswered."""
+    snapshot = state.get_run_state(run_id) or {}
+    waiting: list[tuple[str, int | None]] = []
+    for key, claim in (snapshot.get("signal_entry_claims") or {}).items():
+        other = _find_leg(strategy, key, None, None) or {}
+        if (
+            key != str(leg_id)
+            and claim.get("position") == "B"
+            and str(other.get("exchange") or "").upper() in DERIVATIVE_EXCHANGES
+        ):
+            waiting.append((str(other.get("symbol") or key), None))
+    for key, live in (snapshot.get("legs") or {}).items():
+        if key == str(leg_id) or live.get("position") != "B":
+            continue
+        if live.get("exchange") not in DERIVATIVE_EXCHANGES:
+            continue
+        if live.get("status") not in ("open", "rejected") and live.get("entry_status") not in (
+            "pending",
+            "open",
+            "rejected",
+        ):
+            continue
+        row_id = live.get("entry_order_id")
+        row = store.get_order(row_id) if row_id else None
+        if live.get("entry_status") == "complete" and row is not None and row.status == "complete":
+            continue
+        waiting.append((str(live.get("symbol") or key), row_id))
+    return waiting
+
+
+def _wait_for_hedge(strategy: Any, run_id: int, leg_id: Any) -> str | None:
+    """Fork (Trade D714): why this short entry may not go out yet, or None. A long of the run that is
+    not filled is looked for up to 3.5 s, as a batch start does."""
+    from services.strategy_module import order_events
+
+    user_id = str(strategy.user_id)
+    api_key = _api_key_for(user_id)
+    run = store.get_run(run_id)
+    mode = str(run.mode) if run else "sandbox"
+    binding = (
+        broker_binding.for_run(run_id, api_key=api_key, user_id=user_id)
+        if api_key and mode == "live"
+        else None
+    )
+    waiting: list[tuple[str, int | None]] = []
+    for pause in FILL_WAITS_S:
+        time.sleep(pause)
+        for _symbol, row_id in waiting:
+            row = store.get_order(row_id) if row_id else None
+            broker_order_id = str(row.broker_order_id or "") if row is not None else ""
+            if api_key and broker_order_id:
+                status = order_dispatch.fetch_order_status(
+                    mode=mode, api_key=api_key, broker_order_id=broker_order_id, binding=binding
+                )
+                if status.ok and status.order is not None:
+                    order_events.apply_order_snapshot(broker_order_id, status.order)
+        waiting = _unfilled_longs(strategy, run_id, leg_id)
+        if not waiting:
+            _held_shorts.discard((run_id, str(leg_id)))
+            return None
+
+    message = (
+        f"Short entry on leg {leg_id} not sent: the long {', '.join(s for s, _ in waiting)} of this run "
+        "is not shown filled. Check that order; once it has filled (send its long entry again if it was "
+        "refused), send this short alert again, or stop the run"
+    )
+    if (run_id, str(leg_id)) not in _held_shorts:
+        _held_shorts.add((run_id, str(leg_id)))
+        store.record_event(
+            int(strategy.id),
+            user_id,
+            "leg_entry_rejected",
+            message,
+            run_id=run_id,
+            leg_id=leg_id,
+            severity="critical",
+        )
+    return message
+
+
 def _reject_uncarryable_short(strategy: Any, leg: dict, side: str) -> str | None:
     """Why this short cannot be opened, or None if it can.
 
@@ -539,8 +634,6 @@ def _reject_uncarryable_short(strategy: Any, leg: dict, side: str) -> str | None
     product = str(getattr(strategy, "product", "MIS") or "MIS").upper()
     if product == "MIS":
         return None
-
-    from services.strategy_module.symbol_resolver import DERIVATIVE_EXCHANGES
 
     exchange = str(leg.get("exchange") or "").upper()
     if not exchange or exchange in DERIVATIVE_EXCHANGES:
@@ -635,7 +728,9 @@ def _exit(strategy: Any, run_id: int, leg: dict, side: str) -> SignalResult:
                 True,
                 exit_owner="superseded",
             )
-            if not placed.ok and not placed.unknown:
+            if placed.held:
+                state.release_superseded_exit(run_id, leg_id, placed.exit_claim_id)
+            elif not placed.ok and not placed.unknown:
                 released = state.release_superseded_exit(run_id, leg_id, placed.exit_claim_id)
                 if released:
                     from services.strategy_module import order_events
@@ -695,6 +790,8 @@ class _Placement:
     error: str | None = None
     exit_claim_id: Any = None
     unknown: bool = False
+    #: A long not sold because it covers a short: already reported, nothing was sent.
+    held: bool = False
 
 
 def _place(
@@ -739,6 +836,18 @@ def _place(
     binding = (
         broker_binding.for_run(run_id, api_key=api_key, user_id=user_id) if mode == "live" else None
     )
+
+    if exiting:
+        # Fork (Trade D712): an alert does not sell a long that covers a held short.
+        from services.strategy_module import engine
+
+        reason = engine.sale_hold(run_id, leg, mode, api_key, binding)
+        if reason:
+            message = engine.report_held_sale(
+                strategy_id, user_id, run_id, leg, f"{reason}. Then send the alert again"
+            )
+            return _Placement(ok=False, error=message, exit_claim_id=exit_claim_id, held=True)
+        engine.sale_released(run_id, leg["leg_id"])
 
     action = (
         order_dispatch.exit_action(position) if exiting else ("BUY" if position == "B" else "SELL")
