@@ -243,9 +243,18 @@ def place_smart_order_with_auth(
             ))
             return True, order_response_data, 200
 
+        # Fork (Trade D671): a broker can answer HTTP 200 and still refuse the order.
+        refused = (
+            not order_id
+            and isinstance(response_data, dict)
+            and response_data.get("status") in ("error", "failure")
+        )
+
         # Log successful order immediately after placement
-        if res and res.status == 200:
+        if res and res.status == 200 and not refused:
             order_response_data = {"status": "success", "orderid": order_id}
+            if "orderids" in response_data:  # an exit sent in freeze-quantity slices
+                order_response_data["orderids"] = response_data["orderids"]
             bus.publish(OrderPlacedEvent(
                 mode="live", api_type="placesmartorder",
                 strategy=order_data.get("strategy", ""),
@@ -292,7 +301,7 @@ def place_smart_order_with_auth(
         ))
         return False, error_response, 502 if unanswered else 500
 
-    if res and res.status == 200:
+    if res and res.status == 200 and not refused:
         return True, order_response_data, 200
     else:
         message = (
@@ -300,9 +309,15 @@ def place_smart_order_with_auth(
             if isinstance(response_data, dict)
             else "Failed to place smart order"
         )
-        if unanswered:
+        # A partly sent exit already says what went and what may have; that must not be replaced.
+        partial = {
+            key: response_data[key]
+            for key in ("closed_quantity", "orderids")
+            if isinstance(response_data, dict) and key in response_data
+        }
+        if unanswered and not partial:
             message = UNANSWERED_ORDER_MESSAGE
-        error_response = {"status": "error", "message": message}
+        error_response = {"status": "error", "message": message, **partial}
         bus.publish(OrderFailedEvent(
             mode="live", api_type="placesmartorder",
             request_data=order_request_data, response_data=error_response,
@@ -311,6 +326,8 @@ def place_smart_order_with_auth(
         status_code = res.status if res and hasattr(res, "status") else 500
         if unanswered:
             status_code = 502
+        elif refused and status_code == 200:
+            status_code = 400
         return False, error_response, status_code
 
 
