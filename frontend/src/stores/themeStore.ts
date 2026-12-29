@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { API_BASE_URL } from '@/api/client'
+import { checkModeToggle } from '@/lib/liveModeGuard'
 
 export type ThemeMode = 'light' | 'dark'
 export type AppMode = 'live' | 'analyzer'
@@ -114,6 +115,9 @@ export const useThemeStore = create<ThemeStore>()(
 
         set({ isTogglingMode: true })
         try {
+          const blocked = await checkModeToggle(() => get().appMode, get().syncAppMode)
+          if (blocked) return { success: false, message: blocked }
+
           // First fetch CSRF token
           const csrfResponse = await fetch(`${API_BASE_URL}/auth/csrf-token`, {
             credentials: 'include',
@@ -195,3 +199,8 @@ export const useThemeStore = create<ThemeStore>()(
     }
   )
 )
+
+// The mode can change from the API or another tab: re-read it when this tab regains focus.
+if (typeof window !== 'undefined') {
+  window.addEventListener('focus', () => void useThemeStore.getState().syncAppMode())
+}
