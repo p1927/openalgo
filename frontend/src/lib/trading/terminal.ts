@@ -340,15 +340,20 @@ export type ToastKind = 'ok' | 'err' | ''
 /** Semi-Auto took the order into Action Center: nothing is placed and nothing failed. */
 export class OrderQueued extends Error {}
 
+/** A chart read that has not answered by now is given up, so it cannot hold the exit button. */
+const READ_TIMEOUT_MS = 30_000
+
 /**
  * The trade feed's `fetch`. An Analyze screen says so on every new order, as `sendConfirmedOrder`
  * does, so the server refuses (409) rather than send it live if the mode was switched elsewhere.
  * A Semi-Auto reply has no orderid, which the feed reports only as "placeorder returned no
  * orderid", so it is recognised here, while the reply body is still readable.
+ * The feed's reads time out; its order sends never do.
  */
 export function orderFeedFetch(isPaper: () => boolean): typeof fetch {
   return async (input, init) => {
     const newOrder = String(input).endsWith('/api/v1/placeorder')
+    const read = /\/api\/v1\/(orderbook|analyzer\/)$/.test(String(input))
     const res = await fetch(
       input,
       newOrder && isPaper()
@@ -356,7 +361,9 @@ export function orderFeedFetch(isPaper: () => boolean): typeof fetch {
             ...init,
             body: JSON.stringify({ ...JSON.parse(String(init?.body)), require_analyze: true }),
           }
-        : init
+        : read
+          ? { ...init, signal: AbortSignal.timeout(READ_TIMEOUT_MS) }
+          : init
     )
     if (newOrder && res.status === 409) void useThemeStore.getState().syncAppMode()
     if (newOrder && res.ok) {
@@ -1815,15 +1822,20 @@ export class TradingTerminal {
   /* ── OpenAlgo REST gateway (public /api/v1, apikey in body) ───────────── */
   async api<T = { status?: string; message?: string; data?: unknown; mode?: string }>(
     path: string,
-    body: Record<string, unknown> = {}
+    body: Record<string, unknown> = {},
+    signal?: AbortSignal
   ): Promise<T> {
     // react-doctor-disable-next-line react-doctor/no-fetch-response-used-without-status-check -- a failed status throws on the next line (!res.ok || j.status === 'error'); the body is read first only for the server's message
     const res = await fetch(`${API_BASE_URL}/api/v1/${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ apikey: this.apiKey, ...body }),
+      signal,
     })
-    const j = (await res.json().catch(() => ({}))) as T & { status?: string; message?: string }
+    const j = (await res.json().catch(() => {
+      signal?.throwIfAborted() // a body cut off by the timeout is not an empty reply
+      return {}
+    })) as T & { status?: string; message?: string }
     if (!res.ok || j.status === 'error')
       throw new Error(j.message || `${path} failed (${res.status})`)
     return j
@@ -2356,7 +2368,11 @@ export class TradingTerminal {
       /* transient */
     }
     try {
-      const j = await this.api<{ data?: Record<string, unknown>[] }>('positionbook')
+      const j = await this.api<{ data?: Record<string, unknown>[] }>(
+        'positionbook',
+        {},
+        AbortSignal.timeout(READ_TIMEOUT_MS)
+      )
       this.renderPosition(
         (j.data || []).find(
           (p) =>
@@ -2535,7 +2551,15 @@ export class TradingTerminal {
             o.product === product
           )
             qty -= o.qty - o.filledQty
-      } catch {
+      } catch (e) {
+        // No answer in time: a close may be waiting there, so send nothing.
+        if ((e as Error).name === 'TimeoutError') {
+          this.toast(
+            'The order book did not answer, so no close was sent. Check it, then close again.',
+            'err'
+          )
+          return
+        }
         /* an unreadable order book must not block an exit */
       }
       if (qty <= 0) {

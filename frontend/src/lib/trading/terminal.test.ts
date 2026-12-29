@@ -1009,6 +1009,40 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
     )
   })
 
+  it('sends nothing when the order book never answers, and frees the button', async () => {
+    const timer = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timer.signal)
+    const send = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+        })
+    )
+    vi.stubGlobal('fetch', send)
+    const toasts: string[] = []
+    const page = Object.assign(Object.create(TradingTerminal.prototype), {
+      refuseWhileReplaying: () => false,
+      tradeMode: () => 'live',
+      pollBook: async () => {},
+      cb: { onToast: (message: string) => toasts.push(message) },
+      closeSent: new Map(),
+      position: { net: 1, avg: 100, product: 'MIS' },
+      sym: { symbol: 'BHEL', exchange: 'NSE' },
+      trade: new OpenAlgoTradeFeed({
+        baseUrl: '',
+        apiKey: 'k',
+        fetchImpl: orderFeedFetch(() => false),
+      }),
+    })
+    const exiting = page.exitPosition()
+    timer.abort(new DOMException('timed out', 'TimeoutError'))
+    await exiting
+    timeout.mockRestore()
+    expect(send.mock.calls.map(([input]) => String(input))).toEqual(['/api/v1/orderbook'])
+    expect(toasts).toEqual([expect.stringContaining('no close was sent')])
+    expect(page.exiting).toBe(false)
+  })
+
   it('sends one close for a double click, and the next close after it', async () => {
     const place = vi.fn(async () => {})
     const page = Object.assign(Object.create(TradingTerminal.prototype), {
