@@ -1535,7 +1535,9 @@ def approve_all_pending_orders():
 
     # The page shows only ``message``: a refused close says why, and what to cancel, only here.
     for failed in failed_executions:
-        if str(failed["error"]).startswith(("Exit not sent:", "Left pending:", "Expired:")):
+        if str(failed["error"]).startswith(
+            ("Exit not sent:", "Left pending:", "Expired:", "Not sent:")
+        ):
             message += f". Order {failed['order_id']}: {failed['error']}"
 
     result = {
