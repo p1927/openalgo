@@ -111,6 +111,8 @@ jobs:
             test/test_gthread_historify_writes.py \
             test/test_gthread_hosts_historify_jobs.py \
             test/test_rate_limits_simple.py \
+            test/test_whatsapp_late_closeall.py \
+            test/test_replay_missing_bar.py \
             test/test_logout_csrf.py test/test_auth_logout.py \
             test/test_auth_resume.py test/test_auth_upsert_multisession.py test/test_auth_broker_post.py \
             test/sandbox/test_execution_backlog.py test/test_event_bus_bounded.py \
@@ -389,10 +391,40 @@ jobs:
             test/test_rmoney_history_slices.py test/test_rmoney_margin_api.py \
             test/test_rmoney_master_contract.py test/test_rmoney_order_adapter.py \
             -v --timeout=60
+      # Own process: with test_multileg_hedge_guard first in a shared one, the sandbox fill tests
+      # that follow see their orders rejected.
+      - name: Run the multi-leg hedge guard tests in their own process
+        if: matrix.part == '1/2'
+        run: uv run pytest test/test_multileg_hedge_guard.py -v --timeout=60
       - name: Run the fork's Trade tests in their own process
         if: matrix.part == '1/2'
         run: |
           uv run pytest \
+            test/sandbox/test_expiry_reference_cache.py \
+            test/sandbox/test_carried_expiry_day_margin.py \
+            test/sandbox/test_price_bands.py \
+            test/test_basket_hedge_first.py \
+            test/test_close_all_square_off.py \
+            test/test_close_event_carries_warning.py \
+            test/test_fractional_order_size.py \
+            test/test_hedge_refused_replies.py \
+            test/test_indmoney_book_reads.py \
+            test/test_indmoney_broker_fixes.py \
+            test/test_indmoney_funds_failed_read.py \
+            test/test_live_exit_freeze_slices.py \
+            test/test_live_freeze_slicing.py \
+            test/test_max_pain_keeps_simulated_label.py \
+            test/test_notify_needs_you.py \
+            test/test_portfolio_ledger_money.py \
+            test/test_react_app_route_parity.py \
+            test/test_replay_flow_month_expiry_clock.py \
+            test/test_replay_strategy_expiry_clock.py \
+            test/test_review_r4_sidecars.py \
+            test/test_samco_carried_positions.py \
+            test/test_sandbox_exchange_rules.py \
+            test/test_simulator_control_status_codes.py \
+            test/test_stock_simulator_recorded_depth.py \
+            test/test_upstox_gtt_book_direction.py \
             test/sandbox/test_expiry_settled_once.py \
             test/sandbox/test_failed_fill.py \
             test/sandbox/test_fill_margin.py \
@@ -448,10 +480,13 @@ jobs:
             test/test_removed_session_less_callbacks.py \
             test/test_replay_clock_oi_window.py \
             test/test_replay_expiry_wall_clock.py \
+            test/test_gtt_modify_ui_validation.py \
+            test/test_order_quantity_validation.py \
             test/test_require_analyze_single_orders.py \
             test/test_requirements_cover_pyproject.py \
             test/test_sandbox_freeze_quantity.py \
             test/test_sandbox_routing_and_book_user.py \
+            test/test_sandbox_reserved_strategy_name.py \
             test/test_scalping_order_require_analyze.py \
             test/test_scheduler_registry_restx.py \
             test/test_scheduler_registry_service.py \
@@ -460,6 +495,8 @@ jobs:
             test/test_search_api_expiries_simulator_seam.py \
             test/test_segO_fork_fixes.py \
             test/test_semi_auto_gate_fails_closed.py \
+            test/test_approval_keeps_destination.py \
+            test/sandbox/test_mis_after_square_off_exit_only.py \
             test/test_service_lock_no_trade_import.py \
             test/test_smartorder_alert_side.py \
             test/test_stale_chain_legs_unpriced.py \
@@ -470,6 +507,7 @@ jobs:
             test/test_stop_loss_exit_bypass.py \
             test/test_strategy_book_subscriber.py \
             test/test_strategy_module_scheduler_boot_read.py \
+            test/test_strategy_module_lost_reply.py \
             test/test_strategy_synthesis.py \
             test/test_strategy_synthesis_real_chain.py \
             test/test_strategy_synthesis_shapes_real_chain.py \

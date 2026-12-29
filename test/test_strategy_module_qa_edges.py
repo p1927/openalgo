@@ -2245,3 +2245,9 @@ def test_an_exit_rejected_after_stop_acceptance_is_reported_as_managed(broker):
     assert "retryable" in stranded[0]["message"]
     assert store.get_run(run_id).stopped_at is None
     assert state.get_run_state(run_id) is not None
+
+
+@pytest.fixture(autouse=True)
+def _longs_fill_at_once(monkeypatch):
+    """The fake broker fills the longs; the gate itself is tested in test_multileg_hedge_guard.py."""
+    monkeypatch.setattr("services.strategy_module.engine._longs_filled", lambda *args: True)

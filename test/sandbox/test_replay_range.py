@@ -178,17 +178,15 @@ def test_a_bar_later_than_the_replay_clock_does_not_fill(market):
     assert _order(orderid).order_status == "open"
 
 
-def test_an_open_stop_market_fills_on_its_trigger_not_as_a_limit(market):
+def test_an_open_stop_market_is_a_market_order_not_waiting_on_its_trigger_again(market):
     orderid = market.place("SELL", "SL-M", trigger_price=90)
     order = _order(orderid)
-    order.order_status = "open"  # trigger met at placement, the immediate fill failed
+    order.order_status = "open"  # trigger met, nothing to take then
     db_session.commit()
-    market.look()  # first sight of the new status
-    market.bars = [market.bar(PLACED + 660, low=80)]
 
-    market.look()
+    market.look()  # the price is back above the trigger
 
-    assert _order(orderid).average_price == Decimal("89.5")
+    assert _order(orderid).average_price == Decimal("100")
 
 
 def test_resting_orders_fill_in_the_order_their_levels_traded(market, monkeypatch):
@@ -319,3 +317,30 @@ def test_a_refused_gtt_fire_is_not_retried_from_the_same_bar(market, monkeypatch
     market.look()  # the quote is 100 and nothing has touched 90 since the refusal
 
     assert _fired(gtt_id) == []
+
+
+@pytest.mark.parametrize(
+    "price_type, levels, filled_at",
+    [
+        ("LIMIT", {"price": 90}, 90),
+        ("SL-M", {"trigger_price": 110}, "110.5"),
+    ],
+)
+def test_a_bar_fill_is_not_sized_or_priced_against_the_book_of_now(
+    market, monkeypatch, price_type, levels, filled_at
+):
+    """The recorded book is the one at the replay clock, after the bar that reached the level."""
+    from sandbox import depth_fill
+
+    depth_fill.reset()
+    book = {"bids": [{"price": 99, "quantity": 3}], "asks": [{"price": 101, "quantity": 3}]}
+    monkeypatch.setattr(depth_fill, "_fetch_depth", lambda *a: book)
+    orderid = market.place("BUY", price_type, **levels)
+    market.bars = [market.bar(PLACED + 60, high=120, low=80)]
+
+    market.look()
+
+    order = _order(orderid)
+    assert (order.order_status, order.filled_quantity) == ("complete", 10)
+    assert order.average_price == Decimal(str(filled_at))
+    depth_fill.reset()

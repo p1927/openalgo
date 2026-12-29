@@ -26,6 +26,7 @@ from database.token_db import get_oa_symbol
 from utils.broker_backpressure import BrokerBusyError, busy_response
 from utils.logging import get_logger
 from utils.position_read import (
+    carries_book,
     refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
@@ -191,7 +192,11 @@ _position_cache = PositionBookCache()
 
 
 def _position_book_ok(payload):
-    return isinstance(payload, dict) and payload.get("status") == "success"
+    return (
+        carries_book(payload, "data")
+        and isinstance(payload, dict)
+        and payload.get("status") == "success"
+    )
 
 
 def _read_positions(auth):

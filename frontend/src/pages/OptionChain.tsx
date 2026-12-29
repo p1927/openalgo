@@ -802,6 +802,13 @@ export default function OptionChain() {
             </Table>
           </div>
 
+          {data?.chain.some((s) => s.ce?.stale || s.pe?.stale) && (
+            <p className="text-text-2 px-3 py-1 text-xs xl:px-4">
+              * Earlier session's close: that contract has not traded on this day, so it has no
+              current price.
+            </p>
+          )}
+
           {data && (
             <div className="border-line text-text-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t px-3 py-2 text-xs leading-4 [--tw-border-style:var(--rule-style)] xl:px-4">
               <div className="flex items-center gap-3">

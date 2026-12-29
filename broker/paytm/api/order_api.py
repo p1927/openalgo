@@ -23,6 +23,7 @@ from utils.httpx_client import get_httpx_client, request_may_have_been_sent
 from utils.logging import get_logger
 from utils.position_read import (
     PositionReadError,
+    carries_book,
     read_position_book,
     refuse_smart_order_on_read_failure,
 )
@@ -181,7 +182,7 @@ def _get_symbol_lock(symbol, exchange, product):
 
 def _position_book_ok(positions_data):
     """Paytm Money wraps a position book it read as {"status": "success", ...}."""
-    return isinstance(positions_data, dict) and positions_data.get("status") == "success"
+    return carries_book(positions_data, "data") and isinstance(positions_data, dict) and positions_data.get("status") == "success"
 
 
 def _get_cached_positions(auth):

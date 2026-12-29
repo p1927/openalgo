@@ -38,6 +38,7 @@ from broker.hdfcsecurities.mapping.transform_data import (
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
+    carries_book,
     refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
@@ -208,7 +209,7 @@ def _position_book_ok(positions_data):
     """
     if not isinstance(positions_data, dict) or positions_data.get("error"):
         return False
-    return positions_data.get("status") == "success"
+    return carries_book(positions_data, "data") and positions_data.get("status") == "success"
 
 
 def _read_positions(auth):

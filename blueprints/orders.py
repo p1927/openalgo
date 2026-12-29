@@ -1,16 +1,20 @@
 import csv
 import io
+import json
 import os
 from contextlib import nullcontext
 from importlib import import_module
 
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, session, url_for
+from marshmallow import ValidationError
 
 from database.auth_db import get_api_key_for_tradingview, get_auth_token
 from database.settings_db import get_analyze_mode, paper_trading
 from database.strategy_book_db import LIVE, SANDBOX, BookMode, StrategyBookUnavailable
 from database.strategy_book_undecided import settle_undecided
 from limiter import limiter
+from restx_api.schemas import ModifyGTTOrderSchema
+from services.basket_order_service import _DERIVATIVE_EXCHANGES
 from services.holdings_service import get_holdings
 from services.orderbook_service import get_orderbook
 from services.place_smart_order_service import place_smart_order
@@ -537,41 +541,23 @@ def export_positions():
             logger.warning(f"No auth token found for user {login_username}")
             return redirect(url_for("auth.logout"))
 
-        # Check if in analyze mode and route accordingly
+        # One read path for Live and Sandbox: the position book service
         if get_analyze_mode():
-            # Get API key for sandbox mode
             api_key = get_api_key_for_tradingview(login_username)
-            if api_key:
-                success, response, status_code = get_positionbook(api_key=api_key)
-                if not success:
-                    logger.error("Failed to get positions data in analyze mode")
-                    return "Error getting positions data", 500
-                positions_data = response.get("data", [])
-            else:
+            if not api_key:
                 logger.error("No API key found for analyze mode")
                 return "API key required for analyze mode", 400
+            success, response, status_code = get_positionbook(api_key=api_key)
         else:
-            # Use live broker
             if not broker:
                 logger.error("Broker not set in session")
                 return "Broker not set in session", 400
+            success, response, status_code = get_positionbook(auth_token=auth_token, broker=broker)
 
-            api_funcs = dynamic_import(broker, "api.order_api", ["get_positions"])
-            mapping_funcs = dynamic_import(
-                broker, "mapping.order_data", ["map_position_data", "transform_positions_data"]
-            )
-
-            if not api_funcs or not mapping_funcs:
-                logger.error(f"Error loading broker-specific modules for {broker}")
-                return "Error loading broker-specific modules", 500
-
-            positions_data = api_funcs["get_positions"](auth_token)
-            if "status" in positions_data and positions_data["status"] == "error":
-                logger.error("Error in positions data response")
-                return redirect(url_for("auth.logout"))
-
-            positions_data = mapping_funcs["map_position_data"](positions_data)
-            positions_data = mapping_funcs["transform_positions_data"](positions_data)
+        if not success:
+            logger.error(f"Failed to export positions: {response.get('message')}")
+            return response.get("message", "Error getting positions data"), 500
+        positions_data = response.get("data", [])
 
         csv_data = generate_positions_csv(positions_data)
         return Response(
@@ -948,6 +934,13 @@ def modify_gtt_order_ui():
             "target": data.get("target"),
         }
 
+        # One validation for both doors (REST loads the same schema); the session stands in for the key.
+        try:
+            order_data = ModifyGTTOrderSchema().load({**order_data, "apikey": "session"})
+        except ValidationError as err:
+            return jsonify({"status": "error", "message": str(err.messages)}), 400
+        order_data.pop("apikey")
+
         success, response_data, status_code = modify_gtt_order(
             order_data=order_data,
             api_key=api_key,
@@ -1274,6 +1267,31 @@ def action_center_count():
     return jsonify({"count": count})
 
 
+_LEFT_PENDING_MESSAGE = (
+    "Left pending: a buy approved with it did not go through, so selling could leave an "
+    "uncovered short. Approve it by itself if you still want it."
+)
+
+
+def _derivative_sides(order) -> set[str]:
+    """The sides a queued order trades on derivative contracts."""
+    try:
+        data = json.loads(order.order_data)
+        legs = data.get("orders") or data.get("legs") or [data]
+        return {
+            str(leg.get("action") or "").upper()
+            for leg in legs
+            if order.api_type in ("optionsorder", "optionsmultiorder")
+            or leg.get("exchange") in _DERIVATIVE_EXCHANGES
+        }
+    except (TypeError, ValueError, AttributeError):
+        return set()
+
+
+def _approval_key(order) -> tuple:
+    return ("BUY" not in _derivative_sides(order), order.id)
+
+
 @orders_bp.route("/action-center/approve-all", methods=["POST"])
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
@@ -1306,8 +1324,17 @@ def approve_all_pending_orders():
     # nothing was sent for them by this request, which is what must happen.
     already_handled = []
 
+    # Fork (Trade D714): buys first, then oldest first, so a hedge goes before its short;
+    # after a buy that did not go through, the sell-only derivative orders stay pending.
+    buy_failed = False
+
     # Approve and execute each order
-    for order in pending_orders:
+    for order in sorted(pending_orders, key=_approval_key):
+        sides = _derivative_sides(order)
+        if buy_failed and sides == {"SELL"}:
+            failed_executions.append({"order_id": order.id, "error": _LEFT_PENDING_MESSAGE})
+            continue
+
         # Approve the order
         success = approve_pending_order(order.id, login_username, login_username)
 
@@ -1326,6 +1353,7 @@ def approve_all_pending_orders():
         elif gthread and response_data.get("message") == ALREADY_SUBMITTING_MESSAGE:
             already_handled.append(order.id)
         else:
+            buy_failed = buy_failed or "BUY" in sides
             failed_executions.append(
                 {"order_id": order.id, "error": response_data.get("message", "Unknown error")}
             )
@@ -1343,7 +1371,7 @@ def approve_all_pending_orders():
             "none were sent again. Check the Action Center."
         )
         status = "warning"
-    elif approved_count == executed_count:
+    elif approved_count == executed_count and not failed_executions:
         message = f"Successfully approved and executed all {approved_count} orders"
         status = "success"
     elif gthread and not failed_executions:
@@ -1365,7 +1393,7 @@ def approve_all_pending_orders():
 
     # The page shows only ``message``: a refused close says why, and what to cancel, only here.
     for failed in failed_executions:
-        if str(failed["error"]).startswith("Exit not sent:"):
+        if str(failed["error"]).startswith(("Exit not sent:", "Left pending:")):
             message += f". Order {failed['order_id']}: {failed['error']}"
 
     result = {

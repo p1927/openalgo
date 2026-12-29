@@ -46,9 +46,10 @@ risk management until the trader logs back in to the right one.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from services.basket_order_service import refused_by
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -70,6 +71,8 @@ class DispatchResult:
     broker_order_id: str | None = None
     response: dict[str, Any] | None = None
     error: str | None = None
+    #: A live order whose reply was lost or unreadable: it may be at the broker.
+    unknown: bool = False
 
     @property
     def rejected(self) -> bool:
@@ -510,6 +513,44 @@ def fetch_order_status(
     )
 
 
+def fetch_order_book(
+    *,
+    mode: str,
+    api_key: str,
+    binding: BrokerBinding | None = None,
+) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """``(orders, error)``: the session's order book at the run's own venue.
+
+    None with a reason when it cannot be read, so a caller deciding whether an
+    order exists never mistakes an unreadable book for an empty one.
+    """
+    try:
+        if mode == "sandbox":
+            from services.sandbox_service import sandbox_get_orderbook
+
+            ok, response, _status = sandbox_get_orderbook(api_key, {"apikey": api_key})
+        elif mode == "live":
+            auth_token, broker, error = resolve_bound_auth(api_key, binding)
+            if error:
+                return None, error
+            from services.orderbook_service import get_orderbook_with_auth
+
+            # original_data=None: the live broker, whatever the analyzer toggle says.
+            ok, response, _status = get_orderbook_with_auth(auth_token, broker, None)
+        else:
+            return None, f"Unknown run mode: {mode!r}"
+    except Exception:
+        logger.exception("Order book lookup raised")
+        return None, "The order book lookup failed"
+
+    payload = response if isinstance(response, dict) else {}
+    data = payload.get("data")
+    orders = data.get("orders") if isinstance(data, dict) else None
+    if not ok or not isinstance(orders, list):
+        return None, payload.get("message") or "The order book is unavailable"
+    return [row for row in orders if isinstance(row, dict)], None
+
+
 def _dispatch_sandbox(api_key: str, order: dict[str, Any]) -> DispatchResult:
     from services.sandbox_service import sandbox_place_order
 
@@ -555,9 +596,12 @@ def _dispatch_live(
         )
     except Exception:
         logger.exception("Live order placement raised for %s", order.get("symbol"))
-        return DispatchResult(ok=False, error="Live order placement failed")
+        return DispatchResult(ok=False, error="Live order placement failed", unknown=True)
 
-    return _normalise(ok, response)
+    result = _normalise(ok, response)
+    if not ok and not refused_by(_status):
+        return replace(result, unknown=True)
+    return result
 
 
 def _normalise(ok: bool, response: Any) -> DispatchResult:

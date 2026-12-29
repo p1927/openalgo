@@ -696,3 +696,49 @@ def test_a_resting_day_order_dies_at_its_sessions_close(market, monkeypatch, swe
         ExecutionEngine().check_and_execute_pending_orders()
     assert _order(resting).order_status == "cancelled"
     assert _funds().used_margin == 0
+
+
+def _rows(market):
+    ok, response, _ = PositionManager(USER).get_open_positions(update_mtm=False)
+    assert ok
+    return response["data"]
+
+
+def test_the_percent_is_the_open_positions_own_and_pnl_stays_the_days(market):
+    assert market.buy()[0]
+    market.ltp = 110
+    assert market.buy(action="SELL")[0]  # +100 booked
+    market.ltp = 100
+    assert market.buy()[0]
+    position = _position()
+    position.pnl = Decimal("-10")  # marked at 99
+    db_session.commit()
+
+    (row,) = _rows(market)
+    assert (row["pnl"], row["pnlpercent"]) == (90, -1.0)
+
+
+@pytest.mark.parametrize("later", [NEXT, None])
+def test_a_contract_reopened_after_its_replay_pass_does_not_carry_that_passs_profit(market, later):
+    market.run = RUN
+    assert market.buy()[0]
+    market.ltp = 110
+    assert market.buy(action="SELL")[0]
+    assert [(r["today_realized_pnl"], r["replay_run_id"]) for r in _rows(market)] == [(100, RUN)]
+
+    market.run = later
+    assert market.buy()[0]
+    (row,) = _rows(market)
+    assert (row["today_realized_pnl"], row["pnl"], row["replay_run_id"]) == (0, 0, later)
+    assert _funds().today_realized_pnl == Decimal("100")  # the money was still made today
+
+
+@pytest.mark.parametrize("opened_in", [None, FALLBACK, RUN])
+def test_a_contract_reopened_in_the_same_book_keeps_the_days_profit(market, opened_in):
+    market.run = opened_in
+    assert market.buy()[0]
+    market.ltp = 110
+    assert market.buy(action="SELL")[0]
+    assert market.buy()[0]
+    (row,) = _rows(market)
+    assert (row["today_realized_pnl"], row["replay_run_id"]) == (100, RUN if opened_in == RUN else None)

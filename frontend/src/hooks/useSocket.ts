@@ -14,6 +14,7 @@ import {
 import { type AlertCategories, useAlertStore } from '@/stores/alertStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useSessionStore } from '@/stores/sessionStore'
+import { showToast } from '@/utils/toast'
 
 // Audio throttling configuration
 const AUDIO_THROTTLE_MS = 1000
@@ -31,6 +32,7 @@ interface ModifyOrderEventData {
 interface ClosePositionEventData {
   message: string
   status: string
+  warning?: string
 }
 
 interface MasterContractData {
@@ -53,6 +55,7 @@ interface AnalyzerUpdateData {
     canceled_orders?: string[]
     action?: string
     quantity?: number
+    warning?: string
   }
 }
 
@@ -211,6 +214,7 @@ export function useSocket() {
     socket.on('close_position_event', (data: ClosePositionEventData) => {
       playAlertSound('orders')
       showCategoryToast('success', data.message || 'All Open Positions Squared Off', 'positions')
+      showToast.leftover(data.warning)
     })
 
     // Order placement notification
@@ -316,6 +320,7 @@ export function useSocket() {
       if (message) {
         showCategoryToast(type, message, 'analyzer')
       }
+      showToast.leftover(data.response.warning)
     })
 
     return () => {

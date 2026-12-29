@@ -54,6 +54,7 @@ _KEEP_SECONDS = 86400.0
 
 _DONE = {"complete", "completed", "filled", "traded", "rejected", "cancelled", "canceled"}
 _FAILED = {"rejected", "cancelled", "canceled"}
+MAX_NAMED_STOPS = 20
 
 
 @dataclass
@@ -85,6 +86,8 @@ class _Proof:
 
     user_id: str
     measured: _Measured
+    #: (leg key, quantity) of each proven order not yet sent: only these may go in slices.
+    proven: list[tuple[tuple[str, str, str, str], float]]
     #: (order, slice orders attempted, their accepted results) for each leg that was sliced.
     sliced: list[tuple[dict, list[dict], list[dict]]] = field(default_factory=list)
 
@@ -415,6 +418,10 @@ def leftover_stops(
 
     text = ""
     if named:
+        # A long book must still fit one Telegram message and a toast.
+        if len(named) > MAX_NAMED_STOPS:
+            more = len(named) - MAX_NAMED_STOPS
+            named[MAX_NAMED_STOPS:] = [f"and {more} more in the Order Book and GTT tab"]
         text = (
             f" Still resting{f' on {one}' if one else ''}: {', '.join(named)}. Nothing was "
             "cancelled, and it can open a new position when it fills: cancel it if it belonged "
@@ -575,7 +582,9 @@ def send_reduce_only(
         )
         if reason:
             return reason, None
-        proof = _Proof(user_id, measured)
+        if bool(get_analyze_mode()) != analyze:  # the books read above are the other venue's
+            return "the Sandbox/Live mode changed while the position was being checked", None
+        proof = _Proof(user_id, measured, [(_leg_key(o), float(o["quantity"])) for o in orders])
         token = _PROOF.set(proof)
         response: dict[str, Any] = {}  # stays empty when send raises: all of it may be on its way
         try:
@@ -663,7 +672,9 @@ def send_freeze_safe(
 
     proof = _PROOF.get()
     if proof is not None:  # LOCK is held, and only the proven legs may be sliced
-        if _leg_key(order_data) not in proof.measured:
+        try:  # one atomic take: basket legs are sent from several threads
+            proof.proven.remove((_leg_key(order_data), float(order_data["quantity"])))
+        except ValueError:
             return send_order(broker_module, order_data, auth_token)
         attempted, accepted, send = _send_slices(broker_module, order_data, auth_token, sizes)
         try:

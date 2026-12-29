@@ -44,6 +44,22 @@ const CELL_PAD =
 const ORDER_PAIR =
   'absolute top-1/2 z-20 flex -translate-y-1/2 gap-0.5 opacity-0 transition-opacity group-hover/strike:opacity-100 group-focus-within/strike:opacity-100 max-md:hidden'
 
+// A replayed leg with no print today shows an earlier session's close: said so, never as a live price.
+const ltpCell = (leg: OptionStrike['ce'], flash: string) => (
+  <span
+    className={cn(NUM, 'rounded-xs font-semibold', leg?.stale ? 'text-text-3' : flash)}
+    title={leg?.stale ? "Earlier session's close: not traded on this day" : undefined}
+  >
+    {chainValueText(leg, 'ltp')}
+    {leg?.stale && (
+      <>
+        <span aria-hidden="true">*</span>
+        <span className="sr-only"> earlier session's close</span>
+      </>
+    )}
+  </span>
+)
+
 // Memoized row component to prevent unnecessary re-renders
 export const OptionChainRow = React.memo(function OptionChainRow({
   strike,
@@ -118,11 +134,7 @@ export const OptionChainRow = React.memo(function OptionChainRow({
       case 'ce_bid':
         return <span className={cn(NUM, 'text-buy')}>{chainValueText(ce, 'bid')}</span>
       case 'ce_ltp':
-        return (
-          <span className={cn(NUM, 'rounded-xs font-semibold', ceFlashClass)}>
-            {chainValueText(ce, 'ltp')}
-          </span>
-        )
+        return ltpCell(ce, ceFlashClass)
       case 'ce_ask':
         return <span className={cn(NUM, 'text-sell')}>{chainValueText(ce, 'ask')}</span>
       case 'ce_ask_qty':
@@ -167,11 +179,7 @@ export const OptionChainRow = React.memo(function OptionChainRow({
       case 'pe_bid':
         return <span className={cn(NUM, 'text-buy')}>{chainValueText(pe, 'bid')}</span>
       case 'pe_ltp':
-        return (
-          <span className={cn(NUM, 'rounded-xs font-semibold', peFlashClass)}>
-            {chainValueText(pe, 'ltp')}
-          </span>
-        )
+        return ltpCell(pe, peFlashClass)
       case 'pe_ask':
         return <span className={cn(NUM, 'text-sell')}>{chainValueText(pe, 'ask')}</span>
       case 'pe_ask_qty':
@@ -240,7 +248,16 @@ export const OptionChainRow = React.memo(function OptionChainRow({
     // group) opens its B and S, and on a phone its detail row, until focus
     // leaves it. The strike itself is a button so Tab reaches it too: from
     // there the next Tab goes to the B and S the focus has opened.
-    <TableBody className="group/strike outline-none" tabIndex={-1}>
+    <TableBody
+      className="group/strike outline-none"
+      tabIndex={-1}
+      // On a phone the detail row opens under the strike: bring it into view, above the
+      // bottom bar (scroll-mb). Elsewhere the row is hidden and this does nothing.
+      onFocus={(e) => {
+        const detail = e.currentTarget.lastElementChild
+        requestAnimationFrame(() => detail?.scrollIntoView?.({ block: 'nearest' }))
+      }}
+    >
       <TableRow
         className="relative group-focus-within/strike:bg-raised"
         data-strike={strike.strike}
@@ -389,7 +406,7 @@ export const OptionChainRow = React.memo(function OptionChainRow({
       </TableRow>
 
       {/* Phone only: the strike's every visible column, and its B and S at 44 */}
-      <TableRow className="bg-raised hidden hover:bg-raised max-md:group-focus-within/strike:table-row">
+      <TableRow className="bg-raised hidden scroll-mb-20 hover:bg-raised max-md:group-focus-within/strike:table-row">
         {visibleCeColumns.length > 0 && (
           <TableCell className="p-0 align-top first:pl-0 last:pr-0">
             <div className="flex flex-col gap-1 px-2 pt-3 pb-3 text-right">

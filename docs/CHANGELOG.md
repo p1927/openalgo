@@ -8,6 +8,58 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Multi-leg orders never leave a short ahead of its hedge
+
+- **A basket or options multi-order sends its SELL legs only once every
+  derivative BUY is shown filled**, not merely accepted.
+- **A strategy run sends a short entry only once its longs have filled**, buys
+  shorts back first on a stop, and keeps the longs until they are flat.
+- **A strategy order whose reply was lost is not re-sent**; it stays pending and
+  is reported.
+- **Approve All sends buys first**, and leaves sell-only derivative orders
+  pending after a buy that did not go through.
+
+### A replay stops at the close unless asked to start again
+
+- **The Sandbox replay panel no longer starts a replayed day over at 15:30.** It
+  stops on the close, so options expiring that day settle. Tick "Start again when
+  it ends" for the old behaviour.
+
+### Late WhatsApp close-all, and replayed contracts with no price
+
+- **A WhatsApp /closeall that arrives more than five minutes after it was sent is
+  now refused** with a reply, for example after the device was offline.
+- **Quotes and depth for a replayed contract with no price answer "not found"**
+  instead of a server error, and the order ticket says why it shows no price.
+
+### An approval never changes between Sandbox and Live
+
+- **An order queued in the Action Center goes only to the mode it was queued
+  in.** If the mode was switched since, approving it sends nothing and says so.
+- A reduce-only exit sends nothing when the mode is switched while its position
+  is being checked, and only the quantity that was checked goes out in freeze
+  slices.
+- A sandbox MIS order after the square-off time may be no bigger than the
+  position it closes.
+
+### A quantity must be a whole number
+
+- **A fraction or `true`/`false` in a quantity, split size, disclosed quantity
+  or smart-order position size is now refused** outside crypto. Options orders
+  used to round a fraction down and send it.
+- **Modifying an order from the app or a Flow, or a GTT from the app, now
+  refuses** a zero, negative, fractional or unreadable quantity instead of
+  sending it on. A fractional crypto order can still be re-priced from a Flow.
+
+### A broker reply that is not a position book, on the Positions page
+
+- **The Positions page and the positions export now refuse it,** and so does a
+  success answer that carries no positions field, which Close All also refuses.
+  A reply such as an empty object or a maintenance notice showed a flat account.
+- **Some failed reads that used to show as empty are now errors.** This covers
+  AliceBlue's "Failed to retrieve the position book", a failed cash segment on
+  Groww, and a failed wallet or derivatives read on Delta Exchange.
+
 ### Sandbox orders part-fill against real market depth
 
 - **Where the broker's depth carries quantities, a sandbox order takes what each

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SimulatorReplayPanel } from './SimulatorReplayPanel'
 
@@ -16,5 +16,33 @@ describe('SimulatorReplayPanel', () => {
     await screen.findByText(/SIM · 2026-07-02T09:30:00/)
     await screen.findByText(/Simulator status unavailable/, undefined, { timeout: 3000 })
     await waitFor(() => expect(screen.queryByText(/SIM · /)).toBeNull())
+  })
+})
+
+describe('SimulatorReplayPanel past day', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('takes any day once the last-week rotation is switched off', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      ok({
+        mode: 'replay',
+        week_mode: true,
+        week_dates: ['2026-09-30'],
+        clock: { replay_date: '2026-09-30' },
+      })
+    )
+    render(<SimulatorReplayPanel />)
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Rotate the last week' }))
+    const day = screen.getByLabelText('Replay date')
+    fireEvent.change(day, { target: { value: '2026-09-10' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply replay' }))
+    await waitFor(() => {
+      const post = fetchSpy.mock.calls.find(([url]) => String(url).endsWith('/simulator/config'))
+      expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({
+        replay_date: '2026-09-10',
+        week_mode: false,
+        replay_loop: false,
+      })
+    })
   })
 })

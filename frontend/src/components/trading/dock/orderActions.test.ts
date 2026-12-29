@@ -4,7 +4,7 @@ import { cancelDockOrder, closeDockPosition, type OrderActionContext } from './o
 
 const fake = vi.hoisted(() => ({
   api: { cancelOrder: vi.fn(), closePosition: vi.fn() },
-  toast: { success: vi.fn(), error: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), leftover: vi.fn() },
 }))
 vi.mock('@/api/trading', () => ({ tradingApi: fake.api }))
 vi.mock('@/utils/toast', () => ({ showToast: fake.toast }))

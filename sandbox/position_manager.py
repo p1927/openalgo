@@ -721,8 +721,8 @@ class PositionManager:
                 total_today_realized_pnl += today_realized
                 total_pnl_today += position_total_pnl_today
 
-                # Calculate P&L% based on total P&L (realized + unrealized) for the day
-                # For open positions: % based on total investment
+                # P&L% is the open position's own: unrealized over what it cost. What earlier
+                # rounds of the day booked stays in pnl, not in this percentage.
                 # For closed positions (qty=0): 0% (like Zerodha - avg resets to 0, can't calculate)
                 pos_cv = _cv_map.get(position.symbol, 1.0)
                 pos_cv_dec = Decimal(str(pos_cv))
@@ -733,9 +733,7 @@ class PositionManager:
                         * pos_cv_dec
                     )
                     if investment > 0:
-                        calculated_pnl_percent = (position_total_pnl_today / investment) * Decimal(
-                            "100"
-                        )
+                        calculated_pnl_percent = (unrealized_pnl / investment) * Decimal("100")
                     else:
                         calculated_pnl_percent = Decimal("0.00")
                     display_avg_price = float(position.average_price)
@@ -760,6 +758,10 @@ class PositionManager:
                         ),  # Fixed: use pnlpercent (no underscore) to match frontend
                         "unrealized_pnl": float(unrealized_pnl),  # Unrealized only (for reference)
                         "today_realized_pnl": float(today_realized),
+                        # The explicit replay pass the row's figures belong to, else None
+                        "replay_run_id": position.replay_run_id
+                        if is_explicit(position.replay_run_id)
+                        else None,
                         "total_pnl_today": float(position_total_pnl_today),
                         "lot_size": pos_cv,  # contract_value multiplier (e.g. 0.01 for ETHUSD.P)
                     }

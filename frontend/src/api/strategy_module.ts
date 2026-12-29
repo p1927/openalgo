@@ -242,6 +242,24 @@ export async function listOrders(id: number, runId?: number): Promise<Order[]> {
   return response.data.data ?? []
 }
 
+/** Settle a pending order whose broker reply was lost. Returns its new status. */
+export async function resolveLostOrder(
+  id: number,
+  orderId: number,
+  body: {
+    outcome: 'filled' | 'not_sent'
+    broker_order_id?: string
+    average_price?: number
+    confirm_earlier_day?: boolean
+  }
+): Promise<string> {
+  const response = await webClient.post<{ order_status: string }>(
+    `${BASE}/strategies/${id}/orders/${orderId}/resolve`,
+    body
+  )
+  return response.data.order_status
+}
+
 /**
  * The broker's own view of one strategy, for the books tabs.
  *

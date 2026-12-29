@@ -35,8 +35,14 @@ from database.sandbox_db import (
 )
 from database.token_db import get_symbol_info
 from sandbox import depth_fill, replay_range, session_boundary
+from sandbox.price_bands import circuit_locked
 from sandbox.charges import CHARGE_COLUMNS, NO_CHARGES, Charges
-from sandbox.replay_pass import end_previous_pass, held_contract_refusal, of_this_pass
+from sandbox.replay_pass import (
+    end_previous_pass,
+    held_contract_refusal,
+    is_explicit,
+    of_this_pass,
+)
 from sandbox.session_boundary import day_order_lapsed
 from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
 from services.quotes_service import get_multiquotes, get_quotes
@@ -137,14 +143,14 @@ def quote_looks_stale(quote) -> bool:
 
 def taker_price(action, quote) -> Decimal | None:
     """What an order that takes liquidity gets now: a BUY the ask, a SELL the bid; the LTP where the
-    quote carries no book. None when the book shows nobody on the other side (upper or lower circuit).
+    quote carries no book. None when nobody is on the other side (upper or lower circuit).
     """
     bid = Decimal(str(quote.get("bid") or 0))
     ask = Decimal(str(quote.get("ask") or 0))
     side = ask if action == "BUY" else bid
     if side > 0:
         return side
-    if bid > 0 or ask > 0:
+    if bid > 0 or ask > 0 or circuit_locked(action, quote):
         return None
     return Decimal(str(quote.get("ltp", 0)))
 
@@ -498,10 +504,16 @@ class ExecutionEngine:
                 # Update order status to complete if it's still open (race condition cleanup)
                 if order.order_status == "open":
                     # Conditional, so two engines that both find the orphan
-                    # trade complete the order (and announce the fill) once.
+                    # trade complete the order (and announce the fill) once. A part-filled
+                    # order is also "open" with a trade (Trade D679): this engine's copy may
+                    # predate the part, so the row itself must show nothing filled.
                     cleaned = db_session.execute(
                         update(SandboxOrders)
-                        .where(SandboxOrders.id == order.id, SandboxOrders.order_status == "open")
+                        .where(
+                            SandboxOrders.id == order.id,
+                            SandboxOrders.order_status == "open",
+                            func.coalesce(SandboxOrders.filled_quantity, 0) == 0,
+                        )
                         .values(
                             order_status="complete",
                             average_price=existing_trade.price,
@@ -569,8 +581,9 @@ class ExecutionEngine:
             should_execute = False
             execution_price = None
 
-            if order.price_type == "MARKET" or (order.price_type == "SL-M" and order.filled_quantity):
-                # A part-filled SL-M has triggered: its remainder is a market order
+            if order.price_type in ("MARKET", "SL-M"):
+                # An "open" SL-M has already triggered (an untriggered one rests as "trigger
+                # pending"): it is a market order, whatever the price has done since
                 # Market orders execute immediately at bid/ask (more realistic)
                 should_execute = market_price is not None
                 execution_price = market_price
@@ -598,19 +611,9 @@ class ExecutionEngine:
                     should_execute = True
                     execution_price = order.price
 
-            elif order.price_type == "SL-M":
-                # Stop Loss Market order
-                # BUY: Execute at market when LTP >= trigger price
-                # SELL: Execute at market when LTP <= trigger price
-                if order.action == "BUY" and ltp >= order.trigger_price:
-                    should_execute = market_price is not None
-                    execution_price = market_price
-                elif order.action == "SELL" and ltp <= order.trigger_price:
-                    should_execute = market_price is not None
-                    execution_price = market_price
-
-            # Execute the order if conditions are met
-            if should_execute:
+            # Execute the order if conditions are met. Not into a locked circuit: a resting limit at
+            # the band is crossed by the last price with nobody there to trade with.
+            if should_execute and not circuit_locked(order.action, quote):
                 self._execute_order(order, execution_price)
 
         except Exception as e:
@@ -661,9 +664,11 @@ class ExecutionEngine:
                     f"SL-M order {order.orderid} triggered at LTP {ltp} "
                     f"(trigger={order.trigger_price}) - executing at market"
                 )
-                # Nobody on the other side: it stays pending and is tried again on the next quote
                 if market_price is not None:
                     self._execute_order(order, market_price)
+                else:
+                    # Nobody on the other side: a market order now, tried again on the next quote
+                    self._release_stop(order)
                 return
 
             # SL: triggered - it enters the book now, so it takes the other side if its limit allows
@@ -816,7 +821,8 @@ class ExecutionEngine:
         locked = False
         try:
             book = self._depth_book(order, now)
-            key = (order.symbol, order.exchange, order.action)
+            # per replay pass: a new pass meets the same recorded book again, untouched
+            key = (order.symbol, order.exchange, order.action, run_id)
 
             # Generate trade ID
             tradeid = self._generate_trade_id()
@@ -835,8 +841,8 @@ class ExecutionEngine:
                 limit = order.price if order.price_type in ("LIMIT", "SL") else None
                 quantity, average = depth_fill.take(key, book, order.action, limit, pending)
                 if not quantity:
-                    if order.order_status == "trigger pending" and order.price_type == "SL":
-                        self._release_stop(order)  # triggered: it rests in the book at its limit
+                    if order.order_status == "trigger pending":
+                        self._release_stop(order)  # triggered: it rests in the regular book
                     return
                 if limit is None or execution_price != limit:
                     execution_price = average
@@ -990,9 +996,12 @@ class ExecutionEngine:
     def _depth_book(order, now):
         """The real depth this fill must take from, or None to fill the order whole.
 
+        A fill reached by a replayed bar has no book: the one served is the replay clock's.
         An MIS exit filling once its square-off time has passed fills whole: the session has no
         later chance for a remainder, and an exit is never stranded.
         """
+        if replay_range.filling_from_bars():
+            return None
         if order.product == "MIS":
             from sandbox.squareoff_manager import SquareOffManager
 
@@ -1182,6 +1191,13 @@ class ExecutionEngine:
                 # Reopened from flat: whoever opens it owns it. A fill of the user's own into a
                 # replay's row makes the whole position theirs.
                 stamp = getattr(order, "replay_run_id", None)
+                # An ended replay pass's profit is not the reopened position's (funds keep it)
+                if (
+                    old_quantity == 0
+                    and is_explicit(position.replay_run_id)
+                    and position.replay_run_id != stamp
+                ):
+                    position.today_realized_pnl = Decimal("0.00")
                 if old_quantity == 0 or (stamp is None and final_quantity != 0):
                     position.replay_run_id = stamp
 
@@ -1194,7 +1210,7 @@ class ExecutionEngine:
                     position.pnl = Decimal("0.00")  # Reset current P&L (will be updated by MTM)
                     position.pnl_percent = Decimal("0.00")
                     # accumulated_realized_pnl stays as is from previous closed trades
-                    # today_realized_pnl: Keep current value (already reset at session boundary)
+                    # today_realized_pnl: kept (reset at session boundary, or above for an ended pass)
                     # Store the exact margin that was blocked at order placement time
                     order_margin = margin or Decimal("0.00")
                     position.margin_blocked = order_margin

@@ -84,6 +84,23 @@ def modify_order_with_auth(
     if "apikey" in order_request_data:
         order_request_data.pop("apikey", None)
 
+    # The UI and Flow arrive with no schema loaded, so the quantity is checked here for every caller.
+    from restx_api.schemas import order_quantity_refusal  # here: restx_api imports this module
+
+    refusal = "quantity" in order_data and order_quantity_refusal(
+        order_data["quantity"], order_data.get("exchange")
+    )
+    if refusal:
+        error_response = {"status": "error", "message": refusal}
+        bus.publish(OrderModifyFailedEvent(
+            mode="analyze" if get_analyze_mode() else "live", api_type=API_TYPE,
+            symbol=order_data.get("symbol", ""), orderid=order_data.get("orderid", ""),
+            error_message=refusal,
+            request_data=order_request_data, response_data=error_response,
+            api_key=original_data.get("apikey", ""),
+        ))
+        return False, error_response, 400
+
     # If in analyze mode, route to sandbox for sandbox trading
     if get_analyze_mode():
         from services.sandbox_service import sandbox_modify_order

@@ -230,6 +230,24 @@ def _export_live_session(wa) -> bytes:
             pass
 
 
+#: How old a /closeall may be and still run. A message sent while this device was offline is
+#: delivered when it reconnects, possibly hours later and against different positions.
+_CLOSEALL_MAX_AGE_SECONDS = 300
+
+
+def _late_refusal(sent_at: int | None) -> str | None:
+    """Why a /closeall sent at ``sent_at`` (epoch seconds or milliseconds) must not run now."""
+    if not sent_at:
+        return "/closeall was not run: WhatsApp did not say when you sent it. Close positions in OpenAlgo."
+    age = time.time() - (sent_at / 1000 if sent_at > 1e11 else sent_at)
+    if age <= _CLOSEALL_MAX_AGE_SECONDS:
+        return None
+    return (
+        f"/closeall was not run: it reached OpenAlgo {int(age // 60)} minutes after you sent it. "
+        "Check your positions and send it again."
+    )
+
+
 class _BotGeneration:
     """One run of the bot thread, and the channels only that run uses.
 
@@ -1500,6 +1518,7 @@ class WhatsAppBotService:
                         getattr(msg, "text", None) or "",
                         getattr(msg, "sender", "") or "",
                         bool(getattr(msg, "is_group", False)),
+                        getattr(msg, "timestamp", None),
                     )
                 )
             except Exception:
@@ -1610,7 +1629,7 @@ class WhatsAppBotService:
                 return
 
             # kind == "message"
-            _, is_from_me, sender, chat, text, author, is_group = evt
+            _, is_from_me, sender, chat, text, author, is_group, *sent = evt
 
             # Lazy own-JID capture from the first is_from_me message we observe.
             if is_from_me:
@@ -1633,7 +1652,7 @@ class WhatsAppBotService:
             if not is_from_me:
                 logger.debug("WhatsApp command from non-owner ignored")
                 return
-            self._submit_command(chat, sender, text)
+            self._submit_command(chat, sender, text, *sent)
         except Exception:
             logger.exception("WhatsApp inbound handler crashed")
 
@@ -1653,11 +1672,15 @@ class WhatsAppBotService:
             whatsapp_chat.on_self_chat(str(owner), text)
         return True
 
-    def _submit_command(self, chat: str, sender_jid: str, text: str) -> None:
+    def _submit_command(
+        self, chat: str, sender_jid: str, text: str, sent_at: int | None = None
+    ) -> None:
         """Queue a slash command on the command pool, one at a time, in order."""
-        get_executor(_COMMAND_POOL, 1).submit(self._run_command, chat, sender_jid, text)
+        get_executor(_COMMAND_POOL, 1).submit(self._run_command, chat, sender_jid, text, sent_at)
 
-    def _run_command(self, chat: str, sender_jid: str, text: str) -> None:
+    def _run_command(
+        self, chat: str, sender_jid: str, text: str, sent_at: int | None = None
+    ) -> None:
         """Run one slash command on the command pool.
 
         The handlers never touch the wars client: every reply goes through
@@ -1666,7 +1689,7 @@ class WhatsAppBotService:
         sessions the command opened.
         """
         try:
-            self._dispatch_command(None, chat, sender_jid, text)
+            self._dispatch_command(None, chat, sender_jid, text, sent_at)
         except Exception:
             logger.exception("WhatsApp command failed")
         finally:
@@ -1691,7 +1714,9 @@ class WhatsAppBotService:
         except Exception:
             logger.exception("Failed to persist own_jid")
 
-    def _dispatch_command(self, wa, chat: str, sender_jid: str, text: str) -> None:
+    def _dispatch_command(
+        self, wa, chat: str, sender_jid: str, text: str, sent_at: int | None = None
+    ) -> None:
         """Parse `/cmd arg1 arg2 ...` and route to the matching handler. Runs on
         the command pool (see _run_command). Caller has already authenticated
         this as a message from the single-user operator (is_from_me=True)."""
@@ -1717,6 +1742,9 @@ class WhatsAppBotService:
         handler = handlers.get(cmd)
         if not handler:
             self.send_sync(chat, "Unknown command. Send /help for the list.")
+            return
+        if cmd == "closeall" and (refusal := _late_refusal(sent_at)):
+            self.send_sync(chat, refusal)
             return
         log_command(sender_jid, cmd, {"args": args})
         try:

@@ -64,6 +64,18 @@ def import_broker_module(broker_name: str) -> Any | None:
         return None
 
 
+def _name_stops_after_failure(
+    error: dict[str, Any], api_key: str | None, auth_token: str, broker: str, analyze: bool
+) -> None:
+    """A failed close all may have closed some positions first, so their stops are named too.
+
+    Added to ``message``: it is what every caller shows for a failure (D696)."""
+    found: dict[str, Any] = {}
+    add_leftover_stops(found, api_key, auth_token, broker, analyze)
+    if found:
+        error["message"] = f"{str(error['message']).rstrip('.')}. {found['warning']}"
+
+
 def close_position_with_auth(
     position_data: dict[str, Any], auth_token: str, broker: str, original_data: dict[str, Any]
 ) -> tuple[bool, dict[str, Any], int]:
@@ -187,6 +199,9 @@ def close_position_with_auth(
             "status": "error",
             "message": "Failed to close positions due to internal error",
         }
+        _name_stops_after_failure(
+            error_response, original_data.get("apikey"), auth_token, broker, analyze
+        )
         bus.publish(PositionClosedEvent(
             mode="live", api_type=API_TYPE,
             symbol=position_data.get("symbol", ""), exchange=position_data.get("exchange", ""),
@@ -217,6 +232,9 @@ def close_position_with_auth(
             else "Failed to close positions"
         )
         error_response = {"status": "error", "message": message}
+        _name_stops_after_failure(
+            error_response, original_data.get("apikey"), auth_token, broker, analyze
+        )
         bus.publish(PositionClosedEvent(
             mode="live", api_type=API_TYPE,
             symbol=position_data.get("symbol", ""), exchange=position_data.get("exchange", ""),
