@@ -10,6 +10,9 @@ fix, live in [docs/releases](releases/).
 
 ### Paper: order faults
 
+- **Cancelling an order while it is being modified releases that order's
+  margin only**, not margin reserved by your other orders.
+
 - **An order whose margin had more than two decimals can be modified again**
   (short options often do): it answered "Cannot modify order in open status".
 

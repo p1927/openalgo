@@ -1182,6 +1182,8 @@ class OrderManager:
                     SandboxOrders.id == order.id,
                     SandboxOrders.order_status.in_(_PENDING_STATUSES),
                     func.coalesce(SandboxOrders.filled_quantity, 0) == filled,
+                    # A modify since the read moved the margin: release what is held now
+                    margin_unchanged(recorded_amount),
                 )
                 .values(
                     order_status="cancelled",
@@ -1193,8 +1195,9 @@ class OrderManager:
             if cancelled.rowcount != 1:
                 db_session.rollback()
                 db_session.refresh(order)
-                if order.order_status in _PENDING_STATUSES and (order.filled_quantity or 0) != filled:
-                    return self.cancel_order(orderid, reason)  # part-filled meanwhile: cancel what is left
+                if order.order_status in _PENDING_STATUSES:
+                    # part-filled or modified meanwhile: cancel what is there now
+                    return self.cancel_order(orderid, reason)
                 return (
                     False,
                     {

@@ -1,10 +1,12 @@
 """Two orders on one paper position, or two writers on one order, met together."""
 
+import threading
 from decimal import Decimal
 
 import pytest
 
 from database.sandbox_db import SandboxOrders, db_session, set_configs
+from sandbox import order_manager
 from sandbox.order_manager import OrderManager
 from test_depth_part_fill import (  # noqa: F401
     USER,
@@ -53,3 +55,32 @@ def test_an_order_whose_margin_has_more_than_two_places_can_be_modified(leverage
     assert _order(order.orderid).margin_blocked == Decimal("12.42")
     assert OrderManager(USER).cancel_order(order.orderid)[0]
     assert _funds().used_margin == 0
+
+
+@pytest.mark.parametrize("quantity", [2, 20])
+def test_a_cancel_releases_what_a_modify_that_raced_it_left_on_the_order(
+    market, monkeypatch, quantity
+):
+    order = _place("BUY", "LIMIT", 10, price=95.0)
+    other = _place("BUY", "LIMIT", 10, price=96.0)
+    real_update, modified = order_manager.update, []
+
+    def modify_first(model):
+        """Another request's modify lands between the cancel's read and its write."""
+        if not modified:
+            modified.append(None)
+            thread = threading.Thread(
+                target=lambda: modified.append(
+                    OrderManager(USER).modify_order(order.orderid, {"quantity": quantity})
+                )
+            )
+            thread.start()
+            thread.join()
+        return real_update(model)
+
+    monkeypatch.setattr(order_manager, "update", modify_first)
+    ok, response, _ = OrderManager(USER).cancel_order(order.orderid)
+
+    assert ok and modified[1][0], (response, modified)
+    assert _order(order.orderid).order_status == "cancelled"
+    assert _funds().used_margin == _order(other.orderid).margin_blocked
