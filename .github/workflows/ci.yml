@@ -457,6 +457,7 @@ jobs:
             test/sandbox/test_margin_reconcile_race.py \
             test/sandbox/test_margin_sibling_races.py \
             test/sandbox/test_modify_order_margin.py \
+            test/sandbox/test_order_races.py \
             test/sandbox/test_order_timestamp_session_boundary.py \
             test/sandbox/test_replay_range.py \
             test/sandbox/test_session_expiry_timezone.py \
