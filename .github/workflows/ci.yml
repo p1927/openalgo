@@ -394,6 +394,30 @@ jobs:
         run: |
           uv run pytest \
             test/sandbox/test_expiry_reference_cache.py \
+            test/sandbox/test_carried_expiry_day_margin.py \
+            test/sandbox/test_price_bands.py \
+            test/test_basket_hedge_first.py \
+            test/test_close_all_square_off.py \
+            test/test_close_event_carries_warning.py \
+            test/test_fractional_order_size.py \
+            test/test_hedge_refused_replies.py \
+            test/test_indmoney_book_reads.py \
+            test/test_indmoney_broker_fixes.py \
+            test/test_indmoney_funds_failed_read.py \
+            test/test_live_exit_freeze_slices.py \
+            test/test_live_freeze_slicing.py \
+            test/test_max_pain_keeps_simulated_label.py \
+            test/test_notify_needs_you.py \
+            test/test_portfolio_ledger_money.py \
+            test/test_react_app_route_parity.py \
+            test/test_replay_flow_month_expiry_clock.py \
+            test/test_replay_strategy_expiry_clock.py \
+            test/test_review_r4_sidecars.py \
+            test/test_samco_carried_positions.py \
+            test/test_sandbox_exchange_rules.py \
+            test/test_simulator_control_status_codes.py \
+            test/test_stock_simulator_recorded_depth.py \
+            test/test_upstox_gtt_book_direction.py \
             test/sandbox/test_expiry_settled_once.py \
             test/sandbox/test_failed_fill.py \
             test/sandbox/test_fill_margin.py \
