@@ -63,14 +63,22 @@ approval gate instead of failing loudly.
 Threading
 ---------
 
-A toolkit runs on the agent's real OS thread, never on the eventlet hub. Keep
-that true: call the service layer, which is safe from either world, and do not
-introduce a green primitive here. See CLAUDE.md, "Nothing may block or be
-blocked across the eventlet boundary".
+A toolkit runs on the agent's real OS thread, never on the eventlet hub. Under
+the gthread worker and the development server every thread is real, and the
+service layer may be called from it directly. Under the eventlet worker it may
+not: service code takes green primitives (the sandbox fund and position locks,
+the event bus lock, the Socket.IO queues), and a real thread that waits on one
+while a greenlet holds it is blocked forever. So a tool reaches service code
+through ``utils.real_threading.run_on_hub``, which runs the call on the hub
+under eventlet and simply makes it everywhere else. :meth:`OpenAlgoToolkit.
+service_call` does so for every read, and ``OrdersToolkit`` for its preparation
+and its dispatch. Do not introduce a green primitive here.
+See CLAUDE.md, "Nothing may block or be blocked across the eventlet boundary".
 """
 
 from __future__ import annotations
 
+import functools
 import inspect
 import json
 import math
@@ -85,6 +93,10 @@ from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import TYPE_CHECKING, Any, NoReturn
 
+from database.agent_vault import mask
+from database.settings_db import paper_trading
+from services.agent import prompts, reordering
+from utils import real_threading
 from utils.logging import get_logger
 
 try:
@@ -546,7 +558,8 @@ def redact_arguments(args: Any) -> Any:
 
     Returns:
         The same structure with every value whose key looks like a credential
-        replaced by a fixed marker. Nested mappings are covered too.
+        replaced by a fixed marker, and every saved agent key masked wherever
+        it appears in text. Nested mappings are covered too.
     """
     if isinstance(args, Mapping):
         return {
@@ -559,6 +572,8 @@ def redact_arguments(args: Any) -> Any:
         }
     if isinstance(args, (list, tuple)):
         return [redact_arguments(item) for item in args]
+    if isinstance(args, str):
+        return mask(args)
     return args
 
 
@@ -582,6 +597,23 @@ def invalid_argument(field: str, reason: str, fix: str | None = None) -> NoRetur
     if fix:
         message += f" {fix}"
     raise RetryAgentRun(message)
+
+
+def refuse_reordering(field: str, text: str) -> None:
+    """Refuse a document the trader approves by reading when a character in it
+    reorders how it reads (:mod:`services.agent.reordering`).
+
+    Raises:
+        RetryAgentRun: ``text`` holds one, named with its line.
+    """
+    where = reordering.first_reordering(text)
+    if where is not None:
+        invalid_argument(
+            field,
+            f"it holds an invisible character that reorders how text reads ({where}), so "
+            "what the trader reads may not be what is saved.",
+            "Remove it.",
+        )
 
 
 def strip_code_fence(text: str) -> str:
@@ -689,6 +721,106 @@ class AuditScope:
 # ---------------------------------------------------------------------------
 
 
+#: Seconds a tool waits for a service read handed to the hub under eventlet.
+#: Everywhere else the read runs inline and this does not apply.
+AGENT_SERVICE_TIMEOUT_SECONDS = 60.0
+
+#: What the model is told when the web server could not run a read in time.
+SERVICE_BUSY_MESSAGE = (
+    "{label} could not run because the web server was too busy to take it. "
+    "Nothing was changed. Try the tool again in a moment."
+)
+
+
+class _HubTimeout(TimeoutError):
+    """The hub did not finish a service read within its allowance."""
+
+
+def call_service(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Call a service function where the web app's own code runs.
+
+    The allowance is :data:`AGENT_SERVICE_TIMEOUT_SECONDS`. A caller whose own
+    request may legitimately take that long uses :func:`call_on_hub` with an
+    allowance above its request timeout instead.
+
+    Under eventlet the agent's thread is a real OS thread and the service layer
+    takes green locks, so the call is run on the hub; everywhere else it is
+    simply made, on the caller's thread, exactly as before.
+
+    Args:
+        fn: The service function.
+        *args: Its positional arguments.
+        **kwargs: Its keyword arguments, passed through untouched (a service
+            keyword named ``timeout`` included).
+
+    Returns:
+        Whatever ``fn`` returned.
+
+    Raises:
+        real_threading.HubQueueFull: The hub already had too much waiting.
+        _HubTimeout: The hub did not finish the call in time.
+        Exception: Whatever ``fn`` raised.
+    """
+    return call_on_hub(fn, *args, hub_wait=AGENT_SERVICE_TIMEOUT_SECONDS, **kwargs)
+
+
+def call_on_hub(fn: Callable[..., Any], *args: Any, hub_wait: float, **kwargs: Any) -> Any:
+    """Run ``fn`` where the web app's own code runs, waiting at most ``hub_wait``.
+
+    The same crossing as :func:`call_service`, for any callable that touches
+    green state: the shared HTTP client is one, because its pool locks were
+    built after eventlet patched the standard library and its event hooks read
+    Flask's ``g``. Under gthread and the development server it simply calls.
+
+    Args:
+        fn: The callable.
+        *args: Its positional arguments.
+        hub_wait: Seconds to wait for the hub, which must exceed any timeout
+            ``fn`` applies itself or a slow but healthy call is abandoned.
+        **kwargs: Its keyword arguments, passed through untouched.
+
+    Returns:
+        Whatever ``fn`` returned.
+
+    Raises:
+        real_threading.HubQueueFull: The hub already had too much waiting.
+        _HubTimeout: The hub did not finish the call in time.
+        Exception: Whatever ``fn`` raised.
+    """
+    outcome: dict[str, Any] = {}
+
+    def call() -> None:
+        # Never raises, so a TimeoutError out of run_on_hub is always its own
+        # wait running out and never one the service raised.
+        try:
+            outcome["value"] = fn(*args, **kwargs)
+        except BaseException as exc:  # noqa: BLE001 - re-raised below, on the caller
+            outcome["error"] = exc
+
+    try:
+        real_threading.run_on_hub(call, timeout=hub_wait)
+    except TimeoutError as exc:
+        raise _HubTimeout(str(exc)) from exc
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("value")
+
+
+def _on_paper(tool: Callable[..., Any]) -> Callable[..., Any]:
+    """``tool``, run inside ``paper_trading``: its orders and reads go to the sandbox.
+
+    ``functools.wraps`` keeps the name, docstring and signature agno builds the
+    tool's schema from, so a paper bot's model sees the same tools.
+    """
+
+    @functools.wraps(tool)
+    def on_paper(*args: Any, **kwargs: Any) -> Any:
+        with paper_trading():
+            return tool(*args, **kwargs)
+
+    return on_paper
+
+
 class OpenAlgoToolkit(Toolkit):
     """Base class for every agent toolkit.
 
@@ -757,7 +889,8 @@ class OpenAlgoToolkit(Toolkit):
         self.user_id = getattr(context, "user_id", None)
         self.surface: str = getattr(context, "surface", "chat") or "chat"
         self.trading_enabled: bool = bool(getattr(context, "trading_enabled", False))
-        self.analyzer_mode: bool = bool(getattr(context, "analyzer_mode", False))
+        self.paper: bool = bool(getattr(context, "paper", False))
+        self.analyzer_mode: bool = bool(getattr(context, "analyzer_mode", False)) or self.paper
         state = getattr(context, "session_state", None)
         self.session_state: dict[str, Any] = dict(state) if isinstance(state, Mapping) else {}
 
@@ -766,7 +899,7 @@ class OpenAlgoToolkit(Toolkit):
                 f"{type(self).__name__} was built with a context carrying no OpenAlgo api_key"
             )
 
-        tool_list = list(tools or [])
+        tool_list = [_on_paper(tool) if self.paper else tool for tool in tools or []]
         self.declared_tools: list[str] = [self._tool_name(tool) for tool in tool_list]
         confirmations = self._normalise_confirmations(requires_confirmation_tools)
 
@@ -928,9 +1061,12 @@ class OpenAlgoToolkit(Toolkit):
         call_kwargs = self._with_api_key(fn, args, kwargs)
 
         try:
-            result = fn(*args, **call_kwargs)
+            result = call_service(fn, *args, **call_kwargs)
         except RetryAgentRun:
             raise
+        except (real_threading.HubQueueFull, _HubTimeout) as exc:
+            logger.warning("Agent toolkit %s: %s could not run in time", type(self).__name__, label)
+            raise RetryAgentRun(SERVICE_BUSY_MESSAGE.format(label=label)) from exc
         except Exception as exc:
             logger.exception("Agent toolkit %s: %s raised", type(self).__name__, label)
             raise RetryAgentRun(
@@ -1088,7 +1224,7 @@ class OpenAlgoToolkit(Toolkit):
             A message naming the call, the reason, the arguments that look
             wrong, and what the model should do next.
         """
-        detail = _extract_detail(payload)
+        detail = extract_detail(payload)
         parts = [f"{label} failed" + (f" (HTTP {status})" if status else "")]
         parts[0] += f": {detail}" if detail else "."
 
@@ -1141,6 +1277,16 @@ class OpenAlgoToolkit(Toolkit):
             A JSON string of at most :data:`MAX_JSON_CHARS` characters.
         """
         return dumps_capped(obj, MAX_JSON_CHARS)
+
+    def wrap_result(self, tool: str, payload: Any, **attributes: Any) -> str:
+        """Serialise ``payload`` with :meth:`to_json` and wrap it as ``tool``'s result.
+
+        A payload with ``"ok": False`` is a call that did not do what it was
+        asked, and the block says so (``prompts.wrap_tool_result(failed=True)``),
+        whatever the capped JSON keeps of it.
+        """
+        failed = isinstance(payload, Mapping) and payload.get("ok") is False
+        return prompts.wrap_tool_result(tool, self.to_json(payload), failed=failed, **attributes)
 
     # -- audit ---------------------------------------------------------------
 
@@ -1456,7 +1602,7 @@ def _as_status_code(value: Any) -> int | None:
     return None
 
 
-def _extract_detail(payload: Any) -> str:
+def extract_detail(payload: Any) -> str:
     """Pull the human-readable reason out of a service error payload.
 
     Args:

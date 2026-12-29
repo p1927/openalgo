@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import { type BasketOrderItem, type BasketOrderResult, tradingApi } from '@/api/trading'
+import { serverSentence } from '@/lib/serverSentence'
 import { isLegExecutable, type StrategyLeg } from '@/lib/strategyMath'
 import { showToast } from '@/utils/toast'
 
@@ -238,7 +239,9 @@ export function useBasketSubmit() {
       }
       return { results: list, unfilled: failedSymbols }
     } catch (err) {
-      showToast.error(err instanceof Error ? err.message : 'Basket order failed')
+      showToast.error(
+        serverSentence(err, err instanceof Error ? err.message : 'Basket order failed')
+      )
       return null
     } finally {
       setSubmitting(false)

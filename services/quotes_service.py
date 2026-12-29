@@ -1,8 +1,10 @@
 import importlib
-from typing import Any, Dict, List, Optional, Tuple, Union
+from collections.abc import Mapping
+from typing import Any
 
 from database.auth_db import get_auth_token_broker
 from database.token_db import get_token
+from services.broker_busy import BrokerBusyError, broker_busy_result
 from utils.constants import VALID_EXCHANGES
 from utils.logging import get_logger
 
@@ -154,6 +156,8 @@ def get_quotes_with_auth(
             return False, {"status": "error", "message": "Failed to fetch quotes"}, 500
 
         return True, {"status": "success", "data": quotes}, 200
+    except BrokerBusyError as e:
+        return broker_busy_result(e, f"Quote request for {exchange}:{symbol}")
     except Exception as e:
         # Check if this is a permission error
         error_msg = str(e)
@@ -302,6 +306,9 @@ def get_multiquotes_with_auth(
                     results.append(
                         {"symbol": item["symbol"], "exchange": item["exchange"], "data": quote}
                     )
+                except BrokerBusyError:
+                    # The symbols after this one would be refused the same way.
+                    raise
                 except Exception as e:
                     logger.exception(
                         f"Error fetching quote for {item['exchange']}:{item['symbol']}: {e}"
@@ -324,6 +331,8 @@ def get_multiquotes_with_auth(
         combined_results = results + (multiquotes if isinstance(multiquotes, list) else [])
 
         return True, {"status": "success", "results": combined_results}, 200
+    except BrokerBusyError as e:
+        return broker_busy_result(e, f"Multi-quote request for {len(valid_symbols)} symbols")
     except Exception as e:
         # Check if this is a permission error
         error_msg = str(e)
@@ -384,3 +393,31 @@ def get_multiquotes(
             },
             400,
         )
+
+
+def quote_rows(response: Any) -> dict[tuple[str, str], Mapping[str, Any]]:
+    """Index a batched quote response by the pair each row is about.
+
+    Args:
+        response: The payload :func:`get_multiquotes` returned.
+
+    Returns:
+        The rows that carried data, keyed by ``(symbol, exchange)``. A row that
+        carried an error is left out, so the caller reports the instrument as
+        unseeded rather than as priced at zero.
+    """
+    results = response.get("results") if isinstance(response, Mapping) else None
+    rows: dict[tuple[str, str], Mapping[str, Any]] = {}
+    if not isinstance(results, list):
+        return rows
+    for row in results:
+        if not isinstance(row, Mapping):
+            continue
+        data = row.get("data")
+        if not isinstance(data, Mapping):
+            continue
+        symbol = str(row.get("symbol") or "").strip().upper()
+        exchange = str(row.get("exchange") or "").strip().upper()
+        if symbol and exchange:
+            rows[(symbol, exchange)] = data
+    return rows

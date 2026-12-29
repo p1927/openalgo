@@ -8,6 +8,7 @@ from flask import Blueprint, flash, jsonify, redirect, render_template, request,
 
 from database.market_calendar_db import (
     DEFAULT_MARKET_TIMINGS,
+    IST,
     SUPPORTED_EXCHANGES,
     Holiday,
     HolidayExchange,
@@ -28,6 +29,12 @@ from database.qty_freeze_db import (
 from database.qty_freeze_db import db_session as freeze_db_session
 from limiter import limiter
 from utils.logging import get_logger
+from utils.mcp_oauth_policy import (
+    approval_required,
+    is_known_ai_client_host,
+    order_placement_allowed,
+    redirect_host,
+)
 from utils.session import check_session_validity
 
 logger = get_logger(__name__)
@@ -473,6 +480,18 @@ def api_holiday_delete(id):
 # ============================================================================
 
 
+def _on_india_clock(timings: list[dict]) -> list[dict]:
+    """Each exchange's session as HH:MM in IST, whatever zone the server's clock is in."""
+    return [
+        {
+            "exchange": t["exchange"],
+            "start_time": datetime.fromtimestamp(t["start_time"] / 1000, IST).strftime("%H:%M"),
+            "end_time": datetime.fromtimestamp(t["end_time"] / 1000, IST).strftime("%H:%M"),
+        }
+        for t in timings
+    ]
+
+
 @admin_bp.route("/api/timings")
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
@@ -481,21 +500,9 @@ def api_timings_list():
     try:
         timings_data = get_all_market_timings()
 
-        today = date.today()
+        today = datetime.now(IST).date()
         today_timings = get_market_timings_for_date(today)
-
-        # Convert epoch to readable time for today's timings (for display)
-        today_timings_formatted = []
-        for t in today_timings:
-            start_dt = datetime.fromtimestamp(t["start_time"] / 1000)
-            end_dt = datetime.fromtimestamp(t["end_time"] / 1000)
-            today_timings_formatted.append(
-                {
-                    "exchange": t["exchange"],
-                    "start_time": start_dt.strftime("%H:%M"),
-                    "end_time": end_dt.strftime("%H:%M"),
-                }
-            )
+        today_timings_formatted = _on_india_clock(today_timings)
 
         return jsonify(
             {
@@ -568,18 +575,7 @@ def api_timings_check():
         check_date = datetime.strptime(date_str, "%Y-%m-%d").date()
         check_timings = get_market_timings_for_date(check_date)
 
-        # Convert epoch to readable time
-        result_timings = []
-        for t in check_timings:
-            start_dt = datetime.fromtimestamp(t["start_time"] / 1000)
-            end_dt = datetime.fromtimestamp(t["end_time"] / 1000)
-            result_timings.append(
-                {
-                    "exchange": t["exchange"],
-                    "start_time": start_dt.strftime("%H:%M"),
-                    "end_time": end_dt.strftime("%H:%M"),
-                }
-            )
+        result_timings = _on_india_clock(check_timings)
 
         return jsonify({"status": "success", "date": date_str, "timings": result_timings})
     except Exception as e:
@@ -1252,9 +1248,149 @@ def _hardware_snapshot():
     return snap
 
 
-def _runtime_info():
-    """Python version, eventlet status, WSGI hint, uptime."""
+#: Share of gthread request threads in use at which the report warns.
+_BUSY_WARNING_SHARE = 0.8
+
+
+def _proxy_mode_hint():
+    """Where the market data proxy runs: subprocess, thread, external or None.
+
+    Reads the proxy module's own state rather than re-deriving its rules, so
+    the answer is what actually happened at startup. Never imports anything
+    the app has not already imported.
+    """
     import sys as _sys
+
+    module = _sys.modules.get("websocket_proxy.app_integration")
+    status = getattr(module, "proxy_status", None)
+    if callable(status):
+        try:
+            mode = (status() or {}).get("mode")
+            if mode:
+                return mode
+        except Exception:
+            pass
+    if (
+        Path("/.dockerenv").exists()
+        or os.environ.get("APP_MODE", "").strip().strip("'\"") == "standalone"
+    ):
+        return "external"
+    if module is None:
+        return None
+    try:
+        child = getattr(module, "_websocket_subprocess", None)
+        if child is not None and child.poll() is None:
+            return "subprocess"
+        thread = getattr(module, "_websocket_thread", None)
+        if thread is not None and thread.is_alive():
+            return "thread"
+    except Exception:
+        pass
+    return None
+
+
+def _proxy_status():
+    """The market data proxy's own report: running or stopped, and its restarts.
+
+    None when the proxy module was never loaded in this process, for example
+    under Docker where the proxy is its own process. Read from the module the
+    app already imported, never imported here.
+    """
+    import sys as _sys
+
+    module = _sys.modules.get("websocket_proxy.app_integration")
+    status = getattr(module, "proxy_status", None)
+    if not callable(status):
+        return None
+    report = status()
+    if not isinstance(report, dict):
+        return None
+    keys = ("mode", "pid", "alive", "restarts", "last_exit_code", "last_restart_at")
+    return {key: report.get(key) for key in keys}
+
+
+def _requested_worker_now():
+    """The web server .env asks for right now: ``eventlet`` or ``gthread``.
+
+    Read from the file rather than from the environment the app started with,
+    so a change made since the last start shows up as pending. A key absent
+    from .env falls back to the process environment, as the launcher does.
+    """
+    raw = None
+    try:
+        from dotenv import dotenv_values
+
+        raw = dotenv_values(_resolve_env_path()).get("OPENALGO_WORKER_CLASS")
+    except Exception:
+        raw = None
+    if raw is None:
+        raw = os.environ.get("OPENALGO_WORKER_CLASS", "")
+    return "gthread" if str(raw).strip().strip("'\"").lower() == "gthread" else "eventlet"
+
+
+def _web_server_notes(info):
+    """Plain sentences for the operator about the web server, or an empty list."""
+    notes = []
+    worker = info.get("worker_class")
+    requested = info.get("requested_worker_class")
+    launcher = info.get("launcher") or {}
+    under_gunicorn = str(info.get("wsgi_hint") or "").startswith("gunicorn-")
+
+    if under_gunicorn and requested == "gthread" and worker != "gthread":
+        if info.get("started_by_launcher"):
+            notes.append(
+                "Your .env asks for the gthread web server, but OpenAlgo was started "
+                "before that change. Restart OpenAlgo after 23:30 IST to apply it."
+            )
+        else:
+            notes.append(
+                "Your .env asks for the gthread web server, but this server still starts "
+                "the eventlet web server because its service has not been switched. After "
+                "23:30 IST run: sudo bash install/switch-worker.sh (Docker: restart the "
+                "container)."
+            )
+    elif under_gunicorn and requested == "eventlet" and worker == "gthread":
+        requested_by_launcher = launcher.get("requested")
+        if (
+            requested_by_launcher in ("eventlet", "default")
+            and launcher.get("effective") == "gthread"
+        ):
+            notes.append(
+                "The eventlet web server is not installed for this OpenAlgo, so it runs on "
+                "gthread. Run the updater to reinstall the dependencies if you want eventlet."
+            )
+        else:
+            notes.append(
+                "Your .env asks for the eventlet web server, but OpenAlgo was started "
+                "before that change. Restart OpenAlgo after 23:30 IST to apply it."
+            )
+
+    pool = info.get("thread_pool") or {}
+    threads = info.get("configured_threads")
+    busy = pool.get("busy")
+    waiting = pool.get("waiting")
+    if worker == "gthread" and threads:
+        crowded = busy is not None and busy >= threads * _BUSY_WARNING_SHARE
+        if crowded or (waiting or 0) > 0:
+            in_use = f"{busy} of {threads}" if busy is not None else f"all {threads}"
+            notes.append(
+                f"Almost every request slot is busy ({in_use}), so new requests can wait. "
+                "Close OpenAlgo tabs you are not using. If this keeps happening during "
+                "trading, go back to eventlet: set OPENALGO_WORKER_CLASS = 'eventlet' in "
+                ".env and restart OpenAlgo after 23:30 IST."
+            )
+    return notes
+
+
+def _runtime_info():
+    """Python version, web server, thread budget, uptime and notes for the operator.
+
+    Everything is read, nothing is imported that the app has not already
+    imported: in particular eventlet is never imported just to ask, because
+    that would put it into sys.modules on a server that does not use it.
+    """
+    import sys as _sys
+    import threading as _threading
 
     info = {
         "python_version": _sys.version.split()[0],
@@ -1262,15 +1398,78 @@ def _runtime_info():
         "eventlet_active": False,
         "wsgi_hint": "flask-dev",
         "process_uptime_seconds": None,
+        "worker_class": None,
+        "requested_worker_class": None,
+        "gunicorn_version": None,
+        "configured_workers": None,
+        "configured_threads": None,
+        "graceful_timeout": None,
+        "launcher": None,
+        "started_by_launcher": None,
+        "thread_pool": None,
+        "thread_budget": None,
+        "streams": None,
+        "agent_background_runs": None,
+        "websocket_proxy_mode": None,
+        "websocket_proxy": None,
+        "http_pool": None,
+        "active_threads": None,
+        "notes": [],
     }
     try:
-        import eventlet.patcher as _patcher
+        from utils import runtime
 
-        info["eventlet_active"] = bool(_patcher.is_monkey_patched("socket"))
+        info["eventlet_active"] = runtime.is_monkey_patched("socket")
+        info["worker_class"] = runtime.worker_class()
+        info["requested_worker_class"] = _requested_worker_now()
+        info["configured_threads"] = runtime.configured_threads()
+        info["launcher"] = runtime.launcher_info()
+        registered = runtime.registered_worker() or {}
+        info["configured_workers"] = registered.get("workers")
+        info["graceful_timeout"] = registered.get("graceful_timeout")
+        info["thread_pool"] = runtime.gthread_pool_stats()
+        if runtime.under_gunicorn():
+            info["wsgi_hint"] = f"gunicorn-{info['worker_class']}"
+            info["started_by_launcher"] = info["launcher"] is not None
     except Exception:
         pass
     if info["eventlet_active"]:
         info["wsgi_hint"] = "gunicorn-eventlet"
+    info["gunicorn_version"] = getattr(_sys.modules.get("gunicorn"), "__version__", None)
+
+    try:
+        from utils import stream_registry
+
+        info["thread_budget"] = stream_registry.thread_budget()
+        info["streams"] = stream_registry.snapshot()
+    except Exception:
+        pass
+    try:
+        from services.agent import run_queue
+
+        info["agent_background_runs"] = run_queue.status()
+    except Exception:
+        logger.exception("Could not read the agent's background runs")
+    try:
+        info["websocket_proxy_mode"] = _proxy_mode_hint()
+    except Exception:
+        pass
+    try:
+        info["websocket_proxy"] = _proxy_status()
+    except Exception:
+        pass
+    try:
+        from utils.httpx_client import get_pool_stats
+
+        # None until the shared broker HTTP client has been built.
+        info["http_pool"] = get_pool_stats()
+    except Exception:
+        pass
+    info["active_threads"] = _threading.active_count()
+    try:
+        info["notes"] = _web_server_notes(info)
+    except Exception:
+        info["notes"] = []
 
     try:
         import psutil
@@ -1629,6 +1828,7 @@ _BROKER_PROBE_HOSTS = {
     "definedge": "trading.definedgesecurities.com",
     "wisdom": "api.wisdomcapital.in",
     "groww": "api.groww.in",
+    "sahi": "direct.sahi.com",
 }
 
 
@@ -1760,6 +1960,27 @@ def _render_report(payload, errors_summary, errors_recent, fmt):
     lines.append(_md_kv("Eventlet active", runtime.get("eventlet_active")))
     lines.append(_md_kv("WSGI", runtime.get("wsgi_hint")))
     lines.append(_md_kv("Process uptime (s)", runtime.get("process_uptime_seconds")))
+    lines.append(_md_kv("Web server", runtime.get("worker_class")))
+    lines.append(_md_kv("Web server in .env", runtime.get("requested_worker_class")))
+    lines.append(_md_kv("gunicorn", runtime.get("gunicorn_version")))
+    lines.append(_md_kv("Started by launcher", runtime.get("started_by_launcher")))
+    lines.append(_md_kv("Request threads", runtime.get("configured_threads")))
+    pool = runtime.get("thread_pool") or {}
+    if pool:
+        lines.append(_md_kv("Request threads busy", pool.get("busy")))
+        lines.append(_md_kv("Requests waiting", pool.get("waiting")))
+    budget = runtime.get("thread_budget") or {}
+    if budget:
+        lines.append(_md_kv("Open streams", budget.get("streams")))
+        lines.append(_md_kv("Browser sessions", budget.get("socketio")))
+    lines.append(_md_kv("Market data proxy", runtime.get("websocket_proxy_mode")))
+    proxy = runtime.get("websocket_proxy") or {}
+    if isinstance(proxy.get("alive"), bool):
+        lines.append(_md_kv("Market data proxy running", proxy.get("alive")))
+        lines.append(_md_kv("Market data proxy restarts", proxy.get("restarts")))
+    lines.append(_md_kv("Process threads", runtime.get("active_threads")))
+    for note in runtime.get("notes") or []:
+        lines.append(f"{bullet}Note: {note}")
     lines.append("")
 
     hw = payload.get("hardware") or {}
@@ -1964,10 +2185,13 @@ def _serialize_oauth_client(c) -> dict:
         redirects = json.loads(c.redirect_uris) if c.redirect_uris else []
     except (TypeError, ValueError, json.JSONDecodeError):
         redirects = []
+    hosts = sorted({redirect_host(uri) for uri in redirects if isinstance(uri, str)})
     return {
         "client_id": c.client_id,
         "client_name": c.client_name,
         "redirect_uris": redirects,
+        "redirect_hosts": hosts,
+        "unknown_redirect_hosts": [h for h in hosts if not is_known_ai_client_host(h)],
         "scopes_requested": (c.scopes_requested or "").split(),
         "is_public": c.client_secret_hash is None,
         "approved": bool(c.approved),
@@ -2265,7 +2489,7 @@ def api_mcp_kill_switch():
 
 import re
 
-from utils.env_check import _atomic_replace_text, env_file_path
+from utils.env_check import ENV_WRITE_LOCK, _atomic_replace_text, env_file_path
 
 _ENV_KEY_PATTERN = re.compile(r"^([A-Z][A-Z0-9_]*)$")
 
@@ -2275,6 +2499,11 @@ def _read_env_bool(key: str, default: bool) -> bool:
     if raw is None:
         return default
     return raw.strip().lower() in ("true", "1", "t", "yes", "y")
+
+
+def _resolve_env_path() -> Path:
+    """The .env this instance reads and writes, through the one resolver."""
+    return Path(env_file_path())
 
 
 def _set_env_value(env_path: Path, key: str, value: str) -> None:
@@ -2288,6 +2517,13 @@ def _set_env_value(env_path: Path, key: str, value: str) -> None:
     Persistence goes through ``utils.env_check._atomic_replace_text``
     which falls back to in-place truncate on Docker single-file bind
     mounts (rename(2) over a mountpoint returns EBUSY/EXDEV).
+
+    The read and the write happen under ``utils.env_check.ENV_WRITE_LOCK``,
+    the one lock every .env writer in the process takes. Without it two saves
+    at once (two tabs, or two devices) each read the file, change their own
+    key and write back a copy without the other's change, so one setting is
+    silently reverted. The lock is reentrant, so a caller saving several keys
+    holds it across all of them and they land together.
     """
     if not _ENV_KEY_PATTERN.match(key):
         raise ValueError(f"Refusing to write malformed env key: {key!r}")
@@ -2295,30 +2531,31 @@ def _set_env_value(env_path: Path, key: str, value: str) -> None:
         raise ValueError("Refusing to write env value containing quote/backslash/newline")
 
     new_line = f"{key} = '{value}'\n"
-    if not env_path.exists():
-        raise FileNotFoundError(f".env not found at {env_path}")
+    with ENV_WRITE_LOCK:
+        if not env_path.exists():
+            raise FileNotFoundError(f".env not found at {env_path}")
 
-    text = env_path.read_text()
-    lines = text.splitlines(keepends=True)
-    pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
-    found = False
-    for i, line in enumerate(lines):
-        if pattern.match(line):
-            lines[i] = new_line
-            found = True
-            break
+        text = env_path.read_text()
+        lines = text.splitlines(keepends=True)
+        pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
+        found = False
+        for i, line in enumerate(lines):
+            if pattern.match(line):
+                lines[i] = new_line
+                found = True
+                break
 
-    if not found:
-        if lines and not lines[-1].endswith("\n"):
-            lines[-1] = lines[-1] + "\n"
-        lines.append(new_line)
+        if not found:
+            if lines and not lines[-1].endswith("\n"):
+                lines[-1] = lines[-1] + "\n"
+            lines.append(new_line)
 
-    # Reuse the rotate_pepper helper: it already handles the Docker single-file
-    # bind-mount case (install-docker.sh maps ./.env:/app/.env, which makes
-    # /app/.env a mountpoint that rename(2) refuses to overwrite — EBUSY/EXDEV)
-    # plus Windows ERROR_ACCESS_DENIED retries. See issue #1337 for the user
-    # report on the admin MCP-settings save path.
-    _atomic_replace_text(str(env_path), "".join(lines))
+        # Reuse the rotate_pepper helper: it already handles the Docker single-file
+        # bind-mount case (install-docker.sh maps ./.env:/app/.env, which makes
+        # /app/.env a mountpoint that rename(2) refuses to overwrite: EBUSY/EXDEV)
+        # plus Windows ERROR_ACCESS_DENIED retries. See issue #1337 for the user
+        # report on the admin MCP-settings save path.
+        _atomic_replace_text(str(env_path), "".join(lines))
 
 
 def _mcp_settings_payload() -> dict:
@@ -2329,8 +2566,8 @@ def _mcp_settings_payload() -> dict:
         "http_enabled": http_enabled,
         "public_url": public_url,
         "mcp_url": f"{public_url}/mcp" if public_url else "",
-        "require_approval": _read_env_bool("MCP_OAUTH_REQUIRE_APPROVAL", False),
-        "write_scope_enabled": _read_env_bool("MCP_OAUTH_WRITE_SCOPE_ENABLED", True),
+        "require_approval": approval_required(),
+        "write_scope_enabled": order_placement_allowed(),
     }
 
 
@@ -2401,7 +2638,7 @@ def api_mcp_settings_put():
                 }
             ), 400
 
-    env_path = Path(env_file_path())
+    env_path = _resolve_env_path()
     if not env_path.exists():
         logger.error(f"[MCP admin] .env not found at {env_path}")
         return jsonify(
@@ -2409,20 +2646,27 @@ def api_mcp_settings_put():
         ), 500
 
     try:
-        if "http_enabled" in data:
-            _set_env_value(env_path, "MCP_HTTP_ENABLED", "True" if data["http_enabled"] else "False")
-        if public_url is not None:
-            _set_env_value(env_path, "MCP_PUBLIC_URL", public_url)
-        if "require_approval" in data:
-            _set_env_value(
-                env_path, "MCP_OAUTH_REQUIRE_APPROVAL", "True" if data["require_approval"] else "False"
-            )
-        if "write_scope_enabled" in data:
-            _set_env_value(
-                env_path,
-                "MCP_OAUTH_WRITE_SCOPE_ENABLED",
-                "True" if data["write_scope_enabled"] else "False",
-            )
+        # One hold across every key, so a save from another tab cannot land
+        # between them and this request's settings are written together.
+        with ENV_WRITE_LOCK:
+            if "http_enabled" in data:
+                _set_env_value(
+                    env_path, "MCP_HTTP_ENABLED", "True" if data["http_enabled"] else "False"
+                )
+            if public_url is not None:
+                _set_env_value(env_path, "MCP_PUBLIC_URL", public_url)
+            if "require_approval" in data:
+                _set_env_value(
+                    env_path,
+                    "MCP_OAUTH_REQUIRE_APPROVAL",
+                    "True" if data["require_approval"] else "False",
+                )
+            if "write_scope_enabled" in data:
+                _set_env_value(
+                    env_path,
+                    "MCP_OAUTH_WRITE_SCOPE_ENABLED",
+                    "True" if data["write_scope_enabled"] else "False",
+                )
     except (FileNotFoundError, ValueError, OSError) as e:
         logger.exception(f"[MCP admin] failed to update .env: {e}")
         return jsonify({"status": "error", "message": f"Failed to update .env: {e}"}), 500
@@ -2441,3 +2685,112 @@ def api_mcp_settings_put():
             "settings_pending": _mcp_settings_payload(),  # what's in .env now
         }
     )
+
+
+# ============================================================================
+# Device sign-in settings (the OpenAlgo mobile and TV apps)
+# ============================================================================
+# /admin/device-sign-in turns device sign-in on and off, allows or stops
+# trading from devices, and sets who may name a device's address. The values
+# live in the database (utils/device_auth/settings.py), never in .env, and take
+# effect at once: no restart, in this process and in the WebSocket proxy.
+#
+# Security:
+#   - Admin session required (@check_session_validity), CSRF-checked PUT
+#   - Every change is written to the device sign-in audit log
+#     (settings.changed) with a WARNING line for Diagnostics
+
+
+def _device_sign_in_payload(stored) -> dict:
+    """The settings, what is in force, and what the page needs to explain it."""
+    from flask import session
+
+    from database import device_auth_db
+    from utils.device_auth import device_auth_ready, pepper_long_enough, preparation_failed
+    from utils.device_auth.client_ip import DOCKER_TRUSTED, docker_gateway_untrusted
+
+    ready, reason = device_auth_ready()
+    active = None
+    try:
+        from services import device_auth_service
+
+        username = session.get("user")
+        if username:
+            active = len(device_auth_service.list_devices(username)["active"])
+    except Exception:
+        logger.exception("[device sign-in admin] could not count the signed-in devices")
+    defaults = dict(device_auth_db.SETTINGS_DEFAULTS)
+    return {
+        "settings": stored.values(),
+        "defaults": defaults,
+        "state": {
+            "ready": ready,
+            "reason": reason,
+            # Why it is not ready when it is on: the pepper, or a failed preparation.
+            "pepper_ok": pepper_long_enough(),
+            "preparation_failed": preparation_failed(),
+            "active_devices": active,
+            "docker_gateway_untrusted": docker_gateway_untrusted(),
+            "docker_trusted": DOCKER_TRUSTED,
+        },
+        "updated_at": stored.updated_at.isoformat() if stored.updated_at else None,
+        "updated_by": stored.updated_by,
+    }
+
+
+@admin_bp.route("/api/device-sign-in", methods=["GET"])
+@check_session_validity
+@limiter.limit(API_RATE_LIMIT)
+def api_device_sign_in_get():
+    """The device sign-in settings as stored, and whether it is on and ready now."""
+    from utils.device_auth import settings as device_settings
+
+    try:
+        stored = device_settings.read()
+        if stored is None:
+            return jsonify(
+                {"status": "error", "message": "The device sign-in settings could not be read."}
+            ), 500
+        resp = jsonify({"status": "success", **_device_sign_in_payload(stored)})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+    except Exception as e:
+        logger.exception(f"[device sign-in admin] could not read the settings: {e}")
+        return jsonify(
+            {"status": "error", "message": "The device sign-in settings could not be read."}
+        ), 500
+
+
+@admin_bp.route("/api/device-sign-in", methods=["PUT"])
+@check_session_validity
+@limiter.limit("30/minute")
+def api_device_sign_in_put():
+    """Save any of the four settings; they take effect at once, without a restart.
+
+    Body: ``enabled`` and ``write_enabled`` (booleans), ``trusted_proxies``
+    and ``client_ip_header`` (text). Turning device sign-in on prepares it
+    first and refuses when that fails; turning it off closes every device's
+    live feed and signs no device out.
+    """
+    from flask import session
+
+    from utils.device_auth import settings as device_settings
+    from utils.device_auth.startup import NotPrepared
+
+    data = request.get_json(silent=True)
+    try:
+        before, after = device_settings.change(data, by=session.get("user"))
+    except device_settings.SettingsError as e:
+        return jsonify({"status": "error", "field": e.field, "message": e.message}), 400
+    except NotPrepared as e:
+        return jsonify({"status": "error", "message": e.message}), 500
+    except Exception as e:
+        logger.exception(f"[device sign-in admin] could not save the settings: {e}")
+        return jsonify(
+            {"status": "error", "message": "The device sign-in settings could not be saved."}
+        ), 500
+
+    changed = [name for name in device_settings.FIELDS if getattr(before, name) != getattr(after, name)]
+    resp = jsonify({"status": "success", "changed": changed, **_device_sign_in_payload(after)})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp

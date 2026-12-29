@@ -34,13 +34,8 @@ def test_every_caller_follows_the_override(monkeypatch, tmp_path):
     f = tmp_path / "scratch.env"
     f.write_text("BROKER_API_KEY=abc\n")
     monkeypatch.setenv("OPENALGO_ENV_FILE", str(f))
-    from blueprints import broker_credentials
-
-    assert broker_credentials.env_file_path() == str(f)
     assert broker_env_sync.env_file_path() == str(f)
     assert openalgo_config.env_file_path() == str(f)
-    text, err = broker_credentials.read_env_file()
-    assert err is None and "BROKER_API_KEY=abc" in text
 
 
 def test_no_second_resolver_left():

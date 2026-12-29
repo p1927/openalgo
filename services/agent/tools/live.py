@@ -102,9 +102,10 @@ answer is read they will have moved.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from services import depth_service, quotes_service
@@ -119,21 +120,24 @@ from services.agent.tools.base import (
 from services.agent.tools.instrument import depth_levels, normalise_quote, quote_move
 from services.agent.tools.market import IST, is_listed, symbol_pairs
 from services.agent.tools.option_viz import (
+    DEFAULT_EXPIRY_CHOICE,
+    EXPIRY_CHOICES,
     MAX_LEGS,
+    choose_expiry,
     leg_entries,
     leg_label,
-    leg_lots,
-    leg_side,
+    leg_side_and_lots,
     leg_symbol,
     listed_expiries,
+    master_lot_size,
     resolve_contract,
     resolve_underlying_exchange,
     signed_multiplier,
 )
-from services.agent.tools.options import normalise_expiry, normalise_int, normalise_symbol
+from services.agent.tools.options import normalise_int, normalise_symbol
 from services.agent.tools.symbols import DERIVATIVE_EXCHANGES, INDEX_EXCHANGES
 from services.agent.tools.viz import tool_answer
-from services.agent.viz_sink import emit, no_sink_message, sink_of
+from services.agent.viz_sink import emit, not_drawn, sink_of
 from services.market_calendar_service import check_holiday, get_timings
 from services.option_symbol_service import (
     NO_SPOT_EXCHANGES,
@@ -162,6 +166,9 @@ LIVE_COMBO_VIZ = "live_combo"
 #: what stops a card asking for a mode the manager silently ignores.
 MODES: tuple[str, ...] = ("LTP", "Quote", "Depth")
 
+#: The protocol's numeric mode codes (docs/prompt/websockets-format.md).
+_MODE_NUMBERS: dict[str, str] = {"1": "LTP", "2": "Quote", "3": "Depth"}
+
 #: What the model gets when it does not name a mode. Quote carries the day's
 #: open, high, low, volume and the touch as well as the last price, which is
 #: what a watchlist row shows, and it costs the same subscription as LTP.
@@ -189,9 +196,6 @@ _TIMEZONE = "Asia/Kolkata"
 
 _BUY = "BUY"
 _SELL = "SELL"
-
-_NO_SINK_QUOTES = no_sink_message("live quotes card")
-_NO_SINK_COMBO = no_sink_message("live combination card")
 
 
 # ---------------------------------------------------------------------------
@@ -320,17 +324,12 @@ STRUCTURES: Mapping[str, Structure] = {
 #: What ``structure`` becomes when the operator named the contracts themselves.
 CUSTOM_STRUCTURE = "custom"
 
-#: How the model may spell "the nearest listed expiry", and the rest of the
-#: expiry vocabulary. Every one of these resolves against the **listed**
-#: expiries, so the tool always names a real date back.
-_EXPIRY_CHOICES: tuple[str, ...] = (
-    "current_week",
-    "next_week",
-    "current_month",
-    "next_month",
-)
-
-_DEFAULT_EXPIRY_CHOICE = "current_week"
+#: The expiry vocabulary, which lives in :mod:`services.agent.tools.option_viz`
+#: with the rest of the shared option language. It was written twice once, and
+#: the copies disagreed: the live card understood "current month" while the
+#: premium chart refused it.
+_EXPIRY_CHOICES = EXPIRY_CHOICES
+_DEFAULT_EXPIRY_CHOICE = DEFAULT_EXPIRY_CHOICE
 
 
 # ---------------------------------------------------------------------------
@@ -341,6 +340,10 @@ _DEFAULT_EXPIRY_CHOICE = "current_week"
 def normalise_mode(value: Any) -> str:
     """Settle which subscription mode a card opens in.
 
+    The WebSocket protocol numbers the modes 1, 2 and 3 (LTP, Quote, Depth),
+    so a model that has read that format may send the number, as an int or as
+    text, and it is read the same way.
+
     Args:
         value: The model's value, or an empty value for the default.
 
@@ -350,17 +353,19 @@ def normalise_mode(value: Any) -> str:
     Raises:
         RetryAgentRun: For a word that is not one of the three.
     """
-    text = "" if value is None else str(value).strip().lower()
+    text = "" if value is None or isinstance(value, bool) else str(value).strip().lower()
     if not text:
         return DEFAULT_MODE
+    if text in _MODE_NUMBERS:
+        return _MODE_NUMBERS[text]
     for mode in MODES:
         if text == mode.lower():
             return mode
     invalid_argument(
         "mode",
         f"{text!r} is not a subscription mode",
-        f"Pass one of {', '.join(MODES)}. LTP is the last price only, Quote adds the day's "
-        "open, high, low, volume and the touch, and Depth adds the order book.",
+        f"Pass one of {', '.join(MODES)} (or 1, 2, 3). LTP is the last price only, Quote adds "
+        "the day's open, high, low, volume and the touch, and Depth adds the order book.",
     )
 
 
@@ -414,25 +419,6 @@ def strike_spacing(strikes: Sequence[Any]) -> float | None:
     return min(gaps, key=lambda gap: (-gaps[gap], gap))
 
 
-def _within_this_week(expiry: str) -> bool:
-    """Whether a ``DDMMMYY`` expiry falls inside the current calendar week.
-
-    Args:
-        expiry: The expiry, as every OpenAlgo symbol spells it.
-
-    Returns:
-        True when the date is on or before the coming Sunday. An unparseable
-        date answers False, so the card says "the nearest listed one" rather
-        than claiming a week it could not check.
-    """
-    try:
-        moment = datetime.strptime(expiry, "%d%b%y").date()
-    except ValueError:
-        return False
-    today = datetime.now(IST).date()
-    return today <= moment <= today + timedelta(days=6 - today.weekday())
-
-
 def _epoch_ms(value: Any) -> int | None:
     """Read a market-calendar timestamp, which is in epoch milliseconds.
 
@@ -446,32 +432,27 @@ def _epoch_ms(value: Any) -> int | None:
     return None if number is None else int(number)
 
 
-def _quote_rows(response: Any) -> dict[tuple[str, str], Mapping[str, Any]]:
-    """Index a batched quote response by the pair each row is about.
+def symbols_argument(value: Any) -> Any:
+    """Turn a bare ``NSE:INFY`` string into the one-entry list it stands for.
+
+    :func:`services.agent.tools.market.symbol_pairs` already accepts a list, a
+    single object and a JSON string of either, but reads any other string as
+    broken JSON. A model asked to watch one instrument often sends just
+    ``"NSE:INFY"``, or a comma separated run of them, so that spelling is split
+    here and everything else is passed through for ``symbol_pairs`` to judge.
 
     Args:
-        response: The payload ``quotes_service.get_multiquotes`` returned.
+        value: The ``symbols`` argument as the model sent it.
 
     Returns:
-        The rows that carried data, keyed by ``(symbol, exchange)``. A row that
-        carried an error is left out, so the caller reports the instrument as
-        unseeded rather than as priced at zero.
+        A list of ``EXCHANGE:SYMBOL`` strings for a plain string that is not
+        JSON, otherwise the value unchanged.
     """
-    results = response.get("results") if isinstance(response, Mapping) else None
-    rows: dict[tuple[str, str], Mapping[str, Any]] = {}
-    if not isinstance(results, list):
-        return rows
-    for row in results:
-        if not isinstance(row, Mapping):
-            continue
-        data = row.get("data")
-        if not isinstance(data, Mapping):
-            continue
-        symbol = str(row.get("symbol") or "").strip().upper()
-        exchange = str(row.get("exchange") or "").strip().upper()
-        if symbol and exchange:
-            rows[(symbol, exchange)] = data
-    return rows
+    if isinstance(value, str):
+        text = value.strip()
+        if text and text[0] not in "[{":
+            return [part.strip() for part in re.split(r"[,\n]", text) if part.strip()]
+    return value
 
 
 def _subscription_list(pairs: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
@@ -558,7 +539,11 @@ class LiveToolkit(OpenAlgoToolkit):
 
     # -- tool one: the live quotes card --------------------------------------
 
-    def stream_quotes(self, symbols: list[str | dict[str, str]], mode: str = DEFAULT_MODE) -> str:
+    def stream_quotes(
+        self,
+        symbols: list[str | dict] | dict | str,
+        mode: str | int | None = DEFAULT_MODE,
+    ) -> str:
         """Open a live streaming card for a list of instruments.
 
         This is the tool for watch, track, monitor, stream, live and "keep an
@@ -572,19 +557,17 @@ class LiveToolkit(OpenAlgoToolkit):
         position. Use this one when there are several instruments, or when the
         operator asked to watch rather than to know.
 
-        Every symbol is resolved against the instrument master first. One that
-        does not resolve is named back to you and left off the card, because a
-        subscription that never ticks looks exactly like a dead feed; the rest
-        still stream. The card is seeded with a snapshot, so it renders
-        complete even outside market hours, and it carries the trading session
-        so it can say the market is closed rather than showing a still price.
+        A symbol that does not resolve is named back to you and left off the
+        card; the rest still stream. Outside market hours the card shows the
+        last snapshot and says the market is closed.
 
         Args:
             symbols: The instruments to watch, as a list of objects each
                 carrying a ``symbol`` and an ``exchange``, for example
                 ``[{"symbol": "RELIANCE", "exchange": "NSE"}, {"symbol":
                 "NIFTY", "exchange": "NSE_INDEX"}]``. A plain ``"NSE:INFY"``
-                string is accepted in place of an object. Both fields are
+                string is accepted in place of an object, or on its own for a
+                single instrument. Both fields are
                 required on every entry; the exchange is not inherited from the
                 entry before it. When the operator did not name an exchange,
                 use NSE for an Indian share and the index code for an index,
@@ -598,7 +581,7 @@ class LiveToolkit(OpenAlgoToolkit):
                 volume and the best bid and ask, which is what a watchlist row
                 shows. ``Depth`` adds the five level order book, and is worth
                 the extra weight only when the question is about liquidity or
-                the spread.
+                the spread. The protocol numbers 1, 2 and 3 mean the same three.
 
         Returns:
             One line naming what is on the card and the price each instrument
@@ -609,7 +592,7 @@ class LiveToolkit(OpenAlgoToolkit):
         """
         mode = normalise_mode(mode)
         limit = MAX_LIVE_DEPTH_SYMBOLS if mode == "Depth" else MAX_LIVE_SYMBOLS
-        pairs, notices = symbol_pairs(symbols, limit=limit, truncate=True)
+        pairs, notices = symbol_pairs(symbols_argument(symbols), limit=limit, truncate=True)
 
         resolved: list[dict[str, str]] = []
         refused: list[dict[str, str]] = []
@@ -651,16 +634,18 @@ class LiveToolkit(OpenAlgoToolkit):
         if notices:
             spec["notices"] = list(notices)
 
+        title = self._quotes_title(instruments, mode)
         drawn = emit(
             self._sink,
             tool="stream_quotes",
             kind=LIVE_QUOTES_VIZ,
             spec=json_safe(spec),
-            title=self._quotes_title(instruments, mode),
+            title=title,
             source="quotes_service, depth_service, market_calendar_service",
         )
         if not drawn:
-            return tool_answer("stream_quotes", _NO_SINK_QUOTES, notices)
+            missing = not_drawn(self._sink, "live quotes card", title)
+            return tool_answer("stream_quotes", missing, notices)
 
         return tool_answer(
             "stream_quotes",
@@ -674,12 +659,12 @@ class LiveToolkit(OpenAlgoToolkit):
 
     def stream_combo(
         self,
-        underlying: str = "",
-        exchange: str = "",
-        structure: str = "straddle",
-        expiry: str = _DEFAULT_EXPIRY_CHOICE,
-        width: int = 1,
-        legs: list[str | dict[str, str | int]] | None = None,
+        underlying: str | None = "",
+        exchange: str | None = "",
+        structure: str | None = "straddle",
+        expiry: str | None = _DEFAULT_EXPIRY_CHOICE,
+        width: int | None = 1,
+        legs: list[str | dict] | dict | str | None = None,
     ) -> str:
         """Open a live card showing one derived value recomputed on every tick.
 
@@ -697,27 +682,13 @@ class LiveToolkit(OpenAlgoToolkit):
         strike, the strike interval, the option symbols and the seeded premiums
         are all fetched here.
 
-        **The legs are pinned at resolution.** If spot later moves to a
-        different strike the card says so rather than quietly relabelling
-        itself as a different straddle, because resubscribing would change what
-        the number means while the operator was watching it.
-
-        Sensible defaults, so this usually answers in one call: the ATM
-        straddle, the current week's expiry, and whichever exchange the
-        underlying is listed on. The result says exactly which expiry date and
-        which strike were used, so correct it on a second call only if the
-        operator meant something else.
-
         Args:
             underlying: The underlying: ``NIFTY``, ``BANKNIFTY``, ``SENSEX``,
                 ``RELIANCE``, ``CRUDEOIL``. Required unless ``legs`` names the
                 contracts outright.
-            exchange: Exchange of the **underlying**, not of the options:
-                ``NSE_INDEX`` for NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY;
-                ``BSE_INDEX`` for SENSEX and BANKEX; ``NSE`` or ``BSE`` for a
-                stock; ``MCX`` for a commodity. Leave it empty to have it
-                looked up in the instrument master, which is right almost
-                always.
+            exchange: Exchange of the **underlying** (NSE_INDEX, BSE_INDEX, NSE,
+                BSE or MCX), not of the options. Leave it empty to look it up,
+                which is right almost always.
             structure: Which combination to build: ``straddle`` (the default,
                 the ATM call plus the ATM put), ``strangle``, ``call_spread``,
                 ``put_spread``, ``call_ratio``, ``put_ratio``, ``synthetic``
@@ -752,6 +723,8 @@ class LiveToolkit(OpenAlgoToolkit):
         entries = leg_entries(legs, "legs")
         if entries:
             return self._custom_combo(entries, underlying, expiry, notices)
+        # A null width means the default, exactly as leaving it out does.
+        width = 1 if width is None else width
         return self._named_structure(underlying, exchange, structure, expiry, width, notices)
 
     # -- tool one: seeding ---------------------------------------------------
@@ -834,7 +807,7 @@ class LiveToolkit(OpenAlgoToolkit):
                 "starts empty and fills in on the first tick."
             )
             return {}
-        return _quote_rows(response)
+        return quotes_service.quote_rows(response)
 
     def _ladder(self, symbol: str, exchange: str) -> tuple[dict[str, Any] | None, str | None]:
         """Seed one instrument's order book.
@@ -916,13 +889,13 @@ class LiveToolkit(OpenAlgoToolkit):
                 "Confirm the underlying has listed options, or watch the instruments "
                 "themselves with stream_quotes.",
             )
-        settled = self._settle_expiry(listed, expiry, notices)
+        settled = choose_expiry(listed, expiry, notices)
 
         steps = normalise_int(width, "width", 1, 20) if chosen.needs_width else 1
         if not chosen.needs_width and as_number(width) not in (None, 1):
             notices.append(f"A {name} has no out of the money leg, so 'width' was not used.")
 
-        spot_symbol, spot_exchange = self._spot_instrument(base, venue)
+        spot_symbol, spot_exchange = self._spot_instrument(base, venue, settled)
         spot = self._spot_price(spot_symbol, spot_exchange)
 
         ladder = self.service_call(
@@ -984,8 +957,17 @@ class LiveToolkit(OpenAlgoToolkit):
         for index, entry in enumerate(entries, start=1):
             symbol, venue = leg_symbol(entry, index, base, shorthand)
             contract = resolve_contract(self.service_call, symbol, venue, f"leg {index}")
-            side = leg_side(entry.get("side") if isinstance(entry, Mapping) else None, index)
-            lots = leg_lots(entry.get("lots") if isinstance(entry, Mapping) else None, index)
+            # The same reading the payoff and premium charts use, so a leg sent
+            # as {"action": "SELL"} or with a quantity streams as what it is
+            # rather than as one bought lot.
+            side, lots = leg_side_and_lots(
+                entry,
+                index,
+                lambda contract=contract: master_lot_size(
+                    self.service_call, contract["symbol"], contract["exchange"]
+                ),
+                notices,
+            )
             resolved.append(self._leg_row(contract, side, lots, "named"))
 
         underlyings = {str(leg.get("base") or "") for leg in resolved}
@@ -1000,10 +982,10 @@ class LiveToolkit(OpenAlgoToolkit):
 
         combo_base = str(first.get("base") or "")
         combo_venue = str(first.get("underlying_exchange") or "")
-        spot_symbol, spot_exchange = self._spot_instrument(combo_base, combo_venue)
+        settled = str(first.get("expiry") or "")
+        spot_symbol, spot_exchange = self._spot_instrument(combo_base, combo_venue, settled)
         spot = self._spot_price(spot_symbol, spot_exchange, required=False)
 
-        settled = str(first.get("expiry") or "")
         interval = None
         atm_strike = None
         if spot is not None and settled and combo_base:
@@ -1034,119 +1016,41 @@ class LiveToolkit(OpenAlgoToolkit):
 
     # -- tool two: resolution ------------------------------------------------
 
-    def _settle_expiry(self, listed: Sequence[str], value: Any, notices: list[str]) -> str:
-        """Turn an expiry choice into one of the expiries actually listed.
-
-        "Current week" has to come out as a real date or the card is naming a
-        contract that does not exist, so every branch here picks from
-        ``listed`` and says which date it picked.
-
-        Args:
-            listed: The listed expiries in ``DDMMMYY`` form, nearest first.
-            value: The model's choice or an exact date.
-            notices: Collected notices, appended to.
-
-        Returns:
-            One of ``listed``.
-
-        Raises:
-            RetryAgentRun: If an exact date was named and is not listed.
-        """
-        text = str(value or _DEFAULT_EXPIRY_CHOICE).strip().lower().replace(" ", "_")
-        text = text.replace("-", "_")
-
-        if text in ("", "current_week", "nearest", "weekly", "this_week"):
-            picked = listed[0]
-            if _within_this_week(picked):
-                notices.append(f"{picked} is this week's expiry and was used.")
-            else:
-                # "Current week" has to come out as a contract that exists. A
-                # stock lists monthly expiries only, and this week's index
-                # expiry is behind us by Wednesday evening, so saying "the
-                # current week" back would name a date nothing trades on.
-                notices.append(
-                    f"No expiry is listed inside the current week, so {picked}, the nearest "
-                    "listed one, was used."
-                )
-            return picked
-
-        if text in ("next_week", "next"):
-            picked = listed[1] if len(listed) > 1 else listed[0]
-            if picked == listed[0]:
-                notices.append(
-                    f"{picked} is the only listed expiry, so the next one could not be used."
-                )
-            else:
-                notices.append(f"{picked} is the next listed expiry after {listed[0]}.")
-            return picked
-
-        if text in ("current_month", "monthly", "this_month", "next_month"):
-            picked = self._monthly(listed, later=text == "next_month")
-            notices.append(
-                f"{picked} is the last expiry listed in "
-                f"{'the following' if text == 'next_month' else 'the current'} contract month."
-            )
-            return picked
-
-        exact = normalise_expiry(text.upper(), "", allow_embedded=False)
-        if exact not in listed:
-            invalid_argument(
-                "expiry",
-                f"{exact} is not a listed expiry",
-                "The listed ones are " + ", ".join(listed[:8]) + ". Pass one of those, or one "
-                f"of {', '.join(_EXPIRY_CHOICES)}.",
-            )
-        return exact
-
-    @staticmethod
-    def _monthly(listed: Sequence[str], *, later: bool) -> str:
-        """The last expiry listed in a contract month.
-
-        Args:
-            listed: The listed expiries, nearest first.
-            later: True for the month after the nearest expiry's month.
-
-        Returns:
-            The last expiry of that month, falling back to the last listed
-            expiry when the month has none.
-        """
-        months: list[str] = []
-        for entry in listed:
-            month = entry[2:]
-            if month not in months:
-                months.append(month)
-        wanted = months[1] if later and len(months) > 1 else months[0]
-        matching = [entry for entry in listed if entry[2:] == wanted]
-        return matching[-1] if matching else listed[-1]
-
-    def _spot_instrument(self, base: str, venue: str) -> tuple[str, str]:
+    def _spot_instrument(self, base: str, venue: str, expiry: str) -> tuple[str, str]:
         """The instrument the underlying is actually quoted on.
 
         A commodity or a currency has no spot instrument, so its reference
-        price is the near month future, which is what the option chain, the IV
-        surface and the straddle charts already use. That mapping belongs to
-        ``option_symbol_service`` and is read from there rather than repeated.
+        price is the future the options of this expiry are written on, which
+        is what the option chain, the IV surface and the straddle charts use.
+        That mapping belongs to ``option_symbol_service`` and is read from
+        there rather than repeated.
 
         Args:
             base: The underlying.
             venue: The underlying's exchange.
+            expiry: The expiry of the options, in DDMMMYY form; empty when the
+                legs carry none, which reads the near month future.
 
         Returns:
             The symbol and exchange to quote and to subscribe for spot.
 
         Raises:
-            RetryAgentRun: If a no-spot exchange lists no unexpired future.
+            RetryAgentRun: If a no-spot exchange lists no future to quote.
         """
         if venue not in NO_SPOT_EXCHANGES:
             return base, venue
 
-        resolved = resolve_underlying_quote(base, venue)
+        resolved = resolve_underlying_quote(base, venue, expiry=expiry)
         if not resolved:
+            listed = (
+                f"no futures contract expiring on or after {expiry}"
+                if expiry
+                else "no unexpired futures contract"
+            )
             invalid_argument(
                 "underlying",
-                f"{base} has no unexpired futures contract on {venue}, and {venue} lists no "
-                "spot instrument",
-                "Check the underlying, or re-download the master contract.",
+                f"{base} has {listed} on {venue}, and {venue} lists no spot instrument",
+                "Check the underlying and the expiry, or re-download the master contract.",
             )
         return resolved[0], resolved[1]
 
@@ -1458,7 +1362,8 @@ class LiveToolkit(OpenAlgoToolkit):
             ),
         )
         if not drawn:
-            return tool_answer("stream_combo", _NO_SINK_COMBO, notices)
+            missing = not_drawn(self._sink, "live combination card", spec["label"])
+            return tool_answer("stream_combo", missing, notices)
 
         return tool_answer(
             "stream_combo",

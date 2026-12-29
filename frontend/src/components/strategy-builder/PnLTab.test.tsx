@@ -147,4 +147,3 @@ describe('PnLTab per-leg Net P&L after charges', () => {
     expect(screen.queryByTestId('pnl-net-footer-total')).toBeNull()
   })
 })
-

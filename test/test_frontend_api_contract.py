@@ -75,6 +75,9 @@ def _norm(body: str) -> str:
 def _match(path: str, rule: list[str]) -> bool:
     """Segment-wise: a Flask `<param>` or a frontend `${...}` matches any one segment."""
     segs = path.strip("/").split("/")
+    if segs[0] == "{x}" and len(rule) > len(segs):  # leading `${SOME_BASE}` constant: match the tail
+        rule = rule[-(len(segs) - 1) :]
+        segs = segs[1:]
     return len(segs) == len(rule) and all(
         a == b or a == "{x}" or (b.startswith("<") and b.endswith(">")) for a, b in zip(segs, rule)
     )

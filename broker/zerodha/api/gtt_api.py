@@ -9,14 +9,23 @@ from broker.zerodha.mapping.gtt_data import (
     transform_modify_gtt,
     transform_place_gtt,
 )
+from broker.zerodha.mapping.mcx_contract_size import McxQuantityError
 from database.token_db_enhanced import get_symbol_info
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.mpp_slab import calculate_protected_price, get_instrument_type_from_symbol
+from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
 
 _BASE = "https://api.kite.trade"
+
+# GTTs cancelled through this instance, by trigger id: Kite's raw trigger as read back once.
+# Kite keeps a cancelled GTT (status "deleted", readable by id) but leaves it out of
+# GET /gtt/triggers, so without this the history book could never show a cancel. A cancelled
+# GTT is final, so each is read once. In memory: after a restart, a repeated cancel of the
+# same id records it again (see cancel_gtt_order).
+_CANCELLED = LockedTTLCache(maxsize=512, ttl=18 * 3600)
 
 
 def _headers(auth, form=False):
@@ -123,6 +132,31 @@ def _apply_mpp_if_market(data, last_price):
     )
 
 
+class _RejectedResponse:
+    """A response for a request that never reached Kite. Mirrors _FakeResponse."""
+
+    status_code = 400
+    status = 400
+    text = ""
+
+
+def _quantity_rejected_place(exc):
+    """place_gtt_order's shape: (response, data, trigger_id)."""
+    return _RejectedResponse(), {"status": "error", "message": str(exc)}, None
+
+
+def _quantity_rejected_modify(exc):
+    """modify_gtt_order's shape: (data, status_code).
+
+    Deliberately not the same as the place shape. The two functions return
+    different arities -- place hands back a response object the service reads
+    `.status` from, modify hands back a status code directly -- and returning
+    the wrong one raises a ValueError inside the service, which its blanket
+    handler turns into the same generic 500 this exists to avoid.
+    """
+    return {"status": "error", "message": str(exc)}, 400
+
+
 def place_gtt_order(data, auth):
     """Create a GTT on Zerodha. Returns (response, response_dict, trigger_id).
 
@@ -145,7 +179,16 @@ def place_gtt_order(data, auth):
 
     _apply_mpp_if_market(data, data.get("last_price"))
 
-    transformed = transform_place_gtt(data)
+    try:
+        transformed = transform_place_gtt(data)
+    except McxQuantityError as exc:
+        # A GTT becomes a real order when it fires, so it carries the same
+        # contract-count rules. Refusing it here with the reason beats the
+        # service layer's blanket handler, which reports an internal error.
+        logger.info(f"Rejected GTT before sending to Kite: {exc}")
+        return _quantity_rejected_place(exc)
+
+
     body = _encode_gtt_payload(transformed)
     logger.info(f"Zerodha place_gtt payload: type={transformed['type']}, body={body}")
 
@@ -183,7 +226,13 @@ def modify_gtt_order(data, auth):
 
     _apply_mpp_if_market(data, data.get("last_price"))
 
-    transformed = transform_modify_gtt(data)
+    try:
+        transformed = transform_modify_gtt(data)
+    except McxQuantityError as exc:
+        logger.info(f"Rejected GTT modify before sending to Kite: {exc}")
+        return _quantity_rejected_modify(exc)
+
+
     body = _encode_gtt_payload(transformed)
     logger.info(f"Zerodha modify_gtt payload ({trigger_id}): {body}")
 
@@ -224,15 +273,50 @@ def cancel_gtt_order(trigger_id, auth):
 
     if response_data.get("status") == "success":
         returned_id = response_data.get("data", {}).get("trigger_id", trigger_id)
+        _remember_cancelled(client, str(trigger_id), auth, accepted=True)
         return {"status": "success", "trigger_id": str(returned_id)}, 200
 
+    # A cancel refused because the GTT is already cancelled (a retry, or one sent before a
+    # restart) still lists it in the history book, so the caller can confirm it there.
+    _remember_cancelled(client, str(trigger_id), auth, accepted=False)
     return {
         "status": "error",
         "message": response_data.get("message", "Failed to cancel GTT"),
     }, response.status_code
 
 
-def get_gtt_book(auth):
+def _fetch_trigger(client, trigger_id, auth):
+    """Kite's raw trigger by id (it still answers for a cancelled one), or None."""
+    try:
+        response = client.get(f"{_BASE}/gtt/triggers/{trigger_id}", headers=_headers(auth))
+        data = response.json()
+    except Exception:
+        logger.exception(f"Zerodha GTT {trigger_id}: could not read it back")
+        return None
+    if data.get("status") != "success" or not isinstance(data.get("data"), dict):
+        logger.info(f"Zerodha GTT {trigger_id} read back: status={response.status_code}")
+        return None
+    return data["data"]
+
+
+def _remember_cancelled(client, trigger_id, auth, accepted):
+    """Record a cancelled GTT for the book.
+
+    ``accepted``: Kite has just accepted the cancel, so the GTT is recorded even if it cannot be
+    read back (as a bare row with its id). Otherwise it is recorded only when Kite says it is
+    cancelled.
+    """
+    if not trigger_id:
+        return
+    raw = _fetch_trigger(client, trigger_id, auth)
+    status = ((raw or {}).get("status") or "").lower()
+    if raw is not None and status in ("deleted", "cancelled"):
+        _CANCELLED[trigger_id] = raw
+    elif accepted:
+        _CANCELLED[trigger_id] = {"id": trigger_id, "status": "deleted"}
+
+
+def get_gtt_book(auth, include_history=False):
     """List all GTTs for the user. Returns (response_dict, status_code).
 
     The returned dict has ``status`` and ``data`` where ``data`` is a list of
@@ -253,4 +337,9 @@ def get_gtt_book(auth):
             "message": raw.get("message", "Failed to fetch GTT book"),
         }, response.status_code
 
-    return {"status": "success", "data": map_gtt_book(raw)}, 200
+    if include_history:
+        listed = {str(g.get("id")) for g in raw.get("data") or []}
+        cancelled = [g for tid, g in list(_CANCELLED.items()) if tid not in listed]
+        if cancelled:
+            raw = {**raw, "data": list(raw.get("data") or []) + cancelled}
+    return {"status": "success", "data": map_gtt_book(raw, include_history=include_history)}, 200

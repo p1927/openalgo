@@ -59,16 +59,21 @@ concurrent subscribe costs at most one tick, which the next one replaces.
 
 **Consumer side -** :meth:`_run_drain_loop` and :meth:`_run_poll_loop`. Both
 run on plain ``threading.Thread``, which eventlet monkey-patches into green
-threads. That is the point: they touch the state dicts, call the quote service
-over HTTP and invoke the engine's ``notify`` hook, and all of those belong to
-the hub. They read the real queue with ``get_nowait()`` plus a short sleep,
-never a blocking ``get()``, because a greenlet blocking on a real primitive
-stops every other request on the worker.
+threads. That is the point under eventlet: they touch the state dicts, call the
+quote service over HTTP and invoke the engine's ``notify`` hook, and all of
+those belong to the hub. They read the real queue with ``get_nowait()`` plus a
+short sleep, never a blocking ``get()``, because a greenlet blocking on a real
+primitive stops every other request on the worker.
 
-Everything on the consumer side of the queue is therefore green, and the lock
-guarding the state dicts is an ordinary green ``threading.Lock``. It is held
-for in-memory bookkeeping only: the websocket subscribe, the REST fetch and the
-``notify`` callback all happen after it is released.
+Under the gthread worker (and the development server) nothing is patched: the
+consumer threads, the engine and the request handlers are real OS threads that
+run truly in parallel, and the same ``threading.Lock`` excludes for real. It
+is an ordinary ``threading.Lock`` in both runtimes, green under eventlet and
+real otherwise, and it is held for in-memory bookkeeping only: the REST fetch
+and the ``notify`` callback happen after it is released, so no thread waits on
+another's I/O. (``_ws_lock``, which serialises the feed's own websocket calls,
+is the one lock here held across a subscribe; nothing on the tick path takes
+it.)
 """
 
 from __future__ import annotations
@@ -82,6 +87,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from utils import real_threading as _real_threading
+from utils.db_sessions import session_cleanup
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -109,6 +115,20 @@ STALE = "stale"
 #: Subscription mode. LTP is the cheapest mode the proxy offers and the only
 #: field the risk engine reads.
 SUBSCRIBE_MODE = "LTP"
+
+#: Between attempts to replace a websocket client that ended for good.
+REPLACE_WS_SEC = 60.0
+
+
+def _has_ended(ws) -> bool:
+    """Whether a websocket client stopped for good, rather than being between reconnects.
+
+    A client without ``alive`` (a test double) falls back to ``connected``.
+    """
+    alive = getattr(ws, "alive", None)
+    if alive is None:
+        alive = getattr(ws, "connected", True)
+    return not alive
 
 
 def _env_float(name: str, default: float) -> float:
@@ -179,8 +199,10 @@ class TickSourceEvent:
 
     ``symbol`` and ``exchange`` are ``None`` for a feed-wide health change (the
     rate-limit degradation flag flipping), which carries ``source`` ``None``.
-    Always delivered on a green thread, after the state lock has been released,
-    so the handler is free to emit over SocketIO or touch the database.
+    Always delivered from the feed's own consumer threads (green under
+    eventlet, real under the gthread worker), never from the websocket loop,
+    and after the state lock has been released, so the handler is free to emit
+    over SocketIO or touch the database.
     """
 
     symbol: str | None
@@ -295,6 +317,8 @@ class RiskTickFeed:
         self._ws_lock = threading.Lock()
         self._ws = None
         self._ws_callbacks_registered = False
+        self._replace_thread: threading.Thread | None = None
+        self._replace_not_before = 0.0
 
         # REAL, because on_tick may run on the asyncio loop's OS thread.
         self._queue = _real_threading.Queue(maxsize=TICK_QUEUE_MAX)
@@ -440,8 +464,11 @@ class RiskTickFeed:
         Lockless on purpose. This is the hottest call in the risk loop; taking
         the state lock here would make every price read queue behind a poll
         cycle's bookkeeping. The dict lookup and the attribute read are each a
-        single atomic operation, and every caller is a greenlet, which cannot be
-        preempted mid-statement anyway.
+        single operation the GIL makes atomic, which is what makes this safe
+        under the gthread worker, where callers are real threads running in
+        parallel with the poll and drain loops. Under eventlet every caller is a
+        greenlet, which cannot be preempted mid-statement anyway. The worst a
+        race can cost is one price that is a tick old.
         """
         state = self._symbols.get(_key(symbol, exchange))
         return None if state is None else state.ltp
@@ -640,9 +667,10 @@ class RiskTickFeed:
         """Age one symbol.
 
         Caller holds the state lock, so this does in-memory bookkeeping only:
-        no logging either, because a log record is a file write and a greenlet
-        holding this lock across one would stall every price read. The
-        transition is logged from :meth:`_emit`, after the release.
+        no logging either, because a log record is a file write, and a thread
+        (or, under eventlet, a greenlet) holding this lock across one would
+        stall every price read. The transition is logged from :meth:`_emit`,
+        after the release.
         """
         if state.source == STALE:
             return None
@@ -820,6 +848,7 @@ class RiskTickFeed:
         while self._running:
             try:
                 self._poll_once()
+                self._replace_ended_ws()
             except Exception:
                 logger.exception("Strategy tick poll loop error")
             self._sleep(self.poll_interval_sec)
@@ -841,10 +870,10 @@ class RiskTickFeed:
         """
         with self._lifecycle_lock:
             self._running = False
-            drain, poll = self._drain_thread, self._poll_thread
-            self._drain_thread = self._poll_thread = None
+            threads = self._drain_thread, self._poll_thread, self._replace_thread
+            self._drain_thread = self._poll_thread = self._replace_thread = None
 
-        for thread in (drain, poll):
+        for thread in threads:
             if thread is not None and thread.is_alive():
                 # Green under eventlet, so this join yields; the timeout is
                 # there for the dev server, where it is a real thread.
@@ -897,8 +926,9 @@ class RiskTickFeed:
         """Subscribe LTP for newly tracked symbols; degrade to REST on failure.
 
         Called with no state lock held. The websocket ack can take seconds, and
-        while a greenlet waiting on it yields to the hub, holding the state lock
-        across it would block every price read.
+        holding the state lock across it would block every price read for that
+        long, whether the waiter is a real thread (gthread) or a greenlet that
+        yields to the hub (eventlet).
         """
         symbols = [{"symbol": s, "exchange": e} for s, e in pairs]
         with self._ws_lock:
@@ -957,10 +987,49 @@ class RiskTickFeed:
             )
         self._emit(events)
 
+    def _replace_ended_ws(self) -> None:
+        """Subscribe every symbol on a new client when the held one ended for good.
+
+        On a thread of its own: a connect can take 20 seconds, and until it is
+        done the calling poll loop has the only prices.
+        """
+        now = self._clock()
+        if self._ws is None or not _has_ended(self._ws) or now < self._replace_not_before:
+            return
+        if self._replace_thread is not None and self._replace_thread.is_alive():
+            return
+        with self._lock:
+            pairs = [(s.symbol, s.exchange) for s in self._symbols.values()]
+        if not pairs:
+            return
+        self._replace_not_before = now + REPLACE_WS_SEC
+        self._replace_thread = threading.Thread(
+            target=self._subscribe_if_logged_in,
+            args=(pairs,),
+            name="strategy-tick-connect",
+            daemon=True,
+        )
+        self._replace_thread.start()
+
+    def _subscribe_if_logged_in(self, pairs: list[tuple[str, str]]) -> None:
+        from utils.broker_keys import is_logged_out
+
+        with session_cleanup():
+            if self._running and not is_logged_out():
+                self._ws_subscribe(pairs)
+
     def _ensure_ws(self):
-        """The shared websocket client, or None. Caller holds ``_ws_lock``."""
-        if self._ws is not None and getattr(self._ws, "connected", True):
-            return self._ws
+        """The shared websocket client, or None. Caller holds ``_ws_lock``.
+
+        A held client is kept while it is ``alive`` (running, loop thread up),
+        even between reconnects, and fetched again once it has stopped for
+        good: get_websocket_client then hands out its replacement. It can have
+        stopped because its API key is no longer valid, so the key is read anew.
+        """
+        if self._ws is not None:
+            if not _has_ended(self._ws):
+                return self._ws
+            self._api_key = None
         api_key = self._resolve_api_key()
         if not api_key:
             return None
@@ -977,13 +1046,22 @@ class RiskTickFeed:
         if client is None:
             return None
         self._ws = client
-        if not self._ws_callbacks_registered:
-            # on_tick is the ONLY thing registered on the feed's own thread, and
-            # all it does is enqueue. _on_auth re-subscribes after a reconnect,
-            # which the client does not do for us.
+        # Checked on the client itself rather than remembered here: a client
+        # that stopped for good is replaced by get_websocket_client, and the
+        # replacement adopts its callbacks, so a remembered flag would either
+        # skip registering on a fresh client or register a second time on one
+        # that already carries them.
+        callbacks = getattr(client, "callbacks", None)
+        if callbacks is None:
+            callbacks = {}
+        # on_tick is the ONLY thing registered on the feed's own thread, and
+        # all it does is enqueue. _on_auth re-subscribes after a reconnect,
+        # which the client does not do for us.
+        if self.on_tick not in callbacks.get("market_data", ()):
             client.register_callback("market_data", self.on_tick)
+        if self._on_auth not in callbacks.get("auth", ()):
             client.register_callback("auth", self._on_auth)
-            self._ws_callbacks_registered = True
+        self._ws_callbacks_registered = True
         return self._ws
 
     def _on_auth(self, data: dict) -> None:
@@ -1047,8 +1125,9 @@ class RiskTickFeed:
         """Hand prices to the risk hook. Green side, always outside every lock.
 
         Outside the lock because the handler evaluates risk and can place an
-        order. A greenlet cannot yield while holding a lock, so calling this
-        from inside one would stall the worker for the length of a broker call.
+        order. Called inside it, every price read and tick for every symbol
+        would wait for the length of a broker call: behind a real thread under
+        the gthread worker, behind a greenlet under eventlet.
         """
         if not prices:
             return

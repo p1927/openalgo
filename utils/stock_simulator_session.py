@@ -19,6 +19,7 @@ from utils.logging import get_logger
 logger = get_logger(__name__)
 
 BROKER = "stock_simulator"
+_env_cache: dict = {}
 
 
 def reconnect_if_configured(username: str | None = None) -> bool:
@@ -27,6 +28,10 @@ def reconnect_if_configured(username: str | None = None) -> bool:
         return False
     from broker.stock_simulator.api.auth_api import authenticate_broker
     from database.auth_db import upsert_auth
+    from utils.broker_keys import live_broker
+
+    if live_broker() not in (None, BROKER):
+        return False  # never replace a real broker's live session
 
     if not username:
         from database.user_db import User
@@ -53,4 +58,22 @@ def forces_sandbox_routing() -> bool:
     broker can only mean the sandbox. Hook: ``database.settings_db.get_analyze_mode`` -- the one
     function all ~45 analyze-mode branches read. Any other broker: False, behaviour unchanged.
     """
-    return get_configured_broker() == BROKER
+    return BROKER in (get_configured_broker(), _env_file_broker())
+
+
+def _env_file_broker() -> str | None:
+    """The broker .env names. A login to a saved broker rewrites REDIRECT_URL in the
+    process, which must not lift the simulator's sandbox routing for this install."""
+    from utils.broker_keys import broker_from_redirect_url, env_file_path
+
+    path = env_file_path()
+    try:
+        mtime = path.stat().st_mtime_ns
+    except OSError:
+        return None
+    if _env_cache.get("key") != (path, mtime):
+        from dotenv import dotenv_values
+
+        url = dotenv_values(path).get("REDIRECT_URL")
+        _env_cache.update(key=(path, mtime), broker=broker_from_redirect_url(url))
+    return _env_cache["broker"]

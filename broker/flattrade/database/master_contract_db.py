@@ -1,4 +1,7 @@
+import io
 import os
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import pandas as pd
@@ -90,6 +93,37 @@ def copy_from_dataframe(df):
         db_session.rollback()
 
 
+def replace_symtoken_table(frames):
+    """Swap the master contract in one transaction.
+
+    ``frames`` is a list of (segment, DataFrame). A row whose token was already
+    taken by an earlier segment is dropped, matching what the old per-segment
+    copy_from_dataframe calls produced. The delete and the insert commit
+    together, so any failure rolls back to the previous contract instead of
+    leaving the table empty or half-filled.
+    """
+    records = []
+    seen_tokens = set()
+    for segment, df in frames:
+        if df is None or df.empty:
+            raise RuntimeError(
+                f"The Flattrade {segment} symbol file had no usable rows. "
+                "Your existing symbols were kept; try the download again."
+            )
+        rows = [row for row in df.to_dict(orient="records") if row["token"] not in seen_tokens]
+        seen_tokens.update(row["token"] for row in rows)
+        records.extend(rows)
+
+    try:
+        SymToken.query.delete()
+        db_session.bulk_insert_mappings(SymToken, records)
+        db_session.commit()
+        logger.info(f"Replaced symtoken table with {len(records)} records")
+    except Exception:
+        db_session.rollback()
+        raise
+
+
 # Define the Flattrade URLs for downloading the symbol files
 flattrade_urls = {
     "NSE": "https://flattrade.s3.ap-south-1.amazonaws.com/scripmaster/NSE_Equity.csv",
@@ -103,21 +137,92 @@ flattrade_urls = {
 }
 
 
+# Flattrade's scrip master files carry no tick size, so the processors fill a
+# per-segment value that is wrong for many contracts (NATGASMINI ticks in 0.10,
+# not 0.05), and the chart and order ticket then offer prices Flattrade rejects.
+# Shoonya runs the same Noren OMS and publishes the exchange tick per token, so
+# the tick is taken from its files, matched on exchange and token.
+shoonya_tick_urls = {
+    "NSE": "https://api.shoonya.com/NSE_symbols.txt.zip",
+    "NFO": "https://api.shoonya.com/NFO_symbols.txt.zip",
+    "CDS": "https://api.shoonya.com/CDS_symbols.txt.zip",
+    "MCX": "https://api.shoonya.com/MCX_symbols.txt.zip",
+    "BSE": "https://api.shoonya.com/BSE_symbols.txt.zip",
+    "BFO": "https://api.shoonya.com/BFO_symbols.txt.zip",
+}
+
+# One shared worker that fetches the Shoonya tick files while the Flattrade
+# files download. Module-level so a download never builds its own pool.
+_tick_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="flattrade_tick")
+_TICK_WAIT_SECONDS = 120
+
+
+def download_shoonya_tick_sizes():
+    """Return {(exchange, token): tick_size} from Shoonya's symbol files.
+
+    A file that fails to download or parse is logged and skipped; its
+    segment keeps the tick the Flattrade processors set. A tick of zero or
+    less (Shoonya gives indices 0) is not a tick and is left out.
+    """
+    ticks = {}
+    for exchange, url in shoonya_tick_urls.items():
+        try:
+            response = requests.get(url, timeout=30)
+            response.raise_for_status()
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                with archive.open(archive.namelist()[0]) as handle:
+                    df = pd.read_csv(handle, usecols=["Exchange", "Token", "TickSize"], dtype=str)
+        except Exception:
+            logger.exception(f"Tick sizes: could not read Shoonya's {exchange} file from {url}")
+            continue
+        df["TickSize"] = pd.to_numeric(df["TickSize"], errors="coerce")
+        df = df[df["TickSize"] > 0]
+        keys = zip(df["Exchange"].str.strip(), df["Token"].str.strip(), strict=True)
+        ticks.update(zip(keys, df["TickSize"], strict=True))
+        logger.info(f"Tick sizes: {len(df)} {exchange} ticks read from Shoonya")
+    return ticks
+
+
+def apply_shoonya_tick_sizes(frames, ticks):
+    """Set each row's tick_size from ``ticks`` where its exchange and token match.
+
+    Rows Shoonya does not list keep the tick their processor set.
+    """
+    for segment, df in frames:
+        if df is None or df.empty:
+            continue
+        exchange = df["brexchange"].astype(str).str.replace("_INDEX", "", regex=False)
+        tokens = df["token"].astype(str).str.strip()
+        keys = pd.Series(list(zip(exchange, tokens, strict=True)), index=df.index)
+        matched = keys.map(ticks)
+        df["tick_size"] = matched.where(matched.notna(), df["tick_size"]).astype(float)
+        logger.info(
+            f"Tick sizes: {segment} {int(matched.notna().sum())} of {len(df)} rows "
+            f"matched Shoonya; the rest keep the default tick"
+        )
+
+
 def download_csv_data(output_path):
     """
     Downloads CSV files directly to the tmp folder.
+
+    Raises if any file fails, so the caller never replaces the stored contract
+    with a partial set. Files left over from an earlier failed run are removed
+    first, so a failed download cannot be masked by yesterday's copy.
     """
     logger.info("Downloading CSV Data")
 
     if not os.path.exists(output_path):
         os.makedirs(output_path)
+    delete_flattrade_temp_data(output_path)
 
     downloaded_files = []
+    failed = []
 
     for key, url in flattrade_urls.items():
         try:
             response = requests.get(url, timeout=10)
-            if response.status_code == 200:
+            if response.status_code == 200 and response.content.strip():
                 logger.info(f"Successfully downloaded {key} from {url}")
                 output_file = os.path.join(output_path, f"{key}.csv")
                 with open(output_file, "wb") as f:
@@ -125,10 +230,19 @@ def download_csv_data(output_path):
                 downloaded_files.append(f"{key}.csv")
             else:
                 logger.error(
-                    f"Failed to download {key} from {url}. Status code: {response.status_code}"
+                    f"Failed to download {key} from {url}. Status code: {response.status_code}, "
+                    f"bytes: {len(response.content)}"
                 )
+                failed.append(key)
         except Exception as e:
             logger.error(f"Error downloading {key} from {url}: {e}")
+            failed.append(key)
+
+    if failed:
+        raise RuntimeError(
+            f"Could not download the Flattrade symbol files for {', '.join(failed)}. "
+            "Your existing symbols were kept; try the download again."
+        )
 
     # Combine NFO and BFO files
     combine_nfo_files(output_path)
@@ -220,9 +334,11 @@ def process_flattrade_nse_data(output_path):
             df.get("strike", pd.Series([-1] * len(df))), errors="coerce"
         ).fillna(-1)
 
-        # Ensure the instrument type is consistent
+        # instrumenttype is OpenAlgo's EQ/FUT/CE/PE vocabulary. Index rows are
+        # typed EQ; the NSE_INDEX exchange set above is what marks them as an
+        # index (QA MC-04).
         df["instrumenttype"] = df["instrumenttype"].apply(
-            lambda x: "EQ" if x in ["EQ", "BE"] else x
+            lambda x: "EQ" if x in ["EQ", "BE", "INDEX"] else x
         )
 
         # Handle missing or invalid numeric values in 'lotsize'
@@ -641,6 +757,18 @@ def process_flattrade_bse_data(output_path):
     df = pd.read_csv(file_path)
     logger.info(f"Available columns in BSE CSV: {df.columns.tolist()}")
 
+    # BSE_Equity.csv carries ~100 stale rows whose Exchange, Symbol and
+    # Instrument are all NULL. Flattrade rejects every one of their tokens as
+    # an invalid scrip, and they left symtoken rows with an empty name
+    # (QA MC-14) and duplicated live scrips under an old token (QA MC-03).
+    if "Exchange" in df.columns:
+        stale = df["Exchange"].isna()
+        if stale.any():
+            logger.info(f"Dropping {int(stale.sum())} BSE rows with no exchange")
+            df = df[~stale]
+    else:
+        logger.warning("BSE CSV has no Exchange column; skipping the stale-row drop")
+
     # Rename columns to match your schema
     column_mapping = {
         "Token": "token",
@@ -676,8 +804,9 @@ def process_flattrade_bse_data(output_path):
         df.get("strike", pd.Series([-1] * len(df))), errors="coerce"
     ).fillna(-1)  # Fill strike with -1 if missing
 
-    # Set instrument type: keep UNDIND for index instruments, set EQ for others
-    df["instrumenttype"] = df["instrumenttype"].apply(lambda x: "INDEX" if x == "UNDIND" else "EQ")
+    # Every BSE cash row is EQ, index rows included: the BSE_INDEX exchange set
+    # above is what marks an index, not the instrument type (QA MC-04).
+    df["instrumenttype"] = "EQ"
 
     # Handle missing or invalid numeric values in 'lotsize'
     df["lotsize"] = (
@@ -884,24 +1013,39 @@ def master_contract_download():
     """
     logger.info("Downloading Flattrade Master Contract")
 
-    output_path = "tmp"
+    # A Flattrade-only folder: the files have generic names (NSE.csv, BSE.csv)
+    # and the cleanup removes every CSV, so sharing tmp/ with another broker's
+    # concurrent download would delete or overwrite its files.
+    output_path = os.path.join("tmp", "flattrade")
     try:
-        download_csv_data(output_path)
-        delete_symtoken_table()
+        # Shoonya's tick files download alongside Flattrade's own.
+        tick_future = _tick_executor.submit(download_shoonya_tick_sizes)
 
-        # Placeholders for processing different exchanges
-        token_df = process_flattrade_nse_data(output_path)
-        copy_from_dataframe(token_df)
-        token_df = process_flattrade_bse_data(output_path)
-        copy_from_dataframe(token_df)
-        token_df = process_flattrade_nfo_data(output_path)
-        copy_from_dataframe(token_df)
-        token_df = process_flattrade_cds_data(output_path)
-        copy_from_dataframe(token_df)
-        token_df = process_flattrade_mcx_data(output_path)
-        copy_from_dataframe(token_df)
-        token_df = process_flattrade_bfo_data(output_path)
-        copy_from_dataframe(token_df)
+        # Download and process every segment before touching the stored
+        # contract. A failure anywhere up to the swap leaves it unchanged.
+        download_csv_data(output_path)
+
+        frames = [
+            ("NSE", process_flattrade_nse_data(output_path)),
+            ("BSE", process_flattrade_bse_data(output_path)),
+            ("NFO", process_flattrade_nfo_data(output_path)),
+            ("CDS", process_flattrade_cds_data(output_path)),
+            ("MCX", process_flattrade_mcx_data(output_path)),
+            ("BFO", process_flattrade_bfo_data(output_path)),
+        ]
+
+        # The tick files are a correction, never a reason to fail the
+        # download: without them every row keeps its processor's tick.
+        try:
+            ticks = tick_future.result(timeout=_TICK_WAIT_SECONDS)
+        except Exception:
+            logger.exception(
+                "Tick sizes: Shoonya's files were not ready; keeping the default ticks"
+            )
+            ticks = {}
+        apply_shoonya_tick_sizes(frames, ticks)
+
+        replace_symtoken_table(frames)
 
         delete_flattrade_temp_data(output_path)
 
@@ -916,7 +1060,7 @@ def master_contract_download():
         error_msg = f"Error in master contract download: {e}"
         logger.error(f"{error_msg}")
         if socketio:
-            return socketio.emit(
-                "master_contract_download", {"status": "error", "message": error_msg}
-            )
-        raise e
+            socketio.emit("master_contract_download", {"status": "error", "message": error_msg})
+        # Raise so the shared caller (utils/auth_utils) records the download as
+        # failed; it ignores the return value and reports success otherwise.
+        raise

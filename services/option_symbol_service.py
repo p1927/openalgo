@@ -36,44 +36,88 @@ Example Usage (OLD METHOD - Legacy):
 import importlib
 import math
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 from database.auth_db import get_auth_token_broker
 from database.symbol import SymToken, db_session
 from services.flow_node_contracts import parse_underlying_symbol
 from services.quotes_service import get_quotes
+from utils import real_threading
 from utils.constants import CRYPTO_EXCHANGES
 from utils.logging import get_logger
+from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
 
 # ============================================================================
 # STRIKES CACHE - In-Memory Cache for Ultra-Fast Lookups
 # ============================================================================
-# Cache structure: {(base_symbol, expiry, option_type, exchange): [sorted_strikes]}
-_STRIKES_CACHE: dict[tuple[str, str, str, str], list[float]] = {}
+# Key: (base_symbol, expiry, option_type, exchange). Value: the sorted strikes
+# as a tuple, so no caller can change the copy every other caller reads.
+#
+# Three rules keep a lookup from being refused for the rest of the day:
+#
+# * An empty result is never stored. A lookup that runs while a master
+#   contract download has deleted the old rows and not yet inserted the new
+#   ones finds nothing, and storing that would answer "No strikes found ...
+#   update master contract" for every later order on that underlying, even
+#   after the download finished.
+# * Entries expire, so strikes the exchange lists during the day are picked up
+#   without a restart. A master contract load can drop everything at once with
+#   clear_strikes_cache().
+# * Every read and write is one atomic operation on a locked cache. A plain
+#   dict tested with ``in`` and then indexed raised KeyError when a clear ran
+#   in between, and that KeyError also came back as "no strikes".
+#
+# The lock is a real one because the agent's tools call this from a real OS
+# thread; it guards dictionary work only, and the database query runs outside it.
+
+#: Most (underlying, expiry, type, exchange) combinations held at once.
+STRIKES_CACHE_MAXSIZE = 4096
+
+#: How long a strike list is reused before it is read again, in seconds.
+STRIKES_CACHE_TTL_SECONDS = 3600
+
+_STRIKES_CACHE = LockedTTLCache(maxsize=STRIKES_CACHE_MAXSIZE, ttl=STRIKES_CACHE_TTL_SECONDS)
 _CACHE_STATS = {"hits": 0, "misses": 0, "total_queries": 0}
+_CACHE_STATS_LOCK = real_threading.Lock()
+
+
+def _count_strikes_lookup(hit: bool) -> None:
+    """Record one lookup in the cache statistics."""
+    with _CACHE_STATS_LOCK:
+        _CACHE_STATS["total_queries"] += 1
+        _CACHE_STATS["hits" if hit else "misses"] += 1
 
 
 def get_strikes_cache_stats() -> dict:
     """Get cache statistics for monitoring"""
-    total = _CACHE_STATS["total_queries"]
-    hit_rate = (_CACHE_STATS["hits"] / total * 100) if total > 0 else 0.0
+    with _CACHE_STATS_LOCK:
+        stats = dict(_CACHE_STATS)
+    total = stats["total_queries"]
+    hit_rate = (stats["hits"] / total * 100) if total > 0 else 0.0
     return {
-        "hits": _CACHE_STATS["hits"],
-        "misses": _CACHE_STATS["misses"],
-        "total_queries": _CACHE_STATS["total_queries"],
+        "hits": stats["hits"],
+        "misses": stats["misses"],
+        "total_queries": total,
         "hit_rate": f"{hit_rate:.2f}%",
         "cached_entries": len(_STRIKES_CACHE),
     }
 
 
 def clear_strikes_cache():
-    """Clear the strikes cache (call when master contracts are updated)"""
-    global _STRIKES_CACHE, _CACHE_STATS
+    """Clear the strikes cache (call when master contracts are updated).
+
+    A lookup already reading the database when this runs still gets its own
+    result, but that result is not stored, so nothing read before the clear
+    can come back after it.
+    """
     _STRIKES_CACHE.clear()
-    _CACHE_STATS = {"hits": 0, "misses": 0, "total_queries": 0}
+    with _CACHE_STATS_LOCK:
+        for key in _CACHE_STATS:
+            _CACHE_STATS[key] = 0
     logger.info("Strikes cache cleared")
 
 
@@ -83,13 +127,86 @@ def clear_strikes_cache():
 #: returns nothing and the whole chain comes back empty.
 NO_SPOT_EXCHANGES = frozenset({"MCX", "CDS", "BCD", "NCDEX", "NCO"})
 
+#: The Indian exchanges' clock. An expiry is a trading date in India, so a
+#: machine set to another zone must not decide which day it is.
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def ist_now() -> datetime:
+    """The time now on the Indian exchanges' clock, whatever the machine's zone."""
+    return datetime.now(IST)
+
 
 def find_near_month_futures(base_symbol: str, exchange: str) -> dict[str, Any] | None:
     """Nearest non-expired FUT contract for a base symbol on an exchange.
 
     The ATM-pricing source for option chains on exchanges with no spot: the
     caller asks for ``CRUDEOIL`` and gets ``CRUDEOIL19AUG26FUT``, whichever
-    expiry is soonest and has not rolled off.
+    expiry is soonest and has not rolled off. A contract expiring today, by
+    the date in India, is still the nearest.
+
+    Args:
+        base_symbol: Product base, e.g. "CRUDEOIL", "GOLD".
+        exchange: Exchange to search, e.g. "MCX".
+
+    Returns:
+        ``{"symbol", "exchange", "expiry"}`` for the nearest contract, or None
+        when the product has no unexpired future or the lookup failed.
+    """
+    upcoming = _unexpired_futures(base_symbol, exchange)
+    return _contract(upcoming[0]) if upcoming else None
+
+
+def find_option_contract_futures(
+    base_symbol: str, exchange: str, expiry: str
+) -> dict[str, Any] | None:
+    """The FUT contract an option expiring on ``expiry`` is written on.
+
+    An MCX option is an option on a future, and its future is rarely the
+    soonest one. A CRUDEOIL option expires two business days before the
+    contract it devolves into, so 17NOV26 options belong to CRUDEOIL19NOV26FUT
+    while CRUDEOIL19OCT26FUT is still trading. A GOLD option is listed every
+    month on a future listed every other month, so 30JUN26 and 29JUL26 options
+    both belong to GOLD05AUG26FUT. In each case it is the first future that
+    expires on or after the option. On the currency segments, where futures
+    and monthly options expire together, that same contract is the forward
+    for the option's expiry.
+
+    Args:
+        base_symbol: Product base, e.g. "CRUDEOIL", "GOLD".
+        exchange: Exchange to search, e.g. "MCX".
+        expiry: The option's expiry as DDMMMYY, e.g. "17NOV26".
+
+    Returns:
+        ``{"symbol", "exchange", "expiry"}`` for that contract. None when
+        ``expiry`` is not a DDMMMYY date, when no listed future expires on or
+        after it, or when the lookup failed: a future that expires before the
+        option is another month's price and is never offered in its place.
+    """
+    try:
+        option_expiry = datetime.strptime((expiry or "").strip(), "%d%b%y").date()
+    except ValueError:
+        return None
+    for contract in _unexpired_futures(base_symbol, exchange):
+        if contract["expiry_date"] >= option_expiry:
+            return _contract(contract)
+    return None
+
+
+def _unexpired_futures(base_symbol: str, exchange: str) -> list[dict[str, Any]]:
+    try:
+        return upcoming_futures(base_symbol, exchange, ist_now().date())
+    except Exception:
+        logger.exception(f"Error looking up futures for {base_symbol} on {exchange}")
+        return []
+
+
+def _contract(listed: dict[str, Any]) -> dict[str, Any]:
+    return {key: listed[key] for key in ("symbol", "exchange", "expiry")}
+
+
+def upcoming_futures(base_symbol: str, exchange: str, today: date) -> list[dict[str, Any]]:
+    """Every FUT contract of a base symbol on an exchange expiring on or after ``today``.
 
     The base must match exactly. MCX lists several products that share a
     prefix but are entirely different contracts - GOLD, GOLDM, GOLDGUINEA,
@@ -103,37 +220,29 @@ def find_near_month_futures(base_symbol: str, exchange: str) -> dict[str, Any] |
     Args:
         base_symbol: Product base, e.g. "CRUDEOIL", "GOLD".
         exchange: Exchange to search, e.g. "MCX".
+        today: The trading date in India.
 
     Returns:
-        ``{"symbol", "exchange", "expiry"}`` for the nearest contract, or None
-        when the product has no unexpired future.
+        ``{"symbol", "exchange", "expiry", "expiry_date"}`` per contract,
+        nearest first: ``expiry`` as the master spells it, ``expiry_date`` read.
+
+    Raises:
+        Exception: Whatever the symbol table raises when it cannot be read.
     """
     base = (base_symbol or "").upper()
     exch = (exchange or "").upper()
     if not base or not exch:
-        return None
+        return []
 
-    try:
-        rows = (
-            SymToken.query.filter(
-                SymToken.symbol.like(f"{base}%FUT"),
-                SymToken.exchange == exch,
-                SymToken.instrumenttype == "FUT",
-                SymToken.expiry.isnot(None),
-                SymToken.expiry != "",
-            )
-            .all()
-        )
-    except Exception:
-        logger.exception(f"Error looking up near-month futures for {base} on {exch}")
-        return None
-
-    if not rows:
-        return None
+    rows = SymToken.query.filter(
+        SymToken.symbol.like(f"{base}%FUT"),
+        SymToken.exchange == exch,
+        SymToken.instrumenttype == "FUT",
+        SymToken.expiry.isnot(None),
+        SymToken.expiry != "",
+    ).all()
 
     exact = re.compile(rf"^{re.escape(base)}\d{{2}}[A-Z]{{3}}\d{{2}}FUT$")
-    today = datetime.now().date()
-
     candidates = []
     for row in rows:
         if not exact.match(row.symbol or ""):
@@ -145,16 +254,26 @@ def find_near_month_futures(base_symbol: str, exchange: str) -> dict[str, Any] |
         if expiry >= today:
             candidates.append((expiry, row))
 
-    if not candidates:
-        return None
-
     candidates.sort(key=lambda pair: pair[0])
-    expiry, row = candidates[0]
-    return {"symbol": row.symbol, "exchange": row.exchange, "expiry": row.expiry}
+    return [
+        {
+            "symbol": row.symbol,
+            "exchange": row.exchange,
+            "expiry": row.expiry,
+            "expiry_date": expiry,
+        }
+        for expiry, row in candidates
+    ]
 
 
-def resolve_underlying_quote(base_symbol: str, exchange: str) -> tuple[str, str] | None:
+def resolve_underlying_quote(
+    base_symbol: str, exchange: str, expiry: str | None = None
+) -> tuple[str, str] | None:
     """The (symbol, exchange) to quote for a chain's underlying reference.
+
+    On an exchange with no spot instrument that is a future: the contract an
+    option expiring on ``expiry`` (DDMMMYY) is written on, or the near-month
+    contract when no option expiry is given.
 
     Returns None when an exchange that needs a future has none available, so
     the caller can say why rather than fetching a quote for a symbol that does
@@ -164,10 +283,28 @@ def resolve_underlying_quote(base_symbol: str, exchange: str) -> tuple[str, str]
     if exch not in NO_SPOT_EXCHANGES:
         return (base_symbol, exch)
 
-    fut = find_near_month_futures(base_symbol, exch)
+    if expiry:
+        fut = find_option_contract_futures(base_symbol, exch, expiry)
+    else:
+        fut = find_near_month_futures(base_symbol, exch)
     if fut is None:
         return None
     return (fut["symbol"], fut["exchange"])
+
+
+def no_underlying_future_message(base_symbol: str, exchange: str, expiry: str | None = None) -> str:
+    """Why :func:`resolve_underlying_quote` had no contract to offer, for the trader."""
+    venue = (exchange or "").upper()
+    if expiry:
+        return (
+            f"No {base_symbol} futures contract on {venue} expires on or after "
+            f"{expiry.upper()}, so there is no contract to price a {expiry.upper()} option "
+            "against. Check the expiry, or re-download the master contract."
+        )
+    return (
+        f"No unexpired {base_symbol} futures contract on {venue}, so there is no reference "
+        "price. Check the symbol, or re-download the master contract."
+    )
 
 
 # ============================================================================
@@ -367,7 +504,7 @@ def construct_option_symbol(
         strike_str = str(strike)
 
     option_symbol = f"{base_symbol}{expiry_date}{strike_str}{option_type.upper()}"
-    logger.info(f"Constructed option symbol: {option_symbol}")
+    logger.debug(f"Constructed option symbol: {option_symbol}")
     return option_symbol
 
 
@@ -430,12 +567,63 @@ def find_option_in_database(option_symbol: str, exchange: str) -> dict[str, Any]
         return None
 
 
+def _query_available_strikes(
+    base_symbol: str, expiry_date: str, option_type: str, exchange: str
+) -> list:
+    """Read the sorted strikes for one underlying, expiry and type from SymToken."""
+    # Convert expiry from DDMMMYY to DD-MMM-YY format used in database
+    # e.g., "28OCT25" -> "28-OCT-25"
+    expiry_formatted = f"{expiry_date[:2]}-{expiry_date[2:5]}-{expiry_date[5:]}"
+
+    if exchange.upper() in CRYPTO_EXCHANGES:
+        # CRYPTO canonical format: BTC28FEB2580000CE (Indian F&O-style, no dashes)
+        # Prefix-match on base symbol; let expiry + instrumenttype + exchange narrow it.
+        underlying_pattern = f"{base_symbol.upper()}%"
+        results = (
+            db_session.query(SymToken.strike)
+            .filter(
+                SymToken.symbol.like(underlying_pattern),
+                SymToken.expiry == expiry_formatted.upper(),
+                SymToken.instrumenttype == option_type.upper(),
+                SymToken.exchange.in_(CRYPTO_EXCHANGES),
+            )
+            .distinct()
+            .order_by(SymToken.strike)
+            .all()
+        )
+        return [r.strike for r in results if r.strike is not None and r.strike > 0]
+
+    # Construct symbol pattern: BASE + EXPIRY (without hyphens) + % wildcard
+    # e.g., "NIFTY" + "18NOV25" + "%" = "NIFTY18NOV25%"
+    expiry_no_hyphen = expiry_date.upper()  # Already in DDMMMYY format
+    symbol_pattern = f"{base_symbol}{expiry_no_hyphen}%{option_type.upper()}"
+
+    # Query database for all strikes matching the criteria
+    # Using LIKE to match symbol pattern and filter by exchange and instrumenttype
+    results = (
+        db_session.query(SymToken.strike)
+        .filter(
+            SymToken.symbol.like(symbol_pattern),
+            SymToken.expiry == expiry_formatted.upper(),
+            SymToken.instrumenttype == option_type.upper(),
+            SymToken.exchange == exchange.upper(),
+        )
+        .distinct()
+        .order_by(SymToken.strike)
+        .all()
+    )
+    return [result.strike for result in results if result.strike is not None]
+
+
 def get_available_strikes(
     base_symbol: str, expiry_date: str, option_type: str, exchange: str
 ) -> list:
     """
     Fetch all available strikes from cache or database for a given underlying, expiry, and option type.
     Uses in-memory cache for ultra-fast lookups (O(1) instead of database query).
+
+    Only a non-empty result is cached (see the note on _STRIKES_CACHE), and
+    every caller gets its own list.
 
     Args:
         base_symbol: Base symbol like "NIFTY", "BANKNIFTY", "RELIANCE"
@@ -450,8 +638,6 @@ def get_available_strikes(
         get_available_strikes("NIFTY", "28OCT25", "CE", "NFO")
         -> [23000, 23050, 23100, 23150, 23200, ...]
     """
-    global _STRIKES_CACHE, _CACHE_STATS
-
     try:
         # Normalize inputs for cache key
         cache_key = (
@@ -461,75 +647,37 @@ def get_available_strikes(
             exchange.upper(),
         )
 
-        # Update query stats
-        _CACHE_STATS["total_queries"] += 1
+        loaded = False
 
-        # Check cache first (O(1) lookup)
-        if cache_key in _STRIKES_CACHE:
-            _CACHE_STATS["hits"] += 1
-            strikes = _STRIKES_CACHE[cache_key]
+        def _load() -> tuple:
+            nonlocal loaded
+            loaded = True
+            logger.debug(
+                f"Cache MISS: Querying database for {base_symbol} {expiry_date} {option_type}"
+            )
+            return tuple(_query_available_strikes(base_symbol, expiry_date, option_type, exchange))
+
+        # One atomic read; the query runs outside the lock, and an empty
+        # result is handed back without being stored.
+        strikes = _STRIKES_CACHE.get_or_load(cache_key, _load, should_cache=bool)
+        _count_strikes_lookup(hit=not loaded)
+
+        if not loaded:
             logger.debug(
                 f"Cache HIT: {len(strikes)} strikes for {base_symbol} {expiry_date} {option_type}"
             )
-            return strikes
-
-        # Cache miss - query database
-        _CACHE_STATS["misses"] += 1
-        logger.debug(f"Cache MISS: Querying database for {base_symbol} {expiry_date} {option_type}")
-
-        # Convert expiry from DDMMMYY to DD-MMM-YY format used in database
-        # e.g., "28OCT25" -> "28-OCT-25"
-        expiry_formatted = f"{expiry_date[:2]}-{expiry_date[2:5]}-{expiry_date[5:]}"
-
-        if exchange.upper() in CRYPTO_EXCHANGES:
-            # CRYPTO canonical format: BTC28FEB2580000CE (Indian F&O-style, no dashes)
-            # Prefix-match on base symbol; let expiry + instrumenttype + exchange narrow it.
-            underlying_pattern = f"{base_symbol.upper()}%"
-            results = (
-                db_session.query(SymToken.strike)
-                .filter(
-                    SymToken.symbol.like(underlying_pattern),
-                    SymToken.expiry == expiry_formatted.upper(),
-                    SymToken.instrumenttype == option_type.upper(),
-                    SymToken.exchange.in_(CRYPTO_EXCHANGES),
-                )
-                .distinct()
-                .order_by(SymToken.strike)
-                .all()
+        elif strikes:
+            logger.info(
+                f"Cached {len(strikes)} strikes for {base_symbol} {expiry_date} {option_type} on {exchange}"
             )
-            strikes = [r.strike for r in results if r.strike is not None and r.strike > 0]
-        else:
-            # Construct symbol pattern: BASE + EXPIRY (without hyphens) + % wildcard
-            # e.g., "NIFTY" + "18NOV25" + "%" = "NIFTY18NOV25%"
-            expiry_no_hyphen = expiry_date.upper()  # Already in DDMMMYY format
-            symbol_pattern = f"{base_symbol}{expiry_no_hyphen}%{option_type.upper()}"
-
-            # Query database for all strikes matching the criteria
-            # Using LIKE to match symbol pattern and filter by exchange and instrumenttype
-            results = (
-                db_session.query(SymToken.strike)
-                .filter(
-                    SymToken.symbol.like(symbol_pattern),
-                    SymToken.expiry == expiry_formatted.upper(),
-                    SymToken.instrumenttype == option_type.upper(),
-                    SymToken.exchange == exchange.upper(),
-                )
-                .distinct()
-                .order_by(SymToken.strike)
-                .all()
-            )
-            strikes = [result.strike for result in results if result.strike is not None]
-
-        # Store in cache for future requests
-        _STRIKES_CACHE[cache_key] = strikes
-
-        logger.info(
-            f"Cached {len(strikes)} strikes for {base_symbol} {expiry_date} {option_type} on {exchange}"
-        )
-        if strikes:
             logger.info(f"Strike range: {strikes[0]} to {strikes[-1]}")
+        else:
+            logger.debug(
+                f"No strikes in the master contract for {base_symbol} {expiry_date} "
+                f"{option_type} on {exchange}; not cached, so the next lookup reads it again"
+            )
 
-        return strikes
+        return list(strikes)
 
     except Exception as e:
         logger.exception(f"Error fetching available strikes: {e}")
@@ -566,7 +714,7 @@ def find_atm_strike_from_actual(ltp: float, available_strikes: list) -> float | 
     # Find the strike closest to LTP
     atm_strike = min(available_strikes, key=lambda x: abs(x - ltp))
 
-    logger.info(f"Found ATM strike: {atm_strike} (LTP: {ltp})")
+    logger.debug(f"Found ATM strike: {atm_strike} (LTP: {ltp})")
     return atm_strike
 
 
@@ -777,12 +925,18 @@ def get_option_symbol(
             from utils.constants import INSTRUMENT_PERPFUT
 
             _perp = fno_search_symbols(
-                query=f"{base_symbol}USDFUT", exchange=exchange, instrumenttype=INSTRUMENT_PERPFUT, limit=1
+                query=f"{base_symbol}USDFUT",
+                exchange=exchange,
+                instrumenttype=INSTRUMENT_PERPFUT,
+                limit=1,
             )
             if not _perp:
                 return (
                     False,
-                    {"status": "error", "message": f"No perpetual futures found for {base_symbol} on {exchange}"},
+                    {
+                        "status": "error",
+                        "message": f"No perpetual futures found for {base_symbol} on {exchange}",
+                    },
                     404,
                 )
             quote_symbol = _perp[0]["symbol"]
@@ -795,21 +949,19 @@ def get_option_symbol(
         elif exchange.upper() in NO_SPOT_EXCHANGES:
             # The caller named a bare product ("CRUDEOIL") on an exchange that
             # lists no spot instrument, so there is nothing to quote for the ATM
-            # reference. Price it off the near-month future, which is what the
-            # option chain, the IV surface and the straddle charts already do --
-            # without this the LTP lookup asked MCX for a symbol that cannot
-            # exist and the order failed with "Could not determine LTP".
-            resolved = resolve_underlying_quote(base_symbol, exchange.upper())
+            # reference. Price it off the future this expiry's options are
+            # written on, which is what the option chain, the IV surface and
+            # the straddle charts do. A quote for the bare product asks MCX for
+            # a symbol that cannot exist and the order fails with "Could not
+            # determine LTP".
+            resolved = resolve_underlying_quote(base_symbol, exchange.upper(), expiry=final_expiry)
             if not resolved:
                 return (
                     False,
                     {
                         "status": "error",
-                        "message": (
-                            f"No unexpired futures contract for {base_symbol} on "
-                            f"{exchange.upper()}, so the ATM reference price cannot "
-                            "be determined. Check the symbol, or re-download the "
-                            "master contract."
+                        "message": no_underlying_future_message(
+                            base_symbol, exchange, final_expiry
                         ),
                     },
                     404,

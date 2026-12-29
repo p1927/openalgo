@@ -19,6 +19,7 @@ def client(monkeypatch):
     app = Flask(__name__)
     app.config.update(TESTING=True, PROPAGATE_EXCEPTIONS=False)
     monkeypatch.setattr(limiter, "enabled", False)
+    monkeypatch.setattr("database.settings_db.get_analyze_mode", lambda: True)
     rest_api = Api(app)
     rest_api.add_namespace(portfolio_ledger_api.api, path="/strategyperformance")
     return app.test_client()
@@ -108,12 +109,12 @@ def test_legs_returns_all_legs_when_no_strategy_given(client, monkeypatch):
 
     captured = {}
 
-    def fake_get_strategy_legs(user_id=None, strategy=None):
+    def fake_get_counted_legs(mode, user_id=None, strategy=None):
         captured["user_id"] = user_id
         captured["strategy"] = strategy
-        return [{"strategy": "iron_condor", "symbol": "NIFTY24500CE"}]
+        return [{"strategy": "iron_condor", "symbol": "NIFTY24500CE"}], 0
 
-    monkeypatch.setattr("database.strategy_book_db.get_strategy_legs", fake_get_strategy_legs)
+    monkeypatch.setattr("database.strategy_book_db.get_counted_legs", fake_get_counted_legs)
 
     response = client.post("/strategyperformance/legs", json={"apikey": "key"})
 
@@ -130,11 +131,11 @@ def test_legs_scopes_to_the_given_strategy(client, monkeypatch):
 
     captured = {}
 
-    def fake_get_strategy_legs(user_id=None, strategy=None):
+    def fake_get_counted_legs(mode, user_id=None, strategy=None):
         captured["strategy"] = strategy
-        return []
+        return [], 0
 
-    monkeypatch.setattr("database.strategy_book_db.get_strategy_legs", fake_get_strategy_legs)
+    monkeypatch.setattr("database.strategy_book_db.get_counted_legs", fake_get_counted_legs)
 
     response = client.post(
         "/strategyperformance/legs", json={"apikey": "key", "strategy": "iron-condor-1"}
@@ -150,10 +151,10 @@ def test_legs_degrades_gracefully_when_book_unavailable(client, monkeypatch):
 
     from database.strategy_book_db import StrategyBookUnavailable
 
-    def fake_get_strategy_legs(user_id=None, strategy=None):
+    def fake_get_counted_legs(mode, user_id=None, strategy=None):
         raise StrategyBookUnavailable("not initialized")
 
-    monkeypatch.setattr("database.strategy_book_db.get_strategy_legs", fake_get_strategy_legs)
+    monkeypatch.setattr("database.strategy_book_db.get_counted_legs", fake_get_counted_legs)
 
     response = client.post("/strategyperformance/legs", json={"apikey": "key"})
 

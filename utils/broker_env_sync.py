@@ -28,9 +28,9 @@ def reload_env_from_file() -> None:
 
 
 def get_configured_broker() -> str:
-    from utils.broker_registry import get_default_broker
+    from utils.broker_keys import broker_from_redirect_url
 
-    return get_default_broker()
+    return broker_from_redirect_url(os.getenv("REDIRECT_URL", "")) or ""
 
 
 def read_env_key_from_file(key: str) -> str:
@@ -190,10 +190,7 @@ def sync_env_token_brokers_on_startup() -> None:
     step in create_app().
     """
     try:
-        from utils.broker_credentials import apply_broker_credentials
-
         broker = get_configured_broker()
-        apply_broker_credentials(broker)
         from utils.stock_simulator_session import reconnect_if_configured
 
         reconnect_if_configured()  # fork sidecar (D123): no-op session, no-op unless configured
@@ -218,8 +215,8 @@ def sync_env_token_brokers_on_startup() -> None:
             # still gets a contract the first time. See
             # 2026-08-28-openalgo-fno-eligibility-registry-empty (Trade monorepo).
             if sync_result.get("reason") != "no_target_user":
-                from utils.auth_utils import ensure_master_contract
+                from utils.auth_utils import start_master_contract_for_login
 
-                ensure_master_contract(broker)
+                start_master_contract_for_login(broker)
     except Exception as e:
         logger.warning(f"Broker env sync on startup failed: {e}")

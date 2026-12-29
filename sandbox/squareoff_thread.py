@@ -18,6 +18,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from database.sandbox_db import get_config
+from utils.db_sessions import releases_scoped_sessions
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -42,6 +43,11 @@ def _schedule_square_off_jobs(scheduler):
 
     som = SquareOffManager()
 
+    # Every job releases its thread's database sessions when it finishes. A
+    # scheduler thread otherwise kept its connection, and the rows it had
+    # loaded, from one run to the next.
+    square_off = releases_scoped_sessions(som.check_and_square_off)
+
     # Get configured times from database
     square_off_configs = {
         "NSE_BSE": get_config("nse_bse_square_off_time", "15:15"),
@@ -61,7 +67,7 @@ def _schedule_square_off_jobs(scheduler):
 
             # Schedule the job
             job = scheduler.add_job(
-                func=som.check_and_square_off,
+                func=square_off,
                 trigger=trigger,
                 id=f"squareoff_{config_name}",
                 name=f"MIS Square-off {config_name}",
@@ -82,7 +88,7 @@ def _schedule_square_off_jobs(scheduler):
     # Note: The check_and_square_off() function is smart - it only squares off
     # positions if current time is past the configured square-off time
     backup_job = scheduler.add_job(
-        func=som.check_and_square_off,
+        func=square_off,
         trigger="interval",
         minutes=1,
         id="squareoff_backup",
@@ -102,7 +108,7 @@ def _schedule_square_off_jobs(scheduler):
         settlement_trigger = CronTrigger(hour=0, minute=0, timezone=IST)
 
         settlement_job = scheduler.add_job(
-            func=process_all_t1_settlements,
+            func=releases_scoped_sessions(process_all_t1_settlements),
             trigger=settlement_trigger,
             id="t1_settlement",
             name="T+1 Settlement (CNC to Holdings)",
@@ -148,7 +154,7 @@ def _schedule_square_off_jobs(scheduler):
             )
 
             reset_job = scheduler.add_job(
-                func=reset_all_user_funds,
+                func=releases_scoped_sessions(reset_all_user_funds),
                 trigger=reset_trigger,
                 id="auto_reset",
                 name=f"Auto-Reset Funds ({reset_day} {reset_time_str})",
@@ -171,7 +177,6 @@ def _schedule_square_off_jobs(scheduler):
         def capture_daily_pnl_snapshot():
             """Capture end-of-day P&L snapshot for all users"""
             try:
-                from database.market_calendar_db import is_market_holiday
                 from database.sandbox_db import (
                     SandboxDailyPnL,
                     SandboxFunds,
@@ -188,11 +193,12 @@ def _schedule_square_off_jobs(scheduler):
                 # into a new dated row -- the "PnL copied to Saturday/Sunday"
                 # duplication. is_market_holiday covers weekends, exchange
                 # holidays, and correctly stays False for special sessions
-                # (e.g. Muhurat trading on a Saturday).
-                if is_market_holiday(today):
-                    logger.debug(
-                        f"Skipping daily P&L snapshot for {today}: not a trading day"
-                    )
+                # (e.g. Muhurat trading on a Saturday). A 24/7 crypto instance
+                # trades every day, so it snapshots weekends too.
+                from sandbox.catch_up_processor import is_pnl_snapshot_day
+
+                if not is_pnl_snapshot_day(today):
+                    logger.debug(f"Skipping daily P&L snapshot for {today}: not a trading day")
                     return
 
                 # Get all users with funds
@@ -220,6 +226,10 @@ def _schedule_square_off_jobs(scheduler):
                     # Get today's realized P&L
                     realized_pnl = Decimal(str(funds.today_realized_pnl or 0))
 
+                    # Brokerage and statutory charges paid today. The P&L
+                    # figures stay gross; the day's net is total_mtm - charges.
+                    charges = Decimal(str(funds.today_charges or 0))
+
                     # Total MTM = Realized + Unrealized (positions + holdings)
                     total_unrealized = positions_unrealized + holdings_unrealized
                     total_mtm = realized_pnl + total_unrealized
@@ -238,6 +248,7 @@ def _schedule_square_off_jobs(scheduler):
                         existing.positions_unrealized_pnl = positions_unrealized
                         existing.holdings_unrealized_pnl = holdings_unrealized
                         existing.total_mtm = total_mtm
+                        existing.charges = charges
                         existing.available_balance = funds.available_balance
                         existing.used_margin = funds.used_margin
                         existing.portfolio_value = portfolio_value
@@ -250,6 +261,7 @@ def _schedule_square_off_jobs(scheduler):
                             positions_unrealized_pnl=positions_unrealized,
                             holdings_unrealized_pnl=holdings_unrealized,
                             total_mtm=total_mtm,
+                            charges=charges,
                             available_balance=funds.available_balance,
                             used_margin=funds.used_margin,
                             portfolio_value=portfolio_value,
@@ -267,7 +279,7 @@ def _schedule_square_off_jobs(scheduler):
         snapshot_trigger = CronTrigger(hour=23, minute=59, timezone=IST)
 
         snapshot_job = scheduler.add_job(
-            func=capture_daily_pnl_snapshot,
+            func=releases_scoped_sessions(capture_daily_pnl_snapshot),
             trigger=snapshot_trigger,
             id="daily_pnl_snapshot",
             name="Daily PnL Snapshot (23:59 IST)",
@@ -289,8 +301,11 @@ def _schedule_square_off_jobs(scheduler):
             try:
                 from database.sandbox_db import SandboxFunds, SandboxPositions, db_session
 
-                # Reset funds - today_realized_pnl
-                funds_count = SandboxFunds.query.update({"today_realized_pnl": Decimal("0.00")})
+                # Reset funds - today_realized_pnl, and today's charges with
+                # it: the two are one day's figures and are read together.
+                funds_count = SandboxFunds.query.update(
+                    {"today_realized_pnl": Decimal("0.00"), "today_charges": Decimal("0.00")}
+                )
 
                 # Reset positions - today_realized_pnl
                 positions_count = SandboxPositions.query.update(
@@ -313,7 +328,7 @@ def _schedule_square_off_jobs(scheduler):
         pnl_reset_trigger = CronTrigger(hour=reset_hour, minute=reset_minute, timezone=IST)
 
         pnl_reset_job = scheduler.add_job(
-            func=reset_daily_pnl,
+            func=releases_scoped_sessions(reset_daily_pnl),
             trigger=pnl_reset_trigger,
             id="daily_pnl_reset",
             name=f"Daily PnL Reset ({session_expiry_str} IST)",
@@ -364,9 +379,17 @@ def start_squareoff_scheduler():
             return False, f"Failed to start square-off scheduler: {str(e)}"
 
 
-def stop_squareoff_scheduler():
+def stop_squareoff_scheduler(wait: bool = True):
     """
     Stop the square-off scheduler gracefully
+
+    Args:
+        wait: Block until a square-off already running has finished. True is
+            right for an operator stopping the engine, because the job in
+            flight is closing sandbox positions. The Ctrl+C path passes
+            False: a signal handler that waits on a broker call is how a
+            stopped process stays alive, and every writer it was holding
+            keeps its database open (issue #2031).
     """
     global _scheduler
 
@@ -377,7 +400,7 @@ def stop_squareoff_scheduler():
 
         try:
             logger.info("Stopping square-off scheduler...")
-            _scheduler.shutdown(wait=True)
+            _scheduler.shutdown(wait=wait)
             _scheduler = None
             logger.info("Square-off scheduler stopped successfully")
             return True, "Square-off scheduler stopped"

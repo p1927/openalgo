@@ -6,8 +6,8 @@ Based on Dhan V2 API documentation with proper binary packet parsing.
 import asyncio
 import json
 import os
+import random
 import struct
-import sys
 import threading
 import time
 from collections.abc import Callable
@@ -29,12 +29,13 @@ logger = get_logger("dhan_websocket")
 # OS thread, bypassing the monkey-patch. The bug is invisible in dev (Flask
 # dev server uses standard threading) and only surfaces on production
 # gunicorn+eventlet deployments.
-if "eventlet" in sys.modules:
-    import eventlet
+# Chosen by whether eventlet patched this process (utils.runtime), never by
+# whether it was imported: under the gthread worker eventlet can be imported
+# without patching anything, and asking its patcher for an original there
+# builds a second copy of the threading module.
+from utils import runtime as _runtime
 
-    _original_threading = eventlet.patcher.original("threading")
-else:
-    _original_threading = threading
+_original_threading = _runtime.original("threading")
 
 
 class DhanWebSocket:
@@ -2102,8 +2103,6 @@ class DhanWebSocket:
             except struct.error as e:
                 logger.error(f"Error processing 20-level depth message (struct error): {e}")
                 logger.error(f"Exception type: {type(e).__name__}")
-                if "header" in locals():
-                    logger.error(f"Header hex: {header.hex()}")
                 logger.error(f"Full message length: {len(message)}")
                 # Log which parsing step failed
                 logger.error(f"msg_length parsed: {'msg_length' in locals()}")

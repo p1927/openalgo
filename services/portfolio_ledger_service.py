@@ -47,18 +47,24 @@ def get_capital_account(user_id: str) -> dict[str, Any] | None:
     }
 
 
-def _is_strategy_open(user_id: str, strategy: str) -> bool:
-    """A strategy is open if any of its legs still carries nonzero quantity.
+def open_strategy_names(user_id: str) -> list[str]:
+    """Strategies holding a non-flat leg in either book, live or sandbox: risk counted
+    once too often is safer than a withdrawable figure that misses it.
 
-    Reads the strategy book directly rather than going through
-    `strategy_pnl_service.get_strategy_pnl` because that function also marks
-    every open leg to market via a live broker `positionbook()` call, which
-    this check does not need — capital-at-risk uses the fixed max-risk figure
-    recorded at entry, not a live P&L mark."""
-    from database.strategy_book_db import StrategyBookUnavailable, get_strategy_legs
+    Reads the strategy book's legs directly rather than
+    `strategy_book_db.strategy_figures`, which also marks every open leg to market
+    with a live broker call this check does not need.
+    """
+    from database.strategy_book_db import LIVE, SANDBOX, get_counted_legs
 
-    legs = get_strategy_legs(user_id=user_id, strategy=strategy)
-    return any(abs(leg.get("quantity") or 0) > 1e-9 for leg in legs)
+    return sorted(
+        {
+            leg["strategy"]
+            for mode in (LIVE, SANDBOX)
+            for leg in get_counted_legs(mode, user_id=user_id)[0]
+            if abs(leg.get("quantity") or 0) > 1e-9
+        }
+    )
 
 
 def get_portfolio_rollup(user_id: str) -> dict[str, Any]:
@@ -74,11 +80,7 @@ def get_portfolio_rollup(user_id: str) -> dict[str, Any]:
     `capital_at_risk` — treating an unknown risk as zero risk would make the
     "safe to withdraw" figure overstate what is actually safe.
     """
-    from database.strategy_book_db import (
-        StrategyBookUnavailable,
-        get_strategy_risk_profile,
-        list_strategies,
-    )
+    from database.strategy_book_db import StrategyBookUnavailable, get_strategy_risk_profile
 
     capital = get_capital_account(user_id)
     if capital is None:
@@ -88,7 +90,7 @@ def get_portfolio_rollup(user_id: str) -> dict[str, Any]:
         }
 
     try:
-        strategies = list_strategies(user_id=user_id)
+        strategies = open_strategy_names(user_id)
     except StrategyBookUnavailable as exc:
         return {"status": "error", "message": f"Strategy book unavailable: {exc}"}
 
@@ -97,12 +99,6 @@ def get_portfolio_rollup(user_id: str) -> dict[str, Any]:
     unprofiled_open_strategies: list[str] = []
 
     for strategy in strategies:
-        try:
-            if not _is_strategy_open(user_id, strategy):
-                continue
-        except StrategyBookUnavailable as exc:
-            return {"status": "error", "message": f"Strategy book unavailable: {exc}"}
-
         profile = get_strategy_risk_profile(user_id, strategy)
         if profile is None:
             unprofiled_open_strategies.append(strategy)

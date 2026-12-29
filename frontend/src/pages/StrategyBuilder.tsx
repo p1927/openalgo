@@ -1,16 +1,5 @@
-import {
-  Activity,
-  BarChart3,
-  Briefcase,
-  Gem,
-  Layers,
-  LineChart,
-  PenTool,
-  SlidersHorizontal,
-  Sparkles,
-  TrendingUp,
-} from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Briefcase, LineChart } from 'lucide-react'
+import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { apiClient, webClient } from '@/api/client'
 import { oiProfileApi } from '@/api/oi-profile'
@@ -60,6 +49,8 @@ import {
   TemplateDialog,
 } from '@/components/strategy-builder/TemplateDialog'
 import { TemplateGrid } from '@/components/strategy-builder/TemplateGrid'
+import { PHONE_SHEET, SHEET_BUTTON } from '@/components/strategy-builder/tags'
+import { WorkspaceLayout } from '@/components/strategy-builder/WorkspaceLayout'
 import { ExecuteBasketDialog } from '@/components/trading/ExecuteBasketDialog'
 import {
   AlertDialog,
@@ -71,9 +62,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { Segmented } from '@/components/ui/segmented'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useMarketData } from '@/hooks/useMarketData'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
 import {
   currentWebSocketMarketData,
   mergeOptionChainMarketData,
@@ -82,7 +75,9 @@ import {
 import { usePlanState } from '@/hooks/usePlanState'
 import { cloneLegs, useStrikeAdjustment } from '@/hooks/useStrikeAdjustment'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
+import { LG_UP_QUERY, TABLET_UP_QUERY, XL_UP_QUERY } from '@/lib/breakpoints'
 import { yearsToExpiry } from '@/lib/optionGreeks'
+import { serverSentence } from '@/lib/serverSentence'
 import {
   type ChainIdentity,
   chainIdentity,
@@ -90,6 +85,7 @@ import {
   contractPriceKey,
   type ListedOptionChainResponse,
   parseFinitePrice,
+  positionLegGreeks,
   resolveOptionContract,
 } from '@/lib/strategyContracts'
 import {
@@ -291,7 +287,11 @@ export default function StrategyBuilder() {
     [selectedExchange, selectedUnderlying, selectedExpiry]
   )
   const requestIdentityRef = useRef(requestIdentity)
-  requestIdentityRef.current = requestIdentity
+  // Updated after each commit, ahead of every effect, rather than during render,
+  // which React may throw away before it reaches the screen.
+  useInsertionEffect(() => {
+    requestIdentityRef.current = requestIdentity
+  })
 
   const liveEnabled =
     !isHydrating &&
@@ -786,9 +786,9 @@ export default function StrategyBuilder() {
         } else {
           setFutureExpiries([])
         }
-      } catch (_err) {
+      } catch (error) {
         if (!cancelled) {
-          showToast.error('Failed to fetch expiries')
+          showToast.error(serverSentence(error, 'Failed to fetch expiries'))
         }
       }
     })()
@@ -831,15 +831,7 @@ export default function StrategyBuilder() {
   // live chain object refreshes while reading one coherent request snapshot at
   // invocation time. Otherwise every WebSocket tick looks like a new manual
   // selection and re-fetches/clears the contract currently shown.
-  const legResolverStateRef = useRef({
-    apiKey,
-    selectedUnderlying,
-    selectedExchange,
-    futureExpiries,
-    activeChain,
-    supplementalChains,
-  })
-  legResolverStateRef.current = {
+  const legResolverState = {
     apiKey,
     selectedUnderlying,
     selectedExchange,
@@ -847,6 +839,10 @@ export default function StrategyBuilder() {
     activeChain,
     supplementalChains,
   }
+  const legResolverStateRef = useRef(legResolverState)
+  useInsertionEffect(() => {
+    legResolverStateRef.current = legResolverState
+  })
 
   // Common strike step — try to detect from chain spacing
   const strikeStep = useMemo(() => {
@@ -993,6 +989,7 @@ export default function StrategyBuilder() {
   // replace metadata only when the canonical listing confirms that contract.
   // The generation plus selection key prevents a late response from a prior
   // identity from making a newly-selected strategy executable.
+  // react-doctor-disable-next-line react-doctor/no-set-state-after-await-in-effect -- a late reply is dropped by the generation check, which moves when the chain identity does, and lands only on a leg whose selection still matches; cancelling on each re-run would drop replies for legs already marked attempted and leave them unvalidated
   useEffect(() => {
     if (!activeChain) return
     const identityKey = chainIdentity(
@@ -1091,8 +1088,8 @@ export default function StrategyBuilder() {
       return Math.max(0, activeChain.expiry_ts * 1000 - marketClock) / 86_400_000
     }
     const expiryCode = normalizeExpiryCode(selectedExpiry)
-    return daysToExpiry(expiryCode, new Date(marketClock))
-  }, [selectedExpiry, activeChain?.expiry_ts, marketClock])
+    return daysToExpiry(expiryCode, new Date(marketClock), optionExchangeFor(selectedExchange))
+  }, [selectedExpiry, selectedExchange, activeChain?.expiry_ts, marketClock])
 
   // For the payoff curve: "At Expiry" uses the NEAREST leg's days-to-expiry
   // so calendar / diagonal spreads render correctly (the far leg retains
@@ -1169,15 +1166,7 @@ export default function StrategyBuilder() {
       const snapshot = leg.exchange
         ? liveContractsByKey.get(contractPriceKey(leg.exchange, leg.symbol))
         : undefined
-      const contract = snapshot?.contract
-      greeks[leg.id] = {
-        legId: leg.id,
-        iv: contract?.implied_volatility ?? (leg.iv > 0 ? leg.iv : null),
-        delta: contract?.delta ?? leg.marketGreeks?.delta ?? null,
-        gamma: contract?.gamma ?? leg.marketGreeks?.gamma ?? null,
-        theta: contract?.theta ?? leg.marketGreeks?.theta ?? null,
-        vega: contract?.vega ?? leg.marketGreeks?.vega ?? null,
-      }
+      greeks[leg.id] = positionLegGreeks(leg, snapshot?.contract)
     }
     return greeks
   }, [legs, liveContractsByKey])
@@ -1342,6 +1331,7 @@ export default function StrategyBuilder() {
         // Network failures shouldn't permanently disable — just clear for now.
         if (isCurrent()) setMarginRequired(null)
       } finally {
+        // react-doctor-disable-next-line react-doctor/no-loading-flag-reset-outside-finally -- this is the finally; it is skipped only for a superseded request, whose newer run owns the flag and clears it itself
         if (isCurrent()) setIsMarginLoading(false)
       }
     }, 400)
@@ -1492,7 +1482,7 @@ export default function StrategyBuilder() {
   const handleTemplateConfirm = useCallback(
     async (resolved: ResolvedTemplateLeg[], totalLots: number) => {
       if (!lotSize) {
-        showToast.error('Lot size not detected — load the chain first')
+        showToast.error('Lot size not detected. Load the chain first.')
         return
       }
       if (!apiKey || !activeChain) {
@@ -1544,8 +1534,8 @@ export default function StrategyBuilder() {
           })
           chainsByExpiry.set(legExpiry, listedFarChain)
         }
-      } catch {
-        showToast.error('Unable to validate every template contract')
+      } catch (error) {
+        showToast.error(serverSentence(error, 'Unable to validate every template contract'))
         return
       }
 
@@ -2052,37 +2042,37 @@ export default function StrategyBuilder() {
     [legs, selectedExchange, selectedUnderlying, selectedExpiry, loadedEntry]
   )
 
+  // The payoff plot's height follows the room each layout gives the analysis column.
+  const desktopLayout = useMediaQuery(XL_UP_QUERY)
+  const tabletLayout = useMediaQuery(LG_UP_QUERY)
+  const portraitLayout = useMediaQuery(TABLET_UP_QUERY)
+  const payoffHeight = desktopLayout ? 440 : tabletLayout ? 330 : portraitLayout ? 300 : 260
+
+  // From 1024 the workspace fills the window under the frame (--frame-h).
   return (
     <div
       data-testid="strategy-builder-page"
-      className="w-full min-w-0 max-w-full space-y-5 overflow-x-clip py-6"
+      data-page-flush
+      className="flex w-full min-w-0 max-w-full flex-col overflow-x-clip lg:h-[calc(100dvh-var(--frame-h))] lg:min-h-[600px]"
     >
-      {/* Page header — Save/Portfolio actions moved down next to the Payoff
-          tabs where the user is actually working, so no scrolling back to
-          the top is needed. */}
-      <div className="space-y-1.5">
-        <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
-          <Sparkles className="h-3 w-3" />
-          Tools / Strategy Builder
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-3xl font-bold tracking-tight">Strategy Builder</h1>
-          {loadedEntry && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-violet-700 dark:text-violet-400">
-              <span className="h-1.5 w-1.5 rounded-full bg-violet-500" />
-              {loadedEntry.name}
-            </span>
-          )}
-          {loadedPlanName && !loadedEntry && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              Plan: {loadedPlanName}
-            </span>
-          )}
-        </div>
-        <p className="text-sm text-muted-foreground">
+      {/* The top bar carries the title; the page keeps its one h1 for assistive technology. */}
+      <h1 className="sr-only">Strategy Builder</h1>
+
+      {/* Page band: description and, after "View" from the portfolio, the loaded strategy. */}
+      <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-line px-3 py-2 [--tw-border-style:var(--rule-style)] max-md:order-last max-md:border-t md:border-b md:px-4">
+        <p className="text-xs text-text-2 md:text-sm">
           Design and analyse multi-leg options strategies with live Greeks and payoff.
         </p>
+        {loadedEntry && (
+          <span className="inline-flex items-center rounded-sm bg-brand-soft px-1.5 text-xs leading-5 text-brand">
+            {loadedEntry.name}
+          </span>
+        )}
+        {loadedPlanName && !loadedEntry && (
+          <span className="inline-flex items-center rounded-sm bg-raised px-1.5 text-xs leading-5 text-foreground">
+            Plan: {loadedPlanName}
+          </span>
+        )}
       </div>
 
       {/* Symbol header */}
@@ -2121,101 +2111,83 @@ export default function StrategyBuilder() {
         />
       )}
 
-      {/* Template grid */}
       <h2 className="sr-only">Build a strategy</h2>
-      <div className="overflow-hidden rounded-xl border bg-card p-5 shadow-sm">
-        <TemplateGrid
-          direction={direction}
-          onDirectionChange={setDirection}
-          onPick={handleTemplatePick}
-        />
-      </div>
-
-      {/* Manual leg adder */}
-      <ManualLegBuilder
-        expiries={activeChain ? expiries : []}
-        futureExpiries={activeChain ? futureExpiries : []}
-        chain={activeChain?.chain ?? null}
-        liveChain={activeChain}
-        selectedExpiry={selectedExpiry}
-        atmStrike={atmStrike}
-        strikeStep={strikeStep}
-        resolveContract={resolveLegContract}
-        resolveOptionChain={resolveOptionChain}
-        onAdd={handleAddManualLeg}
-      />
-
-      {/* Main working area — only revealed once the user has at least one leg.
-          This avoids an empty-looking Strategy Positions panel and a flat
-          payoff chart on first load, which looked like a broken state. */}
-      {legs.length === 0 ? (
-        <div className="relative overflow-hidden rounded-xl border border-dashed bg-gradient-to-br from-muted/30 via-background to-muted/20 px-6 py-14 shadow-sm">
-          {/* Decorative floating icons */}
-          <div className="pointer-events-none absolute -left-4 top-6 h-16 w-16 rounded-full bg-emerald-500/5 blur-2xl" />
-          <div className="pointer-events-none absolute right-12 top-10 h-20 w-20 rounded-full bg-violet-500/10 blur-3xl" />
-          <div className="pointer-events-none absolute bottom-4 left-1/2 h-20 w-40 -translate-x-1/2 rounded-full bg-blue-500/5 blur-3xl" />
-
-          <div className="relative mx-auto max-w-xl space-y-4 text-center">
-            <div className="mx-auto inline-flex h-14 w-14 items-center justify-center rounded-2xl border bg-background shadow-sm">
-              <div className="relative">
-                <BarChart3 className="h-7 w-7 text-violet-500/60" />
-                <span className="absolute -right-1 -top-1 inline-flex h-3 w-3 items-center justify-center rounded-full bg-emerald-500 ring-2 ring-background">
-                  <TrendingUp className="h-2 w-2 text-white" />
+      <WorkspaceLayout
+        legCount={legs.length}
+        library={
+          <TemplateGrid
+            direction={direction}
+            onDirectionChange={setDirection}
+            onPick={handleTemplatePick}
+          />
+        }
+        addPosition={
+          <ManualLegBuilder
+            expiries={activeChain ? expiries : []}
+            futureExpiries={activeChain ? futureExpiries : []}
+            chain={activeChain?.chain ?? null}
+            liveChain={activeChain}
+            selectedExpiry={selectedExpiry}
+            atmStrike={atmStrike}
+            strikeStep={strikeStep}
+            resolveContract={resolveLegContract}
+            resolveOptionChain={resolveOptionChain}
+            onAdd={handleAddManualLeg}
+          />
+        }
+        emptyCanvas={
+          // The working area appears with the first leg: a flat payoff and an
+          // empty Positions panel read as a broken state on first load.
+          planKind === 'stock' && loadedPlanName && stockOrder ? (
+            <div className="flex flex-col items-center px-6 py-10 text-center">
+              <LineChart className="size-6 text-text-3" />
+              <h3 className="pt-3 text-sm leading-5 font-medium text-foreground">
+                Equity plan loaded
+              </h3>
+              <p className="max-w-[360px] pt-1 text-xs leading-4 text-text-2">
+                {stockOrder.action} {stockOrder.quantity}× {stockOrder.symbol} @ ₹
+                {stockOrder.entry ?? '—'}
+                {stockOrder.target != null ? ` · target ₹${stockOrder.target}` : ''}
+                {stockOrder.stop != null ? ` · stop ₹${stockOrder.stop}` : ''}
+              </p>
+              {planImplementationSteps.length > 0 && (
+                <Button
+                  size="sm"
+                  onClick={() => setExecutePlanOpen(true)}
+                  disabled={!apiKey || stockOrder.action === 'HOLD'}
+                  className="mt-4 max-md:h-11"
+                >
+                  Execute Plan
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center px-6 py-10 text-center">
+              <LineChart className="size-6 text-text-3" />
+              <h3 className="pt-3 text-sm leading-5 font-medium text-foreground">
+                Your canvas awaits
+              </h3>
+              <p className="max-w-[360px] pt-1 text-xs leading-4 text-text-2">
+                Pick a pre-built strategy <span className="lg:hidden">above</span>
+                <span className="hidden lg:inline">from the Strategy Library</span>, or add a
+                position manually. Payoff chart, Greeks and live P&amp;L will materialize here.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-4">
+                <span className="rounded-sm bg-raised px-1.5 text-xs leading-5 text-text-2">
+                  Payoff diagrams
+                </span>
+                <span className="rounded-sm bg-raised px-1.5 text-xs leading-5 text-text-2">
+                  Greeks &amp; IV
+                </span>
+                <span className="rounded-sm bg-raised px-1.5 text-xs leading-5 text-text-2">
+                  What-if sims
                 </span>
               </div>
             </div>
-
-            <div className="space-y-1.5">
-              {planKind === 'stock' && loadedPlanName && stockOrder ? (
-                <>
-                  <h3 className="text-base font-semibold">Equity plan loaded</h3>
-                  <p className="mx-auto max-w-md text-[13px] text-muted-foreground">
-                    {stockOrder.action} {stockOrder.quantity}× {stockOrder.symbol} @ ₹
-                    {stockOrder.entry ?? '—'}
-                    {stockOrder.target != null ? ` · target ₹${stockOrder.target}` : ''}
-                    {stockOrder.stop != null ? ` · stop ₹${stockOrder.stop}` : ''}
-                  </p>
-                  {planImplementationSteps.length > 0 && (
-                    <div className="pt-3">
-                      <Button
-                        size="sm"
-                        onClick={() => setExecutePlanOpen(true)}
-                        disabled={!apiKey || stockOrder.action === 'HOLD'}
-                        className="gap-1.5"
-                      >
-                        Execute Plan
-                      </Button>
-                    </div>
-                  )}
-                </>
-              ) : (
-                <>
-                  <h3 className="text-base font-semibold">Your canvas awaits</h3>
-                  <p className="mx-auto max-w-md text-[13px] text-muted-foreground">
-                    Pick a pre-built strategy above, or add a position manually. Payoff chart,
-                    Greeks and live P&amp;L will materialize here.
-                  </p>
-                </>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-              <span className="inline-flex items-center gap-1 rounded-full border bg-background/80 px-2.5 py-1 text-[10px] font-medium text-muted-foreground">
-                <LineChart className="h-3 w-3" /> Payoff diagrams
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full border bg-background/80 px-2.5 py-1 text-[10px] font-medium text-muted-foreground">
-                <Sparkles className="h-3 w-3" /> Greeks &amp; IV
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full border bg-background/80 px-2.5 py-1 text-[10px] font-medium text-muted-foreground">
-                <TrendingUp className="h-3 w-3" /> What-if sims
-              </span>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[360px_minmax(0,1fr)]">
-          {/* Left column: positions */}
-          <div className="min-w-0">
+          )
+        }
+        positions={
+          legs.length === 0 ? null : (
             <PositionsPanel
               legs={legs}
               onToggleLeg={toggleLeg}
@@ -2239,6 +2211,7 @@ export default function StrategyBuilder() {
               isChargesLoading={isChargesLoading}
               atmStrike={atmStrike}
               strikeStep={strikeStep}
+              greeksByLeg={greeksByLeg}
               onSaveStrategy={() => setSaveDialogOpen(true)}
               onExecute={() => setExecuteDialogOpen(true)}
               onExecutePlan={
@@ -2250,265 +2223,203 @@ export default function StrategyBuilder() {
               executeDisabled={!apiKey}
               formatCurrency={formatCurrency}
             />
-          </div>
-
-          {/* Right column: tabs + simulators */}
-          <div className="min-w-0 space-y-5">
-            <Tabs
-              value={activeTab}
-              onValueChange={setActiveTab}
-              className="w-full min-w-0 max-w-full"
-            >
-              {/* Tabs on the left, Save/Portfolio actions aligned to the right
-                  so they're always visible directly above the Payoff graph —
-                  no scrolling back to the page header. */}
-              <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-3">
-                <div
-                  data-testid="strategy-tabs-scroller"
-                  className="min-w-0 max-w-full flex-1 overflow-x-auto pb-1"
-                >
-                  <TabsList className="inline-flex h-10 w-max min-w-max gap-1 rounded-xl border bg-card p-1 shadow-sm">
-                    <TabsTrigger
-                      value="payoff"
-                      className="rounded-lg px-4 text-xs font-semibold data-[state=active]:bg-gradient-to-br data-[state=active]:from-background data-[state=active]:to-muted/60 data-[state=active]:shadow-sm"
-                    >
-                      <LineChart className="mr-1.5 h-3.5 w-3.5" />
-                      Payoff
-                    </TabsTrigger>
-                    <TabsTrigger
-                      value="greeks"
-                      className="rounded-lg px-4 text-xs font-semibold data-[state=active]:bg-gradient-to-br data-[state=active]:from-background data-[state=active]:to-muted/60 data-[state=active]:shadow-sm"
-                    >
-                      <Sparkles className="mr-1.5 h-3.5 w-3.5" />
-                      Greeks
-                    </TabsTrigger>
-                    <TabsTrigger
-                      value="pnl"
-                      className="rounded-lg px-4 text-xs font-semibold data-[state=active]:bg-gradient-to-br data-[state=active]:from-background data-[state=active]:to-muted/60 data-[state=active]:shadow-sm"
-                    >
-                      <TrendingUp className="mr-1.5 h-3.5 w-3.5" />
-                      P&amp;L
-                    </TabsTrigger>
-                    <TabsTrigger
-                      value="strategychart"
-                      className="rounded-lg px-4 text-xs font-semibold data-[state=active]:bg-gradient-to-br data-[state=active]:from-background data-[state=active]:to-muted/60 data-[state=active]:shadow-sm"
-                    >
-                      <Activity className="mr-1.5 h-3.5 w-3.5" />
-                      Strategy Chart
-                    </TabsTrigger>
-                    <TabsTrigger
-                      value="multistrikeoi"
-                      className="rounded-lg px-4 text-xs font-semibold data-[state=active]:bg-gradient-to-br data-[state=active]:from-background data-[state=active]:to-muted/60 data-[state=active]:shadow-sm"
-                    >
-                      <Layers className="mr-1.5 h-3.5 w-3.5" />
-                      Multi Strike OI
-                    </TabsTrigger>
-                    <TabsTrigger
-                      value="cheese"
-                      className="rounded-lg px-4 text-xs font-semibold data-[state=active]:bg-gradient-to-br data-[state=active]:from-background data-[state=active]:to-muted/60 data-[state=active]:shadow-sm"
-                    >
-                      <Gem className="mr-1.5 h-3.5 w-3.5" />
-                      Find the Cheese
-                    </TabsTrigger>
-                  </TabsList>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => navigate('/strategybuilder/portfolio')}
-                    className="h-10 gap-1.5 px-4 text-xs font-semibold"
-                  >
-                    <Briefcase className="h-3.5 w-3.5" />
-                    Portfolio
-                  </Button>
-                </div>
+          )
+        }
+        analysis={
+          <Tabs
+            value={activeTab}
+            onValueChange={setActiveTab}
+            className="w-full min-w-0 max-w-full gap-0 lg:h-full lg:min-h-0"
+          >
+            {/* The tabs, with Portfolio at the right of the same band. */}
+            <div className="flex min-w-0 max-w-full shrink-0 items-stretch">
+              <div
+                data-testid="strategy-tabs-scroller"
+                className="min-w-0 max-w-full flex-1 overflow-x-auto"
+              >
+                <TabsList className="h-11 w-full min-w-max md:h-10">
+                  <TabsTrigger value="payoff" className="flex-none">
+                    Payoff
+                  </TabsTrigger>
+                  <TabsTrigger value="greeks" className="flex-none">
+                    Greeks
+                  </TabsTrigger>
+                  <TabsTrigger value="pnl" className="flex-none">
+                    P&amp;L
+                  </TabsTrigger>
+                  <TabsTrigger value="strategychart" className="flex-none">
+                    Strategy Chart
+                  </TabsTrigger>
+                  <TabsTrigger value="multistrikeoi" className="flex-none">
+                    Multi Strike OI
+                  </TabsTrigger>
+                  <TabsTrigger value="cheese" className="flex-none">
+                    Find the Cheese
+                  </TabsTrigger>
+                </TabsList>
               </div>
-              <TabsContent value="payoff" className="space-y-3 pt-4">
-                <div className="overflow-hidden rounded-xl border bg-card p-2 shadow-sm">
-                  {spotPrice ? (
-                    <>
-                      <div className="flex items-center justify-end px-1 pb-2">
-                        {/* A plain toggle-button pair, not a nested <Tabs> —
-                            Radix Tabs ties each trigger to a matching
-                            TabsContent panel via aria-controls, which a
-                            tabs-within-a-tab-panel switch (no separate panel
-                            markup here) can't satisfy; axe correctly flagged
-                            that as an invalid ARIA reference. `aria-pressed`
-                            on plain buttons is the standard toggle-button-
-                            group pattern and needs no matching panel. */}
-                        <div className="inline-flex h-8 items-center gap-0.5 rounded-lg bg-muted p-0.5">
-                          <button
-                            type="button"
-                            aria-pressed={payoffMode === 'adjust'}
-                            onClick={() => setPayoffMode('adjust')}
-                            className={cn(
-                              'inline-flex h-7 items-center gap-1 rounded-md px-3 text-[11px] font-semibold transition-colors',
-                              payoffMode === 'adjust'
-                                ? 'bg-background shadow-sm'
-                                : 'text-muted-foreground hover:text-foreground'
-                            )}
-                          >
-                            <SlidersHorizontal className="h-3 w-3" />
-                            Adjust
-                          </button>
-                          <button
-                            type="button"
-                            aria-pressed={payoffMode === 'draw'}
-                            onClick={() => setPayoffMode('draw')}
-                            className={cn(
-                              'inline-flex h-7 items-center gap-1 rounded-md px-3 text-[11px] font-semibold transition-colors',
-                              payoffMode === 'draw'
-                                ? 'bg-background shadow-sm'
-                                : 'text-muted-foreground hover:text-foreground'
-                            )}
-                          >
-                            <PenTool className="h-3 w-3" />
-                            Draw Target
-                          </button>
-                        </div>
-                      </div>
-                      {/* Both modes stay mounted and are toggled with `hidden`
-                          rather than a ternary. DrawTargetPayoff owns real
-                          in-progress work (drawn points, search results) in
-                          its own local state; unmounting it every time the
-                          user flips back to Adjust threw that away the moment
-                          they flipped back to Draw Target. */}
-                      <div className={payoffMode === 'adjust' ? undefined : 'hidden'}>
-                        <PayoffChart
-                          title={`${selectedUnderlying} — ${selectedExpiry || '—'}`}
-                          chartIdentity={chainIdentity(
-                            selectedExchange,
-                            selectedUnderlying,
-                            selectedExpiry
-                          )}
-                          scenario={scenario}
-                          remainingYears={simulatedYearsToNearExpiry}
-                          terminalLabel={terminalCurveLabel}
-                          payoff={payoff}
-                          formatCurrency={formatCurrency}
+              <div className="flex shrink-0 items-center border-b border-line px-2 [--tw-border-style:var(--rule-style)]">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => navigate('/strategybuilder/portfolio')}
+                  className="max-md:h-11"
+                >
+                  <Briefcase />
+                  Portfolio
+                </Button>
+              </div>
+            </div>
+            <TabsContent value="payoff" className="min-w-0 lg:min-h-0 lg:overflow-y-auto">
+              {spotPrice ? (
+                <>
+                  <div className="flex items-center justify-end px-2 pt-2">
+                    <Segmented
+                      aria-label="Payoff mode"
+                      value={payoffMode}
+                      onValueChange={(v) => setPayoffMode(v as 'adjust' | 'draw')}
+                      options={[
+                        { value: 'adjust', label: 'Adjust' },
+                        { value: 'draw', label: 'Draw Target' },
+                      ]}
+                    />
+                  </div>
+                  {/* Both modes stay mounted, toggled with `hidden`: DrawTargetPayoff
+                      holds drawn points and search results in its own state. */}
+                  <div className={payoffMode === 'adjust' ? undefined : 'hidden'}>
+                    <PayoffChart
+                      title={`${selectedUnderlying} ${selectedExpiry || '--'}`}
+                      chartIdentity={chainIdentity(
+                        selectedExchange,
+                        selectedUnderlying,
+                        selectedExpiry
+                      )}
+                      scenario={scenario}
+                      remainingYears={simulatedYearsToNearExpiry}
+                      terminalLabel={terminalCurveLabel}
+                      payoff={payoff}
+                      height={payoffHeight}
+                      formatCurrency={formatCurrency}
+                      legs={legs}
+                      perLegCharges={perLegCharges}
+                      underlyingSymbol={selectedUnderlying}
+                      belowChart={
+                        <StrikeSliderRail
                           legs={legs}
-                          perLegCharges={perLegCharges}
-                          underlyingSymbol={selectedUnderlying}
-                          belowChart={
-                            <StrikeSliderRail
-                              legs={legs}
-                              chain={chainData?.chain}
-                              onStrikeChange={handleStrikeFromChart}
-                              onResetStrikes={resetStrikesToBaseline}
-                              canResetStrikes={canResetStrikes}
-                            />
-                          }
-                          belowSliders={
-                            <Simulators
-                              variant="compact"
-                              spotShiftPct={spotShiftPct}
-                              ivShiftPct={ivShiftPct}
-                              daysElapsed={scenario.daysElapsed}
-                              maxDays={maxSimulatorDays}
-                              onSpotShiftChange={setSpotShiftPct}
-                              onIvShiftChange={setIvShiftPct}
-                              onDaysElapsedChange={setDaysElapsed}
-                              onReset={resetSimulators}
-                            />
-                          }
+                          chain={chainData?.chain}
+                          onStrikeChange={handleStrikeFromChart}
+                          onResetStrikes={resetStrikesToBaseline}
+                          canResetStrikes={canResetStrikes}
                         />
-                      </div>
-                      <div
-                        className={cn('px-2 pb-2', payoffMode === 'draw' ? undefined : 'hidden')}
-                      >
-                        <DrawTargetPayoff
-                          underlying={selectedUnderlying}
-                          exchange={underlyingExchangeFor(selectedExchange, selectedUnderlying)}
-                          expiry={normalizeExpiryCode(selectedExpiry)}
-                          strikes={availableStrikes}
-                          spotPrice={spotPrice}
-                          resolveContract={resolveLegContract}
-                          onAdd={handleAddLegFromDraw}
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <div className="flex h-[440px] items-center justify-center text-sm text-muted-foreground">
-                      Load an option chain to see the payoff chart.
-                    </div>
-                  )}
+                      }
+                    />
+                  </div>
+                  <div className={cn('px-2 pb-2', payoffMode === 'draw' ? undefined : 'hidden')}>
+                    <DrawTargetPayoff
+                      underlying={selectedUnderlying}
+                      exchange={underlyingExchangeFor(selectedExchange, selectedUnderlying)}
+                      expiry={normalizeExpiryCode(selectedExpiry)}
+                      strikes={availableStrikes}
+                      spotPrice={spotPrice}
+                      resolveContract={resolveLegContract}
+                      onAdd={handleAddLegFromDraw}
+                    />
+                  </div>
+                </>
+              ) : (
+                <div
+                  className="flex items-center justify-center px-4 text-center text-sm text-text-2"
+                  style={{ height: payoffHeight }}
+                >
+                  Load an option chain to see the payoff chart.
                 </div>
-              </TabsContent>
-              <TabsContent value="greeks" className="pt-4">
-                <GreeksTab legs={legs} greeksByLeg={greeksByLeg} formatCurrency={formatCurrency} />
-              </TabsContent>
-              <TabsContent value="pnl" className="space-y-4 pt-4">
-                {planPayoffOverTime.length > 0 && (
-                  <PayoffOverTimeChart
-                    title={`${selectedUnderlying} — theta decay (hub plan)`}
-                    samples={planPayoffOverTime}
-                  />
-                )}
-                <PnLTab
+              )}
+            </TabsContent>
+            <TabsContent value="greeks" className="min-w-0 lg:min-h-0 lg:overflow-y-auto">
+              <GreeksTab legs={legs} greeksByLeg={greeksByLeg} formatCurrency={formatCurrency} />
+            </TabsContent>
+            <TabsContent value="pnl" className="min-w-0 lg:min-h-0 lg:overflow-y-auto">
+              {planPayoffOverTime.length > 0 && (
+                <PayoffOverTimeChart
+                  title={`${selectedUnderlying} — theta decay (hub plan)`}
+                  samples={planPayoffOverTime}
+                />
+              )}
+              <PnLTab
+                legs={legs}
+                fnoExchange={fnoExchange}
+                fallbackPrices={fallbackPricesByLeg}
+                formatCurrency={formatCurrency}
+                planCharges={planCharges}
+                perLegChargesMap={perLegCharges}
+              />
+            </TabsContent>
+            <TabsContent value="strategychart" className="min-w-0 lg:min-h-0 lg:overflow-y-auto">
+              {auxiliaryReferenceReady ? (
+                <StrategyChartTab
+                  underlying={selectedUnderlying}
+                  exchange={selectedExchange}
+                  underlyingSymbol={activeChain?.underlying_symbol}
+                  underlyingExchange={activeChain?.underlying_exchange}
                   legs={legs}
-                  fnoExchange={fnoExchange}
-                  fallbackPrices={fallbackPricesByLeg}
-                  formatCurrency={formatCurrency}
-                  planCharges={planCharges}
-                  perLegChargesMap={perLegCharges}
+                  optionExchange={fnoExchange}
                 />
-              </TabsContent>
-              <TabsContent value="strategychart" className="pt-4">
-                {auxiliaryReferenceReady ? (
-                  <StrategyChartTab
-                    underlying={selectedUnderlying}
-                    exchange={selectedExchange}
-                    underlyingSymbol={activeChain?.underlying_symbol}
-                    underlyingExchange={activeChain?.underlying_exchange}
-                    legs={legs}
-                    optionExchange={fnoExchange}
-                  />
-                ) : (
-                  <div className="rounded-xl border bg-card p-8 text-center text-sm text-muted-foreground shadow-sm">
-                    Resolving the underlying market-data reference...
-                  </div>
-                )}
-              </TabsContent>
-              <TabsContent value="multistrikeoi" className="pt-4">
-                {auxiliaryReferenceReady ? (
-                  <MultiStrikeOITab
-                    underlying={selectedUnderlying}
-                    exchange={selectedExchange}
-                    underlyingSymbol={activeChain?.underlying_symbol}
-                    underlyingExchange={activeChain?.underlying_exchange}
-                    legs={legs}
-                    optionExchange={fnoExchange}
-                  />
-                ) : (
-                  <div className="rounded-xl border bg-card p-8 text-center text-sm text-muted-foreground shadow-sm">
-                    Resolving the underlying market-data reference...
-                  </div>
-                )}
-              </TabsContent>
-              <TabsContent value="cheese" className="pt-4">
-                <CheeseTab
-                  chain={activeChain?.chain ?? null}
-                  forwardPrice={futuresPrice}
-                  years={chainYears}
-                  atmStrike={atmStrike}
-                  underlyingLtp={spotPrice}
-                  underlyingPrevClose={activeChain?.underlying_prev_close ?? null}
-                  selectedExpiry={selectedExpiry}
-                  underlyings={underlyings}
-                  selectedUnderlying={selectedUnderlying}
-                  onUnderlyingChange={handleUnderlyingChange}
-                  expiries={expiries}
-                  onExpiryChange={handleExpiryChange}
-                  resolveContract={resolveLegContract}
-                  onAdd={handleAddManualLeg}
-                  formatCurrency={formatCurrency}
+              ) : (
+                <div className="px-4 py-10 text-center text-sm text-text-2">
+                  Resolving the underlying market-data reference...
+                </div>
+              )}
+            </TabsContent>
+            <TabsContent value="multistrikeoi" className="min-w-0 lg:min-h-0 lg:overflow-y-auto">
+              {auxiliaryReferenceReady ? (
+                <MultiStrikeOITab
+                  underlying={selectedUnderlying}
+                  exchange={selectedExchange}
+                  underlyingSymbol={activeChain?.underlying_symbol}
+                  underlyingExchange={activeChain?.underlying_exchange}
+                  legs={legs}
+                  optionExchange={fnoExchange}
                 />
-              </TabsContent>
-            </Tabs>
-          </div>
-        </div>
-      )}
+              ) : (
+                <div className="px-4 py-10 text-center text-sm text-text-2">
+                  Resolving the underlying market-data reference...
+                </div>
+              )}
+            </TabsContent>
+            <TabsContent value="cheese" className="min-w-0 lg:min-h-0 lg:overflow-y-auto">
+              <CheeseTab
+                chain={activeChain?.chain ?? null}
+                forwardPrice={futuresPrice}
+                years={chainYears}
+                atmStrike={atmStrike}
+                underlyingLtp={spotPrice}
+                underlyingPrevClose={activeChain?.underlying_prev_close ?? null}
+                selectedExpiry={selectedExpiry}
+                underlyings={underlyings}
+                selectedUnderlying={selectedUnderlying}
+                onUnderlyingChange={handleUnderlyingChange}
+                expiries={expiries}
+                onExpiryChange={handleExpiryChange}
+                resolveContract={resolveLegContract}
+                onAdd={handleAddManualLeg}
+                formatCurrency={formatCurrency}
+              />
+            </TabsContent>
+          </Tabs>
+        }
+        whatIf={
+          <Simulators
+            spotShiftPct={spotShiftPct}
+            ivShiftPct={ivShiftPct}
+            daysElapsed={scenario.daysElapsed}
+            maxDays={maxSimulatorDays}
+            onSpotShiftChange={setSpotShiftPct}
+            onIvShiftChange={setIvShiftPct}
+            onDaysElapsedChange={setDaysElapsed}
+            onReset={resetSimulators}
+          />
+        }
+      />
 
       <TemplateDialog
         open={templateDialogOpen}
@@ -2555,7 +2466,7 @@ export default function StrategyBuilder() {
           if (!open) setPendingIdentityChange(null)
         }}
       >
-        <AlertDialogContent role="alertdialog">
+        <AlertDialogContent role="alertdialog" className={PHONE_SHEET}>
           <AlertDialogHeader>
             <AlertDialogTitle>Clear the current strategy?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -2564,8 +2475,9 @@ export default function StrategyBuilder() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel className={SHEET_BUTTON}>Cancel</AlertDialogCancel>
             <AlertDialogAction
+              className={cn(buttonVariants({ variant: 'destructive' }), SHEET_BUTTON)}
               onClick={() => {
                 if (pendingIdentityChange) applyIdentityChange(pendingIdentityChange, true)
               }}

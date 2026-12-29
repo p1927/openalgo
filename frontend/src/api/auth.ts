@@ -32,35 +32,26 @@ export const authApi = {
    * Get current session info
    */
   getSession: async (): Promise<SessionInfo> => {
-    const response = await authClient.get<SessionInfo>('/auth/session-status')
+    const response = await authClient.get<SessionInfo>('/auth/session')
     return response.data
   },
 
   /**
-   * Get list of available brokers (login UI)
+   * Get list of available brokers
    */
   getBrokers: async (): Promise<BrokerInfo[]> => {
-    const response = await authClient.get<{ status: string; brokers: BrokerInfo[] }>(
-      '/auth/brokers'
-    )
+    const response = await authClient.get<{ brokers: BrokerInfo[] }>('/auth/brokers')
     return response.data.brokers
   },
 
   /**
-   * Prepare broker connect URL for the selected broker
+   * Initiate broker OAuth flow
    */
   initiateBrokerAuth: async (
     broker: string
-  ): Promise<{ redirect_url?: string; requires_totp?: boolean; connect_url?: string }> => {
-    const response = await authClient.post<{
-      status: string
-      connect_url?: string
-      auth_flow?: string
-    }>('/auth/broker/prepare-connect', { broker })
-    if (response.data.auth_flow === 'totp') {
-      return { requires_totp: true }
-    }
-    return { connect_url: response.data.connect_url, redirect_url: response.data.connect_url }
+  ): Promise<{ redirect_url?: string; requires_totp?: boolean }> => {
+    const response = await authClient.post(`/auth/broker/${broker}`)
+    return response.data
   },
 
   /**

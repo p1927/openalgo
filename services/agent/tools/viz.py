@@ -31,7 +31,7 @@ already ship in this app.
 Domain                           ``kind``        Engine
 ===============================  ==============  ==========================
 Candles, OHLC, price+indicators  ``candles``     ``openalgo-charts`` 1.9.2,
-                                                 the engine ``/trading`` uses
+                                                 the engine ``/charts`` uses
 Option analytics                 ``plotly``      ``lib/Plot2D`` and
                                                  ``lib/Plot3D``, as used by
                                                  ``/strategybuilder`` and the
@@ -76,6 +76,7 @@ Deliberately left out for now, and why:
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -83,6 +84,7 @@ from typing import TYPE_CHECKING, Any
 
 from services import history_service
 from services.agent.prompts import wrap_tool_result
+from services.agent.tools import snapshot_cards
 from services.agent.tools.base import (
     OpenAlgoToolkit,
     as_number,
@@ -90,24 +92,37 @@ from services.agent.tools.base import (
     invalid_argument,
     json_safe,
 )
+from services.agent.tools.candles_card import (
+    DEFAULT_CHART_TYPE,
+    Candles,
+    ChartRange,
+    candles_spec,
+)
 from services.agent.tools.market import (
     BrokerIntervals,
     candle_columns,
-    chart_bars,
-    normalise_interval,
-    normalise_pair,
-    normalise_range,
+    daily_interval,
+    epoch_seconds,
+    history_range,
+    normalise_contract,
     normalise_source,
+    plan_interval,
+    read_contract,
+    roll_up_candles,
     summarise_candles,
 )
 from services.agent.tools.options import (
     UNDERLYING_EXCHANGES,
+    index_underlying,
     normalise_exchange,
     normalise_expiry,
+    normalise_expiry_argument,
     normalise_int,
     normalise_symbol,
 )
-from services.agent.viz_sink import emit, no_sink_message, sink_of
+from services.agent.tools.price_reference import DailyReader
+from services.agent.tools.trading_sessions import last_sessions, session_count
+from services.agent.viz_sink import chart_room, emit, left_out_message, not_drawn, sink_of
 from services.gex_service import get_gex_data
 from services.intervals_service import get_intervals
 from services.option_chain_service import get_option_chain
@@ -125,6 +140,7 @@ __all__ = [
     "PUT_COLOUR",
     "VIZ_KINDS",
     "VizToolkit",
+    "normalise_indicators",
     "plotly_spec",
     "tool_answer",
 ]
@@ -133,7 +149,7 @@ __all__ = [
 #: entry here and one more branch in the client.
 VIZ_KINDS: tuple[str, ...] = ("candles", "plotly")
 
-#: Price chart shapes the ``/trading`` terminal already draws, so the chat chart
+#: Price chart shapes the ``/charts`` terminal already draws, so the chat chart
 #: and the terminal chart are the same picture. Anything else is refused rather
 #: than sent for the client to ignore.
 CHART_TYPES: tuple[str, ...] = (
@@ -147,14 +163,6 @@ CHART_TYPES: tuple[str, ...] = (
     "baseline",
     "heikin-ashi",
 )
-
-DEFAULT_CHART_TYPE = "candlestick"
-
-#: Most bars one chart carries. Well past what a reader can see on a screen, and
-#: it costs the conversation nothing because the bars never enter the model's
-#: context; the cap is here so a five-year minute range cannot build a frame
-#: measured in megabytes.
-MAX_CHART_BARS = 1500
 
 #: Most indicators one price chart may carry. The chart computes them from the
 #: bars it was given, so they cost no data and no request; the cap is about a
@@ -180,16 +188,29 @@ MAX_SURFACE_STRIKE_COUNT = 25
 #: Most expiries one surface may span.
 MAX_SURFACE_EXPIRIES = 8
 
-#: An ``openalgo-charts`` indicator id: lower case, letters, digits and
-#: underscores. Validated for shape only. The client owns the real list, and an
-#: id it does not know is skipped there, so a newer indicator does not need a
-#: change here to be usable.
-_INDICATOR_ID = re.compile(r"\A[a-z][a-z0-9_]{1,23}\Z")
+#: An ``openalgo-charts`` indicator id: lower case kebab-case, as in
+#: ``parabolic-sar``. Checked against the generated catalogue as well, because
+#: the chat chart skips an id it does not know, and a tool that then says it
+#: drew it has told the operator something false.
+_INDICATOR_ID = re.compile(r"\A[a-z][a-z0-9-]{1,31}\Z")
 
 _INDICATOR_INPUT_KEY = re.compile(r"\A[A-Za-z][A-Za-z0-9_]{0,23}\Z")
 
 #: ``ema:20`` and ``ema(20)``, the two shorthands a model reaches for.
-_INDICATOR_SHORTHAND = re.compile(r"\A([A-Za-z][A-Za-z0-9_]{1,23})\s*[:(]?\s*(\d{1,4})?\)?\Z")
+_INDICATOR_SHORTHAND = re.compile(r"\A([A-Za-z][A-Za-z0-9_-]{1,31})\s*[:(]?\s*(\d{1,4})?\)?\Z")
+
+#: Names other charting tools use for an indicator the chart calls something
+#: else. ``bbands`` is also the ``openalgo.ta`` name, which is why a model
+#: reaches for it.
+_INDICATOR_ALIASES: Mapping[str, str] = {
+    "bbands": "bollinger",
+    "bb": "bollinger",
+    "psar": "parabolic-sar",
+    "sar": "parabolic-sar",
+}
+
+#: Close matches named when an indicator id is refused.
+_MAX_INDICATOR_SUGGESTIONS = 6
 
 #: The input key an ``openalgo-charts`` moving average and most oscillators call
 #: their period, so a bare ``ema:20`` lands on the right field.
@@ -219,9 +240,6 @@ _NEGATIVE_COLOUR = "#ef4444"
 #: Handed to Plotly as-is. No mode bar, because the chart sits inside a
 #: conversation rather than on an analytics page.
 _PLOTLY_CONFIG: Mapping[str, Any] = {"displayModeBar": False, "responsive": True}
-
-_NO_SINK = no_sink_message("chart")
-
 
 # ---------------------------------------------------------------------------
 # Small pure helpers
@@ -310,6 +328,8 @@ def _indicator(item: Any, position: int) -> dict[str, Any]:
             'Pass strings such as "ema:20", or objects carrying an "id".',
         )
 
+    identifier = identifier.replace("_", "-")
+    identifier = _INDICATOR_ALIASES.get(identifier, identifier)
     if not _INDICATOR_ID.match(identifier):
         invalid_argument(
             "indicators",
@@ -317,10 +337,71 @@ def _indicator(item: Any, position: int) -> dict[str, Any]:
             "Use a lower-case id such as 'ema', 'sma', 'rsi', 'macd', 'bollinger', 'vwap', "
             "'atr' or 'supertrend'.",
         )
+
+    known = _chart_indicator_ids()
+    if known and identifier not in known:
+        close = _close_indicator_ids(identifier, known)
+        invalid_argument(
+            "indicators",
+            f"entry {position} names {identifier!r}, which this chart cannot draw",
+            (
+                f"The closest ids the chart has are: {', '.join(close)}. "
+                if close
+                else "Common ids are 'ema', 'sma', 'rsi', 'macd', 'bollinger', 'vwap', "
+                "'atr' and 'supertrend'. "
+            )
+            + "Use one exactly as written, or leave the indicator out.",
+        )
     return {"id": identifier, "inputs": inputs}
 
 
-def _indicators(value: Any) -> list[dict[str, Any]]:
+def _chart_indicator_ids() -> frozenset[str]:
+    """The indicator ids the chart can draw, from the generated catalogue.
+
+    Imported at call time because the chart toolkit is the heavier module and
+    nothing here needs it at import. An unreadable catalogue answers an empty
+    set, and the caller then checks the id's shape only, so a stale install
+    loses the check and not the feature.
+
+    Returns:
+        The catalogue's ids, or an empty set when it could not be read.
+    """
+    try:
+        from services.agent.tools.chart import _chart_indicator_catalogue
+
+        return frozenset(row["id"] for row in _chart_indicator_catalogue())
+    except Exception:
+        logger.exception("Could not read the chart indicator catalogue for the chat chart")
+        return frozenset()
+
+
+def _close_indicator_ids(identifier: str, known: frozenset[str]) -> list[str]:
+    """Name the catalogue ids nearest to one the chart does not have.
+
+    Args:
+        identifier: The refused id.
+        known: The catalogue's ids.
+
+    Returns:
+        Up to :data:`_MAX_INDICATOR_SUGGESTIONS` ids: those sharing a prefix or
+        containing the refused id first, then the closest spellings.
+    """
+    ordered = sorted(known)
+    root = identifier.split("-")[0]
+    related = [
+        item
+        for item in ordered
+        if item.startswith(root) or identifier in item or (len(item) >= 3 and item in root)
+    ]
+    spelled = difflib.get_close_matches(identifier, ordered, n=_MAX_INDICATOR_SUGGESTIONS)
+    out: list[str] = []
+    for item in [*related, *spelled]:
+        if item not in out:
+            out.append(item)
+    return out[:_MAX_INDICATOR_SUGGESTIONS]
+
+
+def normalise_indicators(value: Any) -> list[dict[str, Any]]:
     """Normalise the ``indicators`` argument of the price chart.
 
     Args:
@@ -339,7 +420,9 @@ def _indicators(value: Any) -> list[dict[str, Any]]:
         return []
     if isinstance(raw, str):
         text = raw.strip()
-        if text.startswith("["):
+        if text.startswith(("[", "{")):
+            # A single object arrives as text too, and splitting it on its
+            # commas would cut {"id": "ema", "inputs": {...}} into fragments.
             try:
                 raw = json.loads(text)
             except ValueError:
@@ -449,7 +532,7 @@ def _expiries(value: Any) -> list[str]:
 
     expiries: list[str] = []
     for item in raw:
-        expiry = normalise_expiry(item, "", allow_embedded=False)
+        expiry = normalise_expiry(item, "expiry_dates")
         if expiry not in expiries:
             expiries.append(expiry)
     return expiries
@@ -668,74 +751,71 @@ class VizToolkit(OpenAlgoToolkit):
         self,
         symbol: str,
         exchange: str,
-        interval: str,
-        start_date: str,
-        end_date: str,
+        interval: str = "D",
+        start_date: str | None = None,
+        end_date: str | None = None,
         chart_type: str = DEFAULT_CHART_TYPE,
-        indicators: list[str] | None = None,
+        indicators: list[str | dict] | str | None = None,
         source: str = "api",
+        sessions: int | None = None,
     ) -> str:
-        """Draw a price chart of one instrument in the conversation.
-
-        Use this whenever the operator asks to see, plot, chart or graph a
-        price, a trend, a range or a pattern. The candles are fetched here, from
-        the same service ``get_history`` uses, so the chart cannot show a bar
-        the platform did not return, and none of the series reaches you: you get
-        a one line summary and the operator gets the chart.
-
-        Do not follow this with ``get_history`` for the same range unless you
-        need to reason about individual bars. The summary this returns already
-        carries the open, close, high, low and change.
+        """Draw a price chart of one instrument whenever a price, trend or range
+        should be seen, with a one line summary (open, close, high, low, change), so
+        no ``get_history`` call is needed for the same range.
 
         Args:
-            symbol: OpenAlgo symbol, in capitals, exactly as the instrument is
-                listed. For example ``INFY``, ``NIFTY`` or
-                ``BANKNIFTY24APR24FUT``.
-            exchange: Exchange code the symbol is listed on: NSE, BSE, NFO, BFO,
-                CDS, BCD, MCX, NCDEX, NCO, CRYPTO, or an index code such as
-                NSE_INDEX or BSE_INDEX for an index.
-            interval: Candle size. Call ``get_intervals`` for the ones this
-                broker accepts. Case matters: ``1m`` is one minute and ``M`` is
-                one month.
-            start_date: First day of the range, as ``YYYY-MM-DD``. Inclusive,
-                and interpreted in IST.
-            end_date: Last day of the range, as ``YYYY-MM-DD``. Inclusive, and
-                interpreted in IST. It must not be before ``start_date``.
-            chart_type: The shape to draw: ``candlestick`` (the default),
-                ``hollow-candle``, ``bar``, ``high-low``, ``line``, ``step``,
-                ``area``, ``baseline`` or ``heikin-ashi``. Use ``line`` or
-                ``area`` for a long daily range where individual candles are too
-                small to read.
-            indicators: Overlays and oscillators the chart computes from those
-                same bars, at most six. Either shorthand strings such as
-                ``["ema:20", "ema:50", "rsi:14"]`` or objects such as
-                ``[{"id": "supertrend", "inputs": {"length": 10, "multiplier":
-                3}}]``. Ids are the chart's own: ``sma``, ``ema``, ``wma``,
-                ``hma``, ``vwap``, ``bollinger``, ``supertrend``, ``rsi``,
-                ``macd``, ``atr``, ``adx``, ``stochastic``, ``obv`` and the
-                rest. Leave it out when the question is about price alone.
-            source: Where the candles come from. ``api`` (the default) asks the
-                broker. ``db`` reads the local Historify store, which only holds
-                what the operator has already downloaded.
+            symbol: Symbol in capitals, such as INFY, NIFTY or BANKNIFTY24APR24FUT;
+                a bare MCX, NFO, BFO or CDS underlying reads its near-month future.
+            exchange: Its exchange, such as NSE, BSE, NFO, MCX, CDS, CRYPTO or
+                NSE_INDEX.
+            interval: Candle size, D by default; ``get_intervals`` lists them (1m
+                is a minute, M a month).
+            start_date: First day, YYYY-MM-DD in IST; empty for about 100 candles.
+            end_date: Last day, YYYY-MM-DD in IST; today by default.
+            chart_type: candlestick (default), hollow-candle, bar, high-low, line,
+                step, area, baseline or heikin-ashi.
+            indicators: At most six, such as ["ema:20", "rsi:14"] or
+                [{"id": "supertrend", "inputs": {"length": 10}}].
+            source: api (default) asks the broker; db reads the local Historify
+                store.
+            sessions: Keep only the last this many trading sessions, 1 to 60; 1 is
+                the latest session that traded.
 
         Returns:
             One line confirming what was drawn, with the range summary. The
             candles travel to the operator's screen, not through this answer.
         """
-        symbol, exchange, notices = normalise_pair(symbol, exchange)
+        contract = normalise_contract(symbol, exchange)
+        symbol, exchange, notices = contract.symbol, contract.exchange, list(contract.notices)
+        if not chart_room(self._sink):
+            return self._answer(
+                "plot_price_chart",
+                left_out_message("chart", symbol),
+                symbol=symbol,
+                exchange=exchange,
+                notices=notices,
+            )
         source = normalise_source(source)
-        interval, interval_notice = normalise_interval(interval, source, self._intervals.accepted())
+        fetched, interval_notice, rollup = plan_interval(
+            interval, source, self._intervals.accepted()
+        )
         if interval_notice:
             notices.append(interval_notice)
-        start, end = normalise_range(start_date, end_date)
+        # Charted in the roll-up target when daily candles are rolled up, which
+        # is also the interval the default range is sized in.
+        interval = rollup or fetched
+        start, end = history_range(interval, start_date, end_date)
         shape = _chart_type(chart_type)
-        overlays = _indicators(indicators)
+        overlays = normalise_indicators(indicators)
+        kept_sessions = session_count(sessions)
 
-        response = self.service_call(
+        response = read_contract(
+            self,
+            contract,
             history_service.get_history,
             symbol=symbol,
             exchange=exchange,
-            interval=interval,
+            interval=fetched,
             start_date=start,
             end_date=end,
             source=source,
@@ -746,20 +826,29 @@ class VizToolkit(OpenAlgoToolkit):
             [row for row in rows if isinstance(row, Mapping)] if isinstance(rows, list) else []
         )
         columns = candle_columns(records[0]) if records else {}
-        summary = summarise_candles(records, columns)
-        bars = chart_bars(records, columns)
-
-        total = len(bars)
-        omitted = max(0, total - MAX_CHART_BARS)
-        if omitted:
-            bars = bars[-MAX_CHART_BARS:]
-            notices.append(
-                f"{omitted} of {total} bars were older than the {MAX_CHART_BARS} the chart "
-                "carries, so the chart starts later than the range asked for. The summary "
-                "covers the whole range."
+        if rollup:
+            records = roll_up_candles(records, columns, rollup)
+        if kept_sessions is not None:
+            time_key = columns.get("timestamp", "")
+            records = last_sessions(
+                records, kept_sessions, lambda row: epoch_seconds(row.get(time_key))
             )
-
-        if not bars:
+        summary = summarise_candles(records, columns)
+        span = ChartRange(
+            symbol, exchange, interval, start, end, source, kept_sessions, contract.resolved
+        )
+        reader = DailyReader(
+            self.service_call, symbol, exchange, source, daily_interval(self._intervals.accepted())
+        )
+        spec = candles_spec(
+            span,
+            Candles(records, columns, summary),
+            reader,
+            notices,
+            chart_type=shape,
+            indicators=overlays,
+        )
+        if spec is None:
             return self._answer(
                 "plot_price_chart",
                 f"No candles came back for {symbol} on {exchange} at {interval} between "
@@ -769,40 +858,28 @@ class VizToolkit(OpenAlgoToolkit):
                 exchange=exchange,
             )
 
-        spec: dict[str, Any] = {
-            "symbol": symbol,
-            "exchange": exchange,
-            "interval": interval,
-            "chart_type": shape,
-            "start_date": start,
-            "end_date": end,
-            "source": source,
-            "timezone": "Asia/Kolkata",
-            "bar_count": len(bars),
-            "bars": bars,
-            "indicators": overlays,
-            "summary": json_safe(summary),
-        }
-        if notices:
-            spec["notices"] = list(notices)
-
-        title = f"{symbol} {exchange} {interval}"
         drawn = self._deliver(
             tool="plot_price_chart",
             kind="candles",
             spec=spec,
-            title=title,
+            title=span.title,
             source="history_service",
         )
         if not drawn:
-            return self._answer("plot_price_chart", _NO_SINK, symbol=symbol, exchange=exchange)
+            return self._answer(
+                "plot_price_chart",
+                not_drawn(self._sink, "chart", symbol),
+                symbol=symbol,
+                exchange=exchange,
+            )
+        snapshot_cards.mark_charted(self, span)
 
         overlay_text = (
             " with " + ", ".join(_overlay_label(item) for item in overlays) if overlays else ""
         )
         message = (
             f"Drew a {shape} chart of {symbol} on {exchange} at {interval}{overlay_text}, "
-            f"{len(bars)} bars from {start} to {end}. "
+            f"{spec['bar_count']} bars from {start} to {end}. "
             f"Open {format_number(summary.get('first_open'))}, "
             f"close {format_number(summary.get('last_close'))}, "
             f"high {format_number(summary.get('highest_high'))}, "
@@ -821,27 +898,16 @@ class VizToolkit(OpenAlgoToolkit):
         expiry_date: str,
         strike_count: int = DEFAULT_OI_STRIKE_COUNT,
     ) -> str:
-        """Draw call and put open interest by strike for one expiry.
-
-        This is the OI wall picture: where the market has written the most
-        contracts, which strikes are acting as resistance and support, and what
-        the put-call ratio is. Reach for it whenever the operator asks about
-        open interest, OI walls, max OI strikes, PCR or where the market expects
-        an expiry to land.
+        """Draw call and put open interest by strike for one expiry: the OI walls,
+        the strikes acting as support and resistance, and the put-call ratio. Use it
+        for any question about OI, max OI strikes, PCR or where an expiry may land.
 
         Args:
-            underlying: Underlying symbol, not an option symbol. ``NIFTY``,
-                ``BANKNIFTY``, ``SENSEX``, ``RELIANCE``, ``CRUDEOIL``.
-            exchange: Exchange of the **underlying**, not of the options.
-                ``NSE_INDEX`` for NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY;
-                ``BSE_INDEX`` for SENSEX, BANKEX; ``NSE`` or ``BSE`` for a
-                stock; ``MCX`` for a commodity. ``NFO`` and ``BFO`` are accepted
-                and mapped back to the right underlying automatically.
-            expiry_date: Expiry in DDMMMYY format, for example ``28NOV25``. Look
-                the listed expiries up first rather than guessing a date.
-            strike_count: Strikes each side of ATM, so the ladder is
-                ``2 * strike_count + 1`` wide. Defaults to 15, which shows both
-                walls on an index weekly. The maximum is 100.
+            underlying: Such as NIFTY or RELIANCE.
+            exchange: The underlying's exchange, such as NSE_INDEX, NSE or MCX; NFO
+                and BFO are mapped back.
+            expiry_date: DDMMMYY such as 28NOV25; look it up, never guess.
+            strike_count: Strikes each side of ATM, 15 by default, at most 100.
 
         Returns:
             One line naming the OI peaks, the totals and the put-call ratio. The
@@ -849,9 +915,12 @@ class VizToolkit(OpenAlgoToolkit):
             answer.
         """
         underlying = normalise_symbol(underlying, "underlying")
-        exchange = _underlying_exchange(exchange)
-        expiry = normalise_expiry(expiry_date, underlying, allow_embedded=True)
-        count = normalise_int(strike_count, "strike_count", 1, MAX_OI_STRIKE_COUNT)
+        exchange, index_notice = index_underlying(underlying, _underlying_exchange(exchange))
+        notices = [index_notice] if index_notice else []
+        expiry = normalise_expiry_argument(expiry_date, underlying, allow_embedded=True)
+        count = normalise_int(
+            strike_count, "strike_count", 1, MAX_OI_STRIKE_COUNT, DEFAULT_OI_STRIKE_COUNT
+        )
 
         payload = self.service_call(
             get_option_chain,
@@ -917,7 +986,11 @@ class VizToolkit(OpenAlgoToolkit):
             source="option_chain_service",
         )
         if not drawn:
-            return self._answer("plot_open_interest", _NO_SINK, underlying=underlying)
+            return self._answer(
+                "plot_open_interest",
+                not_drawn(self._sink, "chart", underlying),
+                underlying=underlying,
+            )
 
         call_total = sum(value for value in call_oi if value)
         put_total = sum(value for value in put_oi if value)
@@ -931,17 +1004,22 @@ class VizToolkit(OpenAlgoToolkit):
             f"total put OI {format_number(put_total)}, PCR {format_number(ratio)}."
         )
         return self._answer(
-            "plot_open_interest", message, underlying=underlying, expiry=expiry or None
+            "plot_open_interest",
+            message,
+            underlying=underlying,
+            expiry=expiry or None,
+            notices=notices,
         )
 
     def plot_gamma_exposure(self, underlying: str, exchange: str, expiry_date: str) -> str:
         """Draw net gamma exposure by strike for one expiry.
 
-        GEX is gamma times open interest times lot size, called minus put, so a
-        positive bar is a strike where dealers are long gamma and tend to damp
-        movement, and a negative one is where they are short it and tend to
-        amplify. Reach for it when the operator asks about gamma, GEX, dealer
-        positioning, pinning, or where price is likely to be held or accelerated.
+        GEX is gamma times the open interest in the units the price is quoted
+        in, calls minus puts, so a positive bar is a strike where dealers are
+        long gamma and tend to damp movement, and a negative one is where they
+        are short it and tend to amplify. Reach for it when the operator asks
+        about gamma, GEX, dealer positioning, pinning, or where price is likely
+        to be held or accelerated.
 
         This one is slow: it prices the Greeks of every listed strike around
         ATM, so it costs a full chain fetch plus an inversion per leg. Ask for it
@@ -959,8 +1037,9 @@ class VizToolkit(OpenAlgoToolkit):
             of gamma. The per-strike series travels to the operator's screen.
         """
         underlying = normalise_symbol(underlying, "underlying")
-        exchange = _underlying_exchange(exchange)
-        expiry = normalise_expiry(expiry_date, underlying, allow_embedded=True)
+        exchange, index_notice = index_underlying(underlying, _underlying_exchange(exchange))
+        notices = [index_notice] if index_notice else []
+        expiry = normalise_expiry_argument(expiry_date, underlying, allow_embedded=True)
 
         payload = self.service_call(
             get_gex_data,
@@ -1019,7 +1098,11 @@ class VizToolkit(OpenAlgoToolkit):
             source="gex_service",
         )
         if not drawn:
-            return self._answer("plot_gamma_exposure", _NO_SINK, underlying=underlying)
+            return self._answer(
+                "plot_gamma_exposure",
+                not_drawn(self._sink, "chart", underlying),
+                underlying=underlying,
+            )
 
         positive = _peak(strikes, net)
         negative = _peak(strikes, [-value if value is not None else None for value in net])
@@ -1032,14 +1115,18 @@ class VizToolkit(OpenAlgoToolkit):
             f"shortest at {format_number(negative)}."
         )
         return self._answer(
-            "plot_gamma_exposure", message, underlying=underlying, expiry=expiry or None
+            "plot_gamma_exposure",
+            message,
+            underlying=underlying,
+            expiry=expiry or None,
+            notices=notices,
         )
 
     def plot_volatility_surface(
         self,
         underlying: str,
         exchange: str,
-        expiry_dates: list[str],
+        expiry_dates: list[str] | str,
         strike_count: int = DEFAULT_SURFACE_STRIKE_COUNT,
     ) -> str:
         """Draw a 3D implied volatility surface across strikes and expiries.
@@ -1057,8 +1144,9 @@ class VizToolkit(OpenAlgoToolkit):
             underlying: Underlying symbol, for example ``NIFTY``.
             exchange: Exchange of the underlying, such as ``NSE_INDEX``.
             expiry_dates: The expiries to span, in DDMMMYY format, nearest
-                first, for example ``["28NOV25", "26DEC25", "29JAN26"]``. At
-                most eight. Look the listed expiries up first.
+                first, for example ``["28NOV25", "26DEC25", "29JAN26"]``, or
+                one comma separated string of them. At most eight. Look the
+                listed expiries up first.
             strike_count: Strikes each side of ATM, defaulting to 8. The maximum
                 is 25, and a wide surface is slow as well as unreadable.
 
@@ -1067,9 +1155,12 @@ class VizToolkit(OpenAlgoToolkit):
             to the operator's screen.
         """
         underlying = normalise_symbol(underlying, "underlying")
-        exchange = _underlying_exchange(exchange)
+        exchange, index_notice = index_underlying(underlying, _underlying_exchange(exchange))
+        notices = [index_notice] if index_notice else []
         expiries = _expiries(expiry_dates)
-        count = normalise_int(strike_count, "strike_count", 1, MAX_SURFACE_STRIKE_COUNT)
+        count = normalise_int(
+            strike_count, "strike_count", 1, MAX_SURFACE_STRIKE_COUNT, DEFAULT_SURFACE_STRIKE_COUNT
+        )
 
         response = self.service_call(
             get_vol_surface_data,
@@ -1082,6 +1173,9 @@ class VizToolkit(OpenAlgoToolkit):
         payload = response.get("data") if isinstance(response, Mapping) else None
         if not isinstance(payload, Mapping):
             payload = response if isinstance(response, Mapping) else {}
+        left_out = response.get("message") if isinstance(response, Mapping) else None
+        if left_out:
+            notices.append(str(left_out))
 
         strikes = payload.get("strikes")
         surface = payload.get("surface")
@@ -1135,7 +1229,11 @@ class VizToolkit(OpenAlgoToolkit):
             source="vol_surface_service",
         )
         if not drawn:
-            return self._answer("plot_volatility_surface", _NO_SINK, underlying=underlying)
+            return self._answer(
+                "plot_volatility_surface",
+                not_drawn(self._sink, "chart", underlying),
+                underlying=underlying,
+            )
 
         message = (
             f"Drew an implied volatility surface for {underlying}: {len(strikes)} strikes "
@@ -1143,7 +1241,9 @@ class VizToolkit(OpenAlgoToolkit):
             f"{format_number(payload.get('atm_strike'))}, spot "
             f"{format_number(payload.get('underlying_ltp'))}."
         )
-        return self._answer("plot_volatility_surface", message, underlying=underlying)
+        return self._answer(
+            "plot_volatility_surface", message, underlying=underlying, notices=notices
+        )
 
     # -- delivery ------------------------------------------------------------
 

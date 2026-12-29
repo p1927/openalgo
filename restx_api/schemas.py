@@ -172,8 +172,17 @@ class BasketOrderItemSchema(Schema):
 class BasketOrderSchema(IdempotencyKeyMixin, Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     strategy = fields.Str(required=True)
+    # min=1 matches every other collection endpoint - multiquotes and
+    # multioptiongreeks symbols, optionsmultiorder legs, margin positions.
+    # Without it an empty list validated, the service iterated nothing and
+    # returned success, so a caller whose order list came out empty was told
+    # the basket had been placed. No maximum: none is documented for this
+    # endpoint and none is enforced downstream, so adding one here would
+    # reject baskets that work today.
     orders = fields.List(
-        fields.Nested(BasketOrderItemSchema), required=True
+        fields.Nested(BasketOrderItemSchema),
+        required=True,
+        validate=validate.Length(min=1, error="Orders must contain at least 1 item."),
     )  # List of order details
 
 
@@ -373,6 +382,37 @@ class MarginCalculatorSchema(Schema):
         required=True,
         validate=validate.Length(min=1, max=50, error="Positions must contain 1 to 50 items."),
     )
+
+
+class ChargesSchema(Schema):
+    """Schema for the charges request: one order, as it would be placed"""
+
+    apikey = fields.Str(
+        required=True, validate=validate.Length(min=1, max=256, error="API key must be between 1 and 256 characters.")
+    )
+    symbol = fields.Str(
+        required=True,
+        validate=validate.Length(
+            min=1, max=50, error="Symbol must be between 1 and 50 characters."
+        ),
+    )
+    exchange = fields.Str(required=True, validate=validate.OneOf(VALID_EXCHANGES))
+    action = fields.Str(required=True, validate=validate.OneOf(["BUY", "SELL", "buy", "sell"]))
+    product = fields.Str(required=True, validate=validate.OneOf(["MIS", "NRML", "CNC"]))
+    quantity = fields.Float(
+        required=True,
+        validate=validate.Range(min=0, min_inclusive=False, error="Quantity must be a positive number."),
+    )
+    # Required and above zero: charges are a share of the trade value, so a
+    # MARKET order is priced at the price it is expected to trade at.
+    price = fields.Float(
+        required=True,
+        validate=validate.Range(min=0, min_inclusive=False, error="Price must be a positive number."),
+    )
+
+    @post_load
+    def coerce_quantity(self, data, **kwargs):
+        return _coerce_quantity_to_int(data)
 
 
 # -----------------------------------------------------------------------------
@@ -587,6 +627,12 @@ class CancelGTTOrderSchema(Schema):
 
 
 class GTTOrderBookSchema(Schema):
-    """Schema for listing all GTT triggers for a user."""
+    """Schema for listing GTT triggers for a user.
+
+    ``status`` defaults to ``active``, the shape every consumer relied on before
+    the field existed. ``all`` adds the history (triggered, cancelled, expired,
+    rejected) so a caller can see what fired and what it produced.
+    """
 
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
+    status = fields.Str(load_default="active", validate=validate.OneOf(["active", "all"]))

@@ -24,9 +24,6 @@ def test_startup_sync_checks_master_contract_when_a_target_user_exists(monkeypat
     # The D123 self-connect hook reads the users table; this test is about the master-contract check, not the session.
     monkeypatch.setattr("utils.stock_simulator_session.reconnect_if_configured", lambda *a, **k: False)
     monkeypatch.setattr(
-        "utils.broker_credentials.apply_broker_credentials", lambda _broker: None
-    )
-    monkeypatch.setattr(
         broker_env_sync,
         "sync_env_secret_to_auth_db",
         lambda reload_env=True: {
@@ -36,21 +33,18 @@ def test_startup_sync_checks_master_contract_when_a_target_user_exists(monkeypat
             "updated_users": [],
         },
     )
-    ensure_master_contract = MagicMock()
-    monkeypatch.setattr("utils.auth_utils.ensure_master_contract", ensure_master_contract)
+    start_master_contract_for_login = MagicMock()
+    monkeypatch.setattr("utils.auth_utils.start_master_contract_for_login", start_master_contract_for_login)
 
     broker_env_sync.sync_env_token_brokers_on_startup()
 
-    ensure_master_contract.assert_called_once_with("stock_simulator")
+    start_master_contract_for_login.assert_called_once_with("stock_simulator")
 
 
 @pytest.mark.unit
 def test_startup_sync_skips_master_contract_check_with_no_target_user(monkeypatch) -> None:
     """Nothing to check yet on a genuinely fresh install with no user row at all."""
     monkeypatch.setattr(broker_env_sync, "get_configured_broker", lambda: "stock_simulator")
-    monkeypatch.setattr(
-        "utils.broker_credentials.apply_broker_credentials", lambda _broker: None
-    )
     monkeypatch.setattr(
         broker_env_sync,
         "sync_env_secret_to_auth_db",
@@ -61,22 +55,19 @@ def test_startup_sync_skips_master_contract_check_with_no_target_user(monkeypatc
             "updated_users": [],
         },
     )
-    ensure_master_contract = MagicMock()
-    monkeypatch.setattr("utils.auth_utils.ensure_master_contract", ensure_master_contract)
+    start_master_contract_for_login = MagicMock()
+    monkeypatch.setattr("utils.auth_utils.start_master_contract_for_login", start_master_contract_for_login)
 
     broker_env_sync.sync_env_token_brokers_on_startup()
 
-    ensure_master_contract.assert_not_called()
+    start_master_contract_for_login.assert_not_called()
 
 
 @pytest.mark.unit
-def test_startup_sync_never_raises_when_ensure_master_contract_fails(monkeypatch) -> None:
+def test_startup_sync_never_raises_when_start_master_contract_for_login_fails(monkeypatch) -> None:
     """`sync_env_token_brokers_on_startup` is documented as never raising -- startup must
     proceed even if this new call blows up."""
     monkeypatch.setattr(broker_env_sync, "get_configured_broker", lambda: "stock_simulator")
-    monkeypatch.setattr(
-        "utils.broker_credentials.apply_broker_credentials", lambda _broker: None
-    )
     monkeypatch.setattr(
         broker_env_sync,
         "sync_env_secret_to_auth_db",
@@ -91,6 +82,6 @@ def test_startup_sync_never_raises_when_ensure_master_contract_fails(monkeypatch
     def _boom(_broker):
         raise RuntimeError("db unavailable")
 
-    monkeypatch.setattr("utils.auth_utils.ensure_master_contract", _boom)
+    monkeypatch.setattr("utils.auth_utils.start_master_contract_for_login", _boom)
 
     broker_env_sync.sync_env_token_brokers_on_startup()  # must not raise

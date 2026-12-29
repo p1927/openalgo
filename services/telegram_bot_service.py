@@ -2,19 +2,24 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import functools
+import importlib.util
 import logging
 import os
-import sys
-from typing import Any, Dict, List, Optional, Tuple
+import time
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-# Import the original threading module to run the bot in a real OS thread,
-# bypassing eventlet's monkey-patching which causes event loop conflicts.
-if "eventlet" in sys.modules:
-    import eventlet
+from utils.runtime import is_monkey_patched as _is_monkey_patched
+from utils.runtime import original as _original_module
+from utils.runtime import worker_class as _worker_class
 
-    original_threading = eventlet.patcher.original("threading")
-else:
-    import threading as original_threading
+# The original threading module, the one utils.real_threading is built on:
+# the bot and the Kaleido renderer need real OS threads, because asyncio
+# cannot run on a green one. Chosen by whether eventlet patched this process,
+# never by whether it was imported. The bot's own lifecycle primitives come
+# from utils.real_threading; this name is kept for the renderer and for the
+# code and tests that read it.
+original_threading = _original_module("threading")
 
 import base64
 import io
@@ -37,11 +42,229 @@ from database.telegram_db import (
     log_command,
     update_bot_config,
 )
+from services.telegram_bot_reconnect import (
+    ConnectionStatus,
+    RetryWait,
+    describe_connection,
+    flood_control_answer,
+    flood_control_delay,
+    retry_delay,
+    retry_warning,
+)
 from utils import real_threading
 from utils.constants import CRYPTO_BROKERS
 from utils.logging import get_logger
 
+if TYPE_CHECKING:
+    from threading import Event, Thread
+
+    from openalgo import api as openalgo_api
+    from telegram import Update
+    from telegram.ext import Application, ContextTypes
+
 logger = get_logger(__name__)
+
+
+@functools.cache
+def _eventlet_installed() -> bool:
+    """Return True when eventlet can be imported. Never imports it."""
+    try:
+        return importlib.util.find_spec("eventlet") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+#: Seconds a start waits for the bot to begin polling before it answers.
+BOT_START_WAIT_SECONDS = 5.0
+
+#: Seconds a stop waits for the bot thread to finish.
+BOT_STOP_JOIN_SECONDS = 10.0
+
+#: What a start or stop is told while another one is still in progress.
+BOT_BUSY_MESSAGE = "The bot is still starting or stopping. Check its status in a few seconds."
+
+#: What a start is told when Telegram has not answered yet. The bot keeps
+#: trying until it gets through or is stopped.
+BOT_RECONNECTING_MESSAGE = (
+    "Telegram has not answered yet. The bot keeps trying and starts on its own "
+    "once Telegram answers; the Telegram page shows the next attempt."
+)
+
+#: What a start is told when its bot thread ended without reaching Telegram.
+BOT_START_FAILED_MESSAGE = "The bot could not be started. Check the server logs for the cause."
+
+#: What the trader reads when Telegram refuses the bot token.
+TOKEN_REJECTED_MESSAGE = (
+    "Telegram did not accept this bot token. Copy it again from BotFather and save it."
+)
+
+#: Seconds after the bot starts polling before it checks that its running
+#: state was saved, so that a restart brings it back.
+ACTIVE_FLAG_RECHECK_SECONDS = 30.0
+
+#: The warning for a bot that polls but whose running state was not saved.
+ACTIVE_FLAG_UNSAVED_WARNING = (
+    "The Telegram bot is running, but its running state could not be saved, so it "
+    "will not resume after a restart. Trying to save it again in "
+    f"{round(ACTIVE_FLAG_RECHECK_SECONDS)} s."
+)
+
+#: The warning for a stopped bot whose stopped state was not saved.
+STOPPED_FLAG_UNSAVED_WARNING = (
+    "The Telegram bot is stopped, but its stopped state could not be saved, so it "
+    "would start again after a restart. Trying to save it again in "
+    f"{round(ACTIVE_FLAG_RECHECK_SECONDS)} s."
+)
+
+#: Seconds the bot waits for a strategy stop (or listing) run on the web
+#: server's own loop under eventlet. A stop waits for the strategy process to
+#: exit, which takes up to about ten seconds.
+STRATEGY_CALL_TIMEOUT_SECONDS = 60.0
+
+#: Seconds the bot waits for a mode change run on the web server's own loop
+#: under eventlet. The change stops or starts the sandbox execution engine and
+#: square-off scheduler, and turning sandbox on also runs the settlement
+#: catch-up, so it gets the same allowance as a strategy stop.
+MODE_CHANGE_TIMEOUT_SECONDS = 60.0
+
+#: What the trader reads when the mode change did not finish in that time.
+MODE_CHANGE_SLOW_MESSAGE = (
+    "The mode change is taking longer than expected. "
+    "Check the mode in OpenAlgo before trying again."
+)
+
+
+def _write_analyze_mode_only(requested: bool) -> bool:
+    """The Telegram mode buttons outside gthread: write the mode and nothing else."""
+    from database.settings_db import set_analyze_mode
+
+    set_analyze_mode(requested)
+    return requested
+
+
+#: What a chat reads when it is linked with a key that is not this OpenAlgo's
+#: current API key: a key regenerated since the chat was linked, or a link made
+#: before /link checked the key here.
+LINK_AGAIN_MESSAGE = (
+    "This chat is not linked with your current OpenAlgo API key.\n"
+    "Link it again with /link <api_key> <host_url>"
+)
+
+
+def _username_for_api_key(api_key: str | None) -> str | None:
+    """The OpenAlgo user an API key belongs to on this instance, or None.
+
+    The check is made against this instance's own stored key and nowhere else.
+    Anything that goes wrong reads as "not this instance's key".
+
+    Args:
+        api_key: The key to check.
+
+    Returns:
+        The username, or None when the key is missing, wrong or unreadable.
+    """
+    if not api_key:
+        return None
+    try:
+        return get_username_by_apikey(api_key) or None
+    except Exception:
+        logger.exception("Could not check an API key for the Telegram bot")
+        return None
+
+
+def _linked_owner(telegram_id: int) -> str | None:
+    """The OpenAlgo user a Telegram account may act for on this server, or None.
+
+    Most commands go out through the linked account's own API key and host, so
+    the API decides what they may do. A few act on this server directly: the
+    mode buttons and the Python strategy stops. For those "linked" is not
+    enough, because a row in the link table is only a record that /link once
+    succeeded. The stored key has to be this instance's API key now.
+
+    Args:
+        telegram_id: The Telegram account.
+
+    Returns:
+        The username the stored key belongs to, or None when the account is
+        not linked or its stored key is not this instance's.
+    """
+    credentials = get_user_credentials(telegram_id)
+    if not credentials:
+        return None
+    return _username_for_api_key(credentials.get("api_key"))
+
+
+def _acts_on_this_server(callback_data: str) -> bool:
+    """Whether a button acts on this server instead of through the linked API key.
+
+    Args:
+        callback_data: The pressed button's callback data.
+
+    Returns:
+        True for the mode buttons and every Python strategy stop button.
+    """
+    return callback_data in (
+        "confirm_closeall_with_strategies",
+        "mode_live",
+        "mode_analyze",
+    ) or callback_data.startswith(("spy_", "csy_"))
+
+
+#: Seconds between reconnect attempts' stop checks while backing off.
+_BACKOFF_STEP_SECONDS = 1.0
+
+
+def use_sync_initialization() -> bool:
+    """Return True where the eventlet-era start path would have been taken.
+
+    Token validation no longer depends on this: :meth:`TelegramBotService.
+    initialize_bot_sync` and :meth:`TelegramBotService.initialize_bot` both
+    validate with one bounded ``getMe`` request and never stop a running bot,
+    in every runtime. The answer is kept, unchanged, for ``app.py``'s auto
+    start, which still branches on it, and for the tests that pin it:
+
+    * the eventlet worker: True;
+    * the development server: True when eventlet is installed in its
+      environment, as every install.sh server's is (answered by whether it is
+      installed, never by import order), else False;
+    * the gthread worker: False.
+
+    Returns:
+        True for the branch the eventlet worker took, False for the other.
+    """
+    if _is_monkey_patched():
+        return True
+    if _worker_class() != "dev":
+        return False
+    return _eventlet_installed()
+
+
+def _running_python_strategies() -> list[tuple[str, str]]:
+    """The running Python strategies as ``(id, display name)``, oldest first.
+
+    Uses ``blueprints.python_strategy.snapshot_running_strategies`` when the
+    strategy host provides it, which reads the table under its own lock, and
+    otherwise copies the table's keys, one atomic read under the GIL. Called
+    through :meth:`TelegramBotService._in_app_world`, so under eventlet it runs
+    on the hub, where that lock belongs.
+    """
+    from blueprints import python_strategy
+
+    snapshot = getattr(python_strategy, "snapshot_running_strategies", None)
+    if callable(snapshot):
+        return [(str(sid), str(name)) for sid, name in snapshot()]
+    configs = python_strategy.STRATEGY_CONFIGS
+    return [
+        (sid, configs.get(sid, {}).get("name", sid))
+        for sid in list(python_strategy.RUNNING_STRATEGIES.keys())
+    ]
+
+
+def _stop_python_strategy(strategy_id: str) -> tuple[bool, str]:
+    """Stop one Python strategy. Runs on the hub under eventlet (see above)."""
+    from blueprints.python_strategy import stop_strategy_process
+
+    return stop_strategy_process(strategy_id)
 
 
 class TelegramBotService:
@@ -56,7 +279,47 @@ class TelegramBotService:
         self.bot_thread = None
         self.bot_loop = None  # Store the bot's event loop
         self.sdk_clients = {}  # Cache for OpenAlgo SDK clients per user
-        self._stop_event = original_threading.Event()  # Thread-safe stop signal
+
+        # One bot at a time. Each start is a generation with its own stop
+        # Event, and a thread writes the shared fields (is_running, bot_loop,
+        # is_active in the database) only while its generation is the current
+        # one, so a thread that outlives its stop cannot overwrite a newer
+        # bot's state. The lock is real because the bot thread is real in
+        # every runtime and request code takes it too; nothing is done under
+        # it but reading and assigning these fields.
+        self._lifecycle_lock = real_threading.Lock()
+        self._gen = 0
+        self._gen_stop = real_threading.Event()
+        # Set by Start Bot to end the current generation's wait between two
+        # attempts to reach Telegram, so it tries at once.
+        self._gen_wake = real_threading.Event()
+        self._gen_resumed = False
+        self._retry_wait: RetryWait | None = None
+        self._token_rejected = False
+        # Held from a generation check through the is_active write that
+        # follows it, so a late write for an older generation cannot land
+        # after a newer one's. Only the bot thread and the stopped-state retry
+        # take it, never request code: it is held across a database write,
+        # and under eventlet a greenlet waiting on a real lock stops the hub.
+        self._active_flag_lock = real_threading.Lock()
+
+    @property
+    def stopping(self) -> bool:
+        """Whether Stop was asked of the bot in this process. Stop saves the
+        stopped state only once the bot thread has ended, up to
+        ``BOT_STOP_JOIN_SECONDS`` later, so a send that must end at the Stop
+        asks this too."""
+        with self._lifecycle_lock:
+            return self._gen_stop.is_set()
+
+    @property
+    def _stop_event(self):
+        """The current generation's stop signal, set to ask the bot to stop."""
+        return self._gen_stop
+
+    def _is_current(self, gen: int | None) -> bool:
+        """True while ``gen`` is the latest bot generation (None means current)."""
+        return gen is None or gen == self._gen
 
     def _get_sdk_client(self, telegram_id: int) -> openalgo_api | None:
         """Get or create OpenAlgo SDK client for a user"""
@@ -136,7 +399,7 @@ class TelegramBotService:
         """
         import queue as _queue
 
-        result_q: "_queue.Queue[tuple[str, object]]" = _queue.Queue()
+        result_q: _queue.Queue[tuple[str, object]] = _queue.Queue()
 
         def _worker() -> None:
             try:
@@ -145,9 +408,7 @@ class TelegramBotService:
             except BaseException as exc:  # noqa: BLE001 - propagate across thread
                 result_q.put(("err", exc))
 
-        t = original_threading.Thread(
-            target=_worker, daemon=True, name="openalgo-kaleido-render"
-        )
+        t = original_threading.Thread(target=_worker, daemon=True, name="openalgo-kaleido-render")
         t.start()
         t.join()
 
@@ -505,142 +766,131 @@ class TelegramBotService:
             return None
 
     async def initialize_bot(self, token: str) -> tuple[bool, str]:
-        """Initialize the Telegram bot with given token"""
-        from telegram.ext import Application
+        """Validate and store the bot token, for a caller running an event loop.
+
+        Validates exactly as :meth:`initialize_bot_sync` does, which it calls:
+        one bounded ``getMe`` request, blocking this coroutine's loop for at
+        most its timeout. The only caller is a start path that builds a
+        throwaway loop for this one call.
+
+        It used to stop a running bot first, through ``await
+        self.stop_bot()``. ``stop_bot`` is synchronous, so that stopped the bot
+        and then failed on awaiting the tuple it returned, answering a Start
+        pressed on a running bot with a Python error and no bot. Validating a
+        token has no reason to touch the bot that is running.
+
+        Args:
+            token: The bot token from BotFather.
+
+        Returns:
+            ``(success, message)``, as :meth:`initialize_bot_sync`.
+        """
+        return self.initialize_bot_sync(token)
+
+    def initialize_bot_sync(self, token: str) -> tuple[bool, str]:
+        """Validate the bot token with Telegram and store it.
+
+        The one start path in every runtime: a single ``getMe`` request on the
+        shared HTTP client, bounded at ten seconds, which is what the eventlet
+        worker has always used. No asyncio loop is created or set on the
+        calling thread, which under the gthread worker is a pooled request
+        thread that serves every later request too. A running bot is left
+        running.
+
+        Only a token Telegram refuses (401 or 404) is refused. Any other
+        failure, from no answer to a server error or a 429, stores the token
+        anyway, so the start that follows tries Telegram itself and keeps
+        trying until it gets through.
+
+        Args:
+            token: The bot token from BotFather.
+
+        Returns:
+            ``(success, message)``, the message written for the trader.
+        """
+        from utils.httpx_client import get_httpx_client
 
         try:
-            # If bot is running, stop it first
-            if self.is_running:
-                await self.stop_bot()
-                # Wait a moment for cleanup
-                await asyncio.sleep(1)
-
+            response = get_httpx_client().get(
+                f"https://api.telegram.org/bot{token}/getMe", timeout=10
+            )
+        except Exception as e:
+            logger.exception(f"Telegram token check could not reach Telegram: {e}")
+            # Store token anyway for retry later
             self.bot_token = token
+            return True, "Token stored (will validate on start)"
 
-            # Create a temporary bot just to verify the token
-            temp_app = Application.builder().token(token).build()
-            await temp_app.initialize()
-
-            # Test the token by getting bot info
-            bot_info = await temp_app.bot.get_me()
-
-            await temp_app.shutdown()
-
+        try:
+            data = response.json() if response.status_code == 200 else {}
+        except ValueError:
+            data = {}
+        if response.status_code == 200 and data.get("ok"):
+            bot_info = data.get("result", {}) or {}
+            bot_username = bot_info.get("username", "unknown")
+            self.bot_token = token
             # Persist the token and username only. is_active is owned by
             # start_bot/stop_bot: writing False here would flip the flag off on
             # the auto-start path (app.py) purely to have start_bot set it back
             # a moment later, and a crash in that window would leave the bot
             # disabled on the next boot.
-            update_bot_config({"bot_token": token, "bot_username": bot_info.username})
+            update_bot_config({"bot_token": token, "bot_username": bot_username})
+            logger.info(f"Bot validated: @{bot_username}")
+            return True, f"Bot initialized successfully: @{bot_username}"
 
-            return True, f"Bot initialized successfully: @{bot_info.username}"
+        if response.status_code in (401, 404):
+            logger.warning(f"Telegram refused the bot token (HTTP {response.status_code}).")
+            return False, TOKEN_REJECTED_MESSAGE
+        logger.warning(
+            f"Telegram did not confirm the bot token (HTTP {response.status_code}); "
+            "the bot checks it again when it connects."
+        )
+        self.bot_token = token
+        return True, "Token stored (will validate on start)"
 
-        except Exception as e:
-            logger.exception(f"Failed to initialize bot: {e}")
-            return False, str(e)
+    def _run_bot_in_thread(self, gen: int | None = None, stop=None):
+        """Run one bot generation on this real thread, with its own event loop.
 
-    def initialize_bot_sync(self, token: str) -> tuple[bool, str]:
-        """Synchronous initialization for eventlet environments"""
-        import sys
-
-        # Check if we're in eventlet environment
-        if "eventlet" in sys.modules:
-            logger.info("Using synchronous initialization for eventlet environment")
-            # Use synchronous httpx to validate token
-            from utils.httpx_client import get_httpx_client
-
-            try:
-                response = get_httpx_client().get(f"https://api.telegram.org/bot{token}/getMe", timeout=10)
-
-                if response.status_code == 200:
-                    data = response.json()
-                    if data.get("ok"):
-                        bot_info = data.get("result", {})
-                        bot_username = bot_info.get("username", "unknown")
-
-                        # Store token and update config
-                        self.bot_token = token
-                        # is_active deliberately not written here — see
-                        # initialize_bot for why.
-                        update_bot_config({"bot_token": token, "bot_username": bot_username})
-
-                        logger.info(f"Bot validated: @{bot_username}")
-                        return True, f"Bot initialized successfully: @{bot_username}"
-                    else:
-                        return (
-                            False,
-                            f"Invalid response: {data.get('description', 'Unknown error')}",
-                        )
-                else:
-                    return False, f"HTTP {response.status_code}: Failed to validate token"
-
-            except Exception as e:
-                logger.exception(f"Sync initialization error: {e}")
-                # Store token anyway for retry later
-                self.bot_token = token
-                return True, "Token stored (will validate on start)"
-
-        else:
-            # Non-eventlet environment, use regular async initialization
-            logger.info("Using async initialization (non-eventlet environment)")
-            import asyncio
-
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            try:
-                return loop.run_until_complete(self.initialize_bot(token))
-            finally:
-                loop.close()
-
-    def _run_bot_in_thread(self):
-        """Run bot in separate thread with its own isolated event loop"""
-        import sys
-
-        # Check if eventlet is active
-        if "eventlet" in sys.modules:
-            logger.info("Eventlet detected - using special handling for asyncio")
-            # For eventlet, we need to be very careful with asyncio
-            import asyncio
-
-            # Reset the event loop policy to avoid eventlet's monkey-patching
-            try:
-                # Use the default, unpatched event loop policy
-                from asyncio import DefaultEventLoopPolicy, SelectorEventLoop
-
-                policy = DefaultEventLoopPolicy()
-                asyncio.set_event_loop_policy(policy)
-                logger.info("Reset to default event loop policy")
-            except Exception as e:
-                logger.warning(f"Could not reset event loop policy: {e}")
-        else:
-            import asyncio
-
-        # Create new event loop in this thread
+        Args:
+            gen: The generation this thread belongs to. Shared state is written
+                only while it is still the current one. None means whichever
+                generation is current.
+            stop: This generation's stop Event, the current one when None.
+        """
+        if stop is None:
+            stop = self._gen_stop
         logger.debug("Creating new event loop in bot thread")
 
-        # Create a new event loop for this thread
+        # A new event loop for this thread. No process-wide event loop policy
+        # is set: that replaced the policy for every thread in the process to
+        # reach the same default this call already gets.
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        self.bot_loop = loop  # Store the loop so we can schedule tasks in it
+        with self._lifecycle_lock:
+            if self._is_current(gen):
+                self.bot_loop = loop  # Store the loop so we can schedule tasks in it
 
+        http_client = None
         try:
             # Create HTTP client in this thread's event loop
-            self.http_client = httpx.AsyncClient(timeout=30.0)
+            http_client = httpx.AsyncClient(timeout=30.0)
+            self.http_client = http_client
 
             # Run the bot
-            loop.run_until_complete(self._start_bot_isolated())
+            loop.run_until_complete(self._start_bot_isolated(gen, stop))
         except Exception as e:
             logger.exception(f"Bot thread error: {e}")
         finally:
             # Cleanup
             try:
-                if self.http_client:
-                    loop.run_until_complete(self.http_client.aclose())
+                if http_client is not None:
+                    loop.run_until_complete(http_client.aclose())
             except Exception:
                 pass
             loop.close()
-            self.bot_loop = None  # Clear the reference
-            self.is_running = False
+            with self._lifecycle_lock:
+                if self._is_current(gen):
+                    self.bot_loop = None  # Clear the reference
+                    self.is_running = False
 
     async def handle_error(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle errors in telegram bot operations"""
@@ -652,8 +902,10 @@ class TelegramBotService:
         if isinstance(error, telegram.error.NetworkError):
             logger.warning(f"Telegram NetworkError: {error}. Will retry automatically.")
         elif isinstance(error, telegram.error.Conflict):
-            logger.error("Another instance of the bot is running! Please stop other instances.")
-            self.is_running = False
+            logger.error(
+                "Telegram reports another copy of this bot running with the same token, so "
+                "this one can miss messages. Stop the other copy."
+            )
         elif isinstance(error, telegram.error.TimedOut):
             logger.warning("Request to Telegram timed out. Will retry automatically.")
         elif isinstance(error, telegram.error.BadRequest):
@@ -671,201 +923,655 @@ class TelegramBotService:
             except Exception:
                 pass  # If we can't send the message, just ignore
 
-    async def _start_bot_isolated(self):
-        """Start the bot with proper handlers and network error handling"""
-        import telegram.error
-        from telegram import Update
+    async def _sleep_unless_stopped(
+        self, stop: Event, seconds: float, wake: Event | None = None
+    ) -> bool:
+        """Sleep on the bot's loop in short steps, returning True once stopped.
+
+        The reconnect backoff reaches minutes, and a stop that waited for it
+        outlived stop_bot's join, so the next start raced a thread that then
+        went back to polling.
+
+        Args:
+            stop: The generation's stop Event.
+            seconds: The longest sleep.
+            wake: An Event that ends the sleep early without stopping, set by
+                Start Bot to try Telegram at once.
+
+        Returns:
+            True when the stop was set, False when the time ran out or the
+            wake was set.
+        """
+        deadline = asyncio.get_running_loop().time() + seconds
+        while not stop.is_set():
+            if wake is not None and wake.is_set():
+                return False
+            left = deadline - asyncio.get_running_loop().time()
+            if left <= 0:
+                return False
+            await asyncio.sleep(min(_BACKOFF_STEP_SECONDS, left))
+        return True
+
+    def _publish_running(self, gen: int | None, stop: Event) -> bool:
+        """Mark this generation as polling, unless it was stopped or replaced.
+
+        The running state is saved too, which is what brings the bot back after
+        a restart. A failed save is logged, and checked again later by
+        :meth:`_confirm_running_flag`.
+        """
+        with self._active_flag_lock:
+            with self._lifecycle_lock:
+                if not self._is_current(gen) or stop.is_set():
+                    return False
+                self.is_running = True
+                self._retry_wait = None
+                owner = self._gen if gen is None else gen
+            saved = self._save_running_flag(owner, stop)
+        if not saved:
+            logger.warning(ACTIVE_FLAG_UNSAVED_WARNING)
+        return True
+
+    def _save_running_flag(self, gen: int, stop: Event) -> bool:
+        """Save is_active True, then False again if Stop came during the write.
+
+        Stop saves False after waiting for the bot thread for at most
+        ``BOT_STOP_JOIN_SECONDS``, and a write that waits on a busy database
+        can outlast that, so its True could land after Stop's False. Call with
+        ``_active_flag_lock`` held.
+
+        Returns:
+            Whether the running state was saved.
+        """
+        saved = update_bot_config({"is_active": True})
+        if stop.is_set() and not update_bot_config({"is_active": False}):
+            logger.warning(STOPPED_FLAG_UNSAVED_WARNING)
+            self._save_stopped_flag_later(gen)
+        return saved
+
+    def _confirm_running_flag(self, gen: int | None, stop: Event) -> None:
+        """Save the running state once more if the first save did not land."""
+        with self._active_flag_lock:
+            with self._lifecycle_lock:
+                if not self._is_current(gen) or stop.is_set():
+                    return
+                owner = self._gen if gen is None else gen
+            if get_bot_config().get("is_active"):
+                return
+            saved = self._save_running_flag(owner, stop)
+        if saved:
+            logger.info(
+                "The Telegram bot's running state is saved now, so it resumes after a restart."
+            )
+        else:
+            logger.warning(
+                "The Telegram bot is running, but its running state still could not be saved, "
+                "so it will not resume after a restart. Press Stop Bot and then Start Bot "
+                "on /telegram to save it again."
+            )
+
+    def _clear_running(self, gen: int | None) -> None:
+        """Mark this generation as not polling, if it is still the current one."""
+        with self._lifecycle_lock:
+            if self._is_current(gen):
+                self.is_running = False
+                self._retry_wait = None
+
+    def _generation_wake(self, gen: int | None) -> tuple[Event, bool]:
+        """This generation's wake Event and whether it resumes after a restart."""
+        with self._lifecycle_lock:
+            if self._is_current(gen):
+                return self._gen_wake, self._gen_resumed
+        return real_threading.Event(), False
+
+    def _build_application(self) -> Application:
+        """A new python-telegram-bot Application with every handler attached."""
         from telegram.ext import (
             Application,
             CallbackQueryHandler,
             CommandHandler,
+            MessageHandler,
+            filters,
         )
 
-        retry_count = 0
-        max_retries = 5
-        base_delay = 5  # seconds
+        application = Application.builder().token(self.bot_token).build()
+        commands = {
+            "start": self.cmd_start,
+            "help": self.cmd_help,
+            "link": self.cmd_link,
+            "unlink": self.cmd_unlink,
+            "pair": self.cmd_pair,
+            "unpair": self.cmd_unpair,
+            "new": self.cmd_new,
+            "stop": self.cmd_stop,
+            "bots": self.cmd_bots,
+            "usage": self.cmd_usage,
+            "status": self.cmd_status,
+            "orderbook": self.cmd_orderbook,
+            "tradebook": self.cmd_tradebook,
+            "positions": self.cmd_positions,
+            "holdings": self.cmd_holdings,
+            "funds": self.cmd_funds,
+            "pnl": self.cmd_pnl,
+            "quote": self.cmd_quote,
+            "chart": self.cmd_chart,
+            "closeall": self.cmd_closeall,
+            "stoppython": self.cmd_stoppython,
+            "mode": self.cmd_mode,
+            "menu": self.cmd_menu,
+        }
+        for command, callback in commands.items():
+            application.add_handler(CommandHandler(command, callback))
+        application.add_handler(
+            CallbackQueryHandler(self.agent_button, pattern=r"^agent:(bot|ok|no):")
+        )
+        application.add_handler(CallbackQueryHandler(self.button_callback))
+        application.add_handler(
+            MessageHandler(
+                filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND,
+                self.on_agent_message,
+            )
+        )
+        application.add_error_handler(self.handle_error)
+        return application
 
-        while retry_count < max_retries:
-            try:
-                # Create application
-                self.application = Application.builder().token(self.bot_token).build()
+    async def _close_application(self, application: Application) -> None:
+        """Stop and shut down one Application, however far it got."""
+        try:
+            if application.updater is not None and application.updater.running:
+                await application.updater.stop()
+            if application.running:
+                await application.stop()
+            await application.shutdown()
+            # python-telegram-bot 22.8: Application.shutdown skips a bot whose
+            # getMe failed, which leaves that bot's HTTP clients open.
+            await application.bot.shutdown()
+        except Exception as e:
+            # A failed close must not end the attempts to reach Telegram.
+            logger.debug(f"Error closing the Telegram application: {e}")
 
-                # Add command handlers
-                self.application.add_handler(CommandHandler("start", self.cmd_start))
-                self.application.add_handler(CommandHandler("help", self.cmd_help))
-                self.application.add_handler(CommandHandler("link", self.cmd_link))
-                self.application.add_handler(CommandHandler("unlink", self.cmd_unlink))
-                self.application.add_handler(CommandHandler("status", self.cmd_status))
-                self.application.add_handler(CommandHandler("orderbook", self.cmd_orderbook))
-                self.application.add_handler(CommandHandler("tradebook", self.cmd_tradebook))
-                self.application.add_handler(CommandHandler("positions", self.cmd_positions))
-                self.application.add_handler(CommandHandler("holdings", self.cmd_holdings))
-                self.application.add_handler(CommandHandler("funds", self.cmd_funds))
-                self.application.add_handler(CommandHandler("pnl", self.cmd_pnl))
-                self.application.add_handler(CommandHandler("quote", self.cmd_quote))
-                self.application.add_handler(CommandHandler("chart", self.cmd_chart))
-                self.application.add_handler(CommandHandler("closeall", self.cmd_closeall))
-                self.application.add_handler(CommandHandler("stoppython", self.cmd_stoppython))
-                self.application.add_handler(CommandHandler("mode", self.cmd_mode))
-                self.application.add_handler(CommandHandler("menu", self.cmd_menu))
+    async def _connect(self, application: Application) -> None:
+        """Reach Telegram and begin polling, raising whatever stopped it."""
+        from telegram import Update
 
-                # Add callback query handler for inline buttons
-                self.application.add_handler(CallbackQueryHandler(self.button_callback))
+        await application.initialize()
+        await application.start()
+        logger.debug("Starting bot in polling mode...")
+        await application.updater.start_polling(
+            drop_pending_updates=True,  # Ignore old messages
+            allowed_updates=Update.ALL_TYPES,
+        )
 
-                # Add error handler for network issues
-                self.application.add_error_handler(self.handle_error)
+    def _log_connected(self, application: Application, *, resumed: bool, failed: int) -> None:
+        """Say that the bot reached Telegram, louder when it took a retry or a restart."""
+        if resumed:
+            logger.info(f"Telegram bot @{application.bot.username} resumed after restart.")
+        elif failed:
+            logger.info(
+                f"Telegram bot @{application.bot.username} reached Telegram after "
+                f"{failed} failed attempts."
+            )
+        else:
+            logger.debug("Telegram bot started successfully and is polling for updates")
 
-                # Initialize
-                await self.application.initialize()
-                await self.application.start()
-
-                # Configure polling with better error handling
-                logger.debug("Starting bot in polling mode...")
-                await self.application.updater.start_polling(
-                    drop_pending_updates=True,  # Ignore old messages
-                    allowed_updates=Update.ALL_TYPES,
-                )
-
-                self.is_running = True
-                update_bot_config({"is_active": True})
-                logger.debug("Telegram bot started successfully and is polling for updates")
-
-                # Reset retry count on successful connection
-                retry_count = 0
-
-                # Keep running until stop signal
-                while not self._stop_event.is_set():
-                    await asyncio.sleep(1)
-
-                # Stop signal received - clean shutdown
-                logger.debug("Stop signal received, shutting down bot...")
+    def _refuse_token(self, gen: int | None) -> None:
+        """End the attempts on a token Telegram refuses, and say why."""
+        # python-telegram-bot puts the token in InvalidToken's message, so the
+        # error itself is never logged.
+        logger.error(
+            "Telegram did not accept the bot token, so the Telegram bot stays stopped. "
+            "Copy the token again from BotFather, save it on /telegram/config and press "
+            "Start Bot on /telegram."
+        )
+        with self._lifecycle_lock:
+            if self._is_current(gen):
+                self._token_rejected = True
                 self.is_running = False
+                self._retry_wait = None
 
-                # Stop the updater and wait for tasks to complete
-                if self.application and self.application.updater.running:
-                    await self.application.updater.stop()
-                    await self.application.stop()
-                    await self.application.shutdown()
-                    # Give tasks a moment to clean up
-                    await asyncio.sleep(0.5)
+    async def _wait_to_retry(
+        self, gen: int | None, stop: Event, wake: Event, wait: RetryWait
+    ) -> bool:
+        """Wait until the next attempt, which Start Bot brings forward.
 
-                # Clean shutdown when is_running becomes False
-                logger.debug("Bot stopping gracefully...")
-                break
+        Returns:
+            True when the bot was stopped during the wait.
+        """
+        with self._lifecycle_lock:
+            if self._is_current(gen):
+                wake.clear()
+                self._retry_wait = wait
+        seconds = wait.retry_at - time.monotonic()
+        try:
+            return await self._sleep_unless_stopped(stop, seconds, wake)
+        finally:
+            with self._lifecycle_lock:
+                if self._is_current(gen):
+                    self._retry_wait = None
 
+    async def _serve_until_stopped(
+        self, application: Application, gen: int | None, stop: Event, *, resumed: bool, failed: int
+    ) -> None:
+        """Poll until this generation is stopped, then shut the Application down."""
+        if self._publish_running(gen, stop):
+            self._log_connected(application, resumed=resumed, failed=failed)
+            if not await self._sleep_unless_stopped(stop, ACTIVE_FLAG_RECHECK_SECONDS):
+                self._confirm_running_flag(gen, stop)
+
+        while not stop.is_set():
+            await asyncio.sleep(1)
+
+        logger.debug("Stop signal received, shutting down bot...")
+        self._clear_running(gen)
+        await self._close_application(application)
+        # Give tasks a moment to clean up
+        await asyncio.sleep(0.5)
+        logger.debug("Bot stopping gracefully...")
+
+    async def _start_bot_isolated(self, gen: int | None = None, stop: Event | None = None) -> None:
+        """Reach Telegram and poll until stopped, trying again after a failed connect.
+
+        A network error, a server error, a 429 or flood control is tried again
+        for as long as this generation is not stopped, since the bot runs
+        because the trader started it: after a wait that doubles from 10
+        seconds to five minutes, or the wait flood control names. Start Bot
+        ends a network wait at once, never a flood-control one. A token
+        Telegram refuses (401 or 404), any other error (403 Forbidden among
+        them) or Stop Bot ends the attempts.
+        """
+        import telegram.error
+
+        if stop is None:
+            stop = self._gen_stop
+        wake, resumed = self._generation_wake(gen)
+        failed = 0
+
+        while not stop.is_set():
+            application = self._build_application()
+            with self._lifecycle_lock:
+                if self._is_current(gen):
+                    self.application = application
+            try:
+                await self._connect(application)
+            except telegram.error.InvalidToken:
+                await self._close_application(application)
+                self._refuse_token(gen)
+                return
+            except telegram.error.RetryAfter as e:
+                failed += 1
+                seconds = flood_control_delay(e)
+                flood_control = True
             except (
                 httpx.ConnectError,
                 httpx.NetworkError,
                 httpx.TimeoutException,
                 telegram.error.NetworkError,
             ) as e:
-                retry_count += 1
-                delay = base_delay * (2**retry_count)  # Exponential backoff
-                logger.warning(
-                    f"Network error while connecting to Telegram (attempt {retry_count}/{max_retries}): {type(e).__name__}"
-                )
-                logger.debug(f"Network error details: {str(e)}")
-
-                if retry_count < max_retries:
-                    logger.info(f"Retrying in {delay} seconds...")
-                    await asyncio.sleep(delay)
-                else:
-                    logger.error("Max retries reached. Unable to connect to Telegram servers.")
-                    logger.info(
-                        "This might be due to: 1) No internet connection, 2) Telegram blocked by firewall/ISP, 3) DNS issues"
-                    )
-                    self.is_running = False
-                    break
-
+                failed += 1
+                seconds = retry_delay(failed)
+                flood_control = False
+                logger.debug(f"Network error details: {type(e).__name__}: {e}")
             except Exception as e:
-                # For non-network errors, log and stop
                 logger.exception(f"Unexpected error in bot operation: {e}")
-                self.is_running = False
+                await self._close_application(application)
+                self._clear_running(gen)
+                return
+            else:
+                await self._serve_until_stopped(
+                    application, gen, stop, resumed=resumed, failed=failed
+                )
+                return
+
+            await self._close_application(application)
+            if stop.is_set():
+                break
+            logger.warning(
+                retry_warning(
+                    resumed=resumed, flood_control=flood_control, attempt=failed, seconds=seconds
+                )
+            )
+            wait = RetryWait(
+                attempt=failed, retry_at=time.monotonic() + seconds, flood_control=flood_control
+            )
+            if await self._wait_to_retry(gen, stop, wake, wait):
                 break
 
-        # Cleanup after the retry loop
-        if (
-            self.application
-            and hasattr(self.application, "updater")
-            and self.application.updater.running
-        ):
-            try:
-                await self.application.updater.stop()
-            except Exception as e:
-                logger.debug(f"Error stopping updater: {e}")
+        self._clear_running(gen)
+
+    def _busy_answer(self) -> tuple[bool, str] | None:
+        """The refusal for a start while a bot thread is alive, else None.
+
+        Call with ``_lifecycle_lock`` held.
+        """
+        if not self._bot_thread_alive():
+            return None
+        if self.is_running and not self._gen_stop.is_set():
+            return False, "Bot is already running"
+        return False, BOT_BUSY_MESSAGE
+
+    def _bot_thread_alive(self) -> bool:
+        """True while the registered bot thread runs, or is about to.
+
+        A thread is registered under the lock and started just after it is
+        released, and until then ``is_alive()`` is False, so a registered
+        thread with no ident yet counts as alive: without that, every start
+        racing into that gap spawned a poller of its own.
+        """
+        thread = self.bot_thread
+        return thread is not None and (thread.ident is None or thread.is_alive())
+
+    def _register_generation(self, token: str, *, resumed: bool) -> Thread:
+        """Begin a new bot generation and register its thread, not yet started.
+
+        Call with ``_lifecycle_lock`` held, after :meth:`_busy_answer` found no
+        live thread.
+        """
+        self._gen += 1
+        gen = self._gen
+        stop = real_threading.Event()
+        self._gen_stop = stop
+        self._gen_wake = real_threading.Event()
+        self._gen_resumed = resumed
+        self._retry_wait = None
+        self._token_rejected = False
+        self.bot_token = token
+        self.is_running = False
+        # Start bot in separate thread with isolated event loop
+        thread = real_threading.Thread(
+            target=self._run_bot_in_thread,
+            args=(gen, stop),
+            daemon=True,
+            name="TelegramBotThread",
+        )
+        self.bot_thread = thread
+        return thread
+
+    def _start_registered(self, thread: Thread) -> None:
+        """Start a registered bot thread, unregistering it if it cannot start."""
+        try:
+            thread.start()
+        except BaseException:
+            with self._lifecycle_lock:
+                if self.bot_thread is thread:
+                    self.bot_thread = None
+            raise
+
+    def _start_waiting_bot(self) -> tuple[bool, str] | None:
+        """Answer a start pressed while the bot waits between two attempts, else None.
+
+        A network wait ends at once and the answer is that attempt's outcome.
+        A flood-control wait is Telegram's to set, so it goes on and the answer
+        says how long is left. A bot being stopped is busy.
+        """
+        with self._lifecycle_lock:
+            wait = self._retry_wait
+            thread = self.bot_thread
+            if wait is None or thread is None or not self._bot_thread_alive():
+                return None
+            if self._gen_stop.is_set():
+                return False, BOT_BUSY_MESSAGE
+            if wait.flood_control:
+                return False, flood_control_answer(wait.retry_at - time.monotonic())
+            self._gen_wake.set()
+        logger.info("Start Bot pressed while the Telegram bot waits to reconnect; trying now.")
+        return self._await_polling(thread, wait.attempt)
+
+    def _start_outcome(self, thread: Thread, failed_before: int) -> tuple[bool, str] | None:
+        """What a start answers once its attempt has an outcome, else None."""
+        if self.is_running:
+            return True, "Bot started successfully"
+        wait = self._retry_wait
+        if wait is not None and wait.attempt > failed_before:
+            if wait.flood_control:
+                return False, flood_control_answer(wait.retry_at - time.monotonic())
+            return False, BOT_RECONNECTING_MESSAGE
+        if thread.is_alive():
+            return None
+        if self._token_rejected:
+            return False, TOKEN_REJECTED_MESSAGE
+        return False, BOT_START_FAILED_MESSAGE
+
+    def _await_polling(self, thread: Thread, failed_before: int) -> tuple[bool, str]:
+        """Wait for the attempt under way to poll, fail or run out of time."""
+        # time.sleep is eventlet's cooperative one under that worker, so the
+        # wait never holds up another request.
+        deadline = time.monotonic() + BOT_START_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            outcome = self._start_outcome(thread, failed_before)
+            if outcome is not None:
+                return outcome
+            time.sleep(0.5)
+        outcome = self._start_outcome(thread, failed_before)
+        return outcome if outcome is not None else (False, BOT_RECONNECTING_MESSAGE)
 
     def start_bot(self) -> tuple[bool, str]:
-        """Start the bot in a separate thread"""
+        """Start the bot on a real thread, unless one is already alive.
+
+        Single flight. A bot thread that is alive, whether polling, still
+        connecting or finishing a stop, refuses a second start, because two
+        pollers on one token get 409 Conflict from Telegram and the bot stops
+        answering, /closeall included. The check and the new thread's
+        registration happen in one hold of the lifecycle lock; the
+        configuration read happens before it. A bot waiting to try Telegram
+        again after a network error is told to try now instead.
+
+        Returns:
+            ``(success, message)``.
+        """
         try:
-            if self.is_running:
-                return False, "Bot is already running"
+            answer = self._start_waiting_bot()
+            if answer is not None:
+                return answer
+
+            with self._lifecycle_lock:
+                busy = self._busy_answer()
+            if busy is not None:
+                return busy
 
             config = get_bot_config()
             if not config or not config.get("bot_token"):
                 return False, "Bot token not configured"
 
-            self.bot_token = config["bot_token"]
-
-            # Reset stop event
-            self._stop_event.clear()
-
-            # Start bot in separate thread with isolated event loop
-            self.bot_thread = original_threading.Thread(
-                target=self._run_bot_in_thread, daemon=True, name="TelegramBotThread"
-            )
-            self.bot_thread.start()
-
-            # Wait for bot to start
-            import time
-
-            for _ in range(10):  # Wait up to 5 seconds
-                if self.is_running:
-                    return True, "Bot started successfully"
-                time.sleep(0.5)
-
-            return False, "Bot failed to start within timeout"
+            with self._lifecycle_lock:
+                busy = self._busy_answer()
+                if busy is not None:
+                    return busy
+                thread = self._register_generation(config["bot_token"], resumed=False)
+            self._start_registered(thread)
+            return self._await_polling(thread, 0)
 
         except Exception as e:
             logger.exception(f"Failed to start bot: {e}")
-            return False, str(e)
+            return False, BOT_START_FAILED_MESSAGE
+
+    def resume_after_restart(self) -> None:
+        """Bring the bot back at boot when the trader left it running.
+
+        Returns at once: the bot's own thread reaches Telegram, and keeps trying
+        while Telegram cannot be reached, until Stop Bot.
+        """
+        config = get_bot_config()
+        if not config:
+            logger.warning(
+                "The Telegram bot's settings could not be read at startup, so it was not "
+                "resumed. If it should run, press Start Bot on /telegram."
+            )
+            return
+        if not config.get("is_active") or not config.get("bot_token"):
+            return
+        with self._lifecycle_lock:
+            if self._bot_thread_alive():
+                return
+            thread = self._register_generation(config["bot_token"], resumed=True)
+        self._start_registered(thread)
+        logger.debug("Resuming the Telegram bot after the restart")
+
+    def connection_status(self) -> ConnectionStatus:
+        """Where the bot stands with Telegram, for the Telegram page."""
+        with self._lifecycle_lock:
+            running = self.is_running
+            alive = self._bot_thread_alive()
+            stopping = self._gen_stop.is_set()
+            wait = self._retry_wait
+            rejected = self._token_rejected
+        return describe_connection(
+            running=running,
+            thread_alive=alive,
+            stopping=stopping,
+            wait=wait,
+            token_rejected=rejected,
+            now=time.monotonic(),
+        )
 
     def stop_bot(self) -> tuple[bool, str]:
-        """Stop the bot"""
+        """Stop the bot, including one that is still starting or backing off.
+
+        The stop is sent to the thread that is alive even when it is not yet
+        polling: answering "not running" there left a starting bot to come up
+        after the trader had asked it to stop. A thread that has not finished
+        within the join timeout stays registered, so a start cannot put a
+        second poller beside it.
+
+        Returns:
+            ``(success, message)``.
+        """
         try:
-            if not self.is_running:
-                return False, "Bot is not running"
+            with self._lifecycle_lock:
+                thread = self.bot_thread
+                stop = self._gen_stop
+                gen = self._gen
+                alive = self._bot_thread_alive()
+                if not self.is_running and not alive:
+                    return False, "Bot is not running"
 
             logger.debug("Stopping Telegram bot...")
 
             # Signal the thread to stop
-            self._stop_event.set()
+            stop.set()
+
+            # A start registers its thread just before starting it; give it
+            # the moment it needs, since a thread cannot be joined before then.
+            start_deadline = time.monotonic() + 1.0
+            while thread is not None and thread.ident is None:
+                if time.monotonic() >= start_deadline:
+                    break
+                time.sleep(0.01)
 
             # Wait for thread to finish
-            if self.bot_thread and self.bot_thread.is_alive():
+            if alive and thread is not None and thread.ident is not None:
                 # Cooperative: bot_thread is a real OS thread and stop_bot()
                 # is reached from the /telegram stop route, so a blocking
                 # join would freeze every other request for up to 10s.
-                real_threading.join(self.bot_thread, timeout=10.0)
-                if self.bot_thread.is_alive():
+                real_threading.join(thread, timeout=BOT_STOP_JOIN_SECONDS)
+                if thread.is_alive():
                     logger.warning("Bot thread did not stop cleanly")
+
+            with self._lifecycle_lock:
+                if self._gen == gen:
                     self.is_running = False
+                    if thread is None or not thread.is_alive():
+                        self.bot_thread = None
+                        self.application = None
+                        self.bot_loop = None  # Clear the loop reference
 
-            self.bot_thread = None
-            self.application = None
-            self.bot_loop = None  # Clear the loop reference
-
-            # Update database
-            update_bot_config({"is_active": False})
+            if not update_bot_config({"is_active": False}):
+                logger.warning(STOPPED_FLAG_UNSAVED_WARNING)
+                self._save_stopped_flag_later(gen)
 
             logger.info("Telegram bot stopped")
             return True, "Bot stopped successfully"
 
         except Exception as e:
             logger.exception(f"Failed to stop bot: {e}")
-            return False, str(e)
+            return False, "The bot could not be stopped. Check the server logs for the cause."
+
+    def _save_stopped_flag_later(self, gen: int) -> None:
+        """Try the stopped state's save again from a short-lived real thread."""
+        real_threading.Thread(
+            target=self._confirm_stopped_flag,
+            args=(gen,),
+            daemon=True,
+            name="TelegramStoppedFlagSave",
+        ).start()
+
+    def _confirm_stopped_flag(self, gen: int) -> None:
+        """Save the stopped state once more, unless the bot was started since."""
+        real_threading.sleep(ACTIVE_FLAG_RECHECK_SECONDS)
+        with self._active_flag_lock:
+            with self._lifecycle_lock:
+                started_again = self._gen != gen
+            saved = not started_again and update_bot_config({"is_active": False})
+        if started_again:
+            logger.debug("The Telegram bot was started again, so its stopped state is not saved.")
+            return
+        if saved:
+            logger.info(
+                "The Telegram bot's stopped state is saved now, so it stays stopped after a "
+                "restart."
+            )
+        else:
+            logger.warning(
+                "The Telegram bot is stopped, but its stopped state still could not be saved, "
+                "so it will start again after a restart. Press Start Bot and then Stop Bot "
+                "on /telegram to save it again."
+            )
 
     # Alias for compatibility
     stop_bot_sync = stop_bot
+
+    async def _in_app_world(self, fn, *args, timeout: float, offload: bool = True):
+        """Call ``fn(*args)`` where the web app's own code runs, from the bot's loop.
+
+        The bot's loop runs on a real OS thread in every runtime. Under the
+        eventlet worker the Python strategy host guards its process table
+        with a green lock and its status stream with green queues, and a real
+        thread that takes either can wedge a request waiting on them for good.
+        So under eventlet the call is handed to the hub with
+        ``utils.real_threading.submit_to_hub`` and this coroutine polls a real
+        Event with ``asyncio.sleep``, which keeps the bot answering meanwhile.
+        Everywhere else there is nothing green to reach, and ``fn`` runs as it
+        always did: on the loop's executor, or inline when ``offload`` is
+        False.
+
+        Args:
+            fn: The callable.
+            *args: Its positional arguments.
+            timeout: Seconds to wait under eventlet before giving up.
+            offload: Run on the executor outside eventlet (False runs inline,
+                for a cheap read).
+
+        Returns:
+            Whatever ``fn`` returned.
+
+        Raises:
+            TimeoutError: Under eventlet, when the call did not finish in time.
+            Exception: Whatever ``fn`` raised.
+        """
+        loop = asyncio.get_running_loop()
+        if not real_threading.is_monkey_patched():
+            if not offload:
+                return fn(*args)
+            return await loop.run_in_executor(None, functools.partial(fn, *args))
+
+        done = real_threading.Event()
+        box: dict[str, Any] = {}
+
+        def task() -> None:
+            try:
+                box["value"] = fn(*args)
+            except BaseException as exc:  # noqa: BLE001 - re-raised on the bot's loop
+                box["error"] = exc
+            finally:
+                done.set()
+
+        real_threading.submit_to_hub(task)
+        deadline = loop.time() + timeout
+        while not done.is_set():
+            if loop.time() >= deadline:
+                raise TimeoutError(f"the web app did not finish the call within {timeout}s")
+            await asyncio.sleep(0.05)
+        if "error" in box:
+            raise box["error"]
+        return box.get("value")
 
     # Command Handlers
     async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -907,6 +1613,15 @@ class TelegramBotService:
 /link `<api_key> <host_url>` - Link your OpenAlgo account
 /unlink - Unlink your account
 /status - Check connection status
+
+*Chat with your bots:*
+/pair `<code>` - Pair with your agent (make the code in OpenAlgo: Agent, Settings, Chat apps)
+/unpair - End the pairing
+/bots - Choose which bot to talk to
+/new - Start a new chat with the bot
+/stop - Stop the bot's answer
+/usage - This week's tokens and spend, by source and by bot
+Once paired, any other message goes to your bot.
 
 *Trading Information:*
 /orderbook - View open orders
@@ -962,7 +1677,27 @@ class TelegramBotService:
         api_key = context.args[0]
         host_url = context.args[1].rstrip("/")
 
-        # Validate API key by making a test call
+        # The key is checked against this OpenAlgo's own API key, and before
+        # anything is sent anywhere. The host in the command is the sender's
+        # to choose, so its answer proves nothing: a stranger who found the
+        # bot could name a server of their own that says yes to any key, and
+        # be linked. The account name is taken from this check for the same
+        # reason, never from what the host returns.
+        openalgo_username = _username_for_api_key(api_key)
+        if not openalgo_username:
+            logger.warning(
+                f"Telegram user {user.id} sent /link with an API key that is not this OpenAlgo's"
+            )
+            await update.message.reply_text(
+                "Failed to validate API key.\nPlease check your credentials and try again.",
+                parse_mode=ParseMode.MARKDOWN,
+            )
+            log_command(user.id, "link", chat_id)
+            return
+
+        # The key is the owner's. The test call now only confirms that the
+        # host they typed reaches OpenAlgo, since every later command goes
+        # through it.
         try:
             from openalgo import api as openalgo_api
 
@@ -974,41 +1709,9 @@ class TelegramBotService:
             test_response = await loop.run_in_executor(None, test_client.funds)
 
             if test_response and test_response.get("status") == "success":
-                # Valid credentials, save them
-                # Get the actual OpenAlgo username from the API key
-                openalgo_username = None
-                try:
-                    openalgo_username = get_username_by_apikey(api_key)
-                    logger.info(f"API key lookup returned: '{openalgo_username}'")
-                except Exception as e:
-                    logger.exception(f"Error getting username from API key: {e}")
-
-                # If we couldn't get username from API key, try to extract from response
-                if not openalgo_username and test_response.get("data"):
-                    # Some brokers return username in the funds response
-                    data = test_response.get("data", {})
-                    if isinstance(data, dict):
-                        openalgo_username = (
-                            data.get("username") or data.get("user_id") or data.get("client_id")
-                        )
-                        if openalgo_username:
-                            logger.info(f"Got username from funds response: {openalgo_username}")
-
-                # Log for debugging
                 logger.info(
                     f"Linking Telegram user {user.id} (@{user.username}) with OpenAlgo username: '{openalgo_username}'"
                 )
-
-                # If we still can't get username, DON'T use telegram username with @
-                # Use a proper fallback
-                if not openalgo_username:
-                    # Try to get from session or use telegram ID
-                    openalgo_username = f"user_{user.id}"
-                    logger.warning(
-                        f"Could not get OpenAlgo username, using fallback: {openalgo_username}"
-                    )
-                else:
-                    logger.info(f"Successfully retrieved OpenAlgo username: {openalgo_username}")
 
                 # Determine broker for currency symbol selection
                 broker_name = get_broker_name(api_key) or "default"
@@ -1068,6 +1771,146 @@ class TelegramBotService:
             )
 
         log_command(user.id, "unlink", update.effective_chat.id)
+
+    async def cmd_pair(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Handle /pair: pair this account with the trader's agent, with a code from OpenAlgo."""
+        from services.agent import telegram_chat
+
+        user, chat, message = update.effective_user, update.effective_chat, update.message
+        if user is None or chat is None or message is None:
+            return
+        label = telegram_chat.label_of(user.username, user.full_name, user.id)
+        try:
+            reply = await self._in_app_world(
+                telegram_chat.pair_reply,
+                str(user.id),
+                str(chat.id),
+                chat.type,
+                label,
+                " ".join(context.args or []),
+                timeout=15,
+            )
+        except Exception:
+            logger.exception("Could not pair a Telegram account")
+            reply = "OpenAlgo could not pair this account. Try again in a moment."
+        await message.reply_text(reply)
+        log_command(user.id, "pair", chat.id)
+
+    async def cmd_unpair(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Handle /unpair: this account no longer reaches the trader's agent."""
+        from services.agent import telegram_chat
+
+        user, chat, message = update.effective_user, update.effective_chat, update.message
+        if user is None or chat is None or message is None:
+            return
+        try:
+            reply = await self._in_app_world(telegram_chat.unpair_reply, str(user.id), timeout=15)
+        except Exception:
+            logger.exception("Could not unpair a Telegram account")
+            reply = telegram_chat.NOT_UNPAIRED
+        await message.reply_text(reply)
+        log_command(user.id, "unpair", chat.id)
+
+    async def on_agent_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """A message that is not a command goes to the trader's bot, if this account is paired."""
+        from services.agent import telegram_chat
+
+        user, chat, message = update.effective_user, update.effective_chat, update.message
+        if user is None or chat is None or message is None or not message.text:
+            return
+        label = telegram_chat.label_of(user.username, user.full_name, user.id)
+        try:
+            await self._in_app_world(
+                telegram_chat.on_message,
+                str(user.id),
+                str(chat.id),
+                chat.type,
+                label,
+                message.text,
+                timeout=15,
+                offload=False,
+            )
+        except Exception:
+            logger.exception("Could not hand a Telegram message to the agent")
+
+    async def _agent_reply(self, update: Update, reply_of, *args) -> None:
+        user, chat, message = update.effective_user, update.effective_chat, update.message
+        if user is None or chat is None or message is None:
+            return
+        try:
+            reply = await self._in_app_world(
+                reply_of, str(user.id), str(chat.id), *args, timeout=15
+            )
+        except Exception:
+            logger.exception("Could not answer an agent command from Telegram")
+            return
+        await message.reply_text(reply)
+
+    async def cmd_new(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Handle /new: the next message starts a new chat with the bot."""
+        from services.agent import telegram_chat
+
+        await self._agent_reply(update, telegram_chat.new_chat_reply)
+
+    async def cmd_stop(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Handle /stop: stop the bot's answer."""
+        from services.agent import telegram_chat
+
+        await self._agent_reply(update, telegram_chat.stop_reply)
+
+    async def cmd_usage(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Handle /usage: this week's agent usage report."""
+        from services.agent import telegram_chat
+
+        await self._agent_reply(update, telegram_chat.usage_reply)
+
+    async def cmd_bots(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Handle /bots: one button per bot the trader can talk to."""
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+        from services.agent import telegram_chat
+
+        user, chat, message = update.effective_user, update.effective_chat, update.message
+        if user is None or chat is None or message is None:
+            return
+        try:
+            listed = await self._in_app_world(
+                telegram_chat.bots_reply, str(user.id), str(chat.id), timeout=15
+            )
+        except Exception:
+            logger.exception("Could not list the bots for Telegram")
+            return
+        keyboard = [
+            [InlineKeyboardButton(name, callback_data=data)] for name, data in listed.buttons
+        ]
+        await message.reply_text(
+            listed.text, reply_markup=InlineKeyboardMarkup(keyboard) if keyboard else None
+        )
+
+    async def agent_button(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """An agent button: a /bots choice, or Approve or Deny on a call waiting on the trader."""
+        from services.agent import telegram_chat
+
+        query = update.callback_query
+        if query is None or query.message is None or query.data is None:
+            return
+        await query.answer()
+        try:
+            reply = await self._in_app_world(
+                telegram_chat.button_reply,
+                str(query.from_user.id),
+                str(query.message.chat.id),
+                query.data,
+                getattr(query.message, "text", None) or "",
+                timeout=30,
+            )
+        except Exception:
+            logger.exception("Could not answer an agent button from Telegram")
+            return
+        if telegram_chat.buttons_open(query.data):
+            await query.edit_message_text(reply, reply_markup=query.message.reply_markup)
+            return
+        await query.edit_message_text(reply)
 
     async def cmd_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle /status command"""
@@ -1172,7 +2015,9 @@ class TelegramBotService:
             try:
                 price = float(order.get("price", 0))
                 price_str = (
-                    "Market" if price == 0 and order.get("pricetype") == "MARKET" else f"{cs}{price}"
+                    "Market"
+                    if price == 0 and order.get("pricetype") == "MARKET"
+                    else f"{cs}{price}"
                 )
             except (ValueError, TypeError):
                 price_str = f"{cs}{order.get('price', 0)}"
@@ -1858,7 +2703,7 @@ class TelegramBotService:
 
         log_command(user.id, "menu", update.effective_chat.id)
 
-    def _format_orderbook(self, response: dict, cs: str = '₹') -> str:
+    def _format_orderbook(self, response: dict, cs: str = "₹") -> str:
         """Format orderbook response into message"""
         if not response or response.get("status") != "success":
             return "Failed to fetch orderbook"
@@ -1898,7 +2743,7 @@ class TelegramBotService:
             message += f"_... and {len(orders) - 10} more orders_"
         return message
 
-    def _format_tradebook(self, response: dict, cs: str = '₹') -> str:
+    def _format_tradebook(self, response: dict, cs: str = "₹") -> str:
         """Format tradebook response into message"""
         if not response or response.get("status") != "success":
             return "Failed to fetch tradebook"
@@ -1928,7 +2773,7 @@ class TelegramBotService:
             message += f"_... and {len(trades) - 10} more trades_"
         return message
 
-    def _format_positions(self, response: dict, cs: str = '₹') -> str:
+    def _format_positions(self, response: dict, cs: str = "₹") -> str:
         """Format positions response into message"""
         if not response or response.get("status") != "success":
             return "Failed to fetch positions"
@@ -1955,7 +2800,7 @@ class TelegramBotService:
             message += f"_... and {len(active_positions) - 10} more positions_"
         return message
 
-    def _format_holdings(self, response: dict, cs: str = '₹') -> str:
+    def _format_holdings(self, response: dict, cs: str = "₹") -> str:
         """Format holdings response into message"""
         if not response or response.get("status") != "success":
             return "Failed to fetch holdings"
@@ -1978,7 +2823,7 @@ class TelegramBotService:
             message += f"_... and {len(holdings) - 10} more holdings_"
         return message
 
-    def _format_funds(self, response: dict, cs: str = '₹') -> str:
+    def _format_funds(self, response: dict, cs: str = "₹") -> str:
         """Format funds response into message"""
         if not response or response.get("status") != "success":
             return "Failed to fetch funds"
@@ -1999,7 +2844,7 @@ class TelegramBotService:
             f"Total: {cs}{(available + collateral):,.2f}"
         )
 
-    def _format_pnl_funds(self, response: dict, cs: str = '₹') -> str:
+    def _format_pnl_funds(self, response: dict, cs: str = "₹") -> str:
         """Format P&L from the funds response (realized + unrealized + total).
 
         Shared by the /pnl command and the menu P&L button so both report the
@@ -2091,15 +2936,16 @@ class TelegramBotService:
         if not telegram_user:
             await update.message.reply_text("Please link your account first using /link")
             return
-
-        from blueprints.python_strategy import RUNNING_STRATEGIES, STRATEGY_CONFIGS
+        # Stopping a strategy acts on this server, not through the API key.
+        if not _linked_owner(user.id):
+            await update.message.reply_text(LINK_AGAIN_MESSAGE)
+            return
 
         # Snapshot the running strategies (id, display name) at the moment of invocation.
         # Using user_data for index→id mapping keeps callback_data within Telegram's 64-byte cap.
-        running = [
-            (sid, STRATEGY_CONFIGS.get(sid, {}).get("name", sid))
-            for sid in list(RUNNING_STRATEGIES.keys())
-        ]
+        running = await self._in_app_world(
+            _running_python_strategies, timeout=STRATEGY_CALL_TIMEOUT_SECONDS, offload=False
+        )
 
         if not running:
             await update.message.reply_text(
@@ -2115,12 +2961,8 @@ class TelegramBotService:
             [InlineKeyboardButton(f"{name}", callback_data=f"spy_{idx}")]
             for idx, (_, name) in enumerate(running)
         ]
-        keyboard.append(
-            [InlineKeyboardButton("Stop All", callback_data="spy_all")]
-        )
-        keyboard.append(
-            [InlineKeyboardButton("Cancel", callback_data="cancel_action")]
-        )
+        keyboard.append([InlineKeyboardButton("Stop All", callback_data="spy_all")])
+        keyboard.append([InlineKeyboardButton("Cancel", callback_data="cancel_action")])
         reply_markup = InlineKeyboardMarkup(keyboard)
 
         await update.message.reply_text(
@@ -2142,6 +2984,10 @@ class TelegramBotService:
 
         if not telegram_user:
             await update.message.reply_text("Please link your account first using /link")
+            return
+        # The mode is this server's own setting, not something the API key decides.
+        if not _linked_owner(user.id):
+            await update.message.reply_text(LINK_AGAIN_MESSAGE)
             return
 
         from database.settings_db import get_analyze_mode
@@ -2186,6 +3032,14 @@ class TelegramBotService:
         # Handle cancel action
         if callback_data == "cancel_action":
             await query.edit_message_text("Action cancelled.")
+            return
+
+        # The buttons that act on this server are checked here, at the press,
+        # and not only where the command offered them: in a group any member
+        # who sees a button can press it, and the link or the API key can
+        # change between the command and the press.
+        if _acts_on_this_server(callback_data) and not _linked_owner(user.id):
+            await query.edit_message_text(LINK_AGAIN_MESSAGE)
             return
 
         # Handle close all positions confirmation
@@ -2257,17 +3111,25 @@ class TelegramBotService:
 
             stop_msg = ""
             try:
-                from blueprints.python_strategy import RUNNING_STRATEGIES, stop_strategy_process
-
-                running_ids = list(RUNNING_STRATEGIES.keys())
+                running_ids = [
+                    sid
+                    for sid, _name in await self._in_app_world(
+                        _running_python_strategies,
+                        timeout=STRATEGY_CALL_TIMEOUT_SECONDS,
+                        offload=False,
+                    )
+                ]
                 if not running_ids:
                     stop_msg = "ℹ No Python strategies were running."
                 else:
-                    loop = asyncio.get_event_loop()
                     stopped, failed = 0, 0
                     for sid in running_ids:
                         try:
-                            ok, _ = await loop.run_in_executor(None, stop_strategy_process, sid)
+                            ok, _ = await self._in_app_world(
+                                _stop_python_strategy,
+                                sid,
+                                timeout=STRATEGY_CALL_TIMEOUT_SECONDS,
+                            )
                             if ok:
                                 stopped += 1
                             else:
@@ -2300,9 +3162,7 @@ class TelegramBotService:
 
             stoppy_list = context.user_data.get("stoppy_list", [])
             if idx < 0 or idx >= len(stoppy_list):
-                await query.edit_message_text(
-                    "Selection expired. Please run /stoppython again."
-                )
+                await query.edit_message_text("Selection expired. Please run /stoppython again.")
                 return
 
             sid, name = stoppy_list[idx]
@@ -2324,9 +3184,7 @@ class TelegramBotService:
             stoppy_list = context.user_data.get("stoppy_list", [])
             count = len(stoppy_list)
             if count == 0:
-                await query.edit_message_text(
-                    "Selection expired. Please run /stoppython again."
-                )
+                await query.edit_message_text("Selection expired. Please run /stoppython again.")
                 return
 
             keyboard = [
@@ -2354,18 +3212,15 @@ class TelegramBotService:
 
             stoppy_list = context.user_data.get("stoppy_list", [])
             if idx < 0 or idx >= len(stoppy_list):
-                await query.edit_message_text(
-                    "Selection expired. Please run /stoppython again."
-                )
+                await query.edit_message_text("Selection expired. Please run /stoppython again.")
                 return
 
             sid, name = stoppy_list[idx]
             await query.edit_message_text(f"Stopping *{name}*...", parse_mode=ParseMode.MARKDOWN)
             try:
-                from blueprints.python_strategy import stop_strategy_process
-
-                loop = asyncio.get_event_loop()
-                ok, msg = await loop.run_in_executor(None, stop_strategy_process, sid)
+                ok, msg = await self._in_app_world(
+                    _stop_python_strategy, sid, timeout=STRATEGY_CALL_TIMEOUT_SECONDS
+                )
                 emoji = "[OK]" if ok else "[FAILED]"
                 await context.bot.send_message(
                     chat_id=chat_id,
@@ -2386,19 +3241,27 @@ class TelegramBotService:
         if callback_data == "csy_all":
             await query.edit_message_text("Stopping all running strategies...")
             try:
-                from blueprints.python_strategy import RUNNING_STRATEGIES, stop_strategy_process
-
-                running_ids = list(RUNNING_STRATEGIES.keys())
+                running_ids = [
+                    sid
+                    for sid, _name in await self._in_app_world(
+                        _running_python_strategies,
+                        timeout=STRATEGY_CALL_TIMEOUT_SECONDS,
+                        offload=False,
+                    )
+                ]
                 if not running_ids:
                     await context.bot.send_message(
                         chat_id=chat_id, text="ℹ No Python strategies were running."
                     )
                 else:
-                    loop = asyncio.get_event_loop()
                     stopped, failed = 0, 0
                     for sid in running_ids:
                         try:
-                            ok, _ = await loop.run_in_executor(None, stop_strategy_process, sid)
+                            ok, _ = await self._in_app_world(
+                                _stop_python_strategy,
+                                sid,
+                                timeout=STRATEGY_CALL_TIMEOUT_SECONDS,
+                            )
                             if ok:
                                 stopped += 1
                             else:
@@ -2426,16 +3289,44 @@ class TelegramBotService:
         # Handle mode toggle
         if callback_data in ("mode_live", "mode_analyze"):
             try:
-                from database.settings_db import get_analyze_mode, set_analyze_mode
+                from services.analyzer_service import MODE_BUSY_MESSAGE, apply_analyze_mode
+                from utils import runtime
+                from utils.keyed_locks import LockBusy
 
-                new_mode = callback_data == "mode_analyze"
-                loop = asyncio.get_event_loop()
-                await loop.run_in_executor(None, set_analyze_mode, new_mode)
-
-                # Sync mode to frontend via SocketIO
+                requested = callback_data == "mode_analyze"
+                # Under gthread, the same one step the web toggle takes: write
+                # the mode and start or stop the sandbox engine and square-off
+                # to match, under the analyzer mode lock. Writing the mode alone
+                # left sandbox mode with no engine, so its SL and LIMIT orders
+                # never filled. Under eventlet and the dev server the button
+                # writes the mode only, as it always has: gthread is opt-in, and
+                # an install that has not chosen it sees no change in what the
+                # sandbox does. Either way the call runs where the web app's
+                # code runs (on the hub under eventlet, see _in_app_world).
+                change = (
+                    apply_analyze_mode if runtime.gthread_active() else _write_analyze_mode_only
+                )
                 try:
-                    from extensions import socketio
-                    socketio.emit("app_mode_changed", {"analyze_mode": new_mode})
+                    new_mode = await self._in_app_world(
+                        change, requested, timeout=MODE_CHANGE_TIMEOUT_SECONDS
+                    )
+                except LockBusy:
+                    await query.edit_message_text(MODE_BUSY_MESSAGE)
+                    log_command(user.id, callback_data, chat_id)
+                    return
+                except TimeoutError:
+                    logger.warning("Telegram mode change did not finish in time")
+                    await query.edit_message_text(MODE_CHANGE_SLOW_MESSAGE)
+                    log_command(user.id, callback_data, chat_id)
+                    return
+
+                # Sync mode to frontend via SocketIO. This runs on the bot's real
+                # thread, so the emit goes through the helper that hands it to
+                # the hub under eventlet instead of touching green queues here.
+                try:
+                    from extensions import emit_from_any_thread
+
+                    emit_from_any_thread("app_mode_changed", {"analyze_mode": new_mode})
                 except Exception:
                     pass
 
@@ -2593,7 +3484,9 @@ class TelegramBotService:
                         # Add small delay to avoid rate limits
                         await asyncio.sleep(0.1)
                 except Exception as e:
-                    logger.exception(f"Failed to send broadcast to {user.get('telegram_id')}: {str(e)}")
+                    logger.exception(
+                        f"Failed to send broadcast to {user.get('telegram_id')}: {str(e)}"
+                    )
                     fail_count += 1
 
             logger.debug(f"Broadcast complete: {success_count} success, {fail_count} failed")

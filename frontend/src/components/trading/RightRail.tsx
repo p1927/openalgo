@@ -8,40 +8,15 @@
  * closes it.
  */
 
-import { Bot, List, Table2 } from 'lucide-react'
 import { useEffect, useRef } from 'react'
+import { TerminalGlyph } from '@/lib/trading/glyphs'
 import { cn } from '@/lib/utils'
-import { RAIL_BTN, RAIL_BTN_ON, RAIL_ICON_STROKE, RailTip } from './railStyles'
+import { type PanelId, RAIL_PANELS } from './railPanels'
+import { RAIL_BTN, RAIL_BTN_ON, RAIL_GLYPH_PX, RAIL_GROUND } from './railStyles'
+import { Tip } from './Tip'
 
-const PANELS = [
-  // A plain list and a table. Nothing here is a metaphor: the watchlist is a
-  // list of instruments and the option chain is a table of strikes. The
-  // assistant is the one thing on the rail that is not a view of the market,
-  // so it is last rather than wedged between two that are.
-  { id: 'watchlist', label: 'Watchlist', icon: List },
-  { id: 'options', label: 'Option chain', icon: Table2 },
-  { id: 'agent', label: 'Assistant', icon: Bot },
-] as const
-
-/**
- * Which panel the rail is showing, or null when the workspace is all chart.
- *
- * Derived from the list rather than written beside it, so adding a panel is
- * one entry above and nothing else: the page that restores a remembered panel
- * and the page that renders one both narrow through this union.
- */
-export type PanelId = (typeof PANELS)[number]['id']
-
-/**
- * Whether a remembered value still names a panel.
- *
- * Storage outlives a release, so a panel that is renamed or removed leaves a
- * string behind that no longer resolves. Exported so the page reopening a
- * panel checks the same list the rail renders.
- */
-export function isPanelId(value: string | null): value is PanelId {
-  return PANELS.some((panel) => panel.id === value)
-}
+// Re-exported, so whatever names a panel imports it with the rail itself.
+export { isPanelId, type PanelId } from './railPanels'
 
 interface Props {
   active: PanelId | null
@@ -68,33 +43,43 @@ export function RightRail({ active, onSelect }: Props) {
   }, [active])
 
   return (
-    <div className="flex w-10 shrink-0 flex-col items-center gap-0.5 no-scrollbar overflow-y-auto border-l bg-background/40 py-1">
-      {PANELS.map(({ id, label, icon: Icon }) => {
+    <div className={cn('oa-rail border-l py-1', RAIL_GROUND)}>
+      {RAIL_PANELS.map(({ id, label, icon, hint }) => {
         const isOpen = active === id
         return (
-          <div key={id} className="group relative">
-            <button
-              type="button"
-              ref={(node) => {
-                buttonsRef.current[id] = node
-              }}
-              // Clicking the open panel's own button closes it. The rail is the
-              // only way back to a full-width chart, so the button that opened
-              // a panel has to be the button that puts it away.
-              onClick={() => onSelect(isOpen ? null : id)}
-              className={cn(RAIL_BTN, isOpen && RAIL_BTN_ON)}
-              aria-label={label}
-              aria-expanded={isOpen}
-              // Only while the panel exists. Pointing aria-controls at an id
-              // that is not in the document is worse than omitting it.
-              aria-controls={isOpen ? `oa-panel-${id}` : undefined}
-            >
-              <Icon className="h-[18px] w-[18px]" strokeWidth={RAIL_ICON_STROKE} />
-            </button>
-            {/* Opens left: this rail is against the viewport edge, so a tip
-                opening right would be clipped. */}
-            <RailTip text={label} chord={isOpen ? 'Esc' : undefined} side="left" />
-          </div>
+          <Tip
+            key={id}
+            side="left"
+            tip={{ title: label, chord: isOpen ? 'Esc' : undefined, sub: isOpen ? 'Close' : hint }}
+          >
+            <div className="group relative">
+              <button
+                type="button"
+                ref={(node) => {
+                  buttonsRef.current[id] = node
+                }}
+                // Clicking the open panel's own button closes it. The rail is the
+                // only way back to a full-width chart, so the button that opened
+                // a panel has to be the button that puts it away.
+                onClick={() => onSelect(isOpen ? null : id)}
+                // The open panel's button sits on the accent's soft ground with
+                // no edge, in every look. The utilities outrank the rail
+                // stylesheet's selected state, which is shared with the
+                // drawing rail.
+                className={cn(
+                  RAIL_BTN,
+                  isOpen && [RAIL_BTN_ON, 'border-transparent bg-brand-soft']
+                )}
+                aria-label={label}
+                aria-expanded={isOpen}
+                // Only while the panel exists. Pointing aria-controls at an id
+                // that is not in the document is worse than omitting it.
+                aria-controls={isOpen ? `oa-panel-${id}` : undefined}
+              >
+                <TerminalGlyph icon={icon} size={RAIL_GLYPH_PX} />
+              </button>
+            </div>
+          </Tip>
         )
       })}
     </div>

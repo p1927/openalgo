@@ -243,7 +243,10 @@ export function ResearchContextPanel({
               </div>
               <ul className="space-y-1.5">
                 {scenarios.slice(0, 4).map((sc, i) => (
-                  <li key={`${sc.name}-${i}`} className="rounded-lg border bg-background/40 px-3 py-2">
+                  <li
+                    key={`${sc.name}-${i}`}
+                    className="rounded-lg border bg-background/40 px-3 py-2"
+                  >
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium capitalize">
                         {(sc.name || `scenario ${i + 1}`).replace(/_/g, ' ')}

@@ -268,12 +268,6 @@ def test_trade_plan_reads_the_declared_hub_and_refuses_to_guess(monkeypatch, tmp
     assert trade_plan._safe_plan_path("a/../b") is None
 
 
-def test_default_valid_brokers_sample_has_no_production_caller() -> None:
-    from utils import broker_registry
-
-    assert not hasattr(broker_registry, "default_valid_brokers_sample")  # only a test read it
-
-
 # ---- MCP: a polled debate tool must not start a second run -----------------------------------
 
 

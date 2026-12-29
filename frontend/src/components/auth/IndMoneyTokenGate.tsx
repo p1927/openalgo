@@ -1,11 +1,12 @@
 import { AlertCircle, AlertTriangle, Eye, EyeOff, Info, Loader2, ShieldCheck } from 'lucide-react'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { API_BASE_URL } from '@/api/basePath'
+import { fetchCSRFToken } from '@/api/client'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { API_BASE_URL, fetchCSRFToken } from '@/api/client'
 
 type Health = { status?: string; checked_at?: string }
 type ServiceNote = { phase: string; label: string; code: string; message: string }
@@ -27,7 +28,9 @@ export function IndMoneyTokenGate({ children }: { children: ReactNode }) {
 
   const check = useCallback(async () => {
     try {
-      const response = await fetch(`${API_BASE_URL}/api/broker/indmoney-recorder-token`, { credentials: 'include' })
+      const response = await fetch(`${API_BASE_URL}/api/broker/indmoney-recorder-token`, {
+        credentials: 'include',
+      })
       if (response.ok) setHealth((await response.json()).data)
     } catch {
       // An unavailable check must never lock a user out of OpenAlgo.
@@ -50,14 +53,18 @@ export function IndMoneyTokenGate({ children }: { children: ReactNode }) {
     try {
       const csrf = await fetchCSRFToken()
       const response = await fetch(`${API_BASE_URL}/api/broker/indmoney-recorder-token`, {
-        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
         body: JSON.stringify({ token: pasted }),
       })
       const data = await response.json()
       if (response.ok && data.status === 'success') {
         setToken('')
         setHealth(data.data)
-        setMessage('Connection verified. Recorder and Vibe-Trading agent both synced. Opening your dashboard…')
+        setMessage(
+          'Connection verified. Recorder and Vibe-Trading agent both synced. Opening your dashboard…'
+        )
       } else if (data.status === 'degraded') {
         // The token itself was already confirmed valid against INDmoney (save_root_token
         // returns 422 before this point otherwise) — what's degraded is one or more
@@ -65,9 +72,14 @@ export function IndMoneyTokenGate({ children }: { children: ReactNode }) {
         // state (unmasked, kept only in memory) so "Check again" can retry the same reload
         // without asking the user to re-paste it.
         if (data.data?.status) setHealth(data.data)
-        setMessage('Token verified and applied to OpenAlgo. Some other services need attention before they pick it up:')
+        setMessage(
+          'Token verified and applied to OpenAlgo. Some other services need attention before they pick it up:'
+        )
         setNotes(data.notes || [])
-      } else setMessage(data.message || 'The token could not be verified. Paste a fresh token and try again.')
+      } else
+        setMessage(
+          data.message || 'The token could not be verified. Paste a fresh token and try again.'
+        )
     } catch {
       setMessage('Could not reach OpenAlgo. Please try again.')
     } finally {
@@ -83,44 +95,131 @@ export function IndMoneyTokenGate({ children }: { children: ReactNode }) {
         <div className="flex flex-col items-center justify-between gap-8 lg:flex-row lg:gap-16">
           <Card className="order-1 w-full max-w-xl shadow-xl lg:order-2">
             <CardHeader className="text-center">
-              <div className="mb-4 flex justify-center"><img src={`${import.meta.env.BASE_URL}logo.png`} alt="OpenAlgo" className="h-20 w-20" /></div>
+              <div className="mb-4 flex justify-center">
+                <img
+                  src={`${import.meta.env.BASE_URL}logo.png`}
+                  alt="OpenAlgo"
+                  className="h-20 w-20"
+                />
+              </div>
               <CardTitle className="text-2xl">Refresh access token</CardTitle>
               <CardDescription>Reconnect IndMoney live market data</CardDescription>
             </CardHeader>
-            <CardContent><div className="space-y-4">
-              {expired ? (
-                <div className="space-y-2"><Label htmlFor="indmoney-token">IndMoney access token</Label><div className="relative"><Input id="indmoney-token" value={token} type={showToken ? 'text' : 'password'} autoComplete="off" className="pr-10 font-mono text-xs" placeholder="Paste your access token" onChange={(e) => setToken(e.target.value)} onPaste={(e) => { const value = e.clipboardData.getData('text'); window.setTimeout(() => void applyPaste(value), 0) }} /><Button type="button" variant="ghost" size="icon" className="absolute right-0 top-0 h-full px-3 hover:bg-transparent" onClick={() => setShowToken((value) => !value)} aria-label={showToken ? 'Hide access token' : 'Show access token'}>{showToken ? <EyeOff className="h-4 w-4 text-muted-foreground" /> : <Eye className="h-4 w-4 text-muted-foreground" />}</Button></div></div>
-              ) : null}
-              {message ? <Alert variant={message.startsWith('Connection verified') ? 'default' : hasNotes ? 'default' : 'destructive'}><AlertCircle className="h-4 w-4" /><AlertDescription>{message}</AlertDescription></Alert> : null}
-              {hasNotes ? (
-                <div className="space-y-2">
-                  {notes.map((note) => (
-                    <Alert key={note.phase} variant="destructive">
-                      <AlertTriangle className="h-4 w-4" />
-                      <AlertTitle>{note.label}</AlertTitle>
-                      <AlertDescription>
-                        {note.code === 'service_not_running'
-                          ? 'Not running — start it, then click "Check again" below.'
-                          : note.message}
-                      </AlertDescription>
-                    </Alert>
-                  ))}
-                </div>
-              ) : null}
-              {expired ? (
-                <Button className="w-full" disabled={!token || working} onClick={() => void applyPaste(token)}>{working ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ShieldCheck className="mr-2 h-4 w-4" />}Verify and continue</Button>
-              ) : (
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <Button className="flex-1" variant="outline" disabled={working || !token} onClick={() => void applyPaste(token)}>{working ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}Check again</Button>
-                  <Button className="flex-1" onClick={() => setDismissed(true)}>Continue to dashboard anyway</Button>
-                </div>
-              )}
-            </div></CardContent>
+            <CardContent>
+              <div className="space-y-4">
+                {expired ? (
+                  <div className="space-y-2">
+                    <Label htmlFor="indmoney-token">IndMoney access token</Label>
+                    <div className="relative">
+                      <Input
+                        id="indmoney-token"
+                        value={token}
+                        type={showToken ? 'text' : 'password'}
+                        autoComplete="off"
+                        className="pr-10 font-mono text-xs"
+                        placeholder="Paste your access token"
+                        onChange={(e) => setToken(e.target.value)}
+                        onPaste={(e) => {
+                          const value = e.clipboardData.getData('text')
+                          window.setTimeout(() => void applyPaste(value), 0)
+                        }}
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+                        onClick={() => setShowToken((value) => !value)}
+                        aria-label={showToken ? 'Hide access token' : 'Show access token'}
+                      >
+                        {showToken ? (
+                          <EyeOff className="h-4 w-4 text-muted-foreground" />
+                        ) : (
+                          <Eye className="h-4 w-4 text-muted-foreground" />
+                        )}
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+                {message ? (
+                  <Alert
+                    variant={
+                      message.startsWith('Connection verified')
+                        ? 'default'
+                        : hasNotes
+                          ? 'default'
+                          : 'destructive'
+                    }
+                  >
+                    <AlertCircle className="h-4 w-4" />
+                    <AlertDescription>{message}</AlertDescription>
+                  </Alert>
+                ) : null}
+                {hasNotes ? (
+                  <div className="space-y-2">
+                    {notes.map((note) => (
+                      <Alert key={note.phase} variant="destructive">
+                        <AlertTriangle className="h-4 w-4" />
+                        <AlertTitle>{note.label}</AlertTitle>
+                        <AlertDescription>
+                          {note.code === 'service_not_running'
+                            ? 'Not running — start it, then click "Check again" below.'
+                            : note.message}
+                        </AlertDescription>
+                      </Alert>
+                    ))}
+                  </div>
+                ) : null}
+                {expired ? (
+                  <Button
+                    className="w-full"
+                    disabled={!token || working}
+                    onClick={() => void applyPaste(token)}
+                  >
+                    {working ? (
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    ) : (
+                      <ShieldCheck className="mr-2 h-4 w-4" />
+                    )}
+                    Verify and continue
+                  </Button>
+                ) : (
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <Button
+                      className="flex-1"
+                      variant="outline"
+                      disabled={working || !token}
+                      onClick={() => void applyPaste(token)}
+                    >
+                      {working ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}Check
+                      again
+                    </Button>
+                    <Button className="flex-1" onClick={() => setDismissed(true)}>
+                      Continue to dashboard anyway
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </CardContent>
           </Card>
           <div className="order-2 max-w-xl flex-1 text-center lg:order-1 lg:text-left">
-            <h1 className="mb-6 text-4xl font-bold lg:text-5xl">Keep your <span className="text-primary">market data</span> connected.</h1>
-            <p className="mb-8 text-lg text-muted-foreground lg:text-xl">Your IndMoney access token expired at the daily rollover. Paste today’s token and OpenAlgo will validate it, apply it to the live recorder and Vibe-Trading agent, and return you to the dashboard.</p>
-            <Alert className="mb-6 text-left"><Info className="h-4 w-4" /><AlertTitle>What happens next?</AlertTitle><AlertDescription>The token is saved to the Trade root configuration, synced to OpenAlgo, the recorder, and the Vibe-Trading agent, and tested against the live INDmoney API before this screen closes.</AlertDescription></Alert>
+            <h1 className="mb-6 text-4xl font-bold lg:text-5xl">
+              Keep your <span className="text-primary">market data</span> connected.
+            </h1>
+            <p className="mb-8 text-lg text-muted-foreground lg:text-xl">
+              Your IndMoney access token expired at the daily rollover. Paste today’s token and
+              OpenAlgo will validate it, apply it to the live recorder and Vibe-Trading agent, and
+              return you to the dashboard.
+            </p>
+            <Alert className="mb-6 text-left">
+              <Info className="h-4 w-4" />
+              <AlertTitle>What happens next?</AlertTitle>
+              <AlertDescription>
+                The token is saved to the Trade root configuration, synced to OpenAlgo, the
+                recorder, and the Vibe-Trading agent, and tested against the live INDmoney API
+                before this screen closes.
+              </AlertDescription>
+            </Alert>
           </div>
         </div>
       </div>

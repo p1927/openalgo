@@ -51,7 +51,15 @@ from typing import TYPE_CHECKING, Any
 from agno.exceptions import RetryAgentRun
 
 from services.agent.prompts import ASSISTANT_NAME, wrap_tool_result
-from services.agent.tools.base import OpenAlgoToolkit
+from services.agent.tools import snapshot_cards
+from services.agent.tools.base import (
+    SERVICE_BUSY_MESSAGE,
+    OpenAlgoToolkit,
+    _HubTimeout,
+    call_service,
+)
+from services.agent.tools.order_vocab import canonical_product
+from utils import real_threading
 from utils.constants import VALID_EXCHANGES, VALID_PRODUCT_TYPES
 from utils.logging import get_logger
 
@@ -84,6 +92,10 @@ _MODE_ANALYZE = "analyze"
 _ANALYZE_NOTE = (
     "Analyzer mode is on, so these are sandbox figures and not the live broker account. "
     "Say so when you report them."
+)
+_PAPER_NOTE = (
+    "This bot trades on paper, so these are sandbox figures and not the live broker "
+    "account. Say so when you report them."
 )
 
 _UNEXPECTED_SHAPE_NOTE = (
@@ -150,6 +162,16 @@ def _split_book(
         return [], {}, True
 
     return [], {"data": data}, False
+
+
+#: The bot switch that governs every read of the account, whichever toolkit makes it.
+ACCOUNT_TOOLKIT = "account"
+
+
+def account_allowed(context: Any) -> bool:
+    """Whether the run's bot has its account tools on."""
+    allowed = getattr(context, "toolkits", None)
+    return allowed is None or ACCOUNT_TOOLKIT in allowed
 
 
 def looks_flat(quantity: Any) -> bool:
@@ -262,7 +284,7 @@ class AccountToolkit(OpenAlgoToolkit):
         if payload.get("currency") is None:
             payload.pop("currency")
         if payload["mode"] == _MODE_ANALYZE:
-            payload["mode_note"] = _ANALYZE_NOTE
+            payload["mode_note"] = _PAPER_NOTE if self.paper else _ANALYZE_NOTE
         return payload
 
     def _result(self, tool: str, payload: Mapping[str, Any], **labels: Any) -> str:
@@ -377,7 +399,7 @@ class AccountToolkit(OpenAlgoToolkit):
 
     # -- tools ---------------------------------------------------------------
 
-    def get_funds(self) -> str:
+    def get_funds(self, display: bool = True) -> str:
         """Fetch the account's cash, collateral, used margin and P&L.
 
         Use this for any question about buying power, available balance, margin
@@ -396,6 +418,9 @@ class AccountToolkit(OpenAlgoToolkit):
         field in the result says which. Never present a sandbox balance as the
         operator's real money.
 
+        Args:
+            display: No card when false.
+
         Returns:
             JSON carrying ``mode``, ``currency`` and the ``funds`` object.
         """
@@ -411,9 +436,14 @@ class AccountToolkit(OpenAlgoToolkit):
                 "The broker returned no fund figures. That is an empty answer rather than an "
                 "error; say the balance could not be read rather than reporting zero."
             )
-        return self._result("get_funds", result)
+        return snapshot_cards.show(
+            self,
+            snapshot_cards.Asked("get_funds", "funds", {}),
+            text=self._result("get_funds", result),
+            display=display,
+        )
 
-    def get_positions(self) -> str:
+    def get_positions(self, display: bool = True) -> str:
         """Fetch every open intraday and carry position for the trading day.
 
         Use this for "what am I holding", "what is my P&L", "am I long or short
@@ -431,6 +461,9 @@ class AccountToolkit(OpenAlgoToolkit):
         Figures reflect the platform's current mode; in analyzer mode these are
         sandbox positions, and the ``mode`` field says so.
 
+        Args:
+            display: No card when false.
+
         Returns:
             JSON carrying ``mode``, ``count`` and the ``positions`` list.
         """
@@ -438,7 +471,7 @@ class AccountToolkit(OpenAlgoToolkit):
 
         payload = self.service_call(get_positionbook)
         rows, extras, recognised = _split_book(payload)
-        return self._book_result(
+        text = self._book_result(
             "get_positions",
             "positions",
             rows,
@@ -446,8 +479,11 @@ class AccountToolkit(OpenAlgoToolkit):
             recognised,
             "There are no open positions. The position book is empty, so the operator is flat.",
         )
+        return snapshot_cards.show(
+            self, snapshot_cards.Asked("get_positions", "positions", {}), text=text, display=display
+        )
 
-    def get_holdings(self) -> str:
+    def get_holdings(self, display: bool = True) -> str:
         """Fetch the delivery portfolio: shares held beyond the trading day.
 
         Use this for "what is in my portfolio", long-term P&L, and any question
@@ -466,6 +502,9 @@ class AccountToolkit(OpenAlgoToolkit):
         Figures reflect the platform's current mode; in analyzer mode these are
         sandbox holdings, and the ``mode`` field says so.
 
+        Args:
+            display: No card when false.
+
         Returns:
             JSON carrying ``mode``, ``count``, the ``holdings`` list and
             ``statistics``.
@@ -474,7 +513,7 @@ class AccountToolkit(OpenAlgoToolkit):
 
         payload = self.service_call(get_holdings)
         rows, extras, recognised = _split_book(payload, "holdings")
-        return self._book_result(
+        text = self._book_result(
             "get_holdings",
             "holdings",
             rows,
@@ -482,8 +521,11 @@ class AccountToolkit(OpenAlgoToolkit):
             recognised,
             "There are no holdings. The delivery portfolio is empty.",
         )
+        return snapshot_cards.show(
+            self, snapshot_cards.Asked("get_holdings", "holdings", {}), text=text, display=display
+        )
 
-    def get_orderbook(self) -> str:
+    def get_orderbook(self, display: bool = True) -> str:
         """Fetch every order placed today, whatever state it ended in.
 
         Use this for "what orders did I place", "is my order filled", "what was
@@ -504,6 +546,9 @@ class AccountToolkit(OpenAlgoToolkit):
         Figures reflect the platform's current mode; in analyzer mode this is
         the sandbox order book, and the ``mode`` field says so.
 
+        Args:
+            display: No card when false.
+
         Returns:
             JSON carrying ``mode``, ``count``, the ``orders`` list and
             ``statistics``.
@@ -512,13 +557,19 @@ class AccountToolkit(OpenAlgoToolkit):
 
         payload = self.service_call(get_orderbook)
         rows, extras, recognised = _split_book(payload, "orders")
-        return self._book_result(
+        text = self._book_result(
             "get_orderbook",
             "orders",
             rows,
             extras,
             recognised,
             "No orders were placed today. The order book is empty.",
+        )
+        return snapshot_cards.show(
+            self,
+            snapshot_cards.Asked("get_orderbook", "order_book", {}),
+            text=text,
+            display=display,
         )
 
     def get_tradebook(self) -> str:
@@ -565,8 +616,11 @@ class AccountToolkit(OpenAlgoToolkit):
         reports zero.
 
         The result carries the ``quantity`` for that contract. Positive is long,
-        negative is short, and zero means there is no open position in it, which
-        is a real answer and not a failure. Figures reflect the platform's
+        negative is short, and zero means the position service reported no open
+        quantity for that exact symbol, exchange and product. Zero is not a
+        failure, but some brokers report positions as flat when they are not,
+        so check ``get_positions`` before telling the operator they hold
+        nothing. Figures reflect the platform's
         current mode; in analyzer mode this is the sandbox position, and the
         ``mode`` field says so.
 
@@ -593,7 +647,7 @@ class AccountToolkit(OpenAlgoToolkit):
 
         symbol = self._clean("symbol", symbol)
         exchange = self._clean("exchange", exchange)
-        product = self._clean("product", product)
+        product = canonical_product(self._clean("product", product))
 
         if exchange not in _EXCHANGES:
             self.invalid_argument(
@@ -627,13 +681,18 @@ class AccountToolkit(OpenAlgoToolkit):
             quantity=quantity,
         )
         if looks_flat(quantity):
+            # Worded as what the service reported rather than as a fact about
+            # the account: several brokers read every position as flat even
+            # when it is not, and a symbol or product mismatch reads as zero.
             result["note"] = (
-                f"There is no open {product} position in {symbol} on {exchange}. Zero is a real "
-                "answer, not a failure; the operator is flat in this contract."
+                f"The position service reported no open quantity for {symbol} on {exchange} "
+                f"under {product}. That is the answer for this exact symbol, exchange and "
+                "product, not proof the operator holds nothing: check get_positions before "
+                "telling the operator they are flat."
             )
         return self._result("get_open_position", result, symbol=symbol, exchange=exchange)
 
-    def get_order_status(self, order_id: str) -> str:
+    def get_order_status(self, order_id: str | int) -> str:
         """Fetch the current state of one order placed today.
 
         Use this to answer "did my order go through", to check a fill price, or
@@ -663,6 +722,9 @@ class AccountToolkit(OpenAlgoToolkit):
         """
         from services.orderstatus_service import get_order_status
 
+        # A numeric id often arrives as a JSON number; its decimal text is the id.
+        if isinstance(order_id, int) and not isinstance(order_id, bool):
+            order_id = str(order_id)
         order_id = self._clean("order_id", order_id, upper=False)
         label = "orderstatus_service.get_order_status"
 
@@ -671,15 +733,21 @@ class AccountToolkit(OpenAlgoToolkit):
         # answer here: raising on it would have the model report a failure when
         # the truth is simply that no such order exists.
         try:
-            outcome = get_order_status(
-                {"orderid": order_id, "strategy": STRATEGY_LABEL}, api_key=self.api_key
+            outcome = call_service(
+                get_order_status,
+                {"orderid": order_id, "strategy": STRATEGY_LABEL},
+                api_key=self.api_key,
             )
+        except (real_threading.HubQueueFull, _HubTimeout) as exc:
+            logger.warning("Agent tool get_order_status: %s could not run in time", label)
+            raise RetryAgentRun(SERVICE_BUSY_MESSAGE.format(label=label)) from exc
         except Exception as exc:
             logger.exception("Agent tool get_order_status: %s raised", label)
             raise RetryAgentRun(
-                f"{label} raised {type(exc).__name__}: {exc}. "
-                "Check the order id you passed; if it is correct, this is a platform failure and "
-                "you should report it to the user rather than calling the tool again."
+                f"The platform hit an internal error while looking up order {order_id}. Check "
+                "the order id is exactly as the order book shows it; if it is, this is a "
+                "platform failure with the details in the platform's error log, so tell the "
+                "operator rather than calling the tool again."
             ) from exc
 
         if (

@@ -1,14 +1,29 @@
 import base64
 import hashlib
 import http.client
+import json
 import os
 
 import jwt
-from flask import Blueprint, jsonify, make_response, redirect, request, session, url_for
+from flask import Blueprint, g, jsonify, make_response, redirect, request, session, url_for
 from flask import current_app as app
 
 from limiter import limiter  # Import the limiter instance
-from utils.auth_utils import handle_auth_failure, handle_auth_success
+from utils.auth_utils import (
+    begin_broker_login,
+    end_broker_login,
+    handle_auth_failure,
+    handle_auth_success,
+    is_ajax_request,
+    login_error_address,
+)
+from utils.broker_keys import BrokerKeysRefused
+from utils.broker_login import (
+    BrokerLoginRefused,
+    has_pending_login,
+    is_broker_site_post,
+    verify_broker_return,
+)
 from utils.config import (
     get_broker_api_key,
     get_broker_api_secret,
@@ -20,11 +35,13 @@ from utils.logging import get_logger
 # Initialize logger
 logger = get_logger(__name__)
 
-BROKER_API_KEY = get_broker_api_key()
 LOGIN_RATE_LIMIT_MIN = get_login_rate_limit_min()
 LOGIN_RATE_LIMIT_HOUR = get_login_rate_limit_hour()
 
 brlogin_bp = Blueprint("brlogin", __name__, url_prefix="/")
+
+# Broker logins removed from this fork.
+REMOVED_LOGIN_BROKERS = frozenset({"rmoney", "compositedge", "iiflcapital"})
 
 # Broker logins removed from this fork (session-less callbacks that minted the admin session).
 REMOVED_LOGIN_BROKERS = frozenset({"rmoney", "compositedge", "iiflcapital"})
@@ -35,18 +52,174 @@ def ratelimit_handler(e):
     return jsonify(error="Rate limit exceeded"), 429
 
 
+#: Codes the broker login page turns into a message (frontend BrokerSelect).
+#: A code rather than the text, so nobody can put words of their own on the page.
+LOGIN_NOT_STARTED = "login_not_started"
+FORM_EXPIRED = "form_expired"
+
+
+def _refuse_login(code, message, status=403):
+    """Answer a refused broker login: JSON for our pages, the login page otherwise."""
+    from_our_form = request.method == "POST" and not is_broker_site_post(
+        request.view_args.get("broker") if request.view_args else None, request.method
+    )
+    if is_ajax_request() or from_our_form:
+        return jsonify({"status": "error", "code": code, "message": message}), status
+    return redirect(login_error_address(code))
+
+
+def _form_csrf_ok():
+    """Whether a POST from OpenAlgo's broker login form carries a valid CSRF token.
+
+    The callback is exempt from the app-wide CSRF check because two brokers post
+    their answer to it from their own site, so the form posts are checked here.
+    """
+    if not app.config.get("WTF_CSRF_ENABLED", True):
+        return True
+    from flask_wtf.csrf import validate_csrf
+    from wtforms.validators import ValidationError
+
+    token = request.form.get("csrf_token") or request.headers.get("X-CSRFToken")
+    try:
+        validate_csrf(token)
+        return True
+    except ValidationError:
+        return False
+
+
+def _dhan_account_mismatch(keys, reported):
+    """Refuse a Dhan token unless Dhan confirmed it is for the configured client id.
+
+    The Dhan key is saved as ``client_id:::api_key``. A token that works but
+    belongs to a different account must not be stored: orders would reach an
+    account the trader did not configure. With a client id configured, an
+    account Dhan did not report (a failed or incomplete read) is not a match
+    either: the login is refused and can be tried again.
+    """
+    configured = (keys.api_key or "").split(":::")[0].strip() if ":::" in (keys.api_key or "") else ""
+    if not configured:
+        return None
+    if not reported:
+        logger.warning("Refused a Dhan login: Dhan did not confirm which account it is for")
+        return _refuse_login(
+            "account_unverified",
+            "Dhan did not confirm which account this login is for, so it was not stored. "
+            "Log in again.",
+            status=409,
+        )
+    if str(reported).strip() == configured:
+        return None
+    logger.warning("Refused a Dhan login for another account than the configured client id")
+    return _refuse_login(
+        "account_mismatch",
+        "This Dhan login is for a different account than the client ID saved for Dhan. "
+        "Log in with that account, or change the client ID under Broker Configuration.",
+        status=409,
+    )
+
+
+def _xts_account_mismatch(broker, session_user, feed_user):
+    """Refuse an XTS login whose session is for another account than the market data keys.
+
+    ``session_user`` must be the account the broker itself named for the
+    session token (never a label posted beside it); the market data keys log
+    in as the account they were issued to. Both are the trader's own, so two
+    different accounts mean the session is not the trader's.
+    """
+    a = str(session_user or "").strip().upper()
+    b = str(feed_user or "").strip().upper()
+    if not a or not b or a == b:
+        return None
+    return _refuse_xts_account(broker)
+
+
+def _refuse_xts_account(broker):
+    """The refusal for an XTS session of another account than the market data keys."""
+    logger.warning(f"Refused a {broker} login: the session and the market data keys name different accounts")
+    return _refuse_login(
+        "account_mismatch",
+        "This login is for a different account than the market data keys saved for this "
+        "broker. Log in with that account, or check the keys under Broker Configuration.",
+        status=409,
+    )
+
+
 @brlogin_bp.route("/<broker>/callback", methods=["POST", "GET"])
 @limiter.limit(LOGIN_RATE_LIMIT_MIN)
 @limiter.limit(LOGIN_RATE_LIMIT_HOUR)
 def broker_callback(broker, para=None):
+    """Complete a broker login, refusing one this browser did not start.
+
+    The endpoint name is what app.py exempts from the app-wide CSRF check, so
+    the work lives in _broker_callback and this wrapper turns a refusal into an
+    answer the trader can act on.
+    """
+    # Fork: these callbacks accept a broker-site post that signs in without a session. The owner uses
+    # none of them: removed.
+    if broker in REMOVED_LOGIN_BROKERS:
+        return jsonify(error="Broker login is not supported."), 404
+    had_user = "user" in session
+    try:
+        return _broker_callback(broker, para)
+    except BrokerKeysRefused as exc:
+        logger.info(f"Broker login for {broker} refused: {exc}")
+        return _refuse_login("broker_unavailable", str(exc), status=409)
+    except BrokerLoginRefused:
+        logger.warning(f"Refused a {broker} login answer that no login started from this browser")
+        return _refuse_login(
+            LOGIN_NOT_STARTED,
+            "This broker login was not started from OpenAlgo, or it took longer than "
+            "10 minutes. Start the broker login again.",
+        )
+    finally:
+        # A browser that arrived without a sign-in (the XTS post-back, which
+        # carries no cookie) is given one only by a login that completed: a
+        # refused, failed or unfinished one leaves it signed out.
+        if not _end_login_request() and not had_user:
+            session.pop("user", None)
+
+
+def _begin_login_request(broker):
+    """This broker's keys, staged for this request under the broker slot."""
+    return begin_broker_login(broker)
+
+
+def _end_login_request():
+    """Drop the staged keys and give the slot back, however the request ended.
+
+    Returns:
+        bool: Whether the login completed.
+    """
+    return end_broker_login()
+
+
+def _claim_login(broker):
+    """Use up the pending login this answer completes, once per request.
+
+    Every completion goes through here, the broker's answer and OpenAlgo's own
+    login form alike: the login must have been started from Select Broker,
+    within ten minutes, and is used once. When it started is kept, so a
+    sign-out since then stops it from being stored.
+    """
+    if g.get("broker_login_started_at") is None:
+        g.broker_login_started_at = verify_broker_return(broker, state=request.args.get("state"))
+
+
+def _complete_login(auth_token, username, broker, feed_token=None, user_id=None):
+    """Store a broker login, once it is matched to the login it completes."""
+    _claim_login(broker)
+    return handle_auth_success(auth_token, username, broker, feed_token=feed_token, user_id=user_id)
+
+
+def _broker_callback(broker, para=None):
     logger.info(f"Broker callback initiated for: {broker}")
     logger.debug("Session keys: %s", sorted(session.keys()))
     logger.info(f"Session has user key: {'user' in session}")
 
-    # Fork: the rmoney/compositedge/iiflcapital callbacks used to accept a request with no session and then
-    # set the admin session themselves (rmoney trusting client-posted JSON). The owner uses none: removed.
-    if broker in REMOVED_LOGIN_BROKERS:
-        return jsonify(error="Broker login is not supported."), 404
+    # Special handling for brokers that come from external auth and might lose session
+    if broker in ("compositedge", "iiflcapital") and "user" not in session:
+        # Session will be established after successful auth token validation
+        logger.info(f"{broker} callback without session - will establish session after auth")
     # Special handling for mstock POST - check session but provide better error instead of redirect
     if broker == "mstock" and request.method == "POST" and "user" not in session:
         # Redirect to broker selection page with error message instead of login
@@ -57,29 +230,32 @@ def broker_callback(broker, para=None):
             logger.warning(f"User not in session for {broker} callback, redirecting to login")
             return redirect(url_for("auth.login"))
 
-    # After the session gate, and only for a broker this instance loaded: `broker` is URL text, and this call rewrites
-    # the process-wide BROKER_API_KEY/SECRET, which an unauthenticated GET /<anything>/callback used to reach.
-    if f"{broker}_auth" in app.broker_auth_functions:
-        try:
-            from utils.broker_credentials import apply_broker_credentials
-
-            apply_broker_credentials(broker)
-        except Exception as exc:
-            logger.warning("broker credential apply failed for %s: %s", broker, exc)
-
     if session.get("logged_in") and session.get("broker") == broker:
-        # Re-entrant callback for the SAME broker the session already holds
-        # (e.g. duplicate OAuth redirect) -- safe to skip re-auth. Switching
-        # to a DIFFERENT broker while logged in (e.g. real broker ->
-        # stock_simulator, or vice versa) must fall through to the auth
-        # dispatch below: it's what calls handle_auth_success, which is the
-        # only place that stores a token for the newly-selected broker.
-        # Without this guard the old code path here just flipped
-        # session["broker"] and skipped straight to the dashboard, leaving
-        # the DB token for the PREVIOUS broker (or none at all) -- the
-        # dashboard then reports "broker session expired" for a broker that
-        # was never actually logged into.
+        # Already logged in to this broker: nothing to do here. A login to
+        # another broker goes on: it is the switch the trader confirmed on
+        # Select Broker, and it needs a login started there like any other.
         return redirect(url_for("dashboard_bp.dashboard"))
+
+    # A POST from OpenAlgo's own login form (PIN, password, TOTP) must carry
+    # the page's CSRF token. The broker-site posts are checked below, by the
+    # state they bring back.
+    if request.method == "POST" and not is_broker_site_post(broker, request.method):
+        if not _form_csrf_ok():
+            return _refuse_login(
+                FORM_EXPIRED, "This login form has expired. Reload the page and try again.", 400
+            )
+
+    # Everything arriving here (a broker's answer, our own login form, or a
+    # sign-in that starts at the callback) must belong to a login started from
+    # Select Broker, checked before any code is exchanged or OTP requested. It
+    # is used up only when the login completes (_claim_login).
+    if not has_pending_login(broker, state=request.args.get("state")):
+        raise BrokerLoginRefused(broker)
+
+    # This broker's keys (.env first, then the keys saved in OpenAlgo), for
+    # this request only, under the slot that keeps another broker's login
+    # from committing in the middle of this one.
+    keys = _begin_login_request(broker)
 
     broker_auth_functions = app.broker_auth_functions
     auth_function = broker_auth_functions.get(f"{broker}_auth")
@@ -154,7 +330,7 @@ def broker_callback(broker, para=None):
 
             # Authentication successful
             logger.info("mStock TOTP authentication successful")
-            return handle_auth_success(
+            return _complete_login(
                 auth_token, session["user"], broker, feed_token=feed_token, user_id=None
             )
 
@@ -196,6 +372,87 @@ def broker_callback(broker, para=None):
         auth_token, feed_token, user_id, error_message = auth_function(code)
         forward_url = "broker.html"
 
+    elif broker == "compositedge":
+        # For Compositedge, check if we need to handle a special case where session might be lost
+        if "user" not in session:
+            # Check if this is coming from a valid OAuth callback
+            # Log the issue but try to continue if we have valid data
+            logger.warning(
+                "Session 'user' key missing in Compositedge callback, attempting to recover"
+            )
+
+        try:
+            # Get the raw data from the request
+            if request.method == "POST":
+                # Handle form data
+                if request.headers.get("Content-Type") == "application/x-www-form-urlencoded":
+                    raw_data = request.get_data().decode("utf-8")
+
+                    # Extract session data from form
+                    if raw_data.startswith("session="):
+                        from urllib.parse import unquote
+
+                        session_data = unquote(raw_data[8:])  # Remove 'session=' and URL decode
+
+                    else:
+                        session_data = raw_data
+                else:
+                    session_data = request.get_data().decode("utf-8")
+
+            else:
+                session_data = request.args.get("session")
+
+            if not session_data:
+                return jsonify({"error": "No session data received"}), 400
+
+            # Parse the session data
+            try:
+                # Try to clean the data if it's malformed
+                if isinstance(session_data, str):
+                    # Remove any leading/trailing whitespace
+                    session_data = session_data.strip()
+
+                    session_json = json.loads(session_data)
+
+                    # Handle double-encoded JSON
+                    if isinstance(session_json, str):
+                        session_json = json.loads(session_json)
+
+                else:
+                    session_json = session_data
+
+            except json.JSONDecodeError:
+                # This is the broker's session/access-token container. Never
+                # reflect it into browser or proxy diagnostics.
+                return jsonify({"error": "Invalid session JSON"}), 400
+
+            # Extract access token
+            access_token = session_json.get("accessToken")
+            # print(f'Access token is {access_token}')
+
+            if not access_token:
+                return jsonify({"error": "No access token found"}), 400
+
+            # Fetch auth token, feed token and user ID. The interactive session
+            # names its account in CompositEdge's own answer to the token
+            # exchange, compared with the market data keys' there.
+            auth_token, feed_token, user_id, error_message = auth_function(access_token)
+            from broker.compositedge.api.auth_api import ACCOUNT_MISMATCH
+
+            if error_message == ACCOUNT_MISMATCH:
+                return _refuse_xts_account(broker)
+
+            # print(f'Auth token is {auth_token}')
+            # print(f'Feed token is {feed_token}')
+            # print(f'User ID is {user_id}')
+            forward_url = "broker.html"
+
+        except Exception as exc:
+            # Broker SDK exceptions can quote the entire session payload. Keep
+            # the response and application log to non-secret classification.
+            logger.error("Could not process Compositedge callback (%s)", type(exc).__name__)
+            return jsonify({"error": "Could not process broker callback"}), 500
+
     elif broker == "fyers":
         code = request.args.get("auth_code")
         logger.debug("Fyers broker - auth_code present: %s", bool(code))
@@ -218,7 +475,7 @@ def broker_callback(broker, para=None):
             )
 
             if auth_token:
-                return handle_auth_success(auth_token, session["user"], broker)
+                return _complete_login(auth_token, session["user"], broker)
             else:
                 return jsonify({"status": "error", "message": error_message}), 401
 
@@ -248,6 +505,75 @@ def broker_callback(broker, para=None):
 
         # Fetch auth token, feed token and user ID
         auth_token, feed_token, user_id, error_message = auth_function(code)
+        forward_url = "broker.html"
+
+    elif broker == "iiflcapital":
+        # IIFL Capital uses redirect login and callback params authCode + clientId
+        callback_args = request.values.to_dict(flat=True)
+        auth_code = (
+            callback_args.get("authCode")
+            or callback_args.get("authcode")
+            or callback_args.get("auth_code")
+            or callback_args.get("code")
+        )
+        client_id = (
+            callback_args.get("clientId")
+            or callback_args.get("clientid")
+            or callback_args.get("client_id")
+            or callback_args.get("clientCode")
+            or callback_args.get("clientcode")
+        )
+
+        # Some callback variants may not include clientId explicitly.
+        # Fall back to BROKER_API_KEY to avoid false failures.
+        if not client_id:
+            broker_api_key = (os.getenv("BROKER_API_KEY") or "").strip()
+            if ":::" in broker_api_key:
+                client_id = broker_api_key.split(":::", 1)[0].strip()
+            elif broker_api_key:
+                client_id = broker_api_key
+
+        if request.method == "GET":
+            # Initial hit from OpenAlgo broker page has no callback parameters.
+            if not callback_args:
+                referrer = (request.headers.get("Referer") or "").lower()
+                if "iiflcapital.com" in referrer:
+                    logger.warning(
+                        "IIFL Capital callback returned without auth params after broker login. "
+                        "This usually indicates redirect URL mismatch/whitelisting issue."
+                    )
+                    return handle_auth_failure(
+                        "IIFL Capital callback was received without auth parameters. "
+                        "Please verify the exact callback URL is whitelisted in IIFL "
+                        "and matches REDIRECT_URL (including protocol, host, port, and path).",
+                        forward_url="broker.html",
+                    )
+
+                from broker.iiflcapital.api.auth_api import get_login_url
+                from utils.broker_login import state_for
+
+                login_url = get_login_url(state=state_for("iiflcapital"))
+                if not login_url:
+                    return handle_auth_failure(
+                        "IIFL Capital login URL could not be generated. "
+                        "Please verify BROKER_API_KEY and REDIRECT_URL.",
+                        forward_url="broker.html",
+                    )
+                return redirect(login_url)
+
+            # Callback reached OpenAlgo but required params were not provided.
+            if not auth_code or not client_id:
+                logger.warning(
+                    "IIFL Capital callback missing required params. "
+                    f"Received keys: {list(callback_args.keys())}"
+                )
+                return handle_auth_failure(
+                    "IIFL Capital callback did not include required auth parameters. "
+                    "Please verify callback URL registration and try again.",
+                    forward_url="broker.html",
+                )
+
+        auth_token, error_message = auth_function(auth_code, client_id)
         forward_url = "broker.html"
 
     elif broker == "jainamxts":
@@ -290,41 +616,39 @@ def broker_callback(broker, para=None):
             )
 
             if token_id:
-                # Step 3: Consume consent with tokenId
+                # Step 3: Consume consent with tokenId. The redirect carries only
+                # Dhan's consent token: a ready access token is accepted from
+                # OpenAlgo's own form (the POST below), never from an address.
+                # The consent must be one this browser asked Dhan for.
                 logger.debug("Dhan broker - tokenId present: %s", bool(token_id))
-                # auth_function now returns (auth_token, user_id, error_message)
-                auth_result = auth_function(token_id)
+                consent_app_id = session.pop("consent_app_id", None)
+                if not consent_app_id or len(token_id) > 100:
+                    raise BrokerLoginRefused(broker)
+                from broker.dhan.api.auth_api import consume_consent
 
-                # Handle both old format (2 values) and new format (3 values)
-                if len(auth_result) == 3:
-                    auth_token, user_id, error_message = auth_result
-                else:
-                    auth_token, error_message = auth_result
-                    user_id = None
+                auth_token, details = consume_consent(token_id)
+                if not auth_token or not isinstance(details, dict):
+                    return handle_auth_failure(
+                        details if isinstance(details, str) else "Authentication failed",
+                        forward_url="broker.html",
+                    )
+                user_id = details.get("dhan_client_id")
+                mismatch = _dhan_account_mismatch(keys, user_id)
+                if mismatch:
+                    return mismatch
 
                 # Validate authentication by testing funds API before proceeding
-                if auth_token:
-                    # Import the funds function to test authentication
-                    from broker.dhan.api.funds import test_auth_token
+                from broker.dhan.api.funds import test_auth_token
 
-                    is_valid, validation_error = test_auth_token(auth_token)
-
-                    if not is_valid:
-                        logger.error(f"Dhan authentication validation failed: {validation_error}")
-                        return handle_auth_failure(
-                            f"Authentication validation failed: {validation_error}",
-                            forward_url="broker.html",
-                        )
-
-                    logger.info("Dhan authentication validation successful")
-                    # Set forward_url for successful authentication
-                    forward_url = "broker.html"
-                    # The auth_token will be handled by the common success flow below
-                else:
-                    # Authentication failed
+                is_valid, validation_error = test_auth_token(auth_token)
+                if not is_valid:
+                    logger.error(f"Dhan authentication validation failed: {validation_error}")
                     return handle_auth_failure(
-                        error_message or "Authentication failed", forward_url="broker.html"
+                        f"Authentication validation failed: {validation_error}",
+                        forward_url="broker.html",
                     )
+                logger.info("Dhan authentication validation successful")
+                # The auth_token will be handled by the common success flow below
             else:
                 # First time coming from broker.html - redirect to initiate OAuth
                 # This avoids showing the form and directly starts OAuth if we have a stored client ID
@@ -347,6 +671,12 @@ def broker_callback(broker, para=None):
                     is_valid, validation_error = test_auth_token(auth_token)
 
                     if is_valid:
+                        from broker.dhan.api.funds import get_client_id
+
+                        user_id = get_client_id(auth_token)
+                        mismatch = _dhan_account_mismatch(keys, user_id)
+                        if mismatch:
+                            return mismatch
                         logger.info("Dhan direct token authentication successful")
                         forward_url = "broker.html"
                         # The auth_token will be handled by the common success flow below
@@ -429,6 +759,12 @@ def broker_callback(broker, para=None):
             else:
                 logger.error(f"IndMoney authentication failed: {error_message}")
 
+    elif broker == "coindcx":
+        code = "coindcx"
+        logger.debug("CoinDCX broker - authentication initiated")
+        auth_token, error_message = auth_function(code)
+        forward_url = "broker.html"
+
     elif broker == "deltaexchange":
         code = "deltaexchange"
         logger.debug("DeltaExchange broker - authentication initiated")
@@ -453,6 +789,22 @@ def broker_callback(broker, para=None):
         auth_token, error_message = auth_function(code)
         forward_url = "broker.html"
 
+    elif broker == "sahi":
+        if request.method == "GET":
+            # The login card asks for the TOTP code of a TOTP key; a Regular
+            # key leaves it blank. The key and secret come from the keys.
+            return redirect("/broker/sahi/totp")
+
+        elif request.method == "POST":
+            auth_token, error_message = auth_function("sahi", totp=request.form.get("totp"))
+
+            if auth_token:
+                return _complete_login(auth_token, session["user"], broker)
+            else:
+                return jsonify({"status": "error", "message": error_message}), 401
+
+        forward_url = "broker.html"
+
     elif broker == "wisdom":
         code = "wisdom"
         logger.debug("Wisdom broker - authentication initiated")
@@ -475,7 +827,13 @@ def broker_callback(broker, para=None):
                     "BROKER_API_KEY not configured in environment",
                     forward_url="broker.html",
                 )
-            client_id = full_api_key.split(":::")[1]  # OAuth client_id
+            parts = full_api_key.split(":::")
+            if len(parts) < 2 or not parts[1]:
+                return handle_auth_failure(
+                    "BROKER_API_KEY must be in format userid:::client_id",
+                    forward_url="broker.html",
+                )
+            client_id = parts[1]  # OAuth client_id
             zebu_login_url = f"https://go.mynt.in/OAuthlogin/authorize/oauth?client_id={client_id}"
             return redirect(zebu_login_url)
 
@@ -604,14 +962,14 @@ def broker_callback(broker, para=None):
             or request.args.get("request_token")
             or request.args.get("request-token")
         )
-        # Manual fallback: paste a pre-minted access_token directly (bypasses
-        # GenAcsTok). Use when the OAuth redirect is unavailable — navigate to
-        #   /tradesmart/callback?access_token=<TOKEN>&uid=<CLIENT_ID>
-        manual_token = request.args.get("access_token") or request.form.get("access_token")
+        # Manual fallback: a pre-minted access_token (bypasses GenAcsTok), POSTed
+        # as form fields access_token and uid. Never read from the query string:
+        # a token in the address lands in browser history, proxy and access logs.
+        manual_token = request.form.get("access_token") if request.method == "POST" else None
         if manual_token:
             from broker.tradesmart.api.baseurl import resolve_uid
 
-            manual_uid = request.args.get("uid") or request.form.get("uid") or resolve_uid()
+            manual_uid = request.form.get("uid") or resolve_uid()
             auth_token = f"{manual_uid}:::{manual_token}" if manual_uid else manual_token
             error_message = None
             logger.info("TradeSmart broker - manual access_token accepted")
@@ -673,30 +1031,32 @@ def broker_callback(broker, para=None):
         forward_url = "broker.html"
 
     elif broker == "pocketful":
-        # Handle the OAuth2 authorization code from the callback
+        # OAuth 2.0 code (RFC 6749 4.1.2). The state was matched to this
+        # browser's login above and is used up when the login is stored.
+        from broker.pocketful.api.auth_api import MISSING_CODE, callback_refusal
+
         auth_code = request.args.get("code")
         state = request.args.get("state")
         error = request.args.get("error")
-        error_description = request.args.get("error_description")
 
-        # Check if there was an error in the OAuth process
+        # Pocketful sent the sign-in back with an error instead of a code. The
+        # broker's own words go to the log; the trader reads a sentence.
         if error:
-            error_msg = f"OAuth error: {error}. {error_description if error_description else ''}"
-            logger.error(error_msg)
-            return handle_auth_failure(error_msg, forward_url="broker.html")
+            message = callback_refusal(error, request.args.get("error_description"))
+            return handle_auth_failure(message, forward_url="broker.html")
 
-        # Check if authorization code was provided
         if not auth_code:
-            error_msg = "Authorization code not provided"
-            logger.error(error_msg)
-            return handle_auth_failure(error_msg, forward_url="broker.html")
+            logger.warning("Pocketful callback arrived without a login code")
+            return handle_auth_failure(MISSING_CODE, forward_url="broker.html")
 
         logger.debug(
             "Pocketful broker - authorization code present: %s, state present: %s",
             bool(auth_code),
             bool(state),
         )
-        # Exchange auth code for access token and fetch client_id
+        # The code for a session, and the trading account it belongs to: the
+        # token comes back as <client_id>:::<access_token> and the account is
+        # stored as the session's user id.
         auth_token, feed_token, user_id, error_message = auth_function(auth_code, state)
         forward_url = "broker.html"
 
@@ -797,6 +1157,12 @@ def broker_callback(broker, para=None):
 
                 forward_url = "broker.html"
 
+    elif broker == "rmoney":
+        # RMoney signs in with the saved Interactive app key and secret; there is
+        # no third-party (OAuth) redirect any more.
+        auth_token, feed_token, user_id, error_message = auth_function(None)
+        forward_url = "broker.html"
+
     elif broker == "arrow":
         # Arrow redirects back with `request-token` (hyphen, per its docs). The
         # generic branch below only checks `request_token`/`code`, so handle the
@@ -809,6 +1175,27 @@ def broker_callback(broker, para=None):
             or request.args.get("code")
         )
         logger.debug(f"Arrow broker - request token present: {bool(code)}")
+        auth_token, error_message = auth_function(code)
+        forward_url = "broker.html"
+
+    elif broker == "nuvama":
+        # Nuvama's login page returns to the redirect URL with `request_id`
+        # (its User Login Flow page); the session also reports the account.
+        code = (
+            request.args.get("request_id")
+            or request.args.get("requestId")
+            or request.args.get("reqId")
+        )
+        logger.debug(f"Nuvama broker - request id present: {bool(code)}")
+        auth_token, feed_token, user_id, error_message = auth_function(code)
+        forward_url = "broker.html"
+
+    elif broker == "rupeezy":
+        # Rupeezy Vortex SSO redirects back with the auth code in `auth`
+        # (https://vortex.rupeezy.in/docs/latest/authentication/), which the
+        # generic branch below would drop.
+        code = request.args.get("auth") or request.args.get("code")
+        logger.debug(f"Rupeezy broker - auth code present: {bool(code)}")
         auth_token, error_message = auth_function(code)
         forward_url = "broker.html"
 
@@ -847,26 +1234,30 @@ def broker_callback(broker, para=None):
         forward_url = "broker.html"
 
     if auth_token:
+        # A broker's answer (a GET, or a post from the broker's own site)
+        # completes a login only when this browser started it from OpenAlgo.
+        # Before session["user"] is set for the brokers that answer without it.
+        _claim_login(broker)
         # Store broker in session
         session["broker"] = broker
         logger.info(f"Successfully connected broker: {broker}")
         if broker == "zerodha":
-            auth_token = f"{BROKER_API_KEY}:{auth_token}"
+            auth_token = f"{keys.api_key}:{auth_token}"
         if broker == "dhan":
             auth_token = f"{auth_token}"
 
         # For brokers that have user_id and feed_token from authenticate_broker
-        if broker in ["angel", "pocketful", "definedge", "dhan", "motilal"]:
+        if broker in ["angel", "compositedge", "pocketful", "definedge", "dhan", "motilal", "rmoney", "iiflcapital", "nuvama"]:
             # Pass the feed token and user_id to handle_auth_success
-            return handle_auth_success(
+            return _complete_login(
                 auth_token, session["user"], broker, feed_token=feed_token, user_id=user_id
             )
         elif broker == "paytm":
             # Paytm has feed_token (public_access_token) but no user_id
-            return handle_auth_success(auth_token, session["user"], broker, feed_token=feed_token)
+            return _complete_login(auth_token, session["user"], broker, feed_token=feed_token)
         else:
             # Pass just the feed token to handle_auth_success (other brokers don't have feed_token or user_id)
-            return handle_auth_success(auth_token, session["user"], broker, feed_token=feed_token)
+            return _complete_login(auth_token, session["user"], broker, feed_token=feed_token)
     else:
         return handle_auth_failure(error_message, forward_url=forward_url)
 
@@ -876,23 +1267,46 @@ def broker_callback(broker, para=None):
 @limiter.limit(LOGIN_RATE_LIMIT_HOUR)
 def dhan_initiate_oauth():
     """Handle Dhan OAuth initiation"""
+    try:
+        return _dhan_initiate_oauth()
+    finally:
+        _end_login_request()
+
+
+def _dhan_initiate_oauth():
     # Check if user is not in session first
     if "user" not in session:
         return redirect(url_for("auth.login"))
 
-    # Get client_id from .env BROKER_API_KEY (format: client_id:::api_key)
-    BROKER_API_KEY = os.getenv("BROKER_API_KEY")
+    # Only for a login started from the broker login page: a link from another
+    # site must not make OpenAlgo ask Dhan for a consent.
+    if not has_pending_login("dhan"):
+        return _refuse_login(
+            LOGIN_NOT_STARTED,
+            "This broker login was not started from OpenAlgo, or it took longer than "
+            "10 minutes. Start the broker login again.",
+        )
+    try:
+        _begin_login_request("dhan")
+    except BrokerKeysRefused as exc:
+        return _refuse_login("broker_unavailable", str(exc), status=409)
+
+    # Get client_id from BROKER_API_KEY (format: client_id:::api_key)
+    BROKER_API_KEY = os.getenv("BROKER_API_KEY") or ""
     client_id = None
 
     if ":::" in BROKER_API_KEY:
         client_id, _ = BROKER_API_KEY.split(":::")
 
     if not client_id:
-        error_message = "Client ID not found in BROKER_API_KEY. Please configure BROKER_API_KEY as 'client_id:::api_key' in .env"
+        error_message = (
+            "Client ID not found in the Dhan API key. Save it as 'client_id:::api_key' "
+            "on Broker Configuration (or in .env when .env sets Dhan)."
+        )
         logger.error(error_message)
         return handle_auth_failure(error_message, forward_url="broker.html")
 
-    logger.info(f"Initiating Dhan OAuth flow with client ID from .env: {client_id}")
+    logger.info("Initiating Dhan OAuth flow with the configured client ID")
 
     # Import the required functions
     from broker.dhan.api.auth_api import generate_consent, get_login_url

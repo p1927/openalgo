@@ -19,6 +19,7 @@ from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, OptionsOrderCompletedEvent
 from services.option_symbol_service import get_option_symbol
 from services.place_order_service import place_order
+from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.logging import get_logger
 
@@ -79,6 +80,7 @@ def place_single_split_order(
                 "quantity": int(order_data["quantity"]),
                 "status": "success",
                 "orderid": order_response.get("orderid"),
+                "mode": order_response.get("mode", "live"),
             }
         else:
             return {
@@ -146,10 +148,11 @@ def place_options_order(
 
         # Check if order should be routed to Action Center (semi-auto mode)
         if api_key and not (auth_token and broker):
-            from services.order_router_service import queue_order, should_route_to_pending
+            from services.order_router_service import hold_for_approval
 
-            if should_route_to_pending(api_key, "optionsorder"):
-                return queue_order(api_key, original_data, "optionsorder")
+            held = hold_for_approval(api_key, original_data, "optionsorder")
+            if held is not None:
+                return held
 
         # Extract option-specific parameters
         underlying = options_data.get("underlying")
@@ -385,6 +388,12 @@ def place_options_order(
             logger.error(f"Failed to place options order: {order_response.get('message')}")
             return False, order_response, status_code
 
+    except BrokerBusyError as e:
+        # Refused before it was sent: the broker's request queue was longer
+        # than a caller may wait under the gthread worker. Never raised under
+        # eventlet or the development server.
+        logger.warning(f"Options order not sent, broker busy: {e}")
+        return False, {"status": "error", "message": str(e)}, 429
     except Exception as e:
         logger.exception(f"Error in place_options_order: {e}")
         return (

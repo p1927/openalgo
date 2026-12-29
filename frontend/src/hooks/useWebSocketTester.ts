@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { API_BASE_URL } from '@/api/basePath'
+import { fetchCSRFToken } from '@/api/client'
+import { readJsonReply } from '@/lib/jsonReply'
 import type { LatencySample, WebSocketMessage } from '@/types/websocket'
-import { API_BASE_URL, fetchCSRFToken } from '@/api/client'
 
 const MAX_MESSAGES = 1000
 const MAX_LATENCY_SAMPLES = 100
@@ -49,6 +51,10 @@ export function useWebSocketTester(_apiKey?: string): UseWebSocketTesterReturn {
   const latencySamplesRef = useRef<LatencySample[]>([])
   const isReconnectingRef = useRef(false)
   const userInitiatedCloseRef = useRef(false)
+  // False once the tester has unmounted, so a connect still waiting on its
+  // config request does not open a socket that nothing would ever close, and a
+  // close does not schedule a reconnect for a page that has gone.
+  const mountedRef = useRef(false)
 
   const getCsrfToken = useCallback(async () => fetchCSRFToken(), [])
 
@@ -146,8 +152,12 @@ export function useWebSocketTester(_apiKey?: string): UseWebSocketTesterReturn {
         headers: { 'X-CSRFToken': csrfToken },
         credentials: 'include',
       })
-      const configData = await configResponse.json()
+      const configData = await readJsonReply(configResponse)
 
+      if (!mountedRef.current) {
+        isReconnectingRef.current = false
+        return
+      }
       if (configData.status !== 'success') {
         throw new Error('Failed to get WebSocket configuration')
       }
@@ -155,7 +165,9 @@ export function useWebSocketTester(_apiKey?: string): UseWebSocketTesterReturn {
       const url = configData.websocket_url
       setWsUrl(url)
 
-      const socket = new WebSocket(url)
+      // Stored the moment it exists, so the unmount cleanup can always close it.
+      socketRef.current = new WebSocket(url)
+      const socket = socketRef.current
 
       socket.onopen = async () => {
         setIsConnected(true)
@@ -169,7 +181,7 @@ export function useWebSocketTester(_apiKey?: string): UseWebSocketTesterReturn {
             headers: { 'X-CSRFToken': authCsrfToken },
             credentials: 'include',
           })
-          const apiKeyData = await apiKeyResponse.json()
+          const apiKeyData = await readJsonReply(apiKeyResponse)
 
           if (apiKeyData.status === 'success' && apiKeyData.api_key) {
             const authMessage = { action: 'authenticate', api_key: apiKeyData.api_key }
@@ -198,7 +210,7 @@ export function useWebSocketTester(_apiKey?: string): UseWebSocketTesterReturn {
         }
 
         // Only reconnect if NOT user-initiated AND autoReconnect is enabled
-        if (autoReconnect && !userInitiatedCloseRef.current) {
+        if (mountedRef.current && autoReconnect && !userInitiatedCloseRef.current) {
           reconnectTimeoutRef.current = setTimeout(() => {
             userInitiatedCloseRef.current = false // Reset for next attempt
             connect()
@@ -214,8 +226,6 @@ export function useWebSocketTester(_apiKey?: string): UseWebSocketTesterReturn {
       }
 
       socket.onmessage = handleMessage
-
-      socketRef.current = socket
     } catch (err) {
       setError(`Connection failed: ${err}`)
       setIsConnecting(false)
@@ -312,7 +322,9 @@ export function useWebSocketTester(_apiKey?: string): UseWebSocketTesterReturn {
 
   // Cleanup on unmount
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current)
       }

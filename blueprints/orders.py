@@ -1,18 +1,23 @@
 import csv
 import io
 import os
+from contextlib import nullcontext
 from importlib import import_module
 
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, session, url_for
 
 from database.auth_db import get_api_key_for_tradingview, get_auth_token
-from database.settings_db import get_analyze_mode
+from database.settings_db import get_analyze_mode, paper_trading
+from database.strategy_book_db import LIVE, SANDBOX, BookMode, StrategyBookUnavailable
+from database.strategy_book_undecided import settle_undecided
 from limiter import limiter
 from services.holdings_service import get_holdings
 from services.orderbook_service import get_orderbook
 from services.place_smart_order_service import place_smart_order
+from services.position_strategies_service import strategy_positions
 from services.positionbook_service import get_positionbook
 from services.tradebook_service import get_tradebook
+from utils import runtime
 from utils.latency_monitor import track_latency
 from utils.logging import get_logger
 from utils.session import check_session_validity
@@ -275,6 +280,78 @@ def positions():
     return render_template("positions.html", positions_data=positions_data)
 
 
+_BOOK_MODES: dict[str, BookMode] = {"live": LIVE, "sandbox": SANDBOX}
+_NO_MODE = {"status": "error", "message": "Choose Live or Sandbox."}
+
+
+def _mode_named(name: object) -> BookMode | None:
+    return _BOOK_MODES.get(name) if isinstance(name, str) else None
+
+
+def _refuse_other_mode(data: object, in_sandbox: bool) -> tuple[Response, int] | None:
+    """The refusal of a close asked for in one mode while OpenAlgo is in the other.
+
+    A request that names no ``mode`` is for whichever mode OpenAlgo is in.
+    """
+    if not isinstance(data, dict) or "mode" not in data:
+        return None
+    asked = _mode_named(data["mode"])
+    if asked is None:
+        return jsonify(_NO_MODE), 400
+    current = SANDBOX if in_sandbox else LIVE
+    if asked == current:
+        return None
+    label = "Sandbox" if in_sandbox else "Live"
+    message = f"OpenAlgo is now in {label} mode. Nothing was closed."
+    refusal = {
+        "status": "error",
+        "code": "mode_changed",
+        "mode": current,
+        "message": message,
+    }
+    return jsonify(refusal), 409
+
+
+@orders_bp.route("/positions/strategies")
+@check_session_validity
+@limiter.limit(API_RATE_LIMIT)
+def position_strategies() -> tuple[Response, int]:
+    """Which strategy holds each position in one mode."""
+    mode = _mode_named(request.args.get("mode"))
+    if mode is None:
+        return jsonify(_NO_MODE), 400
+    try:
+        held = strategy_positions(session["user"], mode, session.get("broker"))
+    except StrategyBookUnavailable:
+        message = (
+            "OpenAlgo could not read which strategy holds each position. "
+            "The positions themselves are not affected. Try again in a moment."
+        )
+        return jsonify({"status": "error", "message": message}), 503
+    return jsonify({"status": "success", "mode": mode, **held}), 200
+
+
+@orders_bp.route("/positions/strategies/undecided", methods=["POST"])
+@check_session_validity
+@limiter.limit(API_RATE_LIMIT)
+def settle_undecided_positions() -> tuple[Response, int]:
+    """Record whether a strategy's positions from before the modes were kept apart were Live."""
+    data = request.get_json(silent=True)
+    strategy = data.get("strategy") if isinstance(data, dict) else None
+    if not isinstance(strategy, str) or not strategy:
+        return jsonify({"status": "error", "message": "Choose a strategy."}), 400
+    mode = _mode_named(data.get("mode"))
+    if mode is None:
+        return jsonify(_NO_MODE), 400
+    try:
+        settled = settle_undecided(strategy, mode, session["user"])
+    except Exception:
+        logger.exception("Could not settle a strategy's undecided positions")
+        message = "OpenAlgo could not save your answer. Nothing was changed. Try again in a moment."
+        return jsonify({"status": "error", "message": message}), 503
+    return jsonify({"status": "success", "settled": settled}), 200
+
+
 @orders_bp.route("/holdings")
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
@@ -521,13 +598,18 @@ def close_position():
                 }
             ), 400
 
+        in_sandbox = get_analyze_mode()
+        refusal = _refuse_other_mode(data, in_sandbox)
+        if refusal is not None:
+            return refusal
+
         # Get auth token from session
         login_username = session["user"]
         auth_token = get_auth_token(login_username)
         broker_name = session.get("broker")
 
         # Check if in analyze mode
-        if get_analyze_mode():
+        if in_sandbox:
             # In analyze mode, use placesmartorder service with quantity=0 and position_size=0
             api_key = get_api_key_for_tradingview(login_username)
 
@@ -555,9 +637,10 @@ def close_position():
             from services.place_smart_order_service import place_smart_order
 
             # Pass api_key as a separate parameter for analyze mode
-            success, response_data, status_code = place_smart_order(
-                order_data=order_data, api_key=api_key
-            )
+            with paper_trading():
+                success, response_data, status_code = place_smart_order(
+                    order_data=order_data, api_key=api_key
+                )
             return jsonify(response_data), status_code
 
         # Live mode - continue with existing logic
@@ -666,15 +749,21 @@ def close_all_positions():
         from database.settings_db import get_analyze_mode
         from services.close_position_service import close_position
 
+        in_sandbox = get_analyze_mode()
+        refusal = _refuse_other_mode(request.get_json(silent=True), in_sandbox)
+        if refusal is not None:
+            return refusal
+
         # Get API key for analyze mode
         api_key = None
-        if get_analyze_mode():
+        if in_sandbox:
             api_key = get_api_key_for_tradingview(login_username)
 
         # Call the service with appropriate parameters
-        success, response_data, status_code = close_position(
-            position_data={}, api_key=api_key, auth_token=auth_token, broker=broker_name
-        )
+        with paper_trading() if in_sandbox else nullcontext():
+            success, response_data, status_code = close_position(
+                position_data={}, api_key=api_key, auth_token=auth_token, broker=broker_name
+            )
 
         # Format the response for UI
         if success and status_code == 200:
@@ -991,6 +1080,32 @@ def action_center():
     )
 
 
+#: What the operator reads when another screen approved or rejected the order
+#: first. Approval is compare-and-set, so the second request is refused. Under
+#: the gthread worker only: eventlet and the development server answer as they
+#: always have ("Failed to approve order", 400), because gthread is opt-in and an
+#: install that has not chosen it sees no change.
+ACTION_CENTER_ALREADY_HANDLED_MESSAGE = (
+    "This order was already approved or rejected. Check the Action Center."
+)
+
+
+def _pending_order_already_handled(order_id, login_username):
+    """True when the order exists for this user and is no longer pending.
+
+    Tells a lost approval (another request approved or rejected it first)
+    apart from a failure to approve, so the operator is told which happened.
+    """
+    from database.action_center_db import get_pending_order_by_id
+
+    try:
+        order = get_pending_order_by_id(order_id)
+    except Exception:
+        logger.exception(f"Could not re-read pending order {order_id}")
+        return False
+    return bool(order is not None and order.user_id == login_username and order.status != "pending")
+
+
 @orders_bp.route("/action-center/approve/<int:order_id>", methods=["POST"])
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
@@ -1000,14 +1115,45 @@ def approve_pending_order_route(order_id):
 
     from database.action_center_db import approve_pending_order
     from extensions import socketio
-    from services.pending_order_execution_service import execute_approved_order
+    from services.pending_order_execution_service import (
+        ALREADY_SUBMITTING_STATUS,
+        RETURNED_TO_PENDING,
+        execute_approved_order,
+    )
 
     # Approve the order
     success = approve_pending_order(order_id, login_username, login_username)
 
+    if (
+        not success
+        and runtime.gthread_active()
+        and _pending_order_already_handled(order_id, login_username)
+    ):
+        # Another request approved or rejected it first. Nothing was sent by
+        # this one, and nothing must be: the winner owns the order.
+        return jsonify({"status": "error", "message": ACTION_CENTER_ALREADY_HANDLED_MESSAGE}), 409
+
     if success:
         # Execute the order
         exec_success, response_data, status_code = execute_approved_order(order_id)
+
+        if not exec_success and status_code == ALREADY_SUBMITTING_STATUS:
+            # The order is already on its way to the broker from another
+            # request, which has announced it. Not an execution failure.
+            return jsonify(
+                {"status": "error", "message": response_data.get("message")}
+            ), ALREADY_SUBMITTING_STATUS
+
+        if not exec_success and response_data.get(RETURNED_TO_PENDING):
+            # Never sent, and back in the pending list to approve again. Not
+            # "approved but failed": the page refreshes and shows it pending.
+            socketio.emit(
+                "pending_order_updated",
+                {"action": "returned", "order_id": order_id, "user_id": login_username},
+            )
+            return jsonify(
+                {"status": "error", "message": response_data.get("message")}
+            ), status_code
 
         # Emit socket event to notify about order approval
         socketio.emit(
@@ -1109,7 +1255,14 @@ def approve_all_pending_orders():
 
     from database.action_center_db import approve_pending_order, get_pending_orders
     from extensions import socketio
-    from services.pending_order_execution_service import execute_approved_order
+    from services.pending_order_execution_service import (
+        ALREADY_SUBMITTING_STATUS,
+        execute_approved_order,
+    )
+
+    # The already-handled reporting below is gthread only. Eventlet and the
+    # development server answer exactly as they always have.
+    gthread = runtime.gthread_active()
 
     # Get all pending orders for this user
     pending_orders = get_pending_orders(login_username, status="pending")
@@ -1121,24 +1274,33 @@ def approve_all_pending_orders():
     approved_count = 0
     executed_count = 0
     failed_executions = []
+    # Orders another screen approved, rejected or sent first. Not failures:
+    # nothing was sent for them by this request, which is what must happen.
+    already_handled = []
 
     # Approve and execute each order
     for order in pending_orders:
         # Approve the order
         success = approve_pending_order(order.id, login_username, login_username)
 
-        if success:
-            approved_count += 1
+        if not success:
+            if gthread and _pending_order_already_handled(order.id, login_username):
+                already_handled.append(order.id)
+            continue
 
-            # Execute the order
-            exec_success, response_data, status_code = execute_approved_order(order.id)
+        approved_count += 1
 
-            if exec_success:
-                executed_count += 1
-            else:
-                failed_executions.append(
-                    {"order_id": order.id, "error": response_data.get("message", "Unknown error")}
-                )
+        # Execute the order
+        exec_success, response_data, status_code = execute_approved_order(order.id)
+
+        if exec_success:
+            executed_count += 1
+        elif gthread and status_code == ALREADY_SUBMITTING_STATUS:
+            already_handled.append(order.id)
+        else:
+            failed_executions.append(
+                {"order_id": order.id, "error": response_data.get("message", "Unknown error")}
+            )
 
     # Emit socket event to notify about batch approval
     socketio.emit(
@@ -1147,8 +1309,17 @@ def approve_all_pending_orders():
     )
 
     # Prepare response message
-    if approved_count == executed_count:
+    if gthread and approved_count == 0 and already_handled:
+        message = (
+            "These orders were already approved or rejected from another screen, so "
+            "none were sent again. Check the Action Center."
+        )
+        status = "warning"
+    elif approved_count == executed_count:
         message = f"Successfully approved and executed all {approved_count} orders"
+        status = "success"
+    elif gthread and not failed_executions:
+        message = f"Approved {approved_count} orders. {executed_count} executed successfully"
         status = "success"
     elif executed_count > 0:
         message = f"Approved {approved_count} orders. {executed_count} executed successfully, {len(failed_executions)} failed"
@@ -1157,15 +1328,23 @@ def approve_all_pending_orders():
         message = f"Approved {approved_count} orders but all executions failed"
         status = "error"
 
-    return jsonify(
-        {
-            "status": status,
-            "message": message,
-            "approved_count": approved_count,
-            "executed_count": executed_count,
-            "failed_executions": failed_executions,
-        }
-    ), 200
+    if gthread and already_handled and approved_count:
+        count = len(already_handled)
+        message += (
+            f". {count} {'order was' if count == 1 else 'orders were'} already handled "
+            "from another screen and not sent again"
+        )
+
+    result = {
+        "status": status,
+        "message": message,
+        "approved_count": approved_count,
+        "executed_count": executed_count,
+        "failed_executions": failed_executions,
+    }
+    if gthread:
+        result["already_handled"] = already_handled
+    return jsonify(result), 200
 
 
 @orders_bp.route("/action-center/api/data")

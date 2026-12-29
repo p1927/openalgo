@@ -242,11 +242,11 @@ class TestClosedTradeLog:
         fires on a realistic open-then-close fill sequence."""
         from database.strategy_book_db import apply_fill, get_closed_trades, record_order_tag
 
-        record_order_tag(f"{user_id}-OPEN", user_id, "e2e_strategy", "SYM", "NFO", "NRML")
-        apply_fill(f"{user_id}-OPEN", filled_quantity=65, average_price=100.0, action="BUY")
+        record_order_tag(f"{user_id}-OPEN", user_id, "e2e_strategy", "SYM", "NFO", "NRML", mode="sandbox")
+        apply_fill(f"{user_id}-OPEN", filled_quantity=65, average_price=100.0, action="BUY", mode="sandbox")
 
-        record_order_tag(f"{user_id}-CLOSE", user_id, "e2e_strategy", "SYM", "NFO", "NRML")
-        apply_fill(f"{user_id}-CLOSE", filled_quantity=65, average_price=120.0, action="SELL")
+        record_order_tag(f"{user_id}-CLOSE", user_id, "e2e_strategy", "SYM", "NFO", "NRML", mode="sandbox")
+        apply_fill(f"{user_id}-CLOSE", filled_quantity=65, average_price=120.0, action="SELL", mode="sandbox")
 
         trades = get_closed_trades(user_id=user_id, strategy="e2e_strategy")
         assert len(trades) == 1
@@ -259,11 +259,11 @@ class TestClosedTradeLog:
     def test_partial_close_writes_its_own_row_not_the_whole_leg(self, user_id):
         from database.strategy_book_db import apply_fill, get_closed_trades, record_order_tag
 
-        record_order_tag(f"{user_id}-OPEN2", user_id, "partial_strategy", "SYM2", "NFO", "NRML")
-        apply_fill(f"{user_id}-OPEN2", filled_quantity=100, average_price=50.0, action="BUY")
+        record_order_tag(f"{user_id}-OPEN2", user_id, "partial_strategy", "SYM2", "NFO", "NRML", mode="sandbox")
+        apply_fill(f"{user_id}-OPEN2", filled_quantity=100, average_price=50.0, action="BUY", mode="sandbox")
 
-        record_order_tag(f"{user_id}-PARTIAL", user_id, "partial_strategy", "SYM2", "NFO", "NRML")
-        apply_fill(f"{user_id}-PARTIAL", filled_quantity=40, average_price=60.0, action="SELL")
+        record_order_tag(f"{user_id}-PARTIAL", user_id, "partial_strategy", "SYM2", "NFO", "NRML", mode="sandbox")
+        apply_fill(f"{user_id}-PARTIAL", filled_quantity=40, average_price=60.0, action="SELL", mode="sandbox")
 
         trades = get_closed_trades(user_id=user_id, strategy="partial_strategy")
         assert len(trades) == 1

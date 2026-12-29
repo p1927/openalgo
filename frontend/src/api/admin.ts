@@ -1,7 +1,10 @@
+import { API_BASE_URL } from '@/api/basePath'
 import type {
   AddFreezeQtyRequest,
   AddHolidayRequest,
   AdminStats,
+  DeviceSignInResponse,
+  DeviceSignInSettings,
   DiagnosticsResponse,
   ErrorGroupsResponse,
   ErrorsListResponse,
@@ -21,7 +24,6 @@ import type {
   UpdateTimingRequest,
 } from '@/types/admin'
 import { webClient } from './client'
-import { API_BASE_URL } from '@/api/client'
 
 interface ApiResponse<T = void> {
   status: string
@@ -278,6 +280,24 @@ export const adminApi = {
       '/admin/api/mcp/settings',
       payload
     )
+    return response.data
+  },
+
+  // ============================================================================
+  // Device sign-in (the OpenAlgo mobile and TV apps)
+  // ============================================================================
+
+  /** The device sign-in settings and whether it is on and ready now. */
+  getDeviceSignIn: async (): Promise<DeviceSignInResponse> => {
+    const response = await webClient.get<DeviceSignInResponse>('/admin/api/device-sign-in')
+    return response.data
+  },
+
+  /** Save any of the settings; they take effect at once, without a restart. */
+  updateDeviceSignIn: async (
+    payload: Partial<DeviceSignInSettings>
+  ): Promise<DeviceSignInResponse> => {
+    const response = await webClient.put<DeviceSignInResponse>('/admin/api/device-sign-in', payload)
     return response.data
   },
 }

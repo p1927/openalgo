@@ -21,7 +21,11 @@ from dotenv import load_dotenv
 # cannot work. Anything that thread shares with the greenlets has to be real
 # too, which is what this module is for.
 from utils import real_threading as _original_threading
+from utils import stream_registry
+from utils.constants import INVALID_API_KEY
+from utils.db_sessions import session_cleanup
 from utils.logging import get_logger
+from utils.runtime import is_monkey_patched
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -51,6 +55,44 @@ def _canonical_mode(value: Any) -> str:
     raise ValueError("Mode must be LTP, Quote, or Depth")
 
 
+#: The dispatch thread calls what it is handed with this event.
+_CALL = "call"
+#: Stands for a broker login that could not be read.
+_UNREAD = ""
+
+
+def _read_login() -> str | None:
+    """The mark of the broker login that can be live now, None without a login."""
+    from utils.broker_keys import read_login_mark
+
+    return read_login_mark()
+
+
+def _is_replaced(api_key: str) -> bool:
+    from database.auth_db import is_api_key_replaced
+
+    return is_api_key_replaced(api_key)
+
+
+class SignInFailed(Exception):
+    """The proxy did not accept the sign-in of a connection. The message says why."""
+
+
+class _Refusals:
+    """How many sign-ins were refused in a row, for the broker login they were for."""
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.login: str | None = _UNREAD
+
+    def add(self, login: str | None) -> int:
+        if login and login != self.login:
+            self.login = login
+            self.count = 0
+        self.count += 1
+        return self.count
+
+
 class WebSocketClient:
     """
     Internal WebSocket client for connecting to OpenAlgo WebSocket server.
@@ -63,9 +105,59 @@ class WebSocketClient:
     #: trade for market data: the next tick supersedes it anyway.
     DISPATCH_QUEUE_MAX = 10000
 
-    #: Idle poll gap for the dispatcher. It drains everything available before
-    #: sleeping, so this only bounds latency when the queue is empty.
+    #: Idle poll gap for the dispatcher under eventlet. It drains everything
+    #: available before sleeping, so this only bounds latency when the queue is
+    #: empty.
     DISPATCH_POLL_SECONDS = 0.005
+
+    #: Where nothing is patched (gthread, the development server) the dispatcher
+    #: is a real thread and blocks on the queue instead of polling; this is how
+    #: often it wakes to notice a disconnect.
+    DISPATCH_BLOCK_SECONDS = 0.5
+
+    #: How long connect() waits for the socket, and then again for the proxy to
+    #: accept the API key.
+    CONNECT_TIMEOUT_SECONDS = 10
+
+    #: How long the proxy may take to answer the sign-in of a reconnect. It
+    #: connects to the broker meanwhile, which takes up to 15 seconds with some
+    #: brokers, and it may try that twice.
+    SIGN_IN_TIMEOUT_SECONDS = 40
+
+    #: Waits after refused sign-ins, the last one repeats. Each sign-in costs up
+    #: to four at the broker, which may block an address that keeps failing.
+    SIGN_IN_WAITS_SECONDS = (2, 4, 8, 16, 30, 60, 120)
+
+    #: How often a client that waits to sign in looks for a new broker login.
+    LOGIN_LOOK_SECONDS = 30
+
+    #: Without a broker login, the looks after which the client signs in anyway.
+    SIGN_IN_ANYWAY_LOOKS = 60
+
+    #: At least this long between a sign-in and one that sign_in_soon() asks for.
+    SIGN_IN_GAP_SECONDS = 30
+
+    #: How long a read on the dispatch thread may take.
+    READ_TIMEOUT_SECONDS = 10
+
+    #: Reconnect backoff: 2, 4, 8, 16, then this ceiling, for as long as the
+    #: client is running. The count resets once a reconnect authenticates.
+    RECONNECT_MAX_BACKOFF_SECONDS = 30
+
+    #: Consecutive failed reconnects logged with a traceback before the rest of
+    #: the streak is logged as a short warning, now and then.
+    RECONNECT_VERBOSE_FAILURES = 5
+
+    #: Pause after the proxy closes the connection before dialling it again.
+    #: systemd stops every process of the service at once, so on a restart the
+    #: proxy vanishes a moment before this process is told to stop; an instant
+    #: redial raced that signal and logged a refused connection as an error.
+    #: The proxy's own supervisor waits longer than this before restarting it.
+    RECONNECT_AFTER_CLOSE_SECONDS = 1
+
+    #: Consecutive refused connections to the proxy after which it is reported
+    #: as down rather than restarting: about a minute at 5 seconds apart.
+    UNREACHABLE_ERROR_AFTER = 12
 
     def __init__(self, api_key: str, host: str = "localhost", port: int = 8765):
         """
@@ -102,10 +194,15 @@ class WebSocketClient:
         # from a foreign thread raises "greenlet.error: Cannot switch to a
         # different thread" inside the hub and wedges that thread for good
         # (issues #1402, #1473, #1569). So the loop thread only enqueues, and a
-        # green thread does the calling.
+        # green thread does the calling. Under the gthread worker and the dev
+        # server nothing is patched and the dispatcher is a real thread of its
+        # own, so a slow callback still never holds up the loop.
         self._dispatch_queue = _original_threading.Queue(maxsize=self.DISPATCH_QUEUE_MAX)
         self._dispatch_thread = None
         self._dispatch_dropped = 0
+        self._has_ended = False
+        self._is_sign_in_wanted = False
+        self._sign_in_sent_at = 0.0
 
         # Subscription tracking.
         #
@@ -161,13 +258,14 @@ class WebSocketClient:
             self._dispatch_thread.start()
 
             # Wait for connection
-            timeout = 10
+            timeout = self.CONNECT_TIMEOUT_SECONDS
             start_time = time.time()
             while not self.connected and time.time() - start_time < timeout:
                 time.sleep(0.1)
 
             if not self.connected:
                 logger.error("Failed to connect to WebSocket server")
+                self._abandon()
                 return False
 
             # Wait for authentication
@@ -177,6 +275,7 @@ class WebSocketClient:
 
             if not self.authenticated:
                 logger.error("Failed to authenticate with WebSocket server")
+                self._abandon()
                 return False
 
             logger.info("Successfully connected and authenticated")
@@ -184,7 +283,60 @@ class WebSocketClient:
 
         except Exception as e:
             logger.exception(f"Error connecting to WebSocket: {e}")
+            self._abandon()
             return False
+
+    def _abandon(self) -> None:
+        """Stop both threads of a connect that failed. Never raises.
+
+        A failed connect used to return with ``running`` still True, so its
+        loop thread kept reconnecting in the background and its dispatch thread
+        kept waking, for a client nobody holds: every retry while the proxy was
+        still starting leaked one of each.
+        """
+        try:
+            self.disconnect()
+        except Exception:
+            logger.exception("Could not stop a websocket client whose connect failed")
+
+    @property
+    def alive(self) -> bool:
+        """True while this client is running and its loop thread is still up.
+
+        A client that is alive may be between reconnects (``connected`` False
+        for a moment); it will come back on its own. One that is not alive
+        never will, and get_websocket_client replaces it.
+        """
+        thread = self.thread
+        return bool(self.running and thread is not None and thread.is_alive())
+
+    def sign_in_soon(self) -> None:
+        """Have a client whose sign-in was refused try again without its long waits.
+
+        For what a person asked for. The next try goes out at once, or
+        SIGN_IN_GAP_SECONDS after the last one. Any thread may call it.
+        """
+        self._is_sign_in_wanted = True
+
+    def _is_sign_in_due(self) -> bool:
+        since_last = time.monotonic() - self._sign_in_sent_at
+        return self._is_sign_in_wanted and since_last >= self.SIGN_IN_GAP_SECONDS
+
+    def has_callback(self, event_type: str, callback: Callable) -> bool:
+        """Whether ``callback`` is already registered for ``event_type``."""
+        return callback in self.callbacks.get(event_type, ())
+
+    def adopt_callbacks(self, other: "WebSocketClient") -> None:
+        """Take over every callback registered on ``other``, without duplicates.
+
+        Used when a dead client is replaced, so a consumer that registered its
+        tick and auth callbacks once keeps receiving them from the replacement.
+        """
+        for event_type, callbacks in other.callbacks.items():
+            mine = self.callbacks.setdefault(event_type, [])
+            for callback in list(callbacks):
+                if callback not in mine:
+                    mine.append(callback)
 
     def disconnect(self):
         """Disconnect from the WebSocket server"""
@@ -194,8 +346,14 @@ class WebSocketClient:
             # Scheduled, not awaited: the thread join below is what waits.
             # call_soon_threadsafe avoids building a concurrent Future whose
             # condition would belong to the wrong world.
-            coro = self._disconnect()
-            self.loop.call_soon_threadsafe(lambda: self.loop.create_task(coro))
+            try:
+                self.loop.call_soon_threadsafe(
+                    lambda: self.loop.create_task(self._disconnect())
+                )
+            except RuntimeError:
+                # The loop has already finished (a client that stopped
+                # reconnecting); its socket went with it.
+                pass
 
         # Wait for thread to finish
         if self.thread and self.thread.is_alive():
@@ -573,14 +731,27 @@ class WebSocketClient:
         touches (SocketIO, the event bus, the sandbox engine, the database) is
         then reached from the world those primitives belong to.
 
-        The queue is real, so get_nowait() plus a yield is the only safe way to
-        read it; a blocking get() from a green thread would freeze the worker.
+        The queue is real, so under eventlet get_nowait() plus a yield is the
+        only safe way to read it; a blocking get() from a green thread would
+        freeze the worker. Where nothing is patched (the gthread worker, the
+        development server) this is a real thread, and it blocks on the queue
+        instead of waking two hundred times a second to find it empty.
         """
+        green = is_monkey_patched("thread")
         while self.running:
             try:
-                event_type, data = self._dispatch_queue.get_nowait()
+                if green:
+                    event_type, data = self._dispatch_queue.get_nowait()
+                else:
+                    event_type, data = self._dispatch_queue.get(timeout=self.DISPATCH_BLOCK_SECONDS)
             except _original_threading.Empty:
-                time.sleep(self.DISPATCH_POLL_SECONDS)
+                if self._has_ended:
+                    return
+                if green:
+                    time.sleep(self.DISPATCH_POLL_SECONDS)
+                continue
+            if event_type == _CALL:
+                data()
                 continue
             for callback in list(self.callbacks.get(event_type, ())):
                 try:
@@ -624,55 +795,257 @@ class WebSocketClient:
         finally:
             self.loop.close()
 
-    async def _connect_and_run(self):
-        """Connect to WebSocket and handle messages"""
-        retry_count = 0
-        max_retries = 5
+    async def _sleep_while_running(
+        self, seconds: float, until: Callable[[], bool] = lambda: False
+    ) -> None:
+        """Back off before a reconnect, returning early once the client stops or ``until`` holds.
 
-        while self.running and retry_count < max_retries:
+        A plain asyncio.sleep of up to thirty seconds held the loop thread past
+        disconnect(), whose join gives up after five, so a stopped client's
+        thread lingered for the rest of the backoff.
+        """
+        deadline = time.monotonic() + seconds
+        while self.running and not until():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            await asyncio.sleep(min(0.25, remaining))
+
+    async def _read_on_dispatcher(self, read: Callable[[], Any], unread: Any) -> Any:
+        """What ``read`` returns on the dispatch thread, or ``unread`` when it fails or takes too long.
+
+        Under eventlet the loop's own OS thread must not touch the database.
+        """
+        answer: list[Any] = []
+
+        def call() -> None:
+            try:
+                with session_cleanup():
+                    answer.append(read())
+            except Exception:
+                logger.debug("A read for the market data connection failed", exc_info=True)
+                answer.append(unread)
+
+        self._dispatch(_CALL, call)
+        deadline = time.monotonic() + self.READ_TIMEOUT_SECONDS
+        while self.running and not answer and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        return answer[0] if answer else unread
+
+    async def _look_for_login(self) -> str | None:
+        return await self._read_on_dispatcher(_read_login, _UNREAD)
+
+    async def _wait_to_sign_in_again(self, refusals: _Refusals, reason: SignInFailed) -> None:
+        """Wait until the next sign-in is worth its price, or somebody logs in or asks for one."""
+        login = await self._look_for_login()
+        count = refusals.add(login)
+        if login is None:
+            wait = self.SIGN_IN_ANYWAY_LOOKS * self.LOGIN_LOOK_SECONDS
+        else:
+            wait = self.SIGN_IN_WAITS_SECONDS[min(count, len(self.SIGN_IN_WAITS_SECONDS)) - 1]
+        if count <= self.RECONNECT_VERBOSE_FAILURES or count % 10 == 0:
+            logger.warning(
+                f"The market data server did not accept the sign-in ({reason}); next try in "
+                f"{wait} seconds, or soon after a broker login (attempt {count})"
+            )
+        while self.running and wait > 0:
+            step = min(wait, self.LOGIN_LOOK_SECONDS)
+            await self._sleep_while_running(step, until=self._is_sign_in_due)
+            if self._is_sign_in_due():
+                return
+            wait -= step
+            if wait > 0:
+                now = await self._look_for_login()
+                if now and now != login:
+                    return
+
+    async def _connect_and_run(self):
+        """Connect, authenticate and handle messages, reconnecting until stopped.
+
+        The client used to count reconnects for its whole life and stop for
+        good at the fifth, while ``running`` stayed True and the client stayed
+        cached: after the fifth proxy restart in a worker's lifetime every
+        tick-driven stop in the process went quiet until the next restart. The
+        count now covers one streak of failures only, is reset by a reconnect
+        that authenticates, and never ends the loop while the client runs. Only
+        a reconnect whose API key was replaced by another one does.
+        """
+        failures = 0
+        refusals = _Refusals()
+        stopping_noted = False
+        has_signed_in = False
+
+        while self.running:
+            if self._app_stopping():
+                # The proxy goes down with the app, so there is nothing to
+                # reconnect to and nothing wrong. Wait quietly for disconnect().
+                if not stopping_noted:
+                    logger.info("OpenAlgo is stopping; the market data client will not reconnect")
+                    stopping_noted = True
+                await self._sleep_while_running(0.5)
+                continue
+
             try:
                 async with websockets.connect(self.ws_url) as websocket:
                     self.ws = websocket
                     self.connected = True
-                    logger.info(f"Connected to WebSocket server at {self.ws_url}")
+                    if failures + refusals.count <= self.RECONNECT_VERBOSE_FAILURES:
+                        logger.info(f"Connected to WebSocket server at {self.ws_url}")
 
                     # Authenticate immediately after connection
                     await self._authenticate()
+                    if has_signed_in:
+                        # connect() waits for the first one, and gives up on it.
+                        await self._wait_for_sign_in(websocket)
+                        failures = 0
+                        refusals = _Refusals()
 
                     # Handle messages
                     async for message in websocket:
                         if not self.running:
                             break
                         await self._handle_message(message)
+                        if self.authenticated and not has_signed_in:
+                            has_signed_in = True
+                            failures = 0
+
+                # A clean close ends the iteration without raising; the socket
+                # is gone either way, so say so before reconnecting.
+                self.connected = False
+                self.authenticated = False
+                if self.running:
+                    await self._sleep_while_running(self.RECONNECT_AFTER_CLOSE_SECONDS)
 
             except websockets.exceptions.ConnectionClosed as e:
-                logger.warning(f"WebSocket connection closed: {e}")
                 self.connected = False
                 self.authenticated = False
 
-                if self.running:
-                    retry_count += 1
-                    wait_time = min(2**retry_count, 30)  # Exponential backoff
-                    logger.info(
-                        f"Reconnecting in {wait_time} seconds... (attempt {retry_count}/{max_retries})"
+                if self.running and not self._app_stopping():
+                    logger.warning(f"WebSocket connection closed: {e}")
+                    failures += 1
+                    wait_time = min(2**failures, self.RECONNECT_MAX_BACKOFF_SECONDS)
+                    logger.info(f"Reconnecting in {wait_time} seconds... (attempt {failures})")
+                    await self._sleep_while_running(wait_time)
+
+            except SignInFailed as e:
+                self.connected = False
+                self.authenticated = False
+
+                if self.running and not self._app_stopping():
+                    # The proxy gives this answer too when its key check failed on the database.
+                    has_ended = str(e) == INVALID_API_KEY and await self._read_on_dispatcher(
+                        lambda: _is_replaced(self.api_key), False
                     )
-                    await asyncio.sleep(wait_time)
+                    self._dispatch("error", {"status": "error", "message": str(e)})
+                    if has_ended:
+                        logger.warning(
+                            "The API key of this market data connection was replaced, so the "
+                            "connection ends. The next one is made with the current key."
+                        )
+                        self._has_ended = True
+                        return
+                    await self._wait_to_sign_in_again(refusals, e)
+
+            except OSError as e:
+                # Refused, reset or timed out: the proxy is not listening, which
+                # is what a proxy restart or an app stop looks like from here.
+                # A traceback adds nothing, and on every restart it filled the
+                # error log with a failure that was not one.
+                self.connected = False
+                self.authenticated = False
+
+                if self.running and not self._app_stopping():
+                    failures += 1
+                    wait_time = (
+                        5
+                        if failures <= self.RECONNECT_VERBOSE_FAILURES
+                        else self.RECONNECT_MAX_BACKOFF_SECONDS
+                    )
+                    if failures == self.UNREACHABLE_ERROR_AFTER:
+                        logger.error(
+                            f"The market data server at {self.ws_url} has not accepted a "
+                            f"connection for {failures} attempts. Live prices and "
+                            "tick-driven stops are not updating until it is back."
+                        )
+                    elif failures <= self.RECONNECT_VERBOSE_FAILURES or failures % 10 == 0:
+                        logger.warning(
+                            f"Market data server at {self.ws_url} is not accepting connections "
+                            f"({e}); retrying in {wait_time} seconds (attempt {failures})"
+                        )
+                    await self._sleep_while_running(wait_time)
 
             except Exception as e:
-                logger.exception(f"Error in WebSocket connection: {e}")
                 self.connected = False
                 self.authenticated = False
 
-                if self.running:
-                    retry_count += 1
-                    await asyncio.sleep(5)
+                if self.running and not self._app_stopping():
+                    failures += 1
+                    if failures <= self.RECONNECT_VERBOSE_FAILURES:
+                        logger.exception(f"Error in WebSocket connection: {e}")
+                        wait_time = 5
+                    else:
+                        # A long outage: keep trying, but quietly and less often.
+                        wait_time = self.RECONNECT_MAX_BACKOFF_SECONDS
+                        if failures % 10 == 0:
+                            logger.warning(
+                                "Still cannot reach the market data server after "
+                                f"{failures} attempts; retrying every {wait_time} seconds"
+                            )
+                    await self._sleep_while_running(wait_time)
+                elif self.running:
+                    logger.info(f"Market data connection ended while OpenAlgo is stopping: {e}")
+                else:
+                    # disconnect() closed the socket on purpose.
+                    logger.debug(f"Market data connection ended after disconnect: {e}")
+
+    @staticmethod
+    def _app_stopping() -> bool:
+        """Whether OpenAlgo has begun to stop, so a lost proxy is expected."""
+        return stream_registry.should_stop()
 
     async def _authenticate(self):
         """Send authentication message"""
         auth_msg = {"action": "authenticate", "api_key": self.api_key}
 
+        # Before it is sent: one that is asked for during this try is still to come.
+        self._is_sign_in_wanted = False
+        self._sign_in_sent_at = time.monotonic()
         await self.ws.send(json.dumps(auth_msg))
-        logger.info("Sent authentication request")
+        logger.debug("Sent authentication request")
+
+    async def _wait_for_sign_in(self, websocket) -> None:
+        """Handle messages until the proxy has accepted the API key.
+
+        The proxy leaves a connection open whose sign-in failed at the broker,
+        so a client that did not look would stay on it without prices for good.
+
+        Raises:
+            SignInFailed: It was refused, or no answer came in time.
+        """
+        try:
+            async with asyncio.timeout(self.SIGN_IN_TIMEOUT_SECONDS):
+                while not self.authenticated:
+                    message = await websocket.recv()
+                    answer = json.loads(message)
+                    if answer.get("status") == "error":
+                        raise SignInFailed(answer.get("message"))
+                    await self._handle_message(message)
+        except TimeoutError:
+            raise SignInFailed(f"no answer in {self.SIGN_IN_TIMEOUT_SECONDS} seconds") from None
+
+    async def _restore_subscriptions(self):
+        """Restore accepted symbols after the proxy creates a fresh adapter."""
+        with self.lock:
+            by_mode = {}
+            for symbol_key, modes in self.active_subscriptions.items():
+                exchange, symbol = symbol_key.split(":", 1)
+                for mode in modes:
+                    by_mode.setdefault(mode, []).append({"symbol": symbol, "exchange": exchange})
+
+        for mode, symbols in sorted(by_mode.items()):
+            await self.ws.send(
+                json.dumps({"action": "subscribe", "symbols": symbols, "mode": mode})
+            )
 
     async def _disconnect(self):
         """Disconnect from WebSocket"""
@@ -690,6 +1063,7 @@ class WebSocketClient:
                 if data.get("status") == "success":
                     self.authenticated = True
                     logger.info("Authentication successful")
+                    await self._restore_subscriptions()
                 else:
                     logger.error(f"Authentication failed: {data.get('message')}")
 
@@ -757,42 +1131,134 @@ class WebSocketClient:
 
 
 # Singleton instance management
-_client_instances = {}
-_client_lock = threading.Lock()
+#
+# One client per API key, shared by every consumer in the process (the
+# scalping risk monitor, the strategy tick feed, the websocket service).
+#
+# _client_lock guards the two dicts below and nothing else: it is never held
+# across a connect, which can take up to twice CONNECT_TIMEOUT_SECONDS. It used
+# to be, and every caller for every key queued behind one slow connect, which
+# under the gthread worker is a request thread per caller. A real lock, because
+# its critical section is dict work only and any thread in any runtime may ask
+# for a client.
+_client_instances: dict[str, WebSocketClient] = {}
+_client_lock = _original_threading.Lock()
+
+
+class _PendingConnect:
+    """One connect in progress for a key, which other callers wait on."""
+
+    __slots__ = ("client", "done")
+
+    def __init__(self) -> None:
+        self.done = _original_threading.Event()
+        self.client: WebSocketClient | None = None
+
+
+_pending_connects: dict[str, _PendingConnect] = {}
+
+#: The message a caller gets when the market data server cannot be reached.
+CONNECT_FAILED_MESSAGE = "Failed to connect to WebSocket server"
 
 
 def get_websocket_client(
-    api_key: str, host: str = "localhost", port: int = 8765
+    api_key: str, host: str = "localhost", port: int | None = None
 ) -> WebSocketClient:
     """
     Get or create a WebSocket client instance for the given API key.
     Uses singleton pattern to reuse connections.
 
+    Single flight per key: one caller connects while the others for that key
+    wait for its result, and callers for other keys are not held up at all.
+    A cached client that has stopped for good (see ``WebSocketClient.alive``)
+    is replaced, and the replacement takes over its callbacks, so a consumer
+    that registered once keeps receiving ticks.
+
     Args:
         api_key: API key for authentication
         host: WebSocket server host
-        port: WebSocket server port
+        port: WebSocket server port, by default the one this OpenAlgo's own
+            server listens on (WEBSOCKET_PORT)
 
     Returns:
         WebSocketClient instance
+
+    Raises:
+        ConnectionError: The server could not be reached or refused the key.
+    """
+    if port is None:
+        port = int(os.getenv("WEBSOCKET_PORT", "8765"))
+    with _client_lock:
+        client = _client_instances.get(api_key)
+        if client is not None and client.alive:
+            return client
+        pending = _pending_connects.get(api_key)
+        owner = pending is None
+        if owner:
+            pending = _PendingConnect()
+            _pending_connects[api_key] = pending
+
+    if not owner:
+        # Somebody else is connecting this key; share their result.
+        _original_threading.wait_for(pending.done, 2 * WebSocketClient.CONNECT_TIMEOUT_SECONDS + 10)
+        if pending.client is not None:
+            return pending.client
+        raise ConnectionError(CONNECT_FAILED_MESSAGE)
+
+    stale = client
+    try:
+        replacement = WebSocketClient(api_key, host, port)
+        if stale is not None:
+            replacement.adopt_callbacks(stale)
+            try:
+                # Its loop has ended; this stops the dispatch thread it left.
+                stale.disconnect()
+            except Exception:
+                logger.exception("Could not stop a websocket client that had stopped reconnecting")
+        connected = replacement.connect()
+        with _client_lock:
+            # Cached even when the connect failed: a dead client is replaced on
+            # the next call, and it carries the callbacks over to that one.
+            _client_instances[api_key] = replacement
+        if not connected:
+            raise ConnectionError(CONNECT_FAILED_MESSAGE)
+        pending.client = replacement
+        return replacement
+    finally:
+        with _client_lock:
+            if _pending_connects.get(api_key) is pending:
+                del _pending_connects[api_key]
+        pending.done.set()
+
+
+def close_websocket_client(api_key: str) -> bool:
+    """Close and forget the client for one API key, if there is one.
+
+    For when that key stops being valid (rotated or revoked): its client would
+    otherwise stay cached, authenticated with the old key until the proxy
+    restarts. The next get_websocket_client builds a fresh one.
+
+    Returns:
+        True when a client was closed.
     """
     with _client_lock:
-        if api_key not in _client_instances:
-            client = WebSocketClient(api_key, host, port)
-            if client.connect():
-                _client_instances[api_key] = client
-            else:
-                raise ConnectionError("Failed to connect to WebSocket server")
-
-        return _client_instances[api_key]
+        client = _client_instances.pop(api_key, None)
+    if client is None:
+        return False
+    try:
+        client.disconnect()
+    except Exception:
+        logger.exception("Error closing a websocket client")
+    return True
 
 
 def close_all_clients():
     """Close all WebSocket client connections"""
     with _client_lock:
-        for _api_key, client in _client_instances.items():
-            try:
-                client.disconnect()
-            except Exception as e:
-                logger.exception(f"Error closing client: {e}")
+        clients = list(_client_instances.values())
         _client_instances.clear()
+    for client in clients:
+        try:
+            client.disconnect()
+        except Exception as e:
+            logger.exception(f"Error closing client: {e}")

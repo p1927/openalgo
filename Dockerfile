@@ -22,6 +22,8 @@ RUN pip install --no-cache-dir uv && \
 # ------------------------------ Frontend Builder Stage --------------------- #
 FROM node:22-trixie-slim AS frontend-builder
 WORKDIR /app
+# @openuidev/lang-core sends install telemetry from its postinstall script unless this is set.
+ENV OPENUI_TELEMETRY_DISABLED=1
 COPY frontend/package*.json ./frontend/
 RUN cd frontend && npm ci
 COPY frontend/ ./frontend/
@@ -78,8 +80,13 @@ RUN mkdir -p /app/log /app/log/strategies /app/db /app/tmp /app/tmp/numba_cache 
     chmod 700 /app/keys && \
     touch /app/.env && chown appuser:appuser /app/.env && chmod 666 /app/.env
 # 5 – entrypoint script and fix line endings
+#     start.sh runs the web server launcher and its helpers when .env asks for
+#     gthread, so they lose any Windows line endings too (bash cannot run them).
 COPY --chown=appuser:appuser start.sh /app/start.sh
-RUN sed -i 's/\r$//' /app/start.sh && chmod +x /app/start.sh
+RUN sed -i 's/\r$//' /app/start.sh /app/install/openalgo-gunicorn.sh \
+        /app/install/lib/resolve_runtime.py /app/install/lib/gunicorn_hooks.py \
+        /app/install/lib/valid_brokers.sh && \
+    chmod +x /app/start.sh
 # ---- RUNTIME ENVS --------------------------------------------------------- #
 # Limit OpenBLAS/NumPy threads to prevent RLIMIT_NPROC exhaustion in Docker
 # See: https://github.com/marketcalls/openalgo/issues/822

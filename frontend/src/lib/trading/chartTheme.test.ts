@@ -6,7 +6,32 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { mixColors, mutedTradeColors } from './chartTheme'
+import {
+  buildChartTheme,
+  mixColors,
+  mutedTradeColors,
+  quietVolumeStyle,
+  volumeColor,
+} from './chartTheme'
+
+describe('quietVolumeStyle', () => {
+  it('takes each candle colour half way to the background', () => {
+    expect(quietVolumeStyle({ upColor: '#00aa00', downColor: '#aa0000' }, '#000000')).toEqual({
+      upColor: 'rgb(0,85,0)',
+      downColor: 'rgb(85,0,0)',
+    })
+    expect(quietVolumeStyle({ upColor: '#00aa00' }, '#ffffff')).toEqual({
+      upColor: 'rgb(128,213,128)',
+    })
+  })
+
+  it('keeps the rest of the style and a colour it cannot read', () => {
+    expect(quietVolumeStyle({ upColor: 'teal', visible: true }, '#000000')).toEqual({
+      upColor: 'teal',
+      visible: true,
+    })
+  })
+})
 
 describe('mixColors', () => {
   it('returns the colour itself at 0 and the target at 1', () => {
@@ -56,5 +81,31 @@ describe('mutedTradeColors', () => {
     const dark = mutedTradeColors({ ...theme, background: 'rgb(0,0,0)' })
     const light = mutedTradeColors(theme)
     expect(dark.buy).not.toBe(light.buy)
+  })
+})
+
+/**
+ * jsdom has no canvas, so the rasterizer hands each token back exactly as it
+ * was asked for it, which names the token each part of the theme reads.
+ */
+describe('the chart theme reads the colour tokens', () => {
+  it('takes its accent from the brand, never from the primary button colour', () => {
+    expect(buildChartTheme('dark', 'live').lineColor).toBe('var(--brand)')
+    expect(buildChartTheme('dark', 'analyzer').lineColor).toBe('var(--brand)')
+  })
+
+  it('draws the grid in the grid token', () => {
+    expect(buildChartTheme('light', 'live').grid).toBe('var(--grid)')
+    expect(buildChartTheme('dark', 'analyzer').grid).toBe('var(--grid)')
+  })
+
+  it('dots the grid in Analyzer and keeps it solid in Live', () => {
+    expect(buildChartTheme('dark', 'analyzer').gridStyle).toBe('dotted')
+    expect(buildChartTheme('dark', 'live').gridStyle).toBe('solid')
+    expect(buildChartTheme('light', 'live').gridStyle).toBe('solid')
+  })
+
+  it('gives Analyzer volume the petrol line colour', () => {
+    expect(volumeColor('dark', 'analyzer')).toBe('#1b5361')
   })
 })

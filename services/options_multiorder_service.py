@@ -16,6 +16,7 @@ from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, MultiOrderCompletedEvent
 from services.option_symbol_service import (
+    NO_SPOT_EXCHANGES,
     construct_option_symbol,
     find_option_in_database,
     get_option_exchange,
@@ -24,6 +25,7 @@ from services.option_symbol_service import (
 )
 from services.place_order_service import place_order
 from services.quotes_service import get_quotes
+from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.logging import get_logger
 
@@ -133,6 +135,18 @@ def resolve_explicit_leg_symbol(
     return explicit_symbol, exchange
 
 
+def legs_share_one_reference(underlying: str | None, exchange: str | None) -> bool:
+    """Whether one underlying price serves every leg of the order.
+
+    On an exchange with no spot, each expiry's options are written on their
+    own future, so a bare product has no single price: each leg is resolved
+    against the future of its own expiry. A futures contract named in
+    ``underlying`` is the reference the caller chose, for every leg.
+    """
+    _, embedded_expiry = parse_underlying_symbol(underlying or "")
+    return bool(embedded_expiry) or (exchange or "").upper() not in NO_SPOT_EXCHANGES
+
+
 def emit_analyzer_error(request_data: dict[str, Any], error_message: str) -> dict[str, Any]:
     """Helper function to emit analyzer error events via the event bus."""
     error_response = {"mode": "analyze", "status": "error", "message": error_message}
@@ -196,6 +210,7 @@ def place_single_split_order_for_leg(
                 "quantity": int(order_data["quantity"]),
                 "status": "success",
                 "orderid": order_response.get("orderid"),
+                "mode": order_response.get("mode", "live"),
             }
         else:
             return {
@@ -564,6 +579,19 @@ def resolve_and_place_leg(
                 "message": order_response.get("message", "Order placement failed"),
             }
 
+    except BrokerBusyError as e:
+        # Refused before it was sent: the broker's request queue was longer
+        # than a caller may wait under the gthread worker. Never raised under
+        # eventlet or the development server.
+        logger.warning(f"Options leg {leg_index + 1} not sent, broker busy: {e}")
+        return {
+            "leg": leg_index + 1,
+            "offset": leg_data.get("offset", "Unknown"),
+            "option_type": leg_data.get("option_type", "").upper(),
+            "action": leg_data.get("action", "").upper(),
+            "status": "error",
+            "message": str(e),
+        }
     except Exception as e:
         logger.exception(f"Error processing leg {leg_index + 1}: {e}")
         return {
@@ -607,9 +635,9 @@ def process_multiorder_with_auth(
     underlying_ltp = None
 
     # Fetch underlying LTP once (single quote fetch for all legs)
-    if legs:
-        underlying = common_data.get("underlying")
-        exchange = common_data.get("exchange")
+    underlying = common_data.get("underlying")
+    exchange = common_data.get("exchange")
+    if legs and legs_share_one_reference(underlying, exchange):
         success, ltp, error_msg = get_underlying_ltp(underlying, exchange, api_key)
         if success:
             underlying_ltp = ltp
@@ -767,10 +795,11 @@ def place_options_multiorder(
     # Case 1: API-based authentication
     if api_key and not (auth_token and broker):
         # Check if order should be routed to Action Center
-        from services.order_router_service import queue_order, should_route_to_pending
+        from services.order_router_service import hold_for_approval
 
-        if should_route_to_pending(api_key, "optionsmultiorder"):
-            return queue_order(api_key, original_data, "optionsmultiorder")
+        held = hold_for_approval(api_key, original_data, "optionsmultiorder")
+        if held is not None:
+            return held
 
         AUTH_TOKEN, broker_name = get_auth_token_broker(api_key)
         if AUTH_TOKEN is None:

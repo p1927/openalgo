@@ -9,6 +9,7 @@ Features:
 """
 
 import os
+import threading
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -21,6 +22,10 @@ logger = get_logger(__name__)
 # IST timezone
 IST = pytz.timezone("Asia/Kolkata")
 
+#: Single-flight guard for run_catch_up_tasks. Only ever acquired without
+#: blocking, so nothing waits on it, from a green thread or a real one.
+_catch_up_lock = threading.Lock()
+
 
 def catch_up_mis_squareoff():
     """
@@ -32,8 +37,9 @@ def catch_up_mis_squareoff():
     be added to today_realized_pnl - only to accumulated/all-time realized_pnl
     """
     try:
-        from database.sandbox_db import SandboxFunds, SandboxPositions, db_session
+        from database.sandbox_db import SandboxPositions, db_session
         from sandbox.fund_manager import FundManager
+        from sandbox.position_manager import claim_position_for_settlement
         from sandbox.session_boundary import last_session_expiry_utc
 
         session_expiry_str = os.getenv("SESSION_EXPIRY_TIME", "03:00")
@@ -86,6 +92,21 @@ def catch_up_mis_squareoff():
                 continue
 
             try:
+                # Claim the row first: a second catch-up (another device's
+                # login) or a fill may be acting on it too. The boundary test
+                # is repeated under the claim, so a position traded since the
+                # query is no longer treated as left over from a past session.
+                if not claim_position_for_settlement(
+                    position,
+                    position.quantity,
+                    SandboxPositions.updated_at < last_session_expiry,
+                ):
+                    db_session.rollback()
+                    logger.info(
+                        f"Catch-up: {position.symbol} was settled or changed elsewhere; skipping"
+                    )
+                    continue
+
                 user_id = position.user_id
                 symbol = position.symbol
                 quantity = position.quantity
@@ -100,32 +121,33 @@ def catch_up_mis_squareoff():
 
                 # Calculate realized P&L (apply contract_value for crypto, e.g. 0.01 for ETHUSD.P)
                 from database.token_db import get_symbol_info as _get_sym_info
+
                 _sym_cv = _get_sym_info(symbol, position.exchange)
-                _cv = Decimal(str(_sym_cv.contract_value)) if _sym_cv and _sym_cv.contract_value else Decimal("1.0")
+                _cv = (
+                    Decimal(str(_sym_cv.contract_value))
+                    if _sym_cv and _sym_cv.contract_value
+                    else Decimal("1.0")
+                )
                 if quantity > 0:
                     realized_pnl = (settlement_price - avg_price) * Decimal(str(quantity)) * _cv
                 else:
-                    realized_pnl = (avg_price - settlement_price) * Decimal(str(abs(quantity))) * _cv
+                    realized_pnl = (
+                        (avg_price - settlement_price) * Decimal(str(abs(quantity))) * _cv
+                    )
 
                 logger.info(
                     f"Catch-up settling stale MIS: {symbol} for {user_id}, "
                     f"qty={quantity}, pnl={realized_pnl}, margin={margin_blocked}"
                 )
 
-                # Update funds - add to realized_pnl but NOT today_realized_pnl
-                funds = SandboxFunds.query.filter_by(user_id=user_id).first()
-                if funds:
-                    # Release margin back to available balance
-                    funds.available_balance += margin_blocked + realized_pnl
-                    funds.used_margin -= margin_blocked
-
-                    # Add to all-time realized P&L only (NOT today_realized_pnl)
-                    funds.realized_pnl = (funds.realized_pnl or Decimal("0.00")) + realized_pnl
-                    funds.total_pnl = funds.realized_pnl + (funds.unrealized_pnl or Decimal("0.00"))
-
-                    # Ensure used_margin doesn't go negative
-                    if funds.used_margin < 0:
-                        funds.used_margin = Decimal("0.00")
+                # Update funds - add to realized_pnl but NOT today_realized_pnl.
+                # Staged as a compare-and-set and committed with the position
+                # below; a missing funds row is left missing, as before.
+                FundManager(user_id).stage_prior_session_release(
+                    margin_blocked,
+                    realized_pnl,
+                    f"Catch-up MIS square-off: {symbol}",
+                )
 
                 # Update position to closed state
                 position.quantity = 0
@@ -164,9 +186,7 @@ def catch_up_t1_settlement():
         # created_at is the database clock (UTC). Build IST midnight, then
         # convert, or the comparison is read as UTC and lands 5.5h late.
         today = datetime.now(IST).date()
-        settlement_cutoff = as_db_utc(
-            IST.localize(datetime.combine(today, datetime.min.time()))
-        )
+        settlement_cutoff = as_db_utc(IST.localize(datetime.combine(today, datetime.min.time())))
 
         pending_positions = (
             SandboxPositions.query.filter_by(product="CNC")
@@ -191,6 +211,8 @@ def catch_up_daily_pnl_reset():
     Called after master contract download completes
     """
     try:
+        from sqlalchemy import and_, or_
+
         from database.sandbox_db import SandboxFunds, SandboxPositions, db_session
         from sandbox.session_boundary import last_session_expiry_utc
 
@@ -205,9 +227,22 @@ def catch_up_daily_pnl_reset():
             SandboxPositions.updated_at < last_session_expiry,
         ).count()
 
+        # A funds row is stale when either of its two daily figures is still
+        # set: today's realized P&L, or today's charges. A day of buying only
+        # (delivery, or a position carried overnight) pays charges and
+        # realizes nothing, so testing the P&L alone would leave yesterday's
+        # charges showing as today's.
         funds_needing_reset = SandboxFunds.query.filter(
-            SandboxFunds.today_realized_pnl.is_not(None),
-            SandboxFunds.today_realized_pnl != Decimal("0.00"),
+            or_(
+                and_(
+                    SandboxFunds.today_realized_pnl.is_not(None),
+                    SandboxFunds.today_realized_pnl != Decimal("0.00"),
+                ),
+                and_(
+                    SandboxFunds.today_charges.is_not(None),
+                    SandboxFunds.today_charges != Decimal("0.00"),
+                ),
+            ),
             SandboxFunds.updated_at < last_session_expiry,
         ).count()
 
@@ -217,12 +252,12 @@ def catch_up_daily_pnl_reset():
             )
 
             # Reset all today_realized_pnl that are from before session boundary
-            SandboxPositions.query.filter(
-                SandboxPositions.updated_at < last_session_expiry
-            ).update({"today_realized_pnl": Decimal("0.00")})
+            SandboxPositions.query.filter(SandboxPositions.updated_at < last_session_expiry).update(
+                {"today_realized_pnl": Decimal("0.00")}
+            )
 
             SandboxFunds.query.filter(SandboxFunds.updated_at < last_session_expiry).update(
-                {"today_realized_pnl": Decimal("0.00")}
+                {"today_realized_pnl": Decimal("0.00"), "today_charges": Decimal("0.00")}
             )
 
             db_session.commit()
@@ -234,6 +269,28 @@ def catch_up_daily_pnl_reset():
         logger.exception(f"Error in catch-up daily PnL reset: {e}")
 
 
+def is_pnl_snapshot_day(day) -> bool:
+    """Whether a dated P&L snapshot should be written for `day`.
+
+    Indian markets: only trading days, from the market calendar, so a weekend
+    or holiday does not clone the previous session's numbers into a new row
+    (issue #876). A special session such as Muhurat trading still counts.
+
+    A 24/7 crypto instance (session expiry disabled, as the installer sets for
+    a crypto broker) trades every day, weekends included, so every day gets
+    its own row. Skipping them would fold Saturday's and Sunday's P&L into
+    Monday's.
+    """
+    from utils.session import is_session_expiry_disabled
+
+    if is_session_expiry_disabled():
+        return True
+
+    from database.market_calendar_db import is_market_holiday
+
+    return not is_market_holiday(day)
+
+
 def catch_up_daily_pnl_snapshot():
     """
     Check and create daily P&L snapshots for missed days
@@ -242,11 +299,14 @@ def catch_up_daily_pnl_snapshot():
     try:
         from datetime import date, timedelta
 
+        from sqlalchemy import func
+
         from database.sandbox_db import (
             SandboxDailyPnL,
             SandboxFunds,
             SandboxHoldings,
             SandboxPositions,
+            SandboxTrades,
             db_session,
         )
 
@@ -256,10 +316,8 @@ def catch_up_daily_pnl_snapshot():
         # Skip non-trading days (issue #876): without this, an app started on
         # Monday backfills a Sunday snapshot, and one started on Sunday
         # backfills Saturday -- manufacturing the same weekend duplication the
-        # 23:59 cron gate now prevents.
-        from database.market_calendar_db import is_market_holiday
-
-        if is_market_holiday(yesterday):
+        # 23:59 cron gate now prevents. A 24/7 crypto instance trades every day.
+        if not is_pnl_snapshot_day(yesterday):
             logger.debug(
                 f"Catch-up: Skipping P&L snapshot backfill for {yesterday}: not a trading day"
             )
@@ -295,8 +353,25 @@ def catch_up_daily_pnl_snapshot():
             positions_unrealized = Decimal("0.00")
             holdings_unrealized = Decimal("0.00")
 
-            # Only create snapshot if there was some activity
-            if yesterday_realized != 0 or all_time_realized != 0:
+            # Charges need no reconstruction: every trade carries what it
+            # paid, so yesterday's are the sum over yesterday's trades.
+            day_start = datetime.combine(yesterday, datetime.min.time())
+            yesterday_charges = Decimal(
+                str(
+                    db_session.query(func.coalesce(func.sum(SandboxTrades.total_charges), 0))
+                    .filter(
+                        SandboxTrades.user_id == user_id,
+                        SandboxTrades.trade_timestamp >= day_start,
+                        SandboxTrades.trade_timestamp < day_start + timedelta(days=1),
+                    )
+                    .scalar()
+                    or 0
+                )
+            )
+
+            # Only create snapshot if there was some activity. A day of buying
+            # only realizes nothing and still paid charges.
+            if yesterday_realized != 0 or all_time_realized != 0 or yesterday_charges != 0:
                 snapshot = SandboxDailyPnL(
                     user_id=user_id,
                     date=yesterday,
@@ -304,6 +379,7 @@ def catch_up_daily_pnl_snapshot():
                     positions_unrealized_pnl=positions_unrealized,
                     holdings_unrealized_pnl=holdings_unrealized,
                     total_mtm=yesterday_realized,  # Only realized since we don't know unrealized
+                    charges=yesterday_charges,
                     available_balance=funds.available_balance,
                     used_margin=funds.used_margin,
                     portfolio_value=funds.available_balance + funds.used_margin,
@@ -327,7 +403,23 @@ def run_catch_up_tasks():
 
     Note: Runs regardless of sandbox mode - the sandbox database exists independently
     and positions need to be settled even if user is not in analyzer mode
+
+    One run at a time. Every login starts one on its master-contract thread
+    (up to five devices at once), and two sweeps settling the same stale
+    positions side by side is the race the claims below exist for. A trigger
+    that arrives while a run is under way is skipped: the run in progress
+    does the same work.
     """
+    if not _catch_up_lock.acquire(blocking=False):
+        logger.info("Catch-up tasks are already running; skipping this trigger")
+        return
+    try:
+        _run_catch_up_tasks()
+    finally:
+        _catch_up_lock.release()
+
+
+def _run_catch_up_tasks():
     try:
         logger.info("Running catch-up tasks after master contract download...")
 

@@ -17,12 +17,14 @@ Exchange Segments (Numeric):
 
 import json
 import struct
-from typing import Dict, List
+import threading
+from typing import Callable, Dict, List, Optional
 from urllib.parse import urlencode
 
 import requests
 import socketio
 
+from broker.rmoney.api.auth_api import current_feed_token, shared_feed_token
 from broker.rmoney.baseurl import MARKET_DATA_BASE_URL
 from utils.logging import get_logger
 
@@ -44,6 +46,7 @@ class RMoneyWebSocketClient:
     # Engine.IO write-loop timeout floor to avoid premature
     # "packet queue is empty, aborting" disconnects on quiet streams.
     MIN_ENGINEIO_ACTIVITY_TIMEOUT = 300
+    MAX_SUBSCRIPTION_INSTRUMENTS = 50
 
     # Subscription modes (mapped to XTS message codes)
     MODE_LTP = 1       # Last Traded Price - maps to 1501 (Touchline)
@@ -109,6 +112,7 @@ class RMoneyWebSocketClient:
 
         # Authentication tokens
         self.market_data_token = None
+        self._login_failed = False
         self.feed_token = None
         self.actual_user_id = None
         self.app_version = None
@@ -135,6 +139,9 @@ class RMoneyWebSocketClient:
 
         # Reusable HTTP session for connection pooling (avoids FD churn)
         self._http_session = requests.Session()
+        self._subscription_http_lock = threading.Lock()
+        self._watch_stop = threading.Event()
+        self._watch_thread = None
 
         # Initialize Socket.IO client
         self._setup_socketio()
@@ -236,71 +243,33 @@ class RMoneyWebSocketClient:
         except Exception as e:
             self.logger.warning(f"[SOCKET.IO] Failed to apply Engine.IO timeout floor: {e}")
 
-    def marketdata_login(self) -> bool:
+    def marketdata_login(self, force: bool = False) -> bool:
         """
-        Login to XTS market data API to get authentication tokens.
+        Get the market data token from the session this process shares.
 
-        API: POST /auth/login
-        Request: {"secretKey": "...", "appKey": "..."}
-        Response: {"type": "success", "result": {"token": "...", "userID": "..."}}
+        RMoney allows one market-data session per key, and a login makes the
+        previous token invalid. The REST calls (history, quotes) share this
+        token (broker/rmoney/api/auth_api.py::shared_feed_token), so this client
+        never logs in beside them and knocks them off, nor they it.
+
+        Args:
+            force: The token in use was refused (RMoney said Invalid Token or
+                the connection was rejected): ask for a new one, which logs in
+                only if no other caller has already renewed it.
 
         Returns:
-            bool: True if login successful, False otherwise
+            bool: True if a token and user ID are in place.
         """
         try:
-            # Prepare login payload as per XTS API docs
-            login_payload = {
-                "secretKey": self.api_secret,
-                "appKey": self.api_key,
-            }
-
-            headers = {"Content-Type": "application/json"}
-
-            self.logger.info(f"[MARKET DATA LOGIN] Attempting login to: {self.login_url}")
-
-            response = self._http_session.post(
-                self.login_url,
-                json=login_payload,
-                headers=headers,
-                timeout=30
-            )
-            try:
-                if response.status_code == 200:
-                    result = response.json()
-                    self.logger.debug(f"[MARKET DATA LOGIN] Response: {result}")
-
-                    if result.get("type") == "success":
-                        login_result = result.get("result", {})
-                        self.market_data_token = login_result.get("token")
-                        self.actual_user_id = login_result.get("userID")
-                        self.app_version = login_result.get("appVersion")
-                        self.expiry_date = login_result.get("application_expiry_date")
-
-                        if self.market_data_token and self.actual_user_id:
-                            self.logger.info(
-                                f"[MARKET DATA LOGIN] Success! UserID: {self.actual_user_id}"
-                            )
-                            return True
-                        else:
-                            self.logger.error("[MARKET DATA LOGIN] Missing token or userID in response")
-                            return False
-                    else:
-                        self.logger.error(f"[MARKET DATA LOGIN] API returned error: {result}")
-                        return False
-                else:
-                    self.logger.error(
-                        f"[MARKET DATA LOGIN] HTTP Error: {response.status_code}, Response: {response.text}"
-                    )
-                    return False
-            finally:
-                response.close()
-
-        except requests.exceptions.Timeout:
-            self.logger.error("[MARKET DATA LOGIN] Request timeout")
-            return False
-        except requests.exceptions.ConnectionError as e:
-            self.logger.error(f"[MARKET DATA LOGIN] Connection error: {e}")
-            return False
+            stale = self.market_data_token if force else None
+            token, user_id, error = shared_feed_token(stale=stale)
+            if error or not token or not user_id:
+                self.logger.error(f"[MARKET DATA LOGIN] Failed: {error or 'no token or userID'}")
+                return False
+            self.market_data_token = token
+            self.actual_user_id = user_id
+            self.logger.info(f"[MARKET DATA LOGIN] Success! UserID: {self.actual_user_id}")
+            return True
         except Exception as e:
             self.logger.error(f"[MARKET DATA LOGIN] Exception: {e}")
             return False
@@ -337,8 +306,11 @@ class RMoneyWebSocketClient:
             self.subscriptions = saved_subscriptions
 
             # Login to get authentication tokens
-            if not self.marketdata_login():
+            # A reconnect after a failure asks for a fresh token: the old one may
+            # have been replaced by a login elsewhere (RMoney web, another client).
+            if not self.marketdata_login(force=self._login_failed):
                 raise Exception("Market data login failed - check API credentials")
+            self._login_failed = False
 
             # Build connection URL with authentication parameters
             connection_params = {
@@ -365,18 +337,75 @@ class RMoneyWebSocketClient:
             )
 
             self.running = True
+            self._start_token_watch()
             self.logger.info("[SOCKET.IO] Connection initiated successfully")
 
         except Exception as e:
             self.logger.error(f"[SOCKET.IO] Connection failed: {e}")
+            self._login_failed = self._token_refused(e)
             if self.on_error:
                 self.on_error(self, e)
             raise
+
+    TOKEN_WATCH_SECONDS = 20
+
+    @staticmethod
+    def _token_refused(error) -> bool:
+        """True when RMoney refused the token (as opposed to a dropped network).
+
+        Only a refused token is worth a new login: every login invalidates the
+        other holders of the shared session, so a plain disconnect (a ping
+        timeout, a network blip) must reconnect with the token it has.
+        """
+        text = str(error).lower()
+        return any(
+            word in text
+            for word in ("token", "unauthor", "session", "401", "403", "forbidden", "e-session")
+        )
+
+    def _start_token_watch(self) -> None:
+        """Watch for another caller renewing the market-data token.
+
+        XTS allows one market-data session per key. When anything else (the
+        REST server, which shares the token through a file) logs in, the token
+        this socket joined with is dead and the stream goes quiet without an
+        error. Seeing a newer shared token, the socket is closed, which makes
+        the adapter reconnect with it and subscribe again.
+        """
+        # One watcher per connection: a new Event each time, so a watcher
+        # stopped by disconnect() can never be revived by the next connect().
+        self._watch_stop.set()
+        stop = threading.Event()
+        self._watch_stop = stop
+        self._watch_thread = threading.Thread(
+            target=self._token_watch, args=(stop,), name="rmoney-token-watch", daemon=True
+        )
+        self._watch_thread.start()
+
+    def _token_watch(self, stop) -> None:
+        while not stop.wait(self.TOKEN_WATCH_SECONDS):
+            try:
+                shared = current_feed_token()
+                if (
+                    shared
+                    and self.market_data_token
+                    and shared != self.market_data_token
+                    and self.sio is not None
+                    and self.sio.connected
+                ):
+                    self.logger.warning(
+                        "[TOKEN WATCH] The market data token was renewed elsewhere; "
+                        "reconnecting with it"
+                    )
+                    self.sio.disconnect()
+            except Exception:
+                self.logger.debug("[TOKEN WATCH] check failed", exc_info=True)
 
     def disconnect(self) -> None:
         """Disconnect from Socket.IO server."""
         self.running = False
         self.connected = False
+        self._watch_stop.set()
 
         if self.sio:
             try:
@@ -404,7 +433,14 @@ class RMoneyWebSocketClient:
             self._http_session.close()
             self.logger.info("[CLEANUP] HTTP session closed")
 
-    def subscribe(self, correlation_id: str, mode: int, instruments: List[Dict]) -> None:
+    def subscribe(
+        self,
+        correlation_id: str,
+        mode: int,
+        instruments: List[Dict],
+        *,
+        raise_on_duplicate: bool = False,
+    ) -> None:
         """
         Subscribe to market data using XTS HTTP API.
 
@@ -447,18 +483,24 @@ class RMoneyWebSocketClient:
                 f"[SUBSCRIBE] Code: {xts_message_code}, Instruments: {len(instruments)}"
             )
 
-            response = self._http_session.post(
-                self.subscription_url,
-                json=subscription_request,
-                headers=headers,
-                timeout=10,
-            )
+            with self._subscription_http_lock:
+                response = self._http_session.post(
+                    self.subscription_url,
+                    json=subscription_request,
+                    headers=headers,
+                    timeout=10,
+                )
             try:
                 if response.status_code == 200:
                     result = response.json()
                     self.logger.debug(f"[SUBSCRIBE] Response: {result}")
                     if result.get("type") != "success":
                         error_desc = result.get("description") or result.get("message") or str(result)
+                        if "already subscribed" in error_desc.lower() or "e-session-0002" in error_desc.lower():
+                            self.logger.info("[SUBSCRIBE] Instrument already subscribed (non-fatal)")
+                            if raise_on_duplicate:
+                                raise RuntimeError("XTS instrument already subscribed")
+                            return
                         self.logger.error(f"[SUBSCRIBE] API error response: {error_desc}")
                         raise RuntimeError(error_desc)
 
@@ -489,6 +531,8 @@ class RMoneyWebSocketClient:
                     # "Instrument Already Subscribed" is non-fatal (expected after reconnect)
                     if "Already Subscribed" in response.text or "e-session-0002" in response.text:
                         self.logger.info(f"[SUBSCRIBE] Instrument already subscribed (non-fatal)")
+                        if raise_on_duplicate:
+                            raise RuntimeError("XTS instrument already subscribed")
                         return
                     # Handle Invalid Token by re-authenticating and retrying once.
                     # This happens when data.py refreshes the feed token, which creates
@@ -497,18 +541,19 @@ class RMoneyWebSocketClient:
                         self.logger.warning(
                             "[SUBSCRIBE] Token invalidated (likely by feed token refresh). Re-authenticating..."
                         )
-                        if self.marketdata_login():
+                        if self.marketdata_login(force=True):
                             # Retry with new token
                             retry_headers = {
                                 "authorization": self.market_data_token,
                                 "Content-Type": "application/json",
                             }
-                            retry_response = self._http_session.post(
-                                self.subscription_url,
-                                json=subscription_request,
-                                headers=retry_headers,
-                                timeout=10,
-                            )
+                            with self._subscription_http_lock:
+                                retry_response = self._http_session.post(
+                                    self.subscription_url,
+                                    json=subscription_request,
+                                    headers=retry_headers,
+                                    timeout=10,
+                                )
                             try:
                                 if retry_response.status_code == 200:
                                     retry_result = retry_response.json()
@@ -542,8 +587,78 @@ class RMoneyWebSocketClient:
                 response.close()
 
         except Exception as e:
-            self.logger.error(f"[SUBSCRIBE] Exception: {e}")
+            if raise_on_duplicate and "already subscribed" in str(e).lower():
+                # The batch path catches this and subscribes the chunk one
+                # instrument at a time; it is not an error.
+                self.logger.debug(f"[SUBSCRIBE] {e}")
+            else:
+                self.logger.error(f"[SUBSCRIBE] Exception: {e}")
             raise
+
+    def subscribe_batch(
+        self,
+        batch_id: str,
+        mode: int,
+        subscriptions: List[tuple[str, List[Dict]]],
+        *,
+        should_subscribe: Optional[Callable[[str], bool]] = None,
+    ) -> None:
+        """Send capped requests while retaining each instrument's identity."""
+        xts_message_code = self.MODE_TO_XTS_CODE.get(
+            mode, self.XTS_MESSAGE_CODES["TOUCHLINE"]
+        )
+        pending = [
+            (correlation_id, instrument)
+            for correlation_id, items in subscriptions
+            for instrument in items
+        ]
+
+        for offset in range(0, len(pending), self.MAX_SUBSCRIPTION_INSTRUMENTS):
+            chunk = pending[offset : offset + self.MAX_SUBSCRIPTION_INSTRUMENTS]
+            chunk_id = f"{batch_id}_{offset // self.MAX_SUBSCRIPTION_INSTRUMENTS}"
+            instruments = [instrument for _, instrument in chunk]
+            try:
+                self.subscribe(chunk_id, mode, instruments, raise_on_duplicate=True)
+            except RuntimeError as exc:
+                if "already subscribed" not in str(exc).lower():
+                    self.subscriptions.pop(chunk_id, None)
+                    raise
+                # XTS may reject a mixed batch when one instrument is already
+                # active. Retry individually so non-duplicates still start;
+                # each HTTP request releases the client lock before the next.
+                self.subscriptions.pop(chunk_id, None)
+                for correlation_id, instrument in chunk:
+                    if should_subscribe and not should_subscribe(correlation_id):
+                        continue
+                    previous = self.subscriptions.get(correlation_id)
+                    try:
+                        self.subscribe(
+                            correlation_id, mode, [instrument], raise_on_duplicate=True
+                        )
+                    except RuntimeError as item_exc:
+                        if "already subscribed" not in str(item_exc).lower():
+                            if previous is None:
+                                self.subscriptions.pop(correlation_id, None)
+                            else:
+                                self.subscriptions[correlation_id] = previous
+                            raise
+                        self.subscriptions[correlation_id] = {
+                            "mode": mode,
+                            "instruments": [instrument],
+                            "xts_message_code": xts_message_code,
+                        }
+            except Exception:
+                self.subscriptions.pop(chunk_id, None)
+                raise
+            else:
+                self.subscriptions.pop(chunk_id, None)
+                for correlation_id, instrument in chunk:
+                    entry = self.subscriptions.setdefault(
+                        correlation_id,
+                        {"mode": mode, "instruments": [], "xts_message_code": xts_message_code},
+                    )
+                    if instrument not in entry["instruments"]:
+                        entry["instruments"].append(instrument)
 
     def unsubscribe(self, correlation_id: str, mode: int, instruments: List[Dict]) -> bool:
         """
@@ -585,12 +700,13 @@ class RMoneyWebSocketClient:
                 f"[UNSUBSCRIBE] Code: {xts_message_code}, Instruments: {len(instruments)}"
             )
 
-            response = self._http_session.put(
-                self.subscription_url,
-                json=unsubscription_request,
-                headers=headers,
-                timeout=10,
-            )
+            with self._subscription_http_lock:
+                response = self._http_session.put(
+                    self.subscription_url,
+                    json=unsubscription_request,
+                    headers=headers,
+                    timeout=10,
+                )
             try:
                 if response.status_code == 200:
                     result = response.json()
@@ -630,13 +746,13 @@ class RMoneyWebSocketClient:
         """Handle Socket.IO disconnect event."""
         self.connected = False
         self.logger.info("[SOCKET.IO EVENT] Disconnected from server")
-
         if self.on_close:
             self.on_close(self)
 
     def _on_connect_error(self, data):
         """Handle Socket.IO connection error."""
         self.logger.error(f"[SOCKET.IO EVENT] Connection error: {data}")
+        self._login_failed = self._token_refused(data)
 
         if self.on_error:
             self.on_error(self, data)

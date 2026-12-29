@@ -3,7 +3,17 @@ import io
 import os
 from datetime import datetime
 
-from flask import Blueprint, Response, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import (
+    Blueprint,
+    Response,
+    flash,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
 
 from database.sandbox_db import (
     SandboxFunds,
@@ -16,8 +26,10 @@ from database.sandbox_db import (
     get_config,
     set_config,
 )
+from database.strategy_book_db import clear_sandbox_book
 from limiter import limiter
 from utils.logging import get_logger
+from utils.runtime import gthread_active
 from utils.session import check_session_validity
 
 logger = get_logger(__name__)
@@ -240,22 +252,18 @@ def update_config():
                 try:
                     from decimal import Decimal
 
-                    from database.sandbox_db import SandboxFunds, db_session
+                    from sandbox.fund_manager import rebase_starting_capital
 
                     new_capital = Decimal(str(config_value))
 
-                    # Update all user funds with new starting capital
-                    # This resets their balance to the new capital value
-                    funds = SandboxFunds.query.all()
-                    for fund in funds:
-                        # Calculate what the new available balance should be
-                        # New available = new_capital - used_margin + total_pnl
-                        fund.total_capital = new_capital
-                        fund.available_balance = new_capital - fund.used_margin + fund.total_pnl
-
-                    db_session.commit()
+                    # Update all user funds with new starting capital: each
+                    # balance becomes new_capital - used_margin + total_pnl.
+                    # Written as a compare-and-set per account, so a margin
+                    # block committed while this runs is kept, not overwritten
+                    # by a balance computed from before it.
+                    updated = rebase_starting_capital(new_capital)
                     logger.info(
-                        f"Updated {len(funds)} user funds with new starting capital: ₹{new_capital}"
+                        f"Updated {updated} user funds with new starting capital: ₹{new_capital}"
                     )
                 except Exception as e:
                     logger.exception(f"Error updating user funds with new capital: {e}")
@@ -313,6 +321,21 @@ def update_config():
 @limiter.limit(API_RATE_LIMIT)
 def reset_config():
     """Reset sandbox configuration to defaults and clear all sandbox data"""
+    from services.analyzer_service import MODE_BUSY_MESSAGE, mode_transition
+    from utils.keyed_locks import LockBusy
+
+    try:
+        # Held for the whole reset, so a mode change cannot land between the
+        # engines being paused and started again and leave them disagreeing
+        # with the mode. The wait is unbounded except under gthread.
+        with mode_transition():
+            return _reset_config_locked()
+    except LockBusy:
+        return jsonify({"status": "error", "message": MODE_BUSY_MESSAGE}), 409
+
+
+def _reset_config_locked():
+    """The body of :func:`reset_config`, run under the analyzer mode lock."""
     try:
         user_id = session.get("user")
 
@@ -334,79 +357,31 @@ def reset_config():
             "option_sell_notional_leverage": "16",
         }
 
+        # The dialog promises every setting goes back to its default, and the
+        # brokerage plan on /sandbox/commissions is one of them.
+        from sandbox.charges import default_config_values
+
+        default_configs.update(default_config_values())
+
         # Reset all configurations
         for key, value in default_configs.items():
             set_config(key, value)
 
-        # Clear all sandbox data for the current user
+        # Under the gthread worker the engine threads fill orders truly in
+        # parallel with this request, so one fill already under way could land
+        # its trade, position and margin after the wipe below, against an
+        # account the reset reports as cleared. The engines are paused for the
+        # wipe there. Under eventlet and on the development server they are
+        # left running, exactly as before.
+        paused = _pause_sandbox_engines() if gthread_active() else None
         try:
-            # Delete all orders
-            deleted_orders = SandboxOrders.query.filter_by(user_id=user_id).delete()
-            logger.info(f"Deleted {deleted_orders} sandbox orders for user {user_id}")
-
-            # Delete all trades
-            deleted_trades = SandboxTrades.query.filter_by(user_id=user_id).delete()
-            logger.info(f"Deleted {deleted_trades} sandbox trades for user {user_id}")
-
-            # Delete all positions
-            deleted_positions = SandboxPositions.query.filter_by(user_id=user_id).delete()
-            logger.info(f"Deleted {deleted_positions} sandbox positions for user {user_id}")
-
-            # Delete all holdings
-            deleted_holdings = SandboxHoldings.query.filter_by(user_id=user_id).delete()
-            logger.info(f"Deleted {deleted_holdings} sandbox holdings for user {user_id}")
-
-            # Delete all daily P&L history
-            from database.sandbox_db import SandboxDailyPnL
-
-            deleted_daily_pnl = SandboxDailyPnL.query.filter_by(user_id=user_id).delete()
-            logger.info(f"Deleted {deleted_daily_pnl} daily P&L records for user {user_id}")
-
-            # Reset funds to starting capital
-            from datetime import datetime
-            from decimal import Decimal
-
-            import pytz
-
-            fund = SandboxFunds.query.filter_by(user_id=user_id).first()
-            starting_capital = Decimal(default_configs["starting_capital"])
-
-            if fund:
-                # Reset existing fund
-                fund.total_capital = starting_capital
-                fund.available_balance = starting_capital
-                fund.used_margin = Decimal("0.00")
-                fund.unrealized_pnl = Decimal("0.00")
-                fund.realized_pnl = Decimal("0.00")
-                fund.today_realized_pnl = Decimal("0.00")
-                fund.total_pnl = Decimal("0.00")
-                fund.last_reset_date = datetime.now(pytz.timezone("Asia/Kolkata"))
-                fund.reset_count = (fund.reset_count or 0) + 1
-                logger.info(f"Reset sandbox funds for user {user_id}")
-            else:
-                # Create new fund record
-                fund = SandboxFunds(
-                    user_id=user_id,
-                    total_capital=starting_capital,
-                    available_balance=starting_capital,
-                    used_margin=Decimal("0.00"),
-                    unrealized_pnl=Decimal("0.00"),
-                    realized_pnl=Decimal("0.00"),
-                    today_realized_pnl=Decimal("0.00"),
-                    total_pnl=Decimal("0.00"),
-                    last_reset_date=datetime.now(pytz.timezone("Asia/Kolkata")),
-                    reset_count=1,
-                )
-                db_session.add(fund)
-                logger.info(f"Created new sandbox funds for user {user_id}")
-
-            db_session.commit()
-            logger.info(f"Successfully reset all sandbox data for user {user_id}")
-
-        except Exception as e:
-            db_session.rollback()
-            logger.exception(f"Error clearing sandbox data: {str(e)}")
-            raise
+            _wipe_sandbox_account(user_id, default_configs["starting_capital"])
+            # After the wipe, never before: a wipe that fails keeps the
+            # positions, and a strategy's P&L must keep them with it.
+            clear_sandbox_book(user_id, orders_deleted=True)
+        finally:
+            if paused:
+                _resume_sandbox_engines(paused)
 
         logger.info("Sandbox configuration and data reset to defaults")
         return jsonify(
@@ -421,6 +396,128 @@ def reset_config():
         return jsonify(
             {"status": "error", "message": f"Error resetting configuration: {str(e)}"}
         ), 500
+
+
+def _pause_sandbox_engines():
+    """Stop the sandbox execution engine and square-off scheduler if they run.
+
+    Returns:
+        Which of the two were running, for :func:`_resume_sandbox_engines`.
+    """
+    from sandbox.execution_thread import is_execution_engine_running, stop_execution_engine
+    from sandbox.squareoff_thread import is_squareoff_scheduler_running, stop_squareoff_scheduler
+
+    paused = {
+        "engine": is_execution_engine_running(),
+        "scheduler": is_squareoff_scheduler_running(),
+    }
+    if paused["engine"]:
+        stop_execution_engine()
+    if paused["scheduler"]:
+        stop_squareoff_scheduler()
+    return paused
+
+
+def _resume_sandbox_engines(paused):
+    """Start again what :func:`_pause_sandbox_engines` stopped, if analyze mode is still on."""
+    try:
+        from database.settings_db import get_analyze_mode
+
+        if not get_analyze_mode():
+            logger.info("Analyze mode was switched off during the reset; engines stay stopped")
+            return
+        if paused.get("engine"):
+            from sandbox.execution_thread import start_execution_engine
+
+            start_execution_engine()
+        if paused.get("scheduler"):
+            from sandbox.squareoff_thread import start_squareoff_scheduler
+
+            start_squareoff_scheduler()
+    except Exception:
+        logger.exception("Could not restart the sandbox engines after the reset")
+
+
+def _wipe_sandbox_account(user_id, starting_capital_value):
+    """Delete a user's sandbox orders, trades, positions, holdings and P&L; reset funds.
+
+    One transaction: either all of it is cleared or none of it is. The first
+    DELETE takes the database's write lock and it is held to the commit, so no
+    other writer can land between the funds read below and the reset of it.
+    """
+    # Clear all sandbox data for the current user
+    try:
+        # Delete all orders
+        deleted_orders = SandboxOrders.query.filter_by(user_id=user_id).delete()
+        logger.info(f"Deleted {deleted_orders} sandbox orders for user {user_id}")
+
+        # Delete all trades
+        deleted_trades = SandboxTrades.query.filter_by(user_id=user_id).delete()
+        logger.info(f"Deleted {deleted_trades} sandbox trades for user {user_id}")
+
+        # Delete all positions
+        deleted_positions = SandboxPositions.query.filter_by(user_id=user_id).delete()
+        logger.info(f"Deleted {deleted_positions} sandbox positions for user {user_id}")
+
+        # Delete all holdings
+        deleted_holdings = SandboxHoldings.query.filter_by(user_id=user_id).delete()
+        logger.info(f"Deleted {deleted_holdings} sandbox holdings for user {user_id}")
+
+        # Delete all daily P&L history
+        from database.sandbox_db import SandboxDailyPnL
+
+        deleted_daily_pnl = SandboxDailyPnL.query.filter_by(user_id=user_id).delete()
+        logger.info(f"Deleted {deleted_daily_pnl} daily P&L records for user {user_id}")
+
+        # Reset funds to starting capital
+        from datetime import datetime
+        from decimal import Decimal
+
+        import pytz
+
+        fund = SandboxFunds.query.filter_by(user_id=user_id).first()
+        starting_capital = Decimal(starting_capital_value)
+
+        if fund:
+            # Reset existing fund
+            fund.total_capital = starting_capital
+            fund.available_balance = starting_capital
+            fund.used_margin = Decimal("0.00")
+            fund.unrealized_pnl = Decimal("0.00")
+            fund.realized_pnl = Decimal("0.00")
+            fund.today_realized_pnl = Decimal("0.00")
+            fund.total_pnl = Decimal("0.00")
+            fund.total_charges = Decimal("0.00")
+            fund.today_charges = Decimal("0.00")
+            fund.last_reset_date = datetime.now(pytz.timezone("Asia/Kolkata"))
+            fund.reset_count = (fund.reset_count or 0) + 1
+            logger.info(f"Reset sandbox funds for user {user_id}")
+        else:
+            # Create new fund record
+            fund = SandboxFunds(
+                user_id=user_id,
+                total_capital=starting_capital,
+                available_balance=starting_capital,
+                used_margin=Decimal("0.00"),
+                unrealized_pnl=Decimal("0.00"),
+                realized_pnl=Decimal("0.00"),
+                today_realized_pnl=Decimal("0.00"),
+                total_pnl=Decimal("0.00"),
+                total_charges=Decimal("0.00"),
+                today_charges=Decimal("0.00"),
+                last_reset_date=datetime.now(pytz.timezone("Asia/Kolkata")),
+                reset_count=1,
+            )
+            db_session.add(fund)
+            logger.info(f"Created new sandbox funds for user {user_id}")
+
+        db_session.commit()
+        logger.info(f"Successfully reset all sandbox data for user {user_id}")
+
+    except Exception as e:
+        db_session.rollback()
+        logger.exception(f"Error clearing sandbox data: {str(e)}")
+        raise
 
 
 @sandbox_bp.route("/reload-squareoff", methods=["POST"])
@@ -568,6 +665,7 @@ def api_my_pnl_data():
                     "quantity": trade.quantity,
                     "price": float(trade.price),
                     "product": trade.product,
+                    "charges": float(trade.total_charges or 0),
                     "timestamp": trade.trade_timestamp.strftime("%Y-%m-%d %H:%M:%S")
                     if trade.trade_timestamp
                     else "",
@@ -597,6 +695,8 @@ def api_my_pnl_data():
                         + (record.holdings_unrealized_pnl or 0)
                     ),
                     "total_mtm": float(record.total_mtm or 0),
+                    "charges": float(record.charges or 0),
+                    "net_mtm": float((record.total_mtm or 0) - (record.charges or 0)),
                     "portfolio_value": float(record.portfolio_value or 0),
                 }
             )
@@ -606,6 +706,12 @@ def api_my_pnl_data():
         total_unrealized = positions_unrealized + holdings_unrealized
         today_total_mtm = today_realized + total_unrealized
 
+        # Brokerage and statutory charges. Every P&L figure above is gross, as
+        # a broker's position book is; these are what the trades cost on top.
+        today_charges = Decimal(str(funds.today_charges or 0)) if funds else Decimal("0.00")
+        total_charges = Decimal(str(funds.total_charges or 0)) if funds else Decimal("0.00")
+        all_time_realized = Decimal(str(funds.realized_pnl or 0)) if funds else Decimal("0.00")
+
         # Summary data
         summary = {
             "today_realized_pnl": float(today_realized),
@@ -614,6 +720,10 @@ def api_my_pnl_data():
             "holdings_unrealized_pnl": float(holdings_unrealized),
             "total_unrealized_pnl": float(total_unrealized),
             "today_total_mtm": float(today_total_mtm),
+            "today_charges": float(today_charges),
+            "total_charges": float(total_charges),
+            "today_net_mtm": float(today_total_mtm - today_charges),
+            "all_time_net_realized_pnl": float(all_time_realized - total_charges),
             "total_pnl": float(funds.total_pnl or 0) if funds else 0.0,
             "available_balance": float(funds.available_balance or 0) if funds else 0.0,
             "total_capital": float(funds.total_capital or 0) if funds else 0.0,
@@ -646,10 +756,7 @@ def my_pnl():
         from datetime import date, datetime
         from decimal import Decimal
 
-        import pytz
-
         user_id = session.get("user")
-        ist = pytz.timezone("Asia/Kolkata")
 
         # Get all positions (both open and closed) for P&L history
         positions = (
@@ -742,6 +849,7 @@ def my_pnl():
                     "quantity": trade.quantity,
                     "price": float(trade.price),
                     "product": trade.product,
+                    "charges": float(trade.total_charges or 0),
                     "timestamp": trade.trade_timestamp.strftime("%Y-%m-%d %H:%M:%S")
                     if trade.trade_timestamp
                     else "",
@@ -771,6 +879,8 @@ def my_pnl():
                         + (record.holdings_unrealized_pnl or 0)
                     ),
                     "total_mtm": float(record.total_mtm or 0),
+                    "charges": float(record.charges or 0),
+                    "net_mtm": float((record.total_mtm or 0) - (record.charges or 0)),
                     "portfolio_value": float(record.portfolio_value or 0),
                 }
             )
@@ -780,6 +890,12 @@ def my_pnl():
         total_unrealized = positions_unrealized + holdings_unrealized
         today_total_mtm = today_realized + total_unrealized
 
+        # Brokerage and statutory charges. Every P&L figure above is gross, as
+        # a broker's position book is; these are what the trades cost on top.
+        today_charges = Decimal(str(funds.today_charges or 0)) if funds else Decimal("0.00")
+        total_charges = Decimal(str(funds.total_charges or 0)) if funds else Decimal("0.00")
+        all_time_realized = Decimal(str(funds.realized_pnl or 0)) if funds else Decimal("0.00")
+
         # Summary data
         summary = {
             "today_realized_pnl": float(today_realized),
@@ -788,6 +904,10 @@ def my_pnl():
             "holdings_unrealized_pnl": float(holdings_unrealized),
             "total_unrealized_pnl": float(total_unrealized),
             "today_total_mtm": float(today_total_mtm),
+            "today_charges": float(today_charges),
+            "total_charges": float(total_charges),
+            "today_net_mtm": float(today_total_mtm - today_charges),
+            "all_time_net_realized_pnl": float(all_time_realized - total_charges),
             "total_pnl": float(funds.total_pnl or 0) if funds else 0.0,
             "available_balance": float(funds.available_balance or 0) if funds else 0.0,
             "total_capital": float(funds.total_capital or 0) if funds else 0.0,
@@ -811,6 +931,13 @@ def my_pnl():
 def validate_config(config_key, config_value):
     """Validate configuration values"""
     try:
+        # The brokerage plan and the charges switch (see /sandbox/commissions)
+        from sandbox.charges import validate_config_value
+
+        charge_error = validate_config_value(config_key, config_value)
+        if charge_error:
+            return charge_error
+
         # Validate numeric values
         if config_key in [
             "starting_capital",
@@ -913,7 +1040,7 @@ def sanitize_csv_value(value):
 
     # Check if the value starts with potentially dangerous characters
     # Note: '-' is excluded because negative numbers are common in financial data
-    if str_value and str_value[0] in ('=', '+', '@', '\t', '\r'):
+    if str_value and str_value[0] in ("=", "+", "@", "\t", "\r"):
         return "'" + str_value
 
     return str_value
@@ -933,6 +1060,8 @@ def generate_daily_pnl_csv(daily_pnl_records):
         "Total Unrealized",
         "Total MTM",
         "Portfolio Value",
+        "Charges",
+        "Net MTM",
     ]
     writer.writerow(headers)
 
@@ -946,6 +1075,8 @@ def generate_daily_pnl_csv(daily_pnl_records):
             float((record.positions_unrealized_pnl or 0) + (record.holdings_unrealized_pnl or 0)),
             float(record.total_mtm or 0),
             float(record.portfolio_value or 0),
+            float(record.charges or 0),
+            float((record.total_mtm or 0) - (record.charges or 0)),
         ]
         writer.writerow(row)
 
@@ -1048,6 +1179,7 @@ def generate_trades_csv(trades):
         "Product",
         "Strategy",
         "Timestamp",
+        "Charges",
     ]
     writer.writerow(headers)
 
@@ -1064,6 +1196,7 @@ def generate_trades_csv(trades):
             sanitize_csv_value(trade.product),
             sanitize_csv_value(trade.strategy or ""),
             trade.trade_timestamp.strftime("%Y-%m-%d %H:%M:%S") if trade.trade_timestamp else "",
+            float(trade.total_charges or 0),
         ]
         writer.writerow(row)
 
@@ -1094,7 +1227,9 @@ def export_daily_pnl():
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         response = Response(csv_data, mimetype="text/csv")
-        response.headers["Content-Disposition"] = f'attachment; filename=sandbox_daily_pnl_{timestamp}.csv'
+        response.headers["Content-Disposition"] = (
+            f"attachment; filename=sandbox_daily_pnl_{timestamp}.csv"
+        )
         return response
 
     except Exception as e:
@@ -1124,7 +1259,9 @@ def export_positions():
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         response = Response(csv_data, mimetype="text/csv")
-        response.headers["Content-Disposition"] = f'attachment; filename=sandbox_positions_{timestamp}.csv'
+        response.headers["Content-Disposition"] = (
+            f"attachment; filename=sandbox_positions_{timestamp}.csv"
+        )
         return response
 
     except Exception as e:
@@ -1154,7 +1291,9 @@ def export_holdings():
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         response = Response(csv_data, mimetype="text/csv")
-        response.headers["Content-Disposition"] = f'attachment; filename=sandbox_holdings_{timestamp}.csv'
+        response.headers["Content-Disposition"] = (
+            f"attachment; filename=sandbox_holdings_{timestamp}.csv"
+        )
         return response
 
     except Exception as e:
@@ -1184,9 +1323,197 @@ def export_trades():
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         response = Response(csv_data, mimetype="text/csv")
-        response.headers["Content-Disposition"] = f'attachment; filename=sandbox_trades_{timestamp}.csv'
+        response.headers["Content-Disposition"] = (
+            f"attachment; filename=sandbox_trades_{timestamp}.csv"
+        )
         return response
 
     except Exception as e:
         logger.exception(f"Error exporting trades: {str(e)}")
         return jsonify({"status": "error", "message": f"Error exporting data: {str(e)}"}), 500
+
+
+# ---------------------------------------------------------------------------
+# Brokerage plan and transaction cost report (the /sandbox/commissions page)
+# and the brokerage calculator (the /sandbox/calculator page)
+# ---------------------------------------------------------------------------
+
+
+def _charge_market() -> str:
+    """Which rate card this browser is shown: the Indian one or the crypto one.
+
+    Decided by the broker the browser is logged in to, from what that broker's
+    plugin says it is. A trader on an Indian broker is shown the Indian
+    segments and calculator, a trader on a crypto venue the crypto ones, and
+    neither is ever shown both. A session with no broker reads as Indian.
+    """
+    from sandbox.charges import market_for_broker_type
+    from utils.broker_keys import broker_type
+
+    return market_for_broker_type(broker_type(session.get("broker")))
+
+
+@sandbox_bp.route("/commissions/api/settings")
+@check_session_validity
+@limiter.limit(API_RATE_LIMIT)
+def api_get_charge_settings():
+    """The brokerage plan and the statutory schedule it is charged with."""
+    try:
+        from sandbox.charge_manager import get_charge_settings
+
+        return jsonify({"status": "success", "data": get_charge_settings(_charge_market())})
+    except Exception:
+        logger.exception("Error loading the sandbox charge settings")
+        return jsonify(
+            {"status": "error", "message": "The charge settings could not be loaded."}
+        ), 500
+
+
+@sandbox_bp.route("/commissions/api/settings", methods=["POST"])
+@check_session_validity
+@limiter.limit(API_RATE_LIMIT)
+def api_save_charge_settings():
+    """Save the brokerage plan and the charges switch in one commit."""
+    try:
+        from sandbox.charge_manager import get_charge_settings, save_charge_settings
+
+        ok, message = save_charge_settings(request.get_json(silent=True))
+        if not ok:
+            return jsonify({"status": "error", "message": message}), 400
+        logger.info("Sandbox charge settings updated")
+        return jsonify(
+            {
+                "status": "success",
+                "message": message,
+                "data": get_charge_settings(_charge_market()),
+            }
+        )
+    except Exception:
+        logger.exception("Error saving the sandbox charge settings")
+        return jsonify(
+            {"status": "error", "message": "The settings could not be saved. Please try again."}
+        ), 500
+
+
+@sandbox_bp.route("/commissions/api/reset", methods=["POST"])
+@check_session_validity
+@limiter.limit(API_RATE_LIMIT)
+def api_reset_charge_settings():
+    """Put the brokerage plan back to its defaults. Trades and funds are untouched."""
+    try:
+        from sandbox.charge_manager import get_charge_settings, reset_charge_settings
+
+        if not reset_charge_settings():
+            return jsonify(
+                {
+                    "status": "error",
+                    "message": "The defaults could not be restored. Please try again.",
+                }
+            ), 500
+        logger.info("Sandbox charge settings reset to defaults")
+        return jsonify(
+            {
+                "status": "success",
+                "message": "Charges are back to the defaults. They apply from the next trade.",
+                "data": get_charge_settings(_charge_market()),
+            }
+        )
+    except Exception:
+        logger.exception("Error resetting the sandbox charge settings")
+        return jsonify(
+            {
+                "status": "error",
+                "message": "The defaults could not be restored. Please try again.",
+            }
+        ), 500
+
+
+@sandbox_bp.route("/calculator/api/estimate", methods=["POST"])
+@check_session_validity
+@limiter.limit(API_RATE_LIMIT)
+def api_estimate_charges():
+    """A buy and a sell under a brokerage plan, for the brokerage calculator."""
+    try:
+        from sandbox.charge_manager import estimate
+
+        ok, result = estimate(request.get_json(silent=True), _charge_market())
+        if not ok:
+            return jsonify({"status": "error", "message": result}), 400
+        return jsonify({"status": "success", "data": result})
+    except Exception:
+        logger.exception("Error estimating sandbox charges")
+        return jsonify(
+            {
+                "status": "error",
+                "message": "The charges could not be worked out. Please try again.",
+            }
+        ), 500
+
+
+@sandbox_bp.route("/commissions/api/report")
+@check_session_validity
+@limiter.limit(API_RATE_LIMIT)
+def api_cost_report():
+    """Charges paid in a date range: totals, by segment, by day and by trade."""
+    try:
+        from sandbox.charge_manager import cost_report, parse_report_range
+
+        from_date, to_date, error = parse_report_range(
+            request.args.get("from"), request.args.get("to")
+        )
+        if error:
+            return jsonify({"status": "error", "message": error}), 400
+        report = cost_report(session.get("user"), from_date, to_date)
+        return jsonify({"status": "success", "data": report})
+    except Exception:
+        logger.exception("Error building the sandbox transaction cost report")
+        return jsonify(
+            {"status": "error", "message": "The report could not be loaded. Please try again."}
+        ), 500
+
+
+@sandbox_bp.route("/commissions/export")
+@check_session_validity
+@limiter.limit(API_RATE_LIMIT)
+def export_cost_report():
+    """The transaction cost report as CSV: every trade in the range, no limit."""
+    try:
+        from sandbox.charge_manager import (
+            REPORT_CSV_COLUMNS,
+            cost_report_trades,
+            parse_report_range,
+        )
+
+        from_date, to_date, error = parse_report_range(
+            request.args.get("from"), request.args.get("to")
+        )
+        if error:
+            return jsonify({"status": "error", "message": error}), 400
+
+        rows = cost_report_trades(session.get("user"), from_date, to_date)
+        if not rows:
+            return jsonify(
+                {"status": "error", "message": "There are no trades between those dates."}
+            ), 404
+
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow([heading for heading, _key in REPORT_CSV_COLUMNS])
+        for row in rows:
+            writer.writerow(
+                [
+                    sanitize_csv_value(row[key]) if isinstance(row[key], str) else row[key]
+                    for _heading, key in REPORT_CSV_COLUMNS
+                ]
+            )
+
+        response = Response(output.getvalue(), mimetype="text/csv")
+        response.headers["Content-Disposition"] = (
+            f"attachment; filename=sandbox_transaction_costs_{from_date}_to_{to_date}.csv"
+        )
+        return response
+    except Exception:
+        logger.exception("Error exporting the sandbox transaction cost report")
+        return jsonify(
+            {"status": "error", "message": "The report could not be exported. Please try again."}
+        ), 500

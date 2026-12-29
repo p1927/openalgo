@@ -1,5 +1,3 @@
-import asyncio
-import concurrent.futures
 import json
 import os
 
@@ -99,50 +97,10 @@ def start_bot():
         if not config.get("bot_token"):
             return jsonify({"status": "error", "message": "Bot token not configured"}), 400
 
-        # Initialize bot - detect environment and use appropriate method
-        import sys
-
-        if "eventlet" in sys.modules:
-            logger.info("Eventlet environment detected - using synchronous initialization")
-            # Use synchronous initialization for eventlet
-            success, message = telegram_bot_service.initialize_bot_sync(token=config["bot_token"])
-        else:
-            # Non-eventlet environment - use threaded async initialization
-            logger.info("Standard environment - using async initialization")
-
-            def init_bot():
-                try:
-                    # Try to get the current event loop
-                    loop = asyncio.get_event_loop()
-                    if loop.is_running():
-                        # If there's a running loop (e.g., in Docker),
-                        # schedule the coroutine in that loop
-                        future = asyncio.run_coroutine_threadsafe(
-                            telegram_bot_service.initialize_bot(token=config["bot_token"]), loop
-                        )
-                        return future.result(timeout=10)
-                    else:
-                        # No running loop, create a new one
-                        return asyncio.run(
-                            telegram_bot_service.initialize_bot(token=config["bot_token"])
-                        )
-                except RuntimeError:
-                    # No event loop exists, create one
-                    return asyncio.run(
-                        telegram_bot_service.initialize_bot(token=config["bot_token"])
-                    )
-
-            import threading
-
-            result = [None]
-
-            def run_init():
-                result[0] = init_bot()
-
-            thread = threading.Thread(target=run_init)
-            thread.start()
-            thread.join(timeout=10)
-            success, message = result[0] if result[0] else (False, "Initialization failed")
+        # Validate and store the token. One bounded getMe request on the shared
+        # HTTP client, the same in every runtime; it never touches a running
+        # bot and never sets an asyncio loop on this request thread.
+        success, message = telegram_bot_service.initialize_bot_sync(token=config["bot_token"])
 
         if not success:
             return jsonify({"status": "error", "message": message}), 500
@@ -178,21 +136,27 @@ def stop_bot():
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
+def _bot_status(config: dict) -> dict:
+    """The bot status both status routes answer with.
+
+    ``connection`` says where the bot stands with Telegram: still connecting,
+    waiting to try again and when, refused its token, running or stopped.
+    """
+    return {
+        "is_running": telegram_bot_service.is_running,
+        "is_configured": bool(config.get("bot_token")),
+        "bot_username": config.get("bot_username"),
+        "is_active": config.get("is_active", False),
+        "connection": telegram_bot_service.connection_status(),
+    }
+
+
 @telegram_bp.route("/bot/status", methods=["GET"])
 @check_session_validity
 def bot_status():
     """Get bot status"""
     try:
-        config = get_bot_config()
-
-        status = {
-            "is_running": telegram_bot_service.is_running,
-            "is_configured": bool(config.get("bot_token")),
-            "bot_username": config.get("bot_username"),
-            "is_active": config.get("is_active", False),
-        }
-
-        return jsonify({"status": "success", "data": status})
+        return jsonify({"status": "success", "data": _bot_status(get_bot_config())})
 
     except Exception as e:
         logger.exception(f"Error getting bot status: {str(e)}")
@@ -393,13 +357,7 @@ def api_index():
     """Get telegram index data for React frontend"""
     try:
         config = get_bot_config()
-
-        bot_status = {
-            "is_running": telegram_bot_service.is_running,
-            "bot_username": config.get("bot_username"),
-            "is_configured": bool(config.get("bot_token")),
-            "is_active": config.get("is_active", False),
-        }
+        bot_status = _bot_status(config)
 
         users = get_all_telegram_users()
         raw_stats = get_command_stats(days=7)

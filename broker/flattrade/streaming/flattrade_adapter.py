@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from enum import IntEnum
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 from database.auth_db import get_auth_token
@@ -33,14 +34,35 @@ from websocket_proxy.base_adapter import BaseBrokerWebSocketAdapter
 from websocket_proxy.mapping import SymbolMapper
 
 from .flattrade_mapping import FlattradeCapabilityRegistry, FlattradeExchangeMapper
+from .flattrade_order_relay import (
+    ALIVE_INTERVAL_SECONDS,
+    KIND_ALIVE,
+    KIND_CLAIM,
+    KIND_ORDER,
+    KIND_READY,
+    KIND_RELEASE,
+    OrderRelayPublisher,
+)
 from .flattrade_websocket import FlattradeWebSocket
 
 
 # Configuration constants
 class Config:
+    # Attempts after which the delay sits at MAX_RECONNECT_DELAY and the log
+    # reports a long outage. It is not a give-up limit: a network outage keeps
+    # retrying until the broker is reachable again (issue #2324).
     MAX_RECONNECT_ATTEMPTS = 10
     BASE_RECONNECT_DELAY = 5
     MAX_RECONNECT_DELAY = 60
+
+    # A session that survives this long counts as healthy: it clears the flap
+    # backoff below. Anything shorter is a flap - the socket authenticated and
+    # was then dropped, which for PiConnect means something else authenticated
+    # with the same uid/accesstoken and evicted us (issue #1965).
+    STABLE_SESSION_SECONDS = 60
+    # Consecutive flaps before the log stops reporting an ordinary reconnect and
+    # names the single-session constraint as the likely cause.
+    FLAP_ALERT_THRESHOLD = 3
     CACHE_COMPLETENESS_THRESHOLD = 0.3
     WEBSOCKET_TIMEOUT = 30
 
@@ -55,6 +77,10 @@ class Config:
     MSG_TOUCHLINE_PARTIAL = "tk"
     MSG_DEPTH_FULL = "df"
     MSG_DEPTH_PARTIAL = "dk"
+    # Order updates ride this socket too (PiConnect allows one session per uid,
+    # issue #1806); t="om" frames are relayed to the Flask process (#2386).
+    MSG_ORDER_UPDATE = "om"
+    MSG_ORDER_UNSUBSCRIBE_ACK = "uok"
 
 
 class MarketDataCache:
@@ -346,6 +372,9 @@ class FlattradeWebSocketAdapter(BaseBrokerWebSocketAdapter):
         self.lock = threading.Lock()
         self.reconnect_attempts = 0
         self._reconnect_timer = None  # Track reconnection timer for cleanup
+        # Set once a long outage has been reported, so the error is logged once
+        # per outage rather than on every 60s retry. Cleared on reconnect.
+        self._long_outage_logged = False
 
         # Auth-failure retry counter - deliberately SEPARATE from and much
         # tighter-bounded than reconnect_attempts/Config.MAX_RECONNECT_ATTEMPTS
@@ -360,11 +389,31 @@ class FlattradeWebSocketAdapter(BaseBrokerWebSocketAdapter):
         self.auth_refresh_retries = 0
         self.max_auth_refresh_retries = 3
 
+        # Flap tracking. reconnect_attempts above is reset by every successful
+        # connect, so on its own it can never escalate the delay when the broker
+        # keeps evicting an authenticated session: each eviction re-armed a flat
+        # 5s retry and OpenAlgo hammered PiConnect indefinitely (issue #1965).
+        # _backoff_level is reset only by a session that actually stayed up for
+        # Config.STABLE_SESSION_SECONDS, so a flap escalates 5 -> 10 -> 20 ...
+        # while a genuine network blip after a healthy session still retries in
+        # 5s. It is deliberately NOT wired into MAX_RECONNECT_ATTEMPTS: a
+        # contended session must keep retrying (slowly), not give up for good.
+        self._session_started_at = None
+        self._short_session_count = 0
+        self._backoff_level = 0
+
         # Batch subscription management - coalesce rapid subscribe calls into a
         # single touchline/depth message to avoid hammering the WebSocket
         self.subscription_queue = []
         self.batch_timer = None
         self.batch_delay = 0.5  # 500ms window to collect subscriptions before flushing
+
+        # Order-update relay to the Flask process (flattrade_order_relay.py,
+        # issue #2386). This adapter owns the only PiConnect session, so it
+        # subscribes order updates and forwards them, and tells the Flask side
+        # when it holds the session so that side never opens a second one.
+        self._order_relay = None
+        self._order_relay_thread = None
 
     def _setup_normalizers(self):
         """Initialize data normalizers"""
@@ -397,18 +446,39 @@ class FlattradeWebSocketAdapter(BaseBrokerWebSocketAdapter):
 
         self.logger.info(f"Using Flattrade credentials - User ID: {self.actid}")
 
-        # Initialize WebSocket client
-        self.ws_client = FlattradeWebSocket(
+        self.ws_client = self._new_ws_client()
+
+        self.running = True
+        self._start_order_relay()
+
+    def _new_ws_client(self) -> FlattradeWebSocket:
+        """Build a client whose error and close callbacks are ignored once it is replaced."""
+        client = FlattradeWebSocket(
             user_id=self.actid,
             actid=self.actid,
             accesstoken=self.accesstoken,
             on_message=self._on_message,
-            on_error=self._on_error,
-            on_close=self._on_close,
             on_open=self._on_open,
         )
+        client.on_error = partial(self._on_client_error, client)
+        client.on_close = partial(self._on_client_close, client)
+        return client
 
-        self.running = True
+    def _on_client_error(self, client: FlattradeWebSocket, ws: Any, error: Any) -> None:
+        if client is self.ws_client:
+            self._on_error(ws, error)
+
+    def _on_client_close(
+        self,
+        client: FlattradeWebSocket,
+        ws: Any,
+        close_status_code: int | None,
+        close_msg: str | None,
+    ) -> None:
+        if client is self.ws_client:
+            self._on_close(ws, close_status_code, close_msg)
+        else:
+            self.logger.debug("Ignoring the close of a Flattrade client a reconnect replaced")
 
     def connect(self) -> None:
         """Establish connection to Flattrade WebSocket endpoint"""
@@ -417,14 +487,23 @@ class FlattradeWebSocketAdapter(BaseBrokerWebSocketAdapter):
             return
 
         self.logger.info("Connecting to Flattrade WebSocket...")
+        # Announce the session first: the Flask side closes any order socket it
+        # holds, so the broker has nothing of ours to evict.
+        self._start_order_relay()
+        self._relay_publish(KIND_CLAIM)
         connected = self.ws_client.connect()
 
         if connected:
             self.connected = True
             self.reconnect_attempts = 0
             self.auth_refresh_retries = 0
+            self._long_outage_logged = False
             self.logger.info("Connected to Flattrade WebSocket successfully")
         else:
+            # The proxy drops an adapter whose first connect raises without
+            # calling disconnect(), so release here or the Flask side would
+            # wait on this adapter's "alive" forever.
+            self._stop_order_relay()
             raise ConnectionError("Failed to connect to Flattrade WebSocket")
 
     def disconnect(self) -> None:
@@ -445,9 +524,19 @@ class FlattradeWebSocketAdapter(BaseBrokerWebSocketAdapter):
                 self.batch_timer = None
             self.subscription_queue.clear()
 
-            if self.ws_client:
-                self.ws_client.stop()
-                self.ws_client = None
+            ws_client = self.ws_client
+            self.ws_client = None
+
+        # stop() closes the socket and joins the websocket-client reader thread,
+        # and that thread runs our _on_close, which takes self.lock. Calling it
+        # while holding the lock deadlocks the two until stop()'s join expires,
+        # so every teardown paid THREAD_JOIN_TIMEOUT and logged "WebSocket thread
+        # did not terminate within timeout" (issue #1965).
+        if ws_client:
+            ws_client.stop()
+
+        # The session is free now; the Flask side may take order updates over.
+        self._stop_order_relay()
 
         # Clean up market data cache (outside lock - has its own lock)
         self.market_cache.clear()
@@ -807,7 +896,9 @@ class FlattradeWebSocketAdapter(BaseBrokerWebSocketAdapter):
         """Handle WebSocket connection open"""
         self.logger.info("Connected to Flattrade WebSocket")
         self.connected = True
+        self._session_started_at = time.monotonic()
         self._resubscribe_all()
+        self._subscribe_order_updates()
 
     def _on_error(self, ws, error):
         """Handle WebSocket connection error"""
@@ -828,6 +919,7 @@ class FlattradeWebSocketAdapter(BaseBrokerWebSocketAdapter):
                 self.batch_timer.cancel()
                 self.batch_timer = None
             self.subscription_queue.clear()
+            self._record_session_end()
 
         if self.running:
             if self.ws_client and getattr(self.ws_client, "auth_failed", False):
@@ -864,25 +956,70 @@ class FlattradeWebSocketAdapter(BaseBrokerWebSocketAdapter):
             if not self.running:
                 return
 
-            if self.auth_refresh_retries >= self.max_auth_refresh_retries:
+            gave_up = self.auth_refresh_retries >= self.max_auth_refresh_retries
+            if gave_up:
                 self.logger.error(
                     f"Auth failure retries exhausted ({self.auth_refresh_retries}/"
                     f"{self.max_auth_refresh_retries}) - giving up. Last reason: {reason}"
                 )
                 self.running = False
-                return
+            else:
+                self.auth_refresh_retries += 1
+                self.logger.warning(
+                    f"Auth failure detected (attempt {self.auth_refresh_retries}/"
+                    f"{self.max_auth_refresh_retries}): {reason}. Will retry with a fresh token."
+                )
 
-            self.auth_refresh_retries += 1
-            self.logger.warning(
-                f"Auth failure detected (attempt {self.auth_refresh_retries}/"
-                f"{self.max_auth_refresh_retries}): {reason}. Will retry with a fresh token."
-            )
+                # Don't inherit a long exponential delay meant for network blips -
+                # an auth retry should attempt again promptly.
+                self.reconnect_attempts = 0
 
-            # Don't inherit a long exponential delay meant for network blips -
-            # an auth retry should attempt again promptly.
-            self.reconnect_attempts = 0
+        if gave_up:
+            # The session is dead; say so, so the Flask side stops waiting on
+            # this adapter (it reconnects only after the next broker login).
+            self._stop_order_relay()
+            return
 
         self._schedule_reconnection()
+
+    def _record_session_end(self) -> None:
+        """Classify the session that just ended as healthy or a flap.
+
+        Caller must hold self.lock. Sets up the delay _schedule_reconnection()
+        will use: a session that lived at least Config.STABLE_SESSION_SECONDS
+        clears the flap backoff, a shorter one escalates it.
+        """
+        started_at = self._session_started_at
+        self._session_started_at = None
+        if started_at is None:
+            # The socket closed before the connect callback ran - nothing to
+            # judge, so leave the existing backoff untouched.
+            return
+
+        duration = time.monotonic() - started_at
+        if duration >= Config.STABLE_SESSION_SECONDS:
+            self._short_session_count = 0
+            self._backoff_level = 0
+            return
+
+        self._short_session_count += 1
+        self._backoff_level = min(self._backoff_level + 1, Config.MAX_RECONNECT_ATTEMPTS)
+
+        if self._short_session_count == Config.FLAP_ALERT_THRESHOLD:
+            self.logger.error(
+                f"Flattrade market-data session dropped {self._short_session_count} times in a "
+                f"row within {Config.STABLE_SESSION_SECONDS}s (last one lasted {duration:.1f}s). "
+                "PiConnect allows ONE WebSocket session per uid/accesstoken, so this almost "
+                "always means another client is authenticating with the same Flattrade "
+                "credentials - a second OpenAlgo instance, a leftover process, or a separate "
+                "app/script. Reconnect delay is being backed off; close the other session to "
+                "restore a stable feed."
+            )
+        elif self._short_session_count > Config.FLAP_ALERT_THRESHOLD:
+            self.logger.warning(
+                f"Flattrade market-data session dropped again after {duration:.1f}s "
+                f"(flap {self._short_session_count})"
+            )
 
     def _schedule_reconnection(self) -> None:
         """Schedule reconnection with exponential backoff"""
@@ -893,13 +1030,30 @@ class FlattradeWebSocketAdapter(BaseBrokerWebSocketAdapter):
                 self.logger.debug("Skipping reconnection schedule - adapter stopped")
                 return
 
-            if self.reconnect_attempts >= Config.MAX_RECONNECT_ATTEMPTS:
-                self.logger.error("Maximum reconnection attempts reached")
-                self.running = False
-                return
+            # A network outage never stops the feed for good (issue #2324):
+            # setting running=False here left it down for the rest of the day,
+            # and the pool still reported it connected, so a reconnecting
+            # client was handed the dead feed. The delay stays at
+            # MAX_RECONNECT_DELAY until the broker is reachable. Only an auth
+            # rejection gives up, through _handle_auth_failure's own counter.
+            if (
+                self.reconnect_attempts >= Config.MAX_RECONNECT_ATTEMPTS
+                and not self._long_outage_logged
+            ):
+                self._long_outage_logged = True
+                self.logger.error(
+                    f"Flattrade market data is still disconnected after "
+                    f"{self.reconnect_attempts} attempts. Retrying every "
+                    f"{Config.MAX_RECONNECT_DELAY}s until the connection is back."
+                )
 
+            # Back off on whichever is worse: failed connect attempts, or
+            # sessions that connected and were evicted seconds later.
+            backoff_level = min(
+                max(self.reconnect_attempts, self._backoff_level), Config.MAX_RECONNECT_ATTEMPTS
+            )
             delay = min(
-                Config.BASE_RECONNECT_DELAY * (2**self.reconnect_attempts), Config.MAX_RECONNECT_DELAY
+                Config.BASE_RECONNECT_DELAY * (2**backoff_level), Config.MAX_RECONNECT_DELAY
             )
 
             self.logger.info(f"Reconnecting in {delay}s (attempt {self.reconnect_attempts + 1})")
@@ -914,7 +1068,14 @@ class FlattradeWebSocketAdapter(BaseBrokerWebSocketAdapter):
             self._reconnect_timer.start()
 
     def _attempt_reconnection(self) -> None:
-        """Attempt to reconnect to WebSocket"""
+        """Attempt to reconnect to WebSocket.
+
+        Only the bookkeeping runs under self.lock. Stopping the old client joins
+        the reader thread that runs our _on_close, and connecting the new one
+        makes that thread run our _on_open -> _resubscribe_all(); both take
+        self.lock, so doing either while holding it stalls the reconnect until a
+        join times out instead of proceeding (issue #1965).
+        """
         # Use lock to prevent race with disconnect()
         with self.lock:
             # Clear timer reference since we're now executing
@@ -927,48 +1088,73 @@ class FlattradeWebSocketAdapter(BaseBrokerWebSocketAdapter):
 
             self.reconnect_attempts += 1
 
+            # CRITICAL: Clean up old WebSocket client to prevent FD leaks. Detach
+            # it here so nothing else can reach a client that is about to close.
+            old_client = self.ws_client
+            self.ws_client = None
+            self.connected = False
+
+        if old_client:
+            self.logger.debug("Cleaning up old WebSocket client before reconnection")
             try:
-                # CRITICAL: Clean up old WebSocket client to prevent FD leaks
-                if self.ws_client:
-                    self.logger.debug("Cleaning up old WebSocket client before reconnection")
-                    try:
-                        self.ws_client.stop()
-                    except Exception as cleanup_err:
-                        self.logger.warning(f"Error cleaning up old WebSocket: {cleanup_err}")
-                    self.ws_client = None
+                old_client.stop()
+            except Exception as cleanup_err:
+                self.logger.warning(f"Error cleaning up old WebSocket: {cleanup_err}")
 
-                # Re-read fresh auth token from database before reconnecting.
-                # Flattrade tokens roll over daily at ~3 AM IST; reusing the
-                # construction-time token would reconnect with a dead token.
-                fresh_token = get_auth_token(self.user_id, bypass_cache=True)
-                if fresh_token:
-                    self.accesstoken = fresh_token
-                else:
-                    self.logger.warning(
-                        "Could not fetch fresh auth token on reconnect; using existing token"
-                    )
-
-                # Recreate WebSocket client
-                self.ws_client = FlattradeWebSocket(
-                    user_id=self.actid,
-                    actid=self.actid,
-                    accesstoken=self.accesstoken,
-                    on_message=self._on_message,
-                    on_error=self._on_error,
-                    on_close=self._on_close,
-                    on_open=self._on_open,
+        attempt_client = None
+        try:
+            # Re-read fresh auth token from database before reconnecting.
+            # Flattrade tokens roll over daily at ~3 AM IST; reusing the
+            # construction-time token would reconnect with a dead token.
+            fresh_token = get_auth_token(self.user_id, bypass_cache=True)
+            if fresh_token:
+                self.accesstoken = fresh_token
+            else:
+                self.logger.warning(
+                    "Could not fetch fresh auth token on reconnect; using existing token"
                 )
 
-                if self.ws_client.connect():
-                    self.connected = True
-                    self.reconnect_attempts = 0
-                    self.auth_refresh_retries = 0
-                    self.logger.info("Reconnected successfully")
-                else:
-                    self.logger.error("Reconnection failed")
+            ws_client = self._new_ws_client()
 
-            except Exception as e:
-                self.logger.error(f"Reconnection error: {e}")
+            with self.lock:
+                # disconnect() may have run while the old client was closing.
+                if not self.running:
+                    self.logger.debug("Reconnection cancelled - adapter no longer running")
+                    return
+                # Publish before connecting: _on_open fires on the reader thread
+                # and _resubscribe_all() sends through self.ws_client.
+                self.ws_client = ws_client
+                attempt_client = ws_client
+
+            self._relay_publish(KIND_CLAIM)
+            if ws_client.connect():
+                self.connected = True
+                self.reconnect_attempts = 0
+                self.auth_refresh_retries = 0
+                self._long_outage_logged = False
+                self.logger.info("Reconnected successfully")
+                return
+            self.logger.error("Reconnection failed")
+
+        except Exception as e:
+            self.logger.error(f"Reconnection error: {e}")
+
+        # A failing socket's close callback can schedule a retry that fires
+        # while this connect is still waiting out CONNECTION_TIMEOUT. That
+        # newer attempt replaces this client and owns the retries from then on;
+        # a timer set here would later tear down the connection it made.
+        with self.lock:
+            superseded = self.ws_client is not attempt_client
+        if superseded:
+            self.logger.debug("A newer reconnection attempt replaced this one")
+            return
+
+        # Schedule the next attempt here rather than relying on the socket's
+        # close callback: an error raised before the socket opened produces no
+        # callback at all, and that left the feed down for the day with
+        # running still True (issue #2324). _schedule_reconnection() replaces
+        # any timer a callback already set, so only one attempt is ever pending.
+        self._schedule_reconnection()
 
     def _resubscribe_all(self):
         """Resubscribe to all active subscriptions after reconnect"""
@@ -1023,6 +1209,14 @@ class FlattradeWebSocketAdapter(BaseBrokerWebSocketAdapter):
             # Handle authentication acknowledgment
             if msg_type == Config.MSG_AUTH:
                 self.logger.info(f"Authentication response: {data}")
+                return
+
+            # Order updates are not market data: hand them to the Flask
+            # process verbatim, where they become order-update events.
+            if msg_type == Config.MSG_ORDER_UPDATE:
+                self._relay_publish(KIND_ORDER, frame=message)
+                return
+            if msg_type == Config.MSG_ORDER_UNSUBSCRIBE_ACK:
                 return
 
             # Process market data messages
@@ -1187,6 +1381,55 @@ class FlattradeWebSocketAdapter(BaseBrokerWebSocketAdapter):
     def clear_market_data_cache(self, scrip: str = None) -> None:
         """Clear market data cache for a scrip (``"NFO|65872"``), or all scrips"""
         self.market_cache.clear(scrip)
+
+    # -- order-update relay (issue #2386) ------------------------------------
+
+    def _start_order_relay(self) -> None:
+        """Open the relay and start the alive beat. Idempotent."""
+        if self._order_relay is None:
+            self._order_relay = OrderRelayPublisher(self.user_id, self.actid)
+        thread = self._order_relay_thread
+        if thread is None or not thread.is_alive():
+            self._order_relay_thread = threading.Thread(
+                target=self._order_relay_beat,
+                daemon=True,
+                name=f"flattrade-order-relay-beat-{self.user_id}",
+            )
+            self._order_relay_thread.start()
+
+    def _order_relay_beat(self) -> None:
+        """Say "alive" while this adapter owns the session.
+
+        Sent while running, connected or not: during a reconnect backoff the
+        session is still this adapter's to reopen, and a Flask-side socket
+        opened in that gap would be evicted by the reconnect anyway.
+        """
+        while self.running and self._order_relay is not None:
+            self._relay_publish(KIND_ALIVE)
+            slept = 0.0
+            while slept < ALIVE_INTERVAL_SECONDS and self.running and self._order_relay is not None:
+                time.sleep(0.5)
+                slept += 0.5
+
+    def _stop_order_relay(self) -> None:
+        relay = self._order_relay
+        self._order_relay = None
+        if relay is not None:
+            relay.publish(KIND_RELEASE)
+            relay.close()
+
+    def _relay_publish(self, kind: str, frame: str | None = None) -> None:
+        relay = self._order_relay
+        if relay is not None:
+            relay.publish(kind, frame=frame)
+
+    def _subscribe_order_updates(self) -> None:
+        """Subscribe order updates on this session (doc: t="o", no ack)."""
+        client = self.ws_client
+        if client is None:
+            return
+        if client._send_message({"t": "o", "actid": self.actid}, "order update subscribe"):
+            self._relay_publish(KIND_READY)
 
     def unsubscribe_all(self) -> dict[str, Any]:
         """

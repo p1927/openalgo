@@ -39,8 +39,8 @@ def test_removed_callback_refused_even_with_a_session(broker):
     assert sess.get("broker") is None
 
 
-def test_source_has_no_session_less_admin_fallback():
-    src = inspect.getsource(brlogin)
-    assert "find_user_by_username" not in src
-    for name in REMOVED:
-        assert f'elif broker == "{name}"' not in src
+def test_removed_brokers_are_refused_and_have_no_session_less_fallback():
+    assert REMOVED <= brlogin.REMOVED_LOGIN_BROKERS if isinstance(REMOVED, set | frozenset) else (
+        set(REMOVED) <= brlogin.REMOVED_LOGIN_BROKERS
+    )
+    assert "find_user_by_username" not in inspect.getsource(brlogin)

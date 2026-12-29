@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { API_BASE_URL, fetchCSRFToken } from '@/api/client'
+import { API_BASE_URL } from '@/api/basePath'
+import { fetchCSRFToken } from '@/api/client'
+import { readJsonReply } from '@/lib/jsonReply'
 
 interface MarketTiming {
   exchange: string
@@ -58,6 +60,7 @@ export function useMarketStatus() {
     error: null,
   })
 
+  // react-doctor-disable-next-line react-doctor/no-fetch-in-effect -- runs once on mount with no dependencies, so no stale reply can overwrite a newer one, and a reply after unmount only sets state that is gone
   useEffect(() => {
     const fetchMarketData = async () => {
       try {
@@ -74,8 +77,8 @@ export function useMarketStatus() {
           fetch(`${API_BASE_URL}/admin/api/holidays`, { headers, credentials: 'include' }),
         ])
 
-        const timingsData = await timingsRes.json()
-        const holidaysData = await holidaysRes.json()
+        const timingsData = await readJsonReply(timingsRes)
+        const holidaysData = await readJsonReply(holidaysRes)
 
         setState({
           // Use market_status field which contains epoch timestamps for market open checks

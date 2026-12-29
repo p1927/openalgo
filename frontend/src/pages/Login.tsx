@@ -1,22 +1,35 @@
 import {
   ArrowLeft,
+  CircleAlert,
   Eye,
   EyeOff,
   Github,
   Info,
-  Loader2,
   LogIn,
   MessageCircle,
   ShieldCheck,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { API_BASE_URL } from '@/api/client'
+import { API_BASE_URL } from '@/api/basePath'
+import { CentredSignInFrame, PlateTitle } from '@/components/sign-in/SignInFrame'
+import {
+  ACTION,
+  FIELD,
+  FIELD_STACK,
+  FORM_STACK,
+  LEAD,
+  PANEL_TITLE,
+  RULE,
+} from '@/components/sign-in/signInStyles'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Spinner } from '@/components/ui/page-loader'
+import { takeDeviceReturn } from '@/lib/deviceReturn'
+import { readJsonReply } from '@/lib/jsonReply'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 import { showToast } from '@/utils/toast'
 
@@ -30,25 +43,24 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // Tracks whether the user has typed into either field, so the dev-autofill
-  // auto-submit below (added because a stale/expired browser session
-  // otherwise leaves users stuck on this page needing a manual click even
-  // though .env already has working credentials) never overwrites or
-  // submits over real input.
+  // Set once the user types, so the dev-autofill auto-submit never submits over real input.
   const hasUserEditedRef = useRef(false)
   const autoSubmitAttemptedRef = useRef(false)
 
-  // Check if setup is required or already logged in, in the background — the
-  // login form below renders immediately (not gated on this) so it's present
-  // in the DOM at initial paint for the browser's native password autofill.
+  // Check if setup is required or already logged in on page load
+  // react-doctor-disable-next-line react-doctor/no-fetch-in-effect -- a re-run cancels the earlier check (cancelled below), so a stale reply can neither navigate nor set state
   useEffect(() => {
+    // Set when this run is superseded or the page goes, so a stale check
+    // neither navigates nor touches state.
+    let cancelled = false
     const checkSetup = async () => {
       try {
         // First check if setup is needed
         const setupResponse = await fetch(`${API_BASE_URL}/auth/check-setup`, {
           credentials: 'include',
         })
-        const setupData = await setupResponse.json()
+        const setupData = await readJsonReply(setupResponse)
+        if (cancelled) return
         if (setupData.needs_setup) {
           navigate('/setup', { replace: true })
           return
@@ -62,6 +74,7 @@ export default function Login() {
         // Only process if response is successful (not 401 etc.)
         if (sessionResponse.ok) {
           const sessionData = await sessionResponse.json()
+          if (cancelled) return
 
           if (sessionData.status === 'success' && sessionData.logged_in && sessionData.broker) {
             // Already fully logged in with broker, go to dashboard
@@ -79,16 +92,17 @@ export default function Login() {
         }
         // If session check fails (401, etc.), just stay on login page
       } catch (_err) {
-        // Stay on login page
+        // Stay on the login page. The form is not gated on this check, so it is in the
+        // DOM at first paint for the browser's password autofill.
       }
     }
     checkSetup()
+    return () => {
+      cancelled = true
+    }
   }, [navigate])
 
-  // Shared by the manual submit button and the dev-autofill auto-submit
-  // below. Takes explicit credentials (rather than reading `username`/
-  // `password` state) so the auto-submit path can fire immediately with the
-  // freshly-fetched values instead of racing a pending setState.
+  // Takes explicit credentials so the dev auto-submit does not wait on state.
   const performLogin = async (loginUsername: string, loginPassword: string) => {
     setIsLoading(true)
     setError(null)
@@ -150,8 +164,9 @@ export default function Login() {
         // Set login state (broker from response if session was resumed, empty otherwise)
         setLogin(loginUsername, data.broker || '')
         showToast.success('Login successful', 'system')
-        // Use redirect from response if provided, otherwise go to broker
-        navigate(data.redirect || '/broker')
+        // Back to the device approval page when a signed-out visit sent us
+        // here; otherwise the redirect from the response, else broker login.
+        navigate(takeDeviceReturn() || data.redirect || '/broker')
       }
     } catch (_err) {
       setError('Login failed. Please try again.')
@@ -160,24 +175,12 @@ export default function Login() {
     }
   }
 
-  // Local-dev convenience: ask the backend for OPENALGO_USERNAME/OPENALGO_PASSWORD
-  // (loopback-only, opt-in — see /auth/dev-autofill-credentials), prefill the
-  // form, and log in automatically. A remote deployment always gets
-  // available: false, so this is a no-op there. Auto-submitting (rather than
-  // just prefilling) closes the gap where a stale/expired browser session
-  // left the dev user stuck on this page needing a manual click even though
-  // .env already has working credentials — see
-  // .claude/backlog/items/2026-09-05-openalgo-auto-apikey-wiring.md.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only autofill/auto-submit check; performLogin only closes over stable setState setters and navigate/setLogin, so including it would not change behavior but would need it wrapped in useCallback for no benefit.
+  // Local-dev convenience: the backend hands out OPENALGO_USERNAME/OPENALGO_PASSWORD
+  // (loopback-only, opt-in; a remote deployment answers available: false).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only; performLogin closes over stable setters.
   useEffect(() => {
-    // Guard must be checked-and-set synchronously, before any `await` —
-    // React 18 StrictMode (see main.tsx) double-invokes effects on mount in
-    // dev builds, running this callback twice back-to-back. If the guard
-    // lived inside the async closure (after the fetch/json awaits), both
-    // invocations could race past it before either set it, firing two
-    // concurrent POST /auth/login calls that corrupt the shared session
-    // cookie/broker-resume state — observed live as a stuck black screen
-    // after clicking Login.
+    // Checked and set before any await: StrictMode runs effects twice in dev,
+    // and two concurrent logins corrupt the session.
     if (autoSubmitAttemptedRef.current) return
     autoSubmitAttemptedRef.current = true
 
@@ -189,24 +192,11 @@ export default function Login() {
         if (!response.ok) return
         const data = await response.json()
         if (!data.available) return
-
-        // Only fill a field the user hasn't already started typing into —
-        // this fetch resolves asynchronously, and unconditionally
-        // overwriting here would stomp real input typed in the window
-        // between initial paint and this response landing.
         setUsername((current) => current || data.username)
         setPassword((current) => current || data.password)
-
-        // Only auto-submit when the user hasn't touched either field — an
-        // in-flight edit means they're taking over the login manually, so
-        // this must not steal focus or submit under them. (The "at most
-        // once" part is now guaranteed by the synchronous guard above, not
-        // by this check.)
-        if (!hasUserEditedRef.current) {
-          await performLogin(data.username, data.password)
-        }
+        if (!hasUserEditedRef.current) await performLogin(data.username, data.password)
       } catch (_err) {
-        // Autofill is a convenience only; ignore failures.
+        // Convenience only.
       }
     }
     tryDevAutofill()
@@ -223,7 +213,9 @@ export default function Login() {
     setError(null)
 
     try {
-      const csrfResponse = await fetch(`${API_BASE_URL}/auth/csrf-token`, { credentials: 'include' })
+      const csrfResponse = await fetch(`${API_BASE_URL}/auth/csrf-token`, {
+        credentials: 'include',
+      })
       if (!csrfResponse.ok) {
         setError('Failed to verify TOTP. Please refresh the page.')
         setIsLoading(false)
@@ -259,7 +251,7 @@ export default function Login() {
 
       setLogin(username, data.broker || '')
       showToast.success('Login successful', 'system')
-      navigate(data.redirect || '/broker')
+      navigate(takeDeviceReturn() || data.redirect || '/broker')
     } catch (_err) {
       setError('Failed to verify TOTP. Please try again.')
     } finally {
@@ -274,202 +266,204 @@ export default function Login() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center py-8 px-4">
-      <div className="container max-w-6xl">
-        <div className="flex flex-col lg:flex-row items-center justify-between gap-8 lg:gap-16">
-          {/* Login Form - First on mobile */}
-          <Card className="w-full max-w-md order-1 lg:order-2 shadow-xl">
-            <CardHeader className="text-center">
-              <div className="flex justify-center mb-4">
-                <img src={`${import.meta.env.BASE_URL}logo.png`} alt="OpenAlgo" className="h-20 w-20" />
-              </div>
-              <CardTitle className="text-2xl">Welcome Back</CardTitle>
-              <CardDescription>Sign in to your OpenAlgo account</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {step === 'password' ? (
-                <form onSubmit={handleSubmit} className="space-y-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="username">Username</Label>
+    <CentredSignInFrame>
+      {/* The form comes first in the page, so it leads on a phone and takes the
+          first Tab; from 1024 it sits at the right of the welcome. */}
+      <div className="flex w-full max-w-6xl flex-col items-center gap-8 lg:flex-row-reverse lg:justify-between lg:gap-16">
+        <section
+          aria-label="Sign in"
+          className={cn(
+            'w-full max-w-md border border-line bg-surface px-4 py-6 md:px-8 md:py-8',
+            RULE
+          )}
+        >
+          <div className={FORM_STACK}>
+            <div className="flex flex-col items-center gap-1 text-center">
+              <img
+                src={`${import.meta.env.BASE_URL}logo.png`}
+                alt="OpenAlgo"
+                className="mb-3 size-16"
+              />
+              <div className={cn(PANEL_TITLE, 'text-foreground')}>Welcome Back</div>
+              <div className="text-sm leading-5 text-text-2">Sign in to your OpenAlgo account</div>
+            </div>
+            {step === 'password' ? (
+              <form onSubmit={handleSubmit} className={FORM_STACK}>
+                <div className={FIELD_STACK}>
+                  <Label htmlFor="username">Username</Label>
+                  <Input
+                    id="username"
+                    type="text"
+                    placeholder="Enter your username"
+                    value={username}
+                    onChange={(e) => {
+                      hasUserEditedRef.current = true
+                      setUsername(e.target.value)
+                    }}
+                    required
+                    disabled={isLoading}
+                    autoComplete="username"
+                    className={FIELD}
+                  />
+                </div>
+
+                <div className={FIELD_STACK}>
+                  <Label htmlFor="password">Password</Label>
+                  <div className="relative">
                     <Input
-                      id="username"
-                      type="text"
-                      placeholder="Enter your username"
-                      value={username}
+                      id="password"
+                      type={showPassword ? 'text' : 'password'}
+                      placeholder="Enter your password"
+                      value={password}
                       onChange={(e) => {
                         hasUserEditedRef.current = true
-                        setUsername(e.target.value)
+                        setPassword(e.target.value)
                       }}
                       required
                       disabled={isLoading}
-                      autoComplete="username"
+                      autoComplete="current-password"
+                      className={cn(FIELD, 'pr-11 lg:pr-9')}
                     />
-                  </div>
-
-                  <div className="space-y-2">
-                    <Label htmlFor="password">Password</Label>
-                    <div className="relative">
-                      <Input
-                        id="password"
-                        type={showPassword ? 'text' : 'password'}
-                        placeholder="Enter your password"
-                        value={password}
-                        onChange={(e) => {
-                          hasUserEditedRef.current = true
-                          setPassword(e.target.value)
-                        }}
-                        required
-                        disabled={isLoading}
-                        autoComplete="current-password"
-                        className="pr-10"
-                      />
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
-                        onClick={() => setShowPassword(!showPassword)}
-                        aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      >
-                        {showPassword ? (
-                          <EyeOff className="h-4 w-4 text-muted-foreground" />
-                        ) : (
-                          <Eye className="h-4 w-4 text-muted-foreground" />
-                        )}
-                      </Button>
-                    </div>
-                    <div className="text-right">
-                      <Link
-                        to="/reset-password"
-                        className="text-sm text-muted-foreground hover:text-primary"
-                      >
-                        Forgot password?
-                      </Link>
-                    </div>
-                  </div>
-
-                  {error && (
-                    <Alert variant="destructive">
-                      <AlertDescription>{error}</AlertDescription>
-                    </Alert>
-                  )}
-
-                  <Button type="submit" className="w-full" disabled={isLoading}>
-                    {isLoading ? (
-                      <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        Signing in...
-                      </>
-                    ) : (
-                      <>
-                        <LogIn className="mr-2 h-4 w-4" />
-                        Sign in
-                      </>
-                    )}
-                  </Button>
-                </form>
-              ) : (
-                <form onSubmit={handleTotpSubmit} className="space-y-4">
-                  <Alert>
-                    <ShieldCheck className="h-4 w-4" />
-                    <AlertTitle>Two-factor authentication</AlertTitle>
-                    <AlertDescription>
-                      Enter the 6-digit code from your authenticator app to complete sign-in.
-                    </AlertDescription>
-                  </Alert>
-
-                  <div className="space-y-2">
-                    <Label htmlFor="totp_code">Authentication code</Label>
-                    <Input
-                      id="totp_code"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      pattern="[0-9]{6}"
-                      maxLength={6}
-                      placeholder="123456"
-                      value={totpCode}
-                      onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      disabled={isLoading}
-                      autoFocus
-                      required
-                      className="font-mono text-center text-lg tracking-widest"
-                    />
-                  </div>
-
-                  {error && (
-                    <Alert variant="destructive">
-                      <AlertDescription>{error}</AlertDescription>
-                    </Alert>
-                  )}
-
-                  <div className="flex gap-2">
                     <Button
                       type="button"
-                      variant="outline"
-                      onClick={handleBackToPassword}
-                      disabled={isLoading}
+                      variant="ghost"
+                      size="icon"
+                      className="absolute top-0 right-0 size-11 text-text-2 hover:bg-transparent lg:size-9"
+                      onClick={() => setShowPassword(!showPassword)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
                     >
-                      <ArrowLeft className="mr-1 h-4 w-4" />
-                      Back
-                    </Button>
-                    <Button
-                      type="submit"
-                      className="flex-1"
-                      disabled={isLoading || totpCode.length !== 6}
-                    >
-                      {isLoading ? (
-                        <>
-                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                          Verifying...
-                        </>
-                      ) : (
-                        'Verify code'
-                      )}
+                      {showPassword ? <EyeOff /> : <Eye />}
                     </Button>
                   </div>
-                </form>
-              )}
-            </CardContent>
-          </Card>
+                  <div className="text-right">
+                    <Link
+                      to="/reset-password"
+                      className="inline-flex h-11 items-center rounded-sm text-sm leading-5 text-text-2 lg:h-auto hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    >
+                      Forgot password?
+                    </Link>
+                  </div>
+                </div>
 
-          {/* Welcome Content - Second on mobile */}
-          <div className="flex-1 max-w-xl text-center lg:text-left order-2 lg:order-1">
-            <h1 className="text-4xl lg:text-5xl font-bold mb-6">
-              Welcome to <span className="text-primary">OpenAlgo</span>
-            </h1>
-            <p className="text-lg lg:text-xl mb-8 text-muted-foreground">
-              Sign in to your account to access your trading dashboard and manage your algorithmic
-              trading strategies.
+                {error && (
+                  <Alert variant="destructive">
+                    <CircleAlert aria-hidden="true" />
+                    <AlertDescription>{error}</AlertDescription>
+                  </Alert>
+                )}
+
+                <Button type="submit" className={cn(ACTION, 'w-full')} disabled={isLoading}>
+                  {isLoading ? (
+                    <>
+                      <Spinner />
+                      Signing in...
+                    </>
+                  ) : (
+                    <>
+                      <LogIn />
+                      Sign in
+                    </>
+                  )}
+                </Button>
+              </form>
+            ) : (
+              <form onSubmit={handleTotpSubmit} className={FORM_STACK}>
+                <Alert>
+                  <ShieldCheck />
+                  <AlertTitle>Two-factor authentication</AlertTitle>
+                  <AlertDescription className="text-text-2">
+                    Enter the 6-digit code from your authenticator app to complete sign-in.
+                  </AlertDescription>
+                </Alert>
+
+                <div className={FIELD_STACK}>
+                  <Label htmlFor="totp_code">Authentication code</Label>
+                  <Input
+                    id="totp_code"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    placeholder="123456"
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    disabled={isLoading}
+                    autoFocus
+                    required
+                    className="h-11 text-center font-mono text-lg tracking-[0.3em] md:text-lg"
+                  />
+                </div>
+
+                {error && (
+                  <Alert variant="destructive">
+                    <CircleAlert aria-hidden="true" />
+                    <AlertDescription>{error}</AlertDescription>
+                  </Alert>
+                )}
+
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={ACTION}
+                    onClick={handleBackToPassword}
+                    disabled={isLoading}
+                  >
+                    <ArrowLeft />
+                    Back
+                  </Button>
+                  <Button
+                    type="submit"
+                    className={cn(ACTION, 'flex-1')}
+                    disabled={isLoading || totpCode.length !== 6}
+                  >
+                    {isLoading ? (
+                      <>
+                        <Spinner />
+                        Verifying...
+                      </>
+                    ) : (
+                      'Verify code'
+                    )}
+                  </Button>
+                </div>
+              </form>
+            )}
+          </div>
+        </section>
+
+        <div className="flex max-w-xl flex-1 flex-col items-center gap-6 text-center lg:items-start lg:text-left">
+          <div className="flex flex-col gap-3 lg:gap-4">
+            <PlateTitle className="text-text-2">
+              Welcome to <span className="text-foreground">OpenAlgo</span>
+            </PlateTitle>
+            <p className={LEAD}>
+              Your complete trading ecosystem. Chart, analyze, trade and automate, all in one place.
             </p>
-
-            <Alert className="mb-6">
-              <Info className="h-4 w-4" />
+          </div>
+          <div className="flex w-full flex-col items-center gap-6 lg:items-start">
+            <Alert className="text-left">
+              <Info />
               <AlertTitle>First Time User?</AlertTitle>
-              <AlertDescription>
+              <AlertDescription className="text-text-2">
                 Contact your administrator to set up your account.
               </AlertDescription>
             </Alert>
 
-            <div className="flex justify-center lg:justify-start gap-4">
-              <Button variant="outline" asChild>
+            <div className="grid w-full grid-cols-2 gap-2 md:flex md:w-auto">
+              <Button variant="outline" className={ACTION} asChild>
                 <a
                   href="https://github.com/marketcalls/openalgo"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center gap-2"
                 >
-                  <Github className="h-5 w-5" />
+                  <Github />
                   GitHub
                 </a>
               </Button>
-              <Button variant="outline" asChild>
-                <a
-                  href="https://openalgo.in/discord"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center gap-2"
-                >
-                  <MessageCircle className="h-5 w-5" />
+              <Button variant="outline" className={ACTION} asChild>
+                <a href="https://openalgo.in/discord" target="_blank" rel="noopener noreferrer">
+                  <MessageCircle />
                   Discord
                 </a>
               </Button>
@@ -477,6 +471,6 @@ export default function Login() {
           </div>
         </div>
       </div>
-    </div>
+    </CentredSignInFrame>
   )
 }

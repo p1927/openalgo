@@ -6,6 +6,7 @@ from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, OrderFailedEvent, OrderPlacedEvent
 from restx_api.schemas import OrderSchema
+from utils.broker_backpressure import BrokerBusyError
 from utils.constants import (
     REQUIRED_ORDER_FIELDS,
     VALID_ACTIONS,
@@ -14,8 +15,10 @@ from utils.constants import (
     VALID_PRODUCT_TYPES,
 )
 from utils.event_bus import bus
+from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
 from utils.sandbox_routing import has_own_paper_venue
+from utils.order_outcome import note_sandbox_order, send_order
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -180,6 +183,7 @@ def place_order_with_auth(
         success, response, status_code = sandbox_place_order(
             order_data, api_key, original_data, prefetched_quote=prefetched_quote
         )
+        note_sandbox_order(order_data.get("quantity"), success, response)
 
         if emit_event:
             bus.publish(
@@ -220,13 +224,36 @@ def place_order_with_auth(
         )
         return False, error_response, 404
 
+    unanswered: list[str] = []
     try:
-        res, response_data, order_id = broker_module.place_order_api(order_data, auth_token)
+        with watch_for_unanswered_writes() as unanswered:
+            res, response_data, order_id = send_order(broker_module, order_data, auth_token)
+    except BrokerBusyError as e:
+        # Refused before it was sent: the broker's request queue was longer
+        # than a caller may wait under the gthread worker. Never raised under
+        # eventlet or the development server.
+        logger.warning(f"Order not sent, broker busy: {e}")
+        error_response = {"status": "error", "message": str(e)}
+        bus.publish(
+            OrderFailedEvent(
+                mode="live",
+                api_type="placeorder",
+                request_data=order_request_data,
+                response_data=error_response,
+                api_key=api_key,
+                symbol=order_data.get("symbol", ""),
+                exchange=order_data.get("exchange", ""),
+                error_message=str(e),
+            )
+        )
+        return False, error_response, 429
     except Exception as e:
         logger.exception(f"Error in broker_module.place_order_api: {e}")
         error_response = {
             "status": "error",
-            "message": "Failed to place order due to internal error",
+            "message": UNANSWERED_ORDER_MESSAGE
+            if unanswered
+            else "Failed to place order due to internal error",
         }
         bus.publish(
             OrderFailedEvent(
@@ -240,7 +267,7 @@ def place_order_with_auth(
                 error_message=str(e),
             )
         )
-        return False, error_response, 500
+        return False, error_response, 502 if unanswered else 500
 
     if res.status == 200:
         order_response_data = {"status": "success", "orderid": order_id}
@@ -271,6 +298,9 @@ def place_order_with_auth(
             if isinstance(response_data, dict)
             else "Failed to place order"
         )
+        if unanswered:
+            # The broker caught the lost response itself and reported a failure.
+            message = UNANSWERED_ORDER_MESSAGE
         error_response = {"status": "error", "message": message}
         bus.publish(
             OrderFailedEvent(
@@ -284,6 +314,8 @@ def place_order_with_auth(
                 error_message=message,
             )
         )
+        if unanswered:
+            return False, error_response, 502
         return False, error_response, res.status if res.status != 200 else 500
 
 
@@ -323,10 +355,11 @@ def place_order(
     # Check if order should be routed to Action Center (semi-auto mode)
     # Only check for API-based calls, not internal calls
     if api_key and not (auth_token and broker):
-        from services.order_router_service import queue_order, should_route_to_pending
+        from services.order_router_service import hold_for_approval
 
-        if should_route_to_pending(api_key, "placeorder"):
-            return queue_order(api_key, original_data, "placeorder")
+        held = hold_for_approval(api_key, original_data, "placeorder")
+        if held is not None:
+            return held
 
     # Validate the order data
     is_valid, _, error_message = validate_order_data(order_data)

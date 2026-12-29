@@ -24,7 +24,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SCOPE = ('broker/alpaca',
  'broker/stock_simulator',
  'services/strategy_synthesis',
- 'blueprints/broker_selection.py',
  'blueprints/indmoney_credentials.py',
  'blueprints/portfolio_ledger.py',
  'blueprints/simulator_control.py',
@@ -52,8 +51,6 @@ SCOPE = ('broker/alpaca',
  'utils/atomic_write.py',
  'utils/broker_credentials.py',
  'utils/broker_env_sync.py',
- 'utils/broker_login.py',
- 'utils/broker_registry.py',
  'utils/sandbox_routing.py',
  'utils/service_lock.py',
  'utils/socketio_safe.py',
@@ -236,9 +233,7 @@ CLOCK_ALLOWED: dict[str, tuple[int, str]] = {'database/strategy_risk_book_db.py'
                                        'convention)')}
 UTCDAY_ALLOWED: dict[str, tuple[int, str]] = {}
 WRITES_ALLOWED: dict[str, tuple[int, str]] = {'utils/service_lock.py': (1, 'PID lock written once at boot; a torn lock reads as stale and is reclaimed, by design (see the reader)')}
-SECRETS_ALLOWED: dict[str, tuple[int, str]] = {'utils/broker_login.py': (2,
-                           "the broker's own authorization-dialog URL: the app key / client id is the public half and the broker's login "
-                           "flow requires it in the query, built for the user's browser")}
+SECRETS_ALLOWED: dict[str, tuple[int, str]] = {}
 FILL_ALLOWED: dict[str, tuple[int, str]] = {}
 HOSTPATH_ALLOWED: dict[str, tuple[int, str]] = {'mcp/key_reload.py': (1, 'inlined tier-aware runtime-root default: this venv cannot import trade_integrations (see the comment above it)'),
  'utils/service_lock.py': (1,

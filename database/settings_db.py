@@ -2,8 +2,10 @@
 
 import base64
 import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
-from cachetools import TTLCache
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
@@ -14,12 +16,20 @@ from sqlalchemy.pool import NullPool
 
 from database.auth_db import PEPPER
 from utils.logging import get_logger
+from utils.real_threading import carry_across_hub, submit_to_hub
+from utils.thread_safe_cache import MISSING, LockedTTLCache
 
 logger = get_logger(__name__)
 
 # Settings cache - 1 hour TTL (settings rarely change)
 # This cache significantly reduces DB queries since get_analyze_mode() is called on every request
-_settings_cache = TTLCache(maxsize=10, ttl=3600)  # 1 hour TTL
+#
+# get_analyze_mode() decides whether an order goes to the broker or to the
+# sandbox, so a stale entry is an order sent to the wrong place for up to the
+# TTL. Readers fill with the generation they read before their query, and
+# every writer invalidates after its commit, so a read that raced a toggle is
+# returned to its own caller but never cached (see utils/thread_safe_cache).
+_settings_cache = LockedTTLCache(maxsize=10, ttl=3600)  # 1 hour TTL
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
@@ -79,19 +89,49 @@ def init_db():
         logger.debug(f"Settings DB: Default config may already exist (race condition): {e}")
 
 
+_paper: ContextVar[bool] = ContextVar("paper_trading", default=False)
+carry_across_hub(_paper)
+
+
+@contextmanager
+def paper_trading() -> Iterator[None]:
+    """Route every order and account call made inside this block to the sandbox.
+
+    A bot set to trade on paper runs each of its tools in here, so its orders
+    reach the sandbox whatever the platform's own mode. The override is a
+    context variable, so it holds for this thread or greenlet only and ends
+    with the block: no other caller sees it. ``run_on_hub`` carries it into
+    the call it hands to the hub.
+    """
+    token = _paper.set(True)
+    try:
+        yield
+    finally:
+        _paper.reset(token)
+
+
 def get_analyze_mode():
-    """Get current analyze mode setting (cached for 1 hour)"""
+    """Get current analyze mode setting (cached for 1 hour).
+
+    True inside :func:`paper_trading`, whatever the stored setting.
+    """
     from utils.stock_simulator_session import forces_sandbox_routing
 
     if forces_sandbox_routing():  # stock_simulator broker: always the simulated market (D123)
         return True
+    if _paper.get():
+        return True
     cache_key = "analyze_mode"
 
-    # Check cache first
-    if cache_key in _settings_cache:
-        return _settings_cache[cache_key]
+    # Check cache first. One get, never a membership test then a subscript:
+    # the entry can go between the two, and the KeyError failed the order.
+    cached = _settings_cache.get(cache_key, MISSING)
+    if cached is not MISSING:
+        return cached
 
-    # Cache miss - query database
+    # Cache miss - query database. The generation is read first, so a toggle
+    # that commits while this read is in flight keeps its value in the cache.
+    generation = _settings_cache.generation
     settings = Settings.query.first()
     if not settings:
         settings = Settings(analyze_mode=True)  # Default to Analyze (paper) Mode
@@ -99,12 +139,26 @@ def get_analyze_mode():
         db_session.commit()
 
     # Store in cache
-    _settings_cache[cache_key] = settings.analyze_mode
-    return settings.analyze_mode
+    mode = settings.analyze_mode
+    _settings_cache.fill(cache_key, mode, generation)
+    return mode
+
+
+_mode_listeners: list[Callable[[], object]] = []
+
+
+def on_analyze_mode_set(listener: Callable[[], object]) -> None:
+    """Have ``listener`` called after every write of the analyzer mode, whoever writes it.
+
+    The switch waits for it, so it must return at once. An error in it is
+    logged and does not fail the switch.
+    """
+    if listener not in _mode_listeners:
+        _mode_listeners.append(listener)
 
 
 def set_analyze_mode(mode: bool):
-    """Set analyze mode setting"""
+    """Set analyze mode setting, then tell every listener (see on_analyze_mode_set)."""
     settings = Settings.query.first()
     if not settings:
         settings = Settings(analyze_mode=mode)
@@ -113,9 +167,16 @@ def set_analyze_mode(mode: bool):
         settings.analyze_mode = mode
     db_session.commit()
 
-    # Invalidate cache after update
-    if "analyze_mode" in _settings_cache:
-        del _settings_cache["analyze_mode"]
+    # Invalidate cache after update. After the commit, never before, and an
+    # invalidation rather than a delete: a reader that loaded the old mode
+    # before this commit is then refused when it tries to store it.
+    _settings_cache.invalidate("analyze_mode")
+
+    for listener in _mode_listeners:
+        try:
+            submit_to_hub(listener)
+        except Exception:
+            logger.exception("A listener for the analyzer mode failed; the mode is set")
 
 
 # SMTP password encryption.
@@ -230,10 +291,12 @@ def get_security_settings():
     cache_key = "security_settings"
 
     # Check cache first
-    if cache_key in _settings_cache:
-        return _settings_cache[cache_key]
+    cached = _settings_cache.get(cache_key, MISSING)
+    if cached is not MISSING:
+        return cached
 
     # Cache miss - query database
+    generation = _settings_cache.generation
     settings = Settings.query.first()
     if not settings:
         # Create with defaults
@@ -259,7 +322,7 @@ def get_security_settings():
     }
 
     # Store in cache
-    _settings_cache[cache_key] = result
+    _settings_cache.fill(cache_key, result, generation)
     return result
 
 
@@ -294,8 +357,7 @@ def set_security_settings(
     logger.info("Security settings updated successfully")
 
     # Invalidate cache after update
-    if "security_settings" in _settings_cache:
-        del _settings_cache["security_settings"]
+    _settings_cache.invalidate("security_settings")
 
 
 def clear_settings_cache():
@@ -303,5 +365,5 @@ def clear_settings_cache():
     Clear all settings caches.
     Called on logout/session expiry to ensure fresh data on next login.
     """
-    _settings_cache.clear()
+    _settings_cache.invalidate()
     logger.info("Settings cache cleared")

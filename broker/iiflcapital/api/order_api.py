@@ -3,6 +3,8 @@ import time
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
+
 from broker.iiflcapital.api.rate_limiter import (
     MAX_RETRIES,
     apply_rate_limit,
@@ -17,12 +19,32 @@ from broker.iiflcapital.mapping.transform_data import (
     transform_modify_order_data,
 )
 from database.token_db import get_br_symbol, get_token
-from utils.httpx_client import get_httpx_client
+from utils import runtime
+from utils.broker_backpressure import BrokerBusyError, busy_response, cap_server_delay
+from utils.httpx_client import get_httpx_client, request_may_have_been_sent
 from utils.logging import get_logger
+from utils.position_read import (
+    PositionReadError,
+    read_position_book,
+    refuse_smart_order_on_read_failure,
+)
 
 logger = get_logger(__name__)
 
 _DIRECT_ORDER_KEYS = {"instrumentId", "exchange", "transactionType", "quantity"}
+
+# What a trader reads when IIFL's answer to an order write leaves open whether
+# the order reached it: a "try after some time" reply, a web page, a 5xx, or none.
+_UNCONFIRMED_WRITE_MESSAGE = (
+    "IIFL Capital did not confirm this request. OpenAlgo did not send it again, "
+    "because the first one may already have reached IIFL Capital. Check the order "
+    "book before sending it again."
+)
+_NOT_SENT_MESSAGE = "IIFL Capital could not be reached, so nothing was sent. Try again."
+_TOO_MANY_MESSAGE = (
+    "IIFL Capital refused this request because too many were sent. Wait a few seconds "
+    "and try again."
+)
 _SUCCESS_STATUSES = {"success", "ok"}
 _ORDER_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -72,6 +94,40 @@ def _headers(auth: str) -> dict:
     }
 
 
+def _is_unclear(response: httpx.Response) -> bool:
+    """Whether an answer to a write leaves open if the order reached IIFL.
+
+    Only IIFL's own words refuse one, not a web page or an empty answer.
+    """
+    status = response.status_code
+    if status == 429:
+        return False
+    if status == 408 or status >= 500 or 300 <= status < 400:
+        return True
+    try:
+        data = response.json()
+    except ValueError:
+        return True
+    return not isinstance(data, dict) or not data
+
+
+def _unconfirmed(status_code: int) -> tuple[SimpleNamespace, dict]:
+    """The answer to a write of which nobody knows whether it reached IIFL."""
+    # Never a 200, which the cancel and modify services read as done.
+    status = status_code if status_code >= 400 else 400
+    response = SimpleNamespace(status_code=status, status=status)
+    return response, {"status": "error", "message": _UNCONFIRMED_WRITE_MESSAGE}
+
+
+def _refused_for_rate(status_code: int, data: Any) -> bool:
+    """Whether IIFL turned a write away for the rate, so that nothing is at the broker."""
+    if status_code != 429:
+        return False
+    envelope = data if isinstance(data, dict) else {}
+    text = f"{envelope.get('status')} {envelope.get('message')}".lower()
+    return "ec003" not in text and "went wrong" not in text and "try after" not in text
+
+
 def _request(
     endpoint: str,
     auth: str,
@@ -89,41 +145,108 @@ def _request(
     It keeps its own request plumbing separate from data.py's _post, but both
     route through the same process-wide pacer (broker.iiflcapital.api.rate_limiter)
     so order and data calls share one clock. On a rate-limit rejection (HTTP
-    429, detected primarily; a generic retry-hint message as fallback) this
-    retries with backoff before returning control to the caller.
+    429, detected primarily; a generic retry-hint message as fallback) a read
+    (GET) is retried with backoff before returning control to the caller.
+
+    An order write (POST, PUT, DELETE) is not sent again after an unclear
+    answer: a web page, a 5xx or no answer at all, or a retry hint alone. IIFL's
+    generic EC003 "Something went wrong, please try after some time" can follow
+    an order it accepted, so a second request could place, modify or cancel
+    twice. The reply is returned with a message telling the trader to check the
+    order book first. Only an HTTP 429 without that error is a refusal for the
+    rate, and is sent again, except under the gthread worker, which sends no
+    write again.
+
+    Under gthread a read whose throttle asks for a wait past the ceiling raises
+    BrokerBusyError instead of handing the throttle body back as data, because a
+    position read that came back empty would size a smart order as if flat.
     """
     client = get_httpx_client()
     url = f"{BASE_URL}{endpoint}"
 
-    apply_rate_limit()
+    kind = "data" if method == "GET" else "order"
+    try:
+        apply_rate_limit(kind)
+    except BrokerBusyError as exc:
+        if kind == "data":
+            raise
+        # An order write refused by the pacer (gthread only): nothing was sent.
+        # Answered like a broker refusal so every write path reports it as one.
+        refused = SimpleNamespace(status_code=429, status=429, headers={}, text="")
+        return refused, {"status": "error", "message": str(exc)}
 
-    if method == "GET":
-        response = client.get(url, headers=_headers(auth), params=params)
-    elif method == "POST":
-        response = client.post(url, headers=_headers(auth), json=payload)
-    elif method == "PUT":
-        response = client.put(url, headers=_headers(auth), json=payload)
-    elif method == "DELETE":
-        response = client.delete(url, headers=_headers(auth), params=params)
-    else:
-        response = client.request(method, url, headers=_headers(auth), json=payload, params=params)
+    try:
+        if method == "GET":
+            response = client.get(url, headers=_headers(auth), params=params)
+        elif method == "POST":
+            response = client.post(url, headers=_headers(auth), json=payload)
+        elif method == "PUT":
+            response = client.put(url, headers=_headers(auth), json=payload)
+        elif method == "DELETE":
+            response = client.delete(url, headers=_headers(auth), params=params)
+        else:
+            response = client.request(
+                method, url, headers=_headers(auth), json=payload, params=params
+            )
+    except httpx.TransportError as exc:
+        if method == "GET":
+            raise
+        logger.error(f"IIFL Capital did not answer {method} {endpoint}: {exc}")
+        response, data = _unconfirmed(504)
+        response.is_unanswered = True
+        if not request_may_have_been_sent(exc):
+            data["message"] = _NOT_SENT_MESSAGE
+        return response, data
 
     try:
         data = response.json()
     except Exception:
-        data = {"status": "error", "message": response.text}
+        is_limited_write = method != "GET" and response.status_code == 429
+        text = _TOO_MANY_MESSAGE if is_limited_write else response.text
+        data = {"status": "error", "message": text}
 
     message = data.get("message") if isinstance(data, dict) else None
-    if is_rate_limited(response.status_code, message) and _retry_count < MAX_RETRIES:
-        delay = retry_delay_from_headers(response.headers, _retry_count)
-        logger.warning(
-            f"IIFL Capital order API rate limited on {endpoint}. Retrying in "
-            f"{delay:.2f}s (attempt {_retry_count + 1}/{MAX_RETRIES})"
+    if method != "GET" and (
+        _is_unclear(response)
+        or (
+            is_rate_limited(response.status_code, message)
+            and (runtime.gthread_active() or not _refused_for_rate(response.status_code, data))
         )
-        time.sleep(delay)
-        return _request(endpoint, auth, method, payload, params, _retry_count + 1)
+    ):
+        logger.warning(
+            f"IIFL Capital answered {method} {endpoint} with a reply that confirms nothing "
+            f"(HTTP {response.status_code}: {message!r}). Not resending an order write."
+        )
+        return _unconfirmed(response.status_code)
+
+    if is_rate_limited(response.status_code, message) and _retry_count < MAX_RETRIES:
+        # Under gthread a delay past the ceiling is not slept out.
+        delay = cap_server_delay(retry_delay_from_headers(response.headers, _retry_count), kind)
+        if delay is not None:
+            logger.warning(
+                f"IIFL Capital order API rate limited on {endpoint}. Retrying in "
+                f"{delay:.2f}s (attempt {_retry_count + 1}/{MAX_RETRIES})"
+            )
+            time.sleep(delay)
+            return _request(endpoint, auth, method, payload, params, _retry_count + 1)
+        if kind == "data":
+            # gthread only: cap_server_delay never answers None elsewhere.
+            raise BrokerBusyError(
+                retry_after=retry_delay_from_headers(response.headers, _retry_count)
+            )
 
     return response, data
+
+
+def _failure_status(status_code: int) -> int:
+    """The status a failed cancel or modify answers with.
+
+    Under gthread a 200 carrying a failure becomes 400, so the service does not
+    read it as done. Elsewhere the broker's status passes through unchanged.
+    """
+    if status_code == 200 and runtime.gthread_active():
+        return 400
+    return status_code
 
 
 def _extract_rows(payload):
@@ -169,8 +292,8 @@ def _ok(payload: dict) -> bool:
     return False
 
 
-def _status_wrapper(status_code: int):
-    return SimpleNamespace(status=status_code)
+def _status_wrapper(status_code: int, is_unanswered: bool = False) -> SimpleNamespace:
+    return SimpleNamespace(status=status_code, is_unanswered=is_unanswered)
 
 
 def _first_result(payload: Any) -> dict:
@@ -262,8 +385,20 @@ def get_holdings(auth):
     return data
 
 
+def _position_book_ok(positions_data):
+    """IIFL Capital marks success with status "Ok" or "success".
+
+    _request turns a body that would not parse into status "error".
+    """
+    if isinstance(positions_data, list):
+        return True
+    return isinstance(positions_data, dict) and _ok(positions_data)
+
+
 def get_open_position(tradingsymbol, exchange, producttype, auth):
-    positions_data = get_positions(auth)
+    positions_data = read_position_book(
+        "iiflcapital", lambda: get_positions(auth), _position_book_ok
+    )
     rows = _extract_rows(positions_data)
 
     br_symbol = get_br_symbol(tradingsymbol, exchange) or tradingsymbol
@@ -313,22 +448,33 @@ def place_order_api(data, auth):
         return _status_wrapper(200), response_data, order_id
 
     error_status = response.status_code if response.status_code != 200 else 400
-    error_message = _extract_message(response_data, "Failed to place order")
+    # A 200 with neither an order number nor a reason confirms nothing.
+    no_reason = (
+        _UNCONFIRMED_WRITE_MESSAGE if response.status_code == 200 else "Failed to place order"
+    )
+    error_message = _extract_message(response_data, no_reason)
     logger.warning(f"IIFL Capital place order failed: {error_message}")
     error_response = {
         "status": "error",
         "message": error_message,
     }
-    return _status_wrapper(error_status), error_response, None
+    is_unanswered = getattr(response, "is_unanswered", False)
+    return _status_wrapper(error_status, is_unanswered), error_response, None
 
 
+@refuse_smart_order_on_read_failure
 def place_smartorder_api(data, auth):
     symbol = data.get("symbol")
     exchange = data.get("exchange")
     product = data.get("product")
 
     position_size = int(float(data.get("position_size", 0) or 0))
-    current_position = int(float(get_open_position(symbol, exchange, product, auth) or 0))
+    try:
+        current_position = int(float(get_open_position(symbol, exchange, product, auth) or 0))
+    except BrokerBusyError as exc:
+        # The position read was refused by the pacer (gthread only), so there
+        # is no position to size an order against. Nothing was sent.
+        return busy_response(str(exc))
 
     if position_size == current_position:
         if int(float(data.get("quantity", 0) or 0)) == 0:
@@ -367,20 +513,24 @@ def place_smartorder_api(data, auth):
 
 
 def close_all_positions(current_api_key, auth):
-    positions_response = get_positions(auth)
+    try:
+        positions_response = read_position_book(
+            "iiflcapital", lambda: get_positions(auth), _position_book_ok
+        )
+    except PositionReadError as exc:
+        return {"status": "error", "message": str(exc)}, 500
     rows = _extract_rows(positions_response)
 
     if not rows:
         return {"message": "No Open Positions Found"}, 200
 
+    held = [row for row in rows if int(float(row.get("netQuantity", 0) or 0)) != 0]
     attempted = 0
     failures = 0
+    advice = []
 
-    for row in rows:
-        net_qty = int(float(row.get("netQuantity", 0) or 0))
-        if net_qty == 0:
-            continue
-
+    for row in held:
+        net_qty = int(float(row["netQuantity"]))
         attempted += 1
 
         order_payload = {
@@ -399,15 +549,26 @@ def close_all_positions(current_api_key, auth):
         response, response_data, orderid = place_order_api(order_payload, auth)
         if response.status != 200 or not orderid:
             failures += 1
+            is_unconfirmed = response_data.get("message") == _UNCONFIRMED_WRITE_MESSAGE
+            if is_unconfirmed and not advice:
+                advice.append(_UNCONFIRMED_WRITE_MESSAGE)
+            if response.is_unanswered:
+                # Each more would wait as long again, and go out with a quantity
+                # that was read before the trader could close it elsewhere.
+                left = len(held) - attempted
+                stopped = "OpenAlgo stopped there, because IIFL Capital did not answer"
+                if left:
+                    stopped += f", and did not try {left} more, so {left} may still be open"
+                advice.append(f"{stopped}. Check your open positions.")
+                break
 
     if attempted == 0:
         return {"message": "No Open Positions Found"}, 200
 
     if failures:
-        return {
-            "status": "partial_success",
-            "message": f"Closed positions attempted: {attempted}, failed: {failures}",
-        }, 207
+        summary = f"Closed positions attempted: {attempted}, failed: {failures}"
+        message = " ".join([f"{summary}.", *advice]) if advice else summary
+        return {"status": "partial_success", "message": message}, 207
 
     return {"status": "success", "message": "All Open Positions Squared Off"}, 200
 
@@ -425,10 +586,13 @@ def cancel_order(orderid, auth):
     if response.status_code == 200 and _ok(response_data):
         return {"status": "success", "orderid": safe_id}, 200
 
+    # Under gthread an HTTP 200 whose body is not a success is answered as a
+    # failure: the service layer reads 200 as done, as place_order_api already
+    # accounts for. Elsewhere the status passes through as it always has.
     return {
         "status": "error",
         "message": _extract_message(response_data, "Failed to cancel order"),
-    }, response.status_code
+    }, _failure_status(response.status_code)
 
 
 def modify_order(data, auth):
@@ -446,10 +610,11 @@ def modify_order(data, auth):
     if response.status_code == 200 and _ok(response_data):
         return {"status": "success", "orderid": safe_id}, 200
 
+    # An HTTP 200 whose body is not a success (see cancel_order).
     return {
         "status": "error",
         "message": _extract_message(response_data, "Failed to modify order"),
-    }, response.status_code
+    }, _failure_status(response.status_code)
 
 
 def cancel_all_orders_api(data, auth):

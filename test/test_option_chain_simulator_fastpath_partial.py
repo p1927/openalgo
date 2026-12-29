@@ -146,7 +146,7 @@ def patched_option_chain(monkeypatch):
         ]
         return True, {"results": results}, 200
 
-    def _fake_get_expiry_datetime(expiry, exchange):
+    def _fake_get_expiry_datetime(expiry, exchange, **_kwargs):
         return datetime(2026, 9, 25, 15, 30, tzinfo=UTC)
 
     monkeypatch.setattr(svc, "get_auth_token_broker", _fake_get_auth_token_broker)

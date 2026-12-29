@@ -1,6 +1,6 @@
-"""Indicator tools: 127 indicators behind five tool slots.
+"""Indicator tools: 128 indicators behind five tool slots.
 
-One tool per indicator would spend 127 schema slots, cost that schema on every
+One tool per indicator would spend 128 schema slots, cost that schema on every
 turn whether or not the operator asks about an indicator, and swamp the model's
 selection. Instead the model picks an indicator by **name**, discovered through
 ``list_indicators`` and pinned down by ``describe_indicator``, and one
@@ -66,6 +66,7 @@ inside a live trading account, and the model is untrusted input.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -90,8 +91,8 @@ from services.agent.tools.market import (
     candle_frame,
     fit_to_budget,
     lookback_range,
+    normalise_contract,
     normalise_interval,
-    normalise_pair,
     normalise_source,
 )
 from services.history_service import get_history
@@ -214,7 +215,12 @@ def _pick(result: Mapping[str, Any], label: str) -> list[Any] | None:
     values = result.get("values") or {}
     if label in values:
         return values[label]
-    if label == result.get("indicator") and len(values) == 1:
+    # "RSI < 30" is the same condition as "rsi < 30"; output names are all lower case.
+    folded = label.lower()
+    for key, series in values.items():
+        if str(key).lower() == folded:
+            return series
+    if folded == str(result.get("indicator") or "").lower() and len(values) == 1:
         return next(iter(values.values()))
     return None
 
@@ -344,9 +350,10 @@ class IndicatorsToolkit(OpenAlgoToolkit):
     def list_indicators(self, query: str = "", category: str = "") -> str:
         """List the technical indicators that can be computed, by keyword or category.
 
-        There are 127. Confirm a name here before computing it rather than
+        There are 128. Confirm a name here before computing it rather than
         guessing from memory: several are named differently from the textbook
-        (the Relative Vigor Index is ``rvi``, the Ultimate Oscillator is
+        (the Relative Vigor Index is ``rvi``, the Relative Volatility Index is
+        ``rvi_volatility`` and the Ultimate Oscillator is
         ``ultimate_oscillator``), and a guessed name costs a whole round trip.
 
         Args:
@@ -434,7 +441,7 @@ class IndicatorsToolkit(OpenAlgoToolkit):
         exchange: str,
         indicator: str,
         interval: str = DEFAULT_INTERVAL,
-        params: dict | None = None,
+        params: dict[str, str | int | float | bool | None] | str | None = None,
         last_n: int = 10,
         lookback_bars: int = 0,
         compare_symbol: str = "",
@@ -456,7 +463,8 @@ class IndicatorsToolkit(OpenAlgoToolkit):
         Args:
             symbol: OpenAlgo symbol, in capitals, exactly as the instrument is
                 listed. For example ``RELIANCE``, ``NIFTY`` or
-                ``BANKNIFTY24APR24FUT``.
+                ``BANKNIFTY24APR24FUT``. A bare MCX, NFO, BFO or CDS underlying
+                reads its near-month future.
             exchange: Exchange code the symbol is listed on: NSE, BSE, NFO, BFO,
                 CDS, BCD, MCX, NCDEX, NCO, CRYPTO, or an index code such as
                 NSE_INDEX for an index.
@@ -468,7 +476,9 @@ class IndicatorsToolkit(OpenAlgoToolkit):
                 matters: ``1m`` is one minute and ``M`` is one month.
             params: Indicator parameters, for example ``{"period": 21}`` or
                 ``{"period": 10, "multiplier": 3}``. Call
-                ``describe_indicator`` for the names and defaults. Leave it out
+                ``describe_indicator`` for the names and defaults. ``length``,
+                ``fast``, ``slow``, ``signal`` and ``std`` are read as the
+                indicator's own name where that is unambiguous. Leave it out
                 to use the library's own defaults.
             last_n: How many recent values to return per output, at most 120.
                 Defaults to 10. Ask for what the answer needs: every value costs
@@ -496,14 +506,15 @@ class IndicatorsToolkit(OpenAlgoToolkit):
         if spec is None:
             self.invalid_argument("indicator", *self._unknown_indicator(indicator))
 
-        symbol, exchange, notices = normalise_pair(symbol, exchange)
+        contract = normalise_contract(symbol, exchange)
+        symbol, exchange, notices = contract.symbol, contract.exchange, list(contract.notices)
         source = normalise_source(source)
         interval, interval_notice = normalise_interval(interval, source, self._intervals.accepted())
         if interval_notice:
             notices.append(interval_notice)
 
         tail = self._tail(last_n, 10)
-        arguments = params if isinstance(params, Mapping) else {}
+        arguments = self._params(params, "params")
         bars = self._lookback(lookback_bars) or required_bars(spec, arguments, tail)
 
         frame, fetched = self._frame(symbol, exchange, interval, source, bars)
@@ -517,10 +528,9 @@ class IndicatorsToolkit(OpenAlgoToolkit):
                     "Pass the benchmark as well, for example compare_symbol='NIFTY', "
                     "compare_exchange='NSE_INDEX'.",
                 )
-            other_symbol, other_exchange, other_notices = normalise_pair(
-                compare_symbol, compare_exchange or exchange
-            )
-            notices.extend(other_notices)
+            other = normalise_contract(compare_symbol, compare_exchange or exchange)
+            other_symbol, other_exchange = other.symbol, other.exchange
+            notices.extend(other.notices)
             other_frame, other_fetched = self._frame(
                 other_symbol, other_exchange, interval, source, bars
             )
@@ -560,7 +570,7 @@ class IndicatorsToolkit(OpenAlgoToolkit):
         self,
         symbol: str,
         exchange: str,
-        indicators: list,
+        indicators: list[str | dict] | dict | str,
         interval: str = DEFAULT_INTERVAL,
         last_n: int = 10,
         lookback_bars: int = 0,
@@ -577,7 +587,8 @@ class IndicatorsToolkit(OpenAlgoToolkit):
         the batch.
 
         Args:
-            symbol: OpenAlgo symbol, in capitals. For example ``RELIANCE``.
+            symbol: OpenAlgo symbol, in capitals. For example ``RELIANCE``. A
+                bare MCX, NFO, BFO or CDS underlying reads its near-month future.
             exchange: Exchange code the symbol is listed on, for example ``NSE``.
             indicators: The indicators to compute, at most 8. Either plain names
                 or objects carrying a ``name`` and optional ``params``, and the
@@ -603,7 +614,8 @@ class IndicatorsToolkit(OpenAlgoToolkit):
         """
         requests = self._batch_requests(indicators)
 
-        symbol, exchange, notices = normalise_pair(symbol, exchange)
+        contract = normalise_contract(symbol, exchange)
+        symbol, exchange, notices = contract.symbol, contract.exchange, list(contract.notices)
         source = normalise_source(source)
         interval, interval_notice = normalise_interval(interval, source, self._intervals.accepted())
         if interval_notice:
@@ -658,12 +670,12 @@ class IndicatorsToolkit(OpenAlgoToolkit):
 
     def scan_symbols(
         self,
-        symbols: list,
+        symbols: list[str] | str,
         exchange: str,
         indicator: str,
         condition: str,
         interval: str = DEFAULT_INTERVAL,
-        params: dict | None = None,
+        params: dict[str, str | int | float | bool | None] | str | None = None,
         source: str = "api",
     ) -> str:
         """Screen several instruments for one indicator condition.
@@ -674,7 +686,8 @@ class IndicatorsToolkit(OpenAlgoToolkit):
 
         Args:
             symbols: The instruments to scan, at most 15. For example
-                ``["SBIN", "RELIANCE", "INFY"]``.
+                ``["SBIN", "RELIANCE", "INFY"]``. On MCX, NFO, BFO or CDS a bare
+                underlying reads its near-month future.
             exchange: Exchange code shared by all of them, for example ``NSE``.
             indicator: Indicator name, for example ``rsi``, ``adx`` or ``macd``.
             condition: What counts as a match. Either a comparison of one output
@@ -717,7 +730,7 @@ class IndicatorsToolkit(OpenAlgoToolkit):
         wanted = self._scan_symbols(symbols)
         source = normalise_source(source)
         interval, interval_notice = normalise_interval(interval, source, self._intervals.accepted())
-        arguments = params if isinstance(params, Mapping) else {}
+        arguments = self._params(params, "params")
         bars = required_bars(spec, arguments, 5)
 
         matched: list[dict[str, Any]] = []
@@ -727,7 +740,8 @@ class IndicatorsToolkit(OpenAlgoToolkit):
 
         for raw in wanted:
             try:
-                pair_symbol, pair_exchange, pair_notices = normalise_pair(raw, exchange)
+                pair = normalise_contract(raw, exchange)
+                pair_symbol, pair_exchange, pair_notices = pair.symbol, pair.exchange, pair.notices
                 frame, _ = self._frame(pair_symbol, pair_exchange, interval, source, bars)
                 result = compute(name, frame, arguments, last_n=5)
             except IndicatorError as exc:
@@ -1065,7 +1079,8 @@ class IndicatorsToolkit(OpenAlgoToolkit):
             RetryAgentRun: When the argument is empty, too long, or carries no
                 usable entry.
         """
-        if isinstance(indicators, (str, Mapping)):
+        indicators = self._decoded_list(indicators)
+        if isinstance(indicators, Mapping):
             indicators = [indicators]
         if not isinstance(indicators, (list, tuple)) or not indicators:
             self.invalid_argument(
@@ -1093,8 +1108,7 @@ class IndicatorsToolkit(OpenAlgoToolkit):
                 # used compute_indicator reaches for that word. Refusing it
                 # costs a whole round trip to learn one synonym.
                 name = str(lowered.get("name") or lowered.get("indicator") or "").strip().lower()
-                raw = lowered.get("params")
-                arguments = dict(raw) if isinstance(raw, Mapping) else {}
+                arguments = self._params(lowered.get("params"), f"indicators (entry {index + 1})")
             else:
                 self.invalid_argument(
                     "indicators",
@@ -1118,6 +1132,59 @@ class IndicatorsToolkit(OpenAlgoToolkit):
             requests.append((name, arguments))
         return requests
 
+    def _params(self, value: Any, field: str) -> dict[str, Any]:
+        """Normalise an indicator's parameters, including a JSON object sent as text.
+
+        Args:
+            value: Whatever the model passed for the parameters.
+            field: Argument name, used in the failure message.
+
+        Returns:
+            The parameters as a dict, empty when none were given.
+
+        Raises:
+            RetryAgentRun: For a string that is not a JSON object.
+        """
+        if isinstance(value, Mapping):
+            return dict(value)
+        if isinstance(value, str) and value.strip():
+            try:
+                decoded = json.loads(value)
+            except ValueError:
+                decoded = None
+            if not isinstance(decoded, Mapping):
+                self.invalid_argument(
+                    field,
+                    f"{value.strip()[:60]!r} is not a set of named parameters",
+                    'Pass an object, for example {"period": 21}.',
+                )
+            return dict(decoded)
+        return {}
+
+    @staticmethod
+    def _decoded_list(value: Any) -> Any:
+        """Turn a list a model sent as text into a list.
+
+        A JSON array or object is decoded, and plain text is split on commas so
+        ``"SBIN, INFY"`` is two entries. Anything that is not a string is
+        returned unchanged for the caller's own checks.
+
+        Args:
+            value: The raw argument.
+
+        Returns:
+            A list, a mapping, or ``value`` unchanged.
+        """
+        if not isinstance(value, str):
+            return value
+        text = value.strip()
+        if text.startswith(("[", "{")):
+            try:
+                return json.loads(text)
+            except ValueError:
+                pass
+        return [part.strip() for part in text.split(",") if part.strip()]
+
     def _scan_symbols(self, symbols: Any) -> list[str]:
         """Normalise the ``symbols`` argument of :meth:`scan_symbols`.
 
@@ -1131,8 +1198,7 @@ class IndicatorsToolkit(OpenAlgoToolkit):
             RetryAgentRun: When the argument is empty, not a list, or longer
                 than the cap.
         """
-        if isinstance(symbols, str):
-            symbols = [symbols]
+        symbols = self._decoded_list(symbols)
         if not isinstance(symbols, (list, tuple)) or not symbols:
             self.invalid_argument(
                 "symbols",

@@ -28,16 +28,15 @@ def test_resolve_indmoney_secret_ignores_retired_access_token_key(monkeypatch) -
 
 
 @pytest.mark.unit
-def test_apply_sets_broker_env_vars(monkeypatch) -> None:
+def test_alias_keys_are_a_login_source(monkeypatch) -> None:
+    from utils import broker_keys
+
     monkeypatch.setenv("ALPACA_API_KEY", "k1")
     monkeypatch.setenv("ALPACA_API_SECRET", "s1")
-    monkeypatch.setenv("BROKER_API_KEY", "old")
-    monkeypatch.setenv("BROKER_API_SECRET", "old")
-    bc.apply_broker_credentials("alpaca")
-    import os
-
-    assert os.environ["BROKER_API_KEY"] == "k1"
-    assert os.environ["BROKER_API_SECRET"] == "s1"
+    monkeypatch.setattr("database.broker_keys_db.get_broker_keys", lambda _b: None)
+    keys = broker_keys.resolve("alpaca")
+    assert (keys.api_key, keys.api_secret) == ("k1", "s1")
+    assert broker_keys.resolve("stock_simulator").api_key
 
 
 @pytest.mark.unit

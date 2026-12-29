@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { API_BASE_URL } from '@/api/basePath'
+import { fetchRefusalSentence } from '@/lib/serverSentence'
 import type { OptionChainDataIdentity, OptionChainResponse } from '@/types/option-chain'
 import { usePageVisibility } from './usePageVisibility'
-import { API_BASE_URL } from '@/api/client'
 
 interface UseOptionChainPollingOptions {
   enabled: boolean
@@ -69,9 +70,20 @@ export function useOptionChainPolling(
   // this, useOptionChainLive briefly pairs the prior chain's option symbols
   // with the newly-switched optionExchange (e.g. NFO:SENSEX..., BFO:NIFTY...),
   // which the broker rejects as invalid subscriptions.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: these deps are intentional reset triggers — the body only resets state, but it MUST re-fire whenever the request identity (apiKey/underlying/exchange/expiryDate/strikeCount) changes to avoid pairing a stale chain with a newly-switched exchange
-  useEffect(() => {
-    requestGenerationRef.current += 1
+  //
+  // Dropped while rendering, in the same render as the new identity, so no
+  // render ever pairs the two; an effect would leave one that does.
+  const identity = JSON.stringify([
+    apiKey,
+    underlying,
+    exchange,
+    derivativeExchange,
+    expiryDate,
+    strikeCount,
+  ])
+  const [stateIdentity, setStateIdentity] = useState(identity)
+  if (identity !== stateIdentity) {
+    setStateIdentity(identity)
     setState((prev) => ({
       ...prev,
       data: null,
@@ -80,7 +92,13 @@ export function useOptionChainPolling(
       lastUpdate: null,
       dataIdentity: null,
     }))
-  }, [apiKey, underlying, exchange, derivativeExchange, expiryDate, strikeCount])
+  }
+  // A reply still out for the previous identity must not land on the new one.
+  // Bumped as the new identity commits, before any reply can be applied.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: identity is the trigger; the body only bumps the generation
+  useLayoutEffect(() => {
+    requestGenerationRef.current += 1
+  }, [identity])
 
   // Determine if polling should be active
   const shouldPoll = enabled && (!pauseWhenHidden || isVisible)
@@ -124,8 +142,15 @@ export function useOptionChainPolling(
       })
 
       if (!response.ok) {
-        const errorBody = (await response.json().catch(() => null)) as OptionChainResponse | null
-        throw new Error(errorBody?.message || `HTTP error! status: ${response.status}`)
+        // A busy or conflicting refusal (429, 409) carries a sentence written
+        // for the trader, such as the broker pacing message; show that. Every
+        // other failure keeps the text it always had.
+        // 400 is how the simulator says why it has no chain; keep its message.
+        const sentence =
+          response.status === 400
+            ? ((await response.json().catch(() => null)) as OptionChainResponse | null)?.message
+            : await fetchRefusalSentence(response)
+        throw new Error(sentence ?? `HTTP error! status: ${response.status}`)
       }
 
       const data: OptionChainResponse = await response.json()

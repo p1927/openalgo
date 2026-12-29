@@ -1,13 +1,18 @@
 import axios from 'axios'
+import { API_BASE_URL } from './basePath'
 
-export const API_BASE_URL =
-  import.meta.env.VITE_API_URL || import.meta.env.BASE_URL.replace(/\/$/, '')
+export { API_BASE_URL }
 
 // Helper to fetch CSRF token
 export async function fetchCSRFToken(): Promise<string> {
   const response = await fetch(`${API_BASE_URL}/auth/csrf-token`, {
     credentials: 'include',
   })
+  // A failed reply has no token in it. Without this the request it was for
+  // would go out without one and come back refused for a reason the trader
+  // cannot see.
+  if (!response.ok)
+    throw new Error('Could not start a secure request. Refresh the page and try again.')
   const data = await response.json()
   return data.csrf_token
 }

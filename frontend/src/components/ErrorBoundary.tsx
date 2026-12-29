@@ -1,7 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { API_BASE_URL } from '@/api/basePath'
 import { tryAutoReloadOnChunkError } from '@/utils/chunkReload'
 import { reportClientError } from '@/utils/errorReporter'
-import { API_BASE_URL } from '@/api/client'
 
 interface Props {
   children: ReactNode

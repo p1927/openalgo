@@ -2,12 +2,15 @@ import type * as PlotlyTypes from 'plotly.js'
 import type { ReactNode } from 'react'
 import { useCallback, useId, useMemo, useRef, useState } from 'react'
 import Plot from '@/lib/Plot2D'
+import { plotAxis, plotFrame, plotLook, withAlpha } from '@/lib/plotLook'
 import {
   lognormalPriceBand,
   type PayoffResult,
   type ScenarioState,
   type StrategyLeg,
 } from '@/lib/strategyMath'
+import { isLightTheme } from '@/lib/trading/chartTheme'
+import { formatIndian, PLOTLY_INDIAN_LOCALE } from '@/lib/trading/format'
 import { useThemeStore } from '@/stores/themeStore'
 
 export interface PayoffChartProps {
@@ -47,14 +50,6 @@ export interface PayoffChartProps {
    * after all of that.
    */
   belowChart?: ReactNode
-  /**
-   * Rendered after `belowChart` (typically the strike-rail) and before the
-   * scenario-spot summary — used for the what-if simulators so they sit
-   * visually anchored to the chart whose payoff they recompute, rather than
-   * floating at the bottom of the right-hand column and repeating on every
-   * tab.
-   */
-  belowSliders?: ReactNode
 }
 
 const MAX_REPRESENTATIVE_ROWS = 7
@@ -225,15 +220,12 @@ export function PayoffChart({
   perLegCharges,
   underlyingSymbol,
   belowChart,
-  belowSliders,
 }: PayoffChartProps) {
   const regionHeadingId = useId()
   const chartScopeId = useId().replace(/:/g, '')
   const chartContainerRef = useRef<HTMLDivElement>(null)
   const [crosshair, setCrosshair] = useState<CrosshairInfo | null>(null)
   const { mode, appMode } = useThemeStore()
-  const isAnalyzer = appMode === 'analyzer'
-  const isDark = mode === 'dark' || isAnalyzer
 
   const strikeLegs = useMemo(
     () =>
@@ -247,29 +239,37 @@ export function PayoffChart({
     [legs]
   )
 
-  const colors = useMemo(
-    () => ({
-      paper: isDark ? (isAnalyzer ? '#171226' : '#0b1220') : '#ffffff',
-      bg: isDark ? (isAnalyzer ? '#1f1936' : '#111827') : '#fafbfc',
-      text: isDark ? '#e5e7eb' : '#0f172a',
-      mutedText: isDark ? '#94a3b8' : '#64748b',
-      grid: isDark ? 'rgba(148,163,184,0.10)' : 'rgba(15,23,42,0.06)',
-      profit: isDark ? 'rgba(16,185,129,0.20)' : 'rgba(16,185,129,0.14)', // Groww emerald #10b981
-      loss: isDark ? 'rgba(244,63,94,0.20)' : 'rgba(244,63,94,0.14)', // Groww rose #f43f5e
-      expiryLine: isDark ? '#10b981' : '#059669', // deeper emerald
-      tplus0Line: isDark ? '#60a5fa' : '#2563eb', // slate blue
-      zeroLine: isDark ? 'rgba(226,232,240,0.4)' : 'rgba(15,23,42,0.4)',
-      spotLine: isDark ? '#ec4899' : '#db2777', // groww-ish pink
-      ceStrike: isDark ? '#4ade80' : '#16a34a',
-      peStrike: isDark ? '#f87171' : '#dc2626',
-      sigmaTick: isDark ? 'rgba(148,163,184,0.30)' : 'rgba(15,23,42,0.18)',
-      // Stepped σ bands: inner ±1σ darker, outer ±2σ lighter.
-      sigma1Band: isDark ? 'rgba(148,163,184,0.22)' : 'rgba(100,116,139,0.16)',
-      sigma2Band: isDark ? 'rgba(148,163,184,0.10)' : 'rgba(100,116,139,0.07)',
-      cardBorder: isDark ? 'rgba(148,163,184,0.10)' : 'rgba(15,23,42,0.08)',
-    }),
-    [isDark, isAnalyzer]
-  )
+  // The shared plot look, so the chart sits in the panel or card around it in
+  // every look: no ground of its own; the expiry curve in ink and the
+  // current-value curve in text 2, since blue and orange mean buy and sell; the
+  // payoff areas in profit and loss, translucent so the grid and the σ bands
+  // read through them.
+  const colors = useMemo(() => {
+    const look = plotLook(mode, appMode)
+    const light = isLightTheme(mode, appMode)
+    return {
+      look,
+      title: look.ink,
+      text: look.text,
+      tick: look.tick,
+      profit: withAlpha(look.profit, light ? 0.18 : 0.22),
+      loss: withAlpha(look.loss, light ? 0.18 : 0.22),
+      expiryLine: look.ink,
+      tplus0Line: look.text,
+      zeroLine: look.line,
+      spotLine: look.tick,
+      spotLabel: look.ink,
+      // Stepped σ bands in text 3: inner ±1σ darker, outer ±2σ lighter, which
+      // on the panel ground come out at about the pressed and raised steps.
+      sigma1Band: withAlpha(look.tick, light ? 0.16 : 0.22),
+      sigma2Band: withAlpha(look.tick, light ? 0.07 : 0.1),
+      sigmaTick: look.quiet,
+      ceStrike: look.profit,
+      peStrike: look.loss,
+      paper: look.overlay,
+      cardBorder: look.line,
+    }
+  }, [mode, appMode])
 
   const { data, layout, config } = useMemo(() => {
     const { spot, iv, daysElapsed } = scenario
@@ -636,11 +636,11 @@ export function PayoffChart({
       y: 1.05,
       xref: 'x',
       yref: 'paper',
-      text: `<b>${spot.toFixed(2)}</b>`,
+      text: `<b>${formatIndian(spot, 2)}</b>`,
       showarrow: false,
       xanchor: spotXAnchor,
       yanchor: 'bottom',
-      font: { size: 12, color: colors.spotLine },
+      font: { size: 12, color: colors.spotLabel },
     })
 
     if (b1 && b2) {
@@ -669,7 +669,7 @@ export function PayoffChart({
           text: s.text,
           showarrow: false,
           yanchor: 'bottom',
-          font: { size: 11, color: colors.mutedText },
+          font: { size: 11, color: colors.tick },
         })
       }
     }
@@ -685,7 +685,7 @@ export function PayoffChart({
       yanchor: 'top',
       yshift: -36,
       xshift: -6,
-      font: { size: 10, color: colors.mutedText },
+      font: { size: 10, color: colors.tick },
       opacity: 0.85,
     })
 
@@ -694,19 +694,15 @@ export function PayoffChart({
       dragmode: 'zoom',
       title: {
         text: title,
-        font: { color: colors.text, size: 14 },
+        font: { color: colors.title, size: 14 },
+        // Push title up slightly so the σ / spot label row sits below it.
         y: 0.98,
         yanchor: 'top',
       },
-      paper_bgcolor: colors.paper,
-      plot_bgcolor: colors.bg,
-      font: { color: colors.text, family: 'system-ui, sans-serif' },
+      // No ground of its own, so the panel or card around the chart is its ground;
+      // the mode bar's colours are set because Plotly picks them from that paper.
+      ...plotFrame(colors.look),
       hovermode: 'x unified',
-      hoverlabel: {
-        bgcolor: isDark ? '#0f172a' : '#ffffff',
-        font: { color: colors.text, size: 12 },
-        bordercolor: colors.mutedText,
-      },
       margin: { l: 70, r: 30, t: 80, b: BOTTOM_MARGIN_PX },
       showlegend: true,
       legend: {
@@ -724,9 +720,8 @@ export function PayoffChart({
         font: { color: colors.text, size: 11 },
       },
       xaxis: {
-        title: { text: 'Underlying Price', font: { color: colors.text, size: 12 } },
-        tickfont: { color: colors.text, size: 10 },
-        gridcolor: colors.grid,
+        ...plotAxis(colors.look, 'Underlying Price'),
+        tickformat: ',',
         zeroline: false,
         // Deliberately autoranged rather than pinned to [axisLo, axisHi].
         // `uirevision` only preserves a user's zoom while the supplied value
@@ -743,14 +738,9 @@ export function PayoffChart({
         nticks: 7,
       },
       yaxis: {
-        title: {
-          text: perLegCharges ? 'Net P&L (after entry charges)' : 'Profit / Loss',
-          font: { color: colors.text, size: 12 },
-        },
-        tickfont: { color: colors.text, size: 10 },
-        gridcolor: colors.grid,
+        ...plotAxis(colors.look, perLegCharges ? 'Net P&L (after entry charges)' : 'Profit / Loss'),
+        tickformat: ',',
         zeroline: true,
-        zerolinecolor: colors.zeroLine,
         zerolinewidth: 1,
         range: yAxisRange,
       },
@@ -762,6 +752,7 @@ export function PayoffChart({
       data: traces,
       layout: chartLayout,
       config: {
+        ...PLOTLY_INDIAN_LOCALE,
         displayModeBar: true,
         displaylogo: false,
         modeBarButtonsToRemove: ['pan2d', 'select2d', 'lasso2d', 'autoScale2d', 'toggleSpikelines'],
@@ -777,7 +768,6 @@ export function PayoffChart({
     title,
     chartIdentity,
     colors,
-    isDark,
     formatCurrency,
     strikeLegs,
     perLegCharges,
@@ -919,7 +909,6 @@ export function PayoffChart({
         )}
       </div>
       {belowChart && <div className="px-3 pt-3">{belowChart}</div>}
-      {belowSliders && <div className="px-3 pt-2">{belowSliders}</div>}
       <div className="space-y-3 border-t px-3 py-3 text-xs">
         <output aria-live="polite" aria-atomic="true" className="block text-muted-foreground">
           Scenario spot <strong className="text-foreground">{formatCurrency(scenario.spot)}</strong>

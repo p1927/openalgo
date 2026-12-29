@@ -61,6 +61,9 @@ def test_switching_broker_while_logged_in_calls_handle_auth_success(client, monk
         sess["logged_in"] = True
         sess["broker"] = "indmoney"
 
+    # The login was started from the broker page (POST /auth/broker/login).
+    monkeypatch.setattr(brlogin_module, "has_pending_login", lambda *a, **k: True)
+    monkeypatch.setattr(brlogin_module, "verify_broker_return", lambda *a, **k: None)
     client.get("/stock_simulator/callback")
 
     assert calls == [("stock_simulator_session_token", "prat", "stock_simulator")]

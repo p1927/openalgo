@@ -1,375 +1,173 @@
-import { BarChart3, BookOpen, LogOut, Menu, Moon, Sun, Zap } from 'lucide-react'
-import { useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router'
-import { authApi } from '@/api/auth'
-import { LogoutConfirmDialog } from '@/components/auth/LogoutConfirmDialog'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { ChevronDown } from 'lucide-react'
+import { Link, useLocation } from 'react-router'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-  SheetTrigger,
-} from '@/components/ui/sheet'
-import { isActiveRoute, mobileSheetItems, navItems } from '@/config/navigation'
-import { useProfileMenuItems } from '@/hooks/useProfileMenuItems'
+import { isActiveRoute, navItems } from '@/config/navigation'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { LG_UP_QUERY, PHONE_QUERY, XL_UP_QUERY } from '@/lib/breakpoints'
 import { cn } from '@/lib/utils'
-import { useAuthStore } from '@/stores/authStore'
-import { useThemeStore } from '@/stores/themeStore'
-import { showToast } from '@/utils/toast'
+import { AccountControls } from './AccountControls'
+import { BrandMark } from './BrandMark'
+import { NavMenuSheet } from './NavMenuSheet'
+import { PageHeading } from './PageHeading'
+import { UpdateBadge } from './UpdateBadge'
+
+// Desktop tab: full bar height so the current-page rule lands on the bar's
+// bottom hairline. The hover ground sits on an inner 32px block, as a control
+// on the canvas band fills with the surface.
+const TAB =
+  'group relative flex items-center whitespace-nowrap px-1 text-sm font-medium transition-colors duration-120 ease-out outline-ring focus-visible:outline-2 focus-visible:-outline-offset-2 motion-reduce:transition-none'
+const TAB_GROUND = 'flex h-8 items-center gap-1 rounded-md px-2 group-hover:bg-surface'
+const TAB_IDLE = 'text-text-2 hover:text-foreground'
+const TAB_CURRENT =
+  'text-foreground after:absolute after:inset-x-1 after:-bottom-px after:h-0.5 after:bg-brand'
+
+// Literal class names, so Tailwind sees them when it scans this file.
+const COLLAPSE = { lg: 'hidden lg:flex', xl: 'hidden xl:flex' } as const
+const BREAKPOINT_QUERY = { lg: LG_UP_QUERY, xl: XL_UP_QUERY } as const
 
 interface NavbarProps {
-  /**
-   * Span the full viewport instead of the centred, width-capped container.
-   *
-   * Pages rendered inside Layout share its `container mx-auto`, so the nav
-   * lines up with the content below it and this stays false. Full-bleed pages
-   * under FullWidthLayout render this navbar themselves and have no such
-   * container, so a capped nav floats inset above edge-to-edge content -- on a
-   * 1920px screen Tailwind caps `container` at 1536px, leaving ~192px of gutter
-   * each side while the page fills the width.
-   */
-  fluid?: boolean
+  /** The phone menu's open state, which the frame shares with the bottom bar. */
+  menuOpen: boolean
+  onMenuOpenChange: (open: boolean) => void
 }
 
-export function Navbar({ fluid = false }: NavbarProps = {}) {
+/**
+ * The Top bar navigation style (Profile > Theme): the classic row of text tabs
+ * over the page, restyled. Below 768 it is the same phone bar as the side rail
+ * style, with the menu button and the page title.
+ */
+export function Navbar({ menuOpen, onMenuOpenChange }: NavbarProps) {
   const location = useLocation()
-  const navigate = useNavigate()
-  const [mobileOpen, setMobileOpen] = useState(false)
-  const [showLogoutDialog, setShowLogoutDialog] = useState(false)
-  const { mode, appMode, toggleMode, toggleAppMode, isTogglingMode } = useThemeStore()
-  const { user, logout } = useAuthStore()
-
-  // Profile menu filtered by broker capabilities (shared hook, issue #1480)
-  const filteredProfileMenuItems = useProfileMenuItems()
-
-  const handleLogout = async () => {
-    try {
-      await authApi.logout()
-      logout()
-      navigate('/login')
-      showToast.success('Logged out successfully')
-    } catch {
-      logout()
-      navigate('/login')
-    }
-  }
-
-  const handleModeToggle = async () => {
-    const result = await toggleAppMode()
-    if (result.success) {
-      const newMode = useThemeStore.getState().appMode
-      showToast.success(`Switched to ${newMode === 'live' ? 'Live' : 'Analyze'} mode`)
-
-      // Show warning toast when enabling analyzer mode (like old UI)
-      if (newMode === 'analyzer') {
-        setTimeout(() => {
-          showToast.warning('Analyzer (Sandbox) mode is for testing purposes only', undefined, {
-            duration: 10000,
-          })
-        }, 2000)
-      }
-    } else {
-      showToast.error(result.message || 'Failed to toggle mode')
-    }
-  }
 
   const isActive = (href: string) => isActiveRoute(location.pathname, href)
 
+  const shown = {
+    lg: useMediaQuery(BREAKPOINT_QUERY.lg),
+    xl: useMediaQuery(BREAKPOINT_QUERY.xl),
+  }
+  // A phone has no tabs; its menu button lists every page.
+  const phone = useMediaQuery(PHONE_QUERY)
+  const overflowItems = navItems.filter((item) => item.collapseBelow && !shown[item.collapseBelow])
+  const moreActive = overflowItems.some((item) => isActive(item.href))
+
   return (
-    <nav className="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
+    <nav
+      aria-label="Main"
+      className="sticky top-0 z-40 w-full border-b border-line bg-canvas [--tw-border-style:var(--rule-style)]"
+    >
       <div
-        className={cn(
-          'px-4 flex h-14 items-center',
-          fluid ? 'w-full' : 'container mx-auto'
-        )}
+        data-testid="navbar-row"
+        className="flex h-12 w-full items-center gap-1 pr-1 pl-0.5 md:gap-4 md:pr-3 md:pl-4"
       >
-        {/* Mobile Menu */}
-        <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-          <SheetTrigger asChild className="md:hidden">
-            <Button variant="ghost" size="icon" className="mr-2 min-h-[44px] min-w-[44px]">
-              <Menu className="h-5 w-5" />
-              <span className="sr-only">Toggle menu</span>
-            </Button>
-          </SheetTrigger>
-          <SheetContent side="left" className="w-72 overflow-y-auto">
-            {/* Visually hidden but accessible for screen readers */}
-            <SheetHeader className="sr-only">
-              <SheetTitle>Navigation Menu</SheetTitle>
-              <SheetDescription>Main navigation and quick access links</SheetDescription>
-            </SheetHeader>
-            <div className="flex flex-col gap-4 py-4">
-              <Link
-                to="/dashboard"
-                className="flex items-center gap-2 px-2"
-                onClick={() => setMobileOpen(false)}
-              >
-                <img src={`${import.meta.env.BASE_URL}logo.png`} alt="OpenAlgo" className="h-8 w-8" />
-                <span className="font-semibold">OpenAlgo</span>
-              </Link>
-
-              {/* Secondary nav items (not in bottom nav) */}
-              <nav className="flex flex-col gap-1">
-                <div className="px-3 py-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">
-                  Navigation
-                </div>
-                {mobileSheetItems.map((item) => {
-                  const active = isActive(item.href)
-                  const cls = cn(
-                    'flex items-center gap-3 rounded-lg px-3 py-3 text-sm transition-colors min-h-[44px] touch-manipulation',
-                    active
-                      ? 'bg-primary text-primary-foreground'
-                      : 'hover:bg-muted active:bg-muted'
-                  )
-                  const inner = (
-                    <>
-                      <item.icon className="h-4 w-4" />
-                      {item.label}
-                    </>
-                  )
-                  return item.external ? (
-                    <a
-                      key={item.href}
-                      href={item.href}
-                      onClick={() => setMobileOpen(false)}
-                      className={cls}
-                      aria-current={active ? 'page' : undefined}
-                    >
-                      {inner}
-                    </a>
-                  ) : (
-                    <Link
-                      key={item.href}
-                      to={item.href}
-                      onClick={() => setMobileOpen(false)}
-                      className={cls}
-                      aria-current={active ? 'page' : undefined}
-                    >
-                      {inner}
-                    </Link>
-                  )
-                })}
-              </nav>
-
-              {/* Profile menu items for mobile access */}
-              <nav className="flex flex-col gap-1 border-t pt-4">
-                <div className="px-3 py-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">
-                  Quick Access
-                </div>
-                {filteredProfileMenuItems.map((item) => {
-                  const active = isActive(item.href)
-                  return (
-                    <Link
-                      key={item.href}
-                      to={item.href}
-                      onClick={() => setMobileOpen(false)}
-                      className={cn(
-                        'flex items-center gap-3 rounded-lg px-3 py-3 text-sm transition-colors min-h-[44px] touch-manipulation',
-                        active
-                          ? 'bg-primary text-primary-foreground'
-                          : 'hover:bg-muted active:bg-muted'
-                      )}
-                      aria-current={active ? 'page' : undefined}
-                    >
-                      <item.icon className="h-4 w-4" />
-                      {item.label}
-                    </Link>
-                  )
-                })}
-                <a
-                  href="https://docs.openalgo.in"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center gap-3 rounded-lg px-3 py-3 text-sm transition-colors min-h-[44px] touch-manipulation hover:bg-muted active:bg-muted"
-                  onClick={() => setMobileOpen(false)}
-                >
-                  <BookOpen className="h-4 w-4" />
-                  Docs
-                </a>
-              </nav>
-            </div>
-          </SheetContent>
-        </Sheet>
+        <NavMenuSheet open={menuOpen} onOpenChange={onMenuOpenChange} />
 
         {/* Logo */}
-        <Link to="/dashboard" className="flex items-center gap-2 mr-6">
-          <img src={`${import.meta.env.BASE_URL}logo.png`} alt="OpenAlgo" className="h-8 w-8" />
-          <span className="hidden font-semibold sm:inline-block">OpenAlgo</span>
+        <Link
+          to="/dashboard"
+          className="hidden shrink-0 items-center gap-2 rounded-md outline-ring outline-offset-2 focus-visible:outline-2 md:flex"
+        >
+          {/* The tabs need the room first; the wordmark waits for 1440. */}
+          <BrandMark wordmarkClassName="hidden min-[1440px]:inline-block" readWordmark />
         </Link>
 
-        {/* Desktop Navigation.
-            Icon-only between md and xl so all 9 items fit portrait monitors
-            and small laptops (768-1280px wide) without squashing or pushing
-            the profile menu off-screen; full labels from xl up (issue #1384). */}
-        <nav className="hidden md:flex items-center gap-1">
+        <PageHeading className="flex-1 md:hidden" />
+
+        {/* Desktop Navigation: text tabs, the current page ruled on the
+            bar's bottom edge.
+
+            Labels only, no icons. Nine icon-and-label items were 986px and
+            overflowed twice (issues #1384 and #1507); before that the bar fell
+            back to bare icons below xl, which nobody could tell apart. Instead
+            each item names the breakpoint it needs (`collapseBelow` in
+            config/navigation.ts) and below that it moves under More: three
+            items from md, six from lg, all ten from xl, where More goes away.
+
+            The row is laid out with fixed spacing but rendered in whatever the
+            OS resolves for the font stack while the web font loads, and the
+            widest common face (DejaVu Sans, a Linux default) runs ~7% wider
+            than macOS; keep slack for it. e2e/navbar-fit.spec.ts asserts the
+            row never overflows. */}
+        <nav aria-label="Pages" className="hidden md:flex self-stretch">
           {navItems.map((item) => {
             const active = isActive(item.href)
             const className = cn(
-              'flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors',
-              active
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+              TAB,
+              item.collapseBelow && COLLAPSE[item.collapseBelow],
+              active ? TAB_CURRENT : TAB_IDLE
             )
-            const content = (
-              <>
-                <item.icon className="h-4 w-4 shrink-0" />
-                <span className="hidden xl:inline">{item.label}</span>
-              </>
-            )
-            // Flask-served pages (e.g. /trading) need a full page load,
+            // Flask-served pages (e.g. /charts) need a full page load,
             // not client-side routing.
             return item.external ? (
               <a
                 key={item.href}
                 href={item.href}
-                title={item.label}
                 className={className}
                 aria-current={active ? 'page' : undefined}
               >
-                {content}
+                <span className={TAB_GROUND}>{item.label}</span>
               </a>
             ) : (
               <Link
                 key={item.href}
                 to={item.href}
-                title={item.label}
                 className={className}
                 aria-current={active ? 'page' : undefined}
               >
-                {content}
+                <span className={TAB_GROUND}>{item.label}</span>
               </Link>
             )
           })}
-        </nav>
 
-        {/* Right Side */}
-        <div className="ml-auto flex items-center gap-1 sm:gap-2">
-          {/* Broker Badge — hidden below lg to keep the bar within narrow
-              (portrait/small-laptop) widths */}
-          {user?.broker && (
-            <Badge variant="outline" className="hidden lg:flex text-xs">
-              {user.broker}
-            </Badge>
-          )}
-
-          {/* Mode Badge */}
-          <Badge
-            variant={appMode === 'live' ? 'default' : 'secondary'}
-            className={cn(
-              'text-xs',
-              appMode === 'analyzer' && 'bg-purple-500 hover:bg-purple-600 text-white'
-            )}
-          >
-            <span className="hidden lg:inline">
-              {appMode === 'live' ? 'Live Mode' : 'Analyze Mode'}
-            </span>
-            <span className="lg:hidden">{appMode === 'live' ? 'Live' : 'Analyze'}</span>
-          </Badge>
-
-          {/* Mode Toggle */}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            onClick={handleModeToggle}
-            disabled={isTogglingMode}
-            title={`Switch to ${appMode === 'live' ? 'Analyze' : 'Live'} mode`}
-            aria-label={`Switch to ${appMode === 'live' ? 'Analyze' : 'Live'} mode`}
-          >
-            {isTogglingMode ? (
-              <div className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-            ) : appMode === 'live' ? (
-              <Zap className="h-4 w-4" />
-            ) : (
-              <BarChart3 className="h-4 w-4" />
-            )}
-          </Button>
-
-          {/* Theme Toggle */}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            onClick={toggleMode}
-            disabled={appMode !== 'live'}
-            title={mode === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
-            aria-label={mode === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
-          >
-            {mode === 'light' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </Button>
-
-          {/* Profile Dropdown */}
+          {/* Hidden by CSS from xl, where every item is in the bar. Its list is
+              worked out from the same breakpoints in script, so the menu never
+              holds an entry that is also showing in the bar. */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8 rounded-full bg-primary text-primary-foreground"
-                aria-label="Open user menu"
+              <button
+                type="button"
+                className={cn(TAB, 'xl:hidden', moreActive ? TAB_CURRENT : TAB_IDLE)}
               >
-                <span className="text-sm font-medium">
-                  {user?.username?.[0]?.toUpperCase() || 'O'}
+                <span className={cn(TAB_GROUND, 'pr-1.5 group-data-[state=open]:bg-pressed')}>
+                  More
+                  <ChevronDown aria-hidden="true" className="size-4 text-text-3" />
                 </span>
-              </Button>
+              </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
-              {filteredProfileMenuItems.map((item) =>
-                item.external ? (
-                  <DropdownMenuItem key={item.href} asChild className="cursor-pointer">
-                    <a href={item.href} className="flex items-center">
-                      <item.icon className="h-4 w-4 mr-2" />
-                      {item.label}
-                    </a>
-                  </DropdownMenuItem>
-                ) : (
-                  <DropdownMenuItem
-                    key={item.href}
-                    onSelect={() => navigate(item.href)}
-                    className="cursor-pointer"
-                  >
-                    <item.icon className="h-4 w-4 mr-2" />
-                    {item.label}
+            <DropdownMenuContent align="start" className="w-44">
+              {overflowItems.map((item) => {
+                const active = isActive(item.href)
+                const className = cn('cursor-pointer', active && 'bg-pressed font-medium')
+                return (
+                  <DropdownMenuItem key={item.href} asChild className={className}>
+                    {item.external ? (
+                      <a href={item.href} aria-current={active ? 'page' : undefined}>
+                        {item.label}
+                      </a>
+                    ) : (
+                      <Link to={item.href} aria-current={active ? 'page' : undefined}>
+                        {item.label}
+                      </Link>
+                    )}
                   </DropdownMenuItem>
                 )
-              )}
-              <DropdownMenuItem asChild>
-                <a
-                  href="https://docs.openalgo.in"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center gap-2"
-                >
-                  <BookOpen className="h-4 w-4" />
-                  Docs
-                </a>
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onClick={() => setShowLogoutDialog(true)}
-                className="text-destructive focus:text-destructive"
-              >
-                <LogOut className="h-4 w-4 mr-2" />
-                Logout
-              </DropdownMenuItem>
+              })}
             </DropdownMenuContent>
           </DropdownMenu>
+        </nav>
+
+        {/* Right Side: shared with the charting terminal's toolbar row. */}
+        <div className="ml-auto flex shrink-0 items-center gap-1 md:gap-3">
+          <UpdateBadge />
+          <div className="flex items-center md:gap-1">
+            <AccountControls menu={phone ? 'account' : 'pages'} />
+          </div>
         </div>
       </div>
-
-      <LogoutConfirmDialog
-        open={showLogoutDialog}
-        onOpenChange={setShowLogoutDialog}
-        onConfirm={handleLogout}
-      />
     </nav>
   )
 }

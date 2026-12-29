@@ -86,7 +86,9 @@ def chartink(monkeypatch):
     import blueprints.chartink as ck
 
     rows = {}
-    monkeypatch.setattr(ck, "get_all_strategies", lambda: list(rows.values()))
+    query = SimpleNamespace(all=lambda: list(rows.values()))
+    monkeypatch.setattr(ck, "ChartinkStrategy", SimpleNamespace(query=query))
+    monkeypatch.setattr(ck, "_squareoffs_restored", False)
     monkeypatch.setattr(ck, "get_strategy", lambda sid: rows.get(sid))
     ck.rows = rows
     yield ck
@@ -97,12 +99,12 @@ def chartink(monkeypatch):
 
 
 def _strategy(sid, *, intraday=True, squareoff="15:15"):
-    return SimpleNamespace(id=sid, is_intraday=intraday, squareoff_time=squareoff)
+    return SimpleNamespace(id=sid, is_intraday=intraday, squareoff_time=squareoff, is_active=True)
 
 
 def test_restore_installs_a_job_per_intraday_strategy(chartink):
     chartink.rows.update({1: _strategy(1), 2: _strategy(2, squareoff="14:45")})
-    assert chartink.restore_squareoff_jobs() == 2
+    assert chartink.restore_squareoff_jobs(any_runtime=True)
     job = chartink.scheduler.get_job("squareoff_2")
     assert str(job.trigger.timezone) == "Asia/Kolkata"
     assert [str(f) for f in job.trigger.fields if f.name in ("hour", "minute")] == ["14", "45"]
@@ -112,21 +114,21 @@ def test_restore_skips_positional_and_untimed_strategies(chartink):
     chartink.rows.update(
         {1: _strategy(1, intraday=False), 2: _strategy(2, squareoff=None), 3: _strategy(3)}
     )
-    assert chartink.restore_squareoff_jobs() == 1
+    assert chartink.restore_squareoff_jobs(any_runtime=True)
     assert chartink.scheduler.get_job("squareoff_1") is None
     assert chartink.scheduler.get_job("squareoff_2") is None
 
 
 def test_restore_twice_leaves_one_job_and_a_bad_time_does_not_stop_the_rest(chartink):
     chartink.rows.update({1: _strategy(1), 2: _strategy(2, squareoff="bogus"), 3: _strategy(3)})
-    chartink.restore_squareoff_jobs()
-    chartink.restore_squareoff_jobs()
+    chartink.restore_squareoff_jobs(any_runtime=True)
+    chartink.restore_squareoff_jobs(any_runtime=True)
     ids = sorted(j.id for j in chartink.scheduler.get_jobs() if j.id.startswith("squareoff_"))
     assert ids == ["squareoff_1", "squareoff_3"]
 
 
-def test_restore_with_no_strategies_is_zero(chartink):
-    assert chartink.restore_squareoff_jobs() == 0
+def test_restore_with_no_strategies_is_done(chartink):
+    assert chartink.restore_squareoff_jobs(any_runtime=True)
 
 
 # --- strategy synthesis: the search hands the (single) server thread back while it works ---------------------

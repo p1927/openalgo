@@ -9,6 +9,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import unquote
 
@@ -61,6 +62,7 @@ class SamcoWebSocket:
         on_close: Callable | None = None,
         on_open: Callable | None = None,
         on_data: Callable | None = None,
+        auth_error_check: Callable | None = None,
     ):
         """
         Initialize Samco WebSocket client
@@ -73,6 +75,10 @@ class SamcoWebSocket:
             on_close: Callback for connection close
             on_open: Callback for connection open
             on_data: Callback for market data
+            auth_error_check: Predicate that returns True when an error string
+                means the broker refused a dead credential (401/403). The
+                adapter passes BaseBrokerWebSocketAdapter.is_auth_error so
+                samco shares the fleet's auth-error vocabulary.
         """
         # Authentication credentials
         # URL-decode the session token if it contains encoded characters
@@ -81,6 +87,7 @@ class SamcoWebSocket:
 
         # Connection state
         self.ws = None
+        self._ws_lock = threading.Lock()
         self.ws_thread = None
         self.running = False
         self.connected = False
@@ -91,6 +98,13 @@ class SamcoWebSocket:
         self._on_close_callback = on_close
         self._on_open_callback = on_open
         self._on_data_callback = on_data
+        self.auth_error_check = auth_error_check
+
+        # Auth-failure state. Set from the error/close handlers when the broker
+        # rejects the session token; the adapter reads it to stop reconnecting
+        # instead of hammering the broker with a credential that cannot work.
+        self.auth_failed = False
+        self.auth_failure_reason = None
 
         # Subscription tracking
         self.subscribed_symbols = {}  # {symbol_key: {symbol, exchange, mode}}
@@ -191,15 +205,16 @@ class SamcoWebSocket:
         """Initialize WebSocket connection with authentication headers"""
         self.running = True
         self.DISCONNECT_FLAG = False
+        # A new attempt carries a freshly re-read token, so the previous
+        # attempt's verdict must not block it. The adapter has already
+        # consumed the old flag by the time it calls connect() again.
+        self.auth_failed = False
+        self.auth_failure_reason = None
 
         # Build headers with session token
-        # Log token info for debugging (first/last 4 chars only for security)
-        token_preview = (
-            f"{self.session_token[:4]}...{self.session_token[-4:]}"
-            if len(self.session_token) > 8
-            else "***"
+        self.logger.info(
+            f"Connecting to {self.WS_URL} with a session token of length {len(self.session_token)}"
         )
-        self.logger.info(f"Connecting to {self.WS_URL} with token: {token_preview}")
 
         # Headers as dict - matching official Samco SDK format
         headers = {"x-session-token": self.session_token}
@@ -207,7 +222,7 @@ class SamcoWebSocket:
         # Disable trace in production to avoid verbose logging
         websocket.enableTrace(False)
 
-        self.ws = websocket.WebSocketApp(
+        ws = websocket.WebSocketApp(
             self.WS_URL,
             header=headers,
             on_open=self._on_open,
@@ -215,6 +230,8 @@ class SamcoWebSocket:
             on_error=self._on_error,
             on_close=self._on_close,
         )
+        with self._ws_lock:
+            self.ws = ws
 
         self.ws_thread = threading.Thread(target=self._run_websocket, daemon=True)
         self.ws_thread.start()
@@ -227,6 +244,12 @@ class SamcoWebSocket:
             if self.connected:
                 self.logger.info("Samco WebSocket connected successfully")
                 return True
+            if self.auth_failed:
+                # The handshake was rejected outright; waiting out the full
+                # timeout only delays the adapter's decision to stop.
+                self.logger.error(f"Samco WebSocket auth failure: {self.auth_failure_reason}")
+                self.close_connection()
+                return False
             time.sleep(0.1)
 
         self.logger.error("Connection timeout")
@@ -271,14 +294,23 @@ class SamcoWebSocket:
         self._stop_subscription_flusher()
 
     def _close_websocket(self) -> None:
-        """Close WebSocket connection and release socket fd"""
-        if self.ws:
-            try:
-                self.ws.close()
-            except Exception as e:
-                self.logger.error(f"Error closing WebSocket: {e}")
-            finally:
-                self.ws = None
+        """Close WebSocket connection and release socket fd.
+
+        Closing a dead socket can take seconds, long enough for the adapter to
+        reconnect and install a new socket in self.ws, so only the socket that
+        was closed is released.
+        """
+        ws = self.ws
+        if not ws:
+            return
+        try:
+            ws.close()
+        except Exception as e:
+            self.logger.error(f"Error closing WebSocket: {e}")
+        finally:
+            with self._ws_lock:
+                if self.ws is ws:
+                    self.ws = None
 
     def _wait_for_thread_completion(self) -> None:
         """Wait for WebSocket thread to complete and release reference"""
@@ -630,18 +662,76 @@ class SamcoWebSocket:
             "best_ask_price": best_ask_price,
             "best_ask_quantity": best_ask_qty,
             # quote2/marketDepth report totals as tbq/taq, the quote stream as tBQ/tSQ
-            "total_bid_quantity": self._safe_int(data.get("tbq") or data.get("tBQ", 0)),
-            "total_ask_quantity": self._safe_int(data.get("taq") or data.get("tSQ", 0)),
+            "total_bid_quantity": self._safe_int(self._first_present(data, "tbq", "tBQ") or 0),
+            "total_ask_quantity": self._safe_int(self._first_present(data, "taq", "tSQ") or 0),
             "open_interest": self._safe_int(data.get("oI", 0)),
             "last_traded_time": data.get("lTrdT", "") or data.get("ltt", ""),
             "exchange_timestamp": int(time.time() * 1000),
         }
+
+        # Fields published only when Samco actually sent them (merged state), so
+        # a stream that never reports one does not publish an invented 0.
+        if data.get("avgPr") not in (None, ""):
+            result["average_price"] = self._safe_float(data.get("avgPr"))
+        # A total of 0 is a real value: the other stream's name is used only
+        # when this one is absent, never because this one is 0.
+        total_buy = self._first_present(data, "tbq", "tBQ")
+        if total_buy is not None:
+            result["total_buy_quantity"] = self._safe_int(total_buy)
+        total_sell = self._first_present(data, "taq", "tSQ")
+        if total_sell is not None:
+            result["total_sell_quantity"] = self._safe_int(total_sell)
+        trade_time_ms = self._parse_trade_time(data)
+        if trade_time_ms:
+            result["last_trade_time_ms"] = trade_time_ms
 
         # Add depth data if available
         if depth_buy or depth_sell:
             result["depth"] = {"buy": depth_buy, "sell": depth_sell}
 
         return result
+
+    @staticmethod
+    def _first_present(data: dict, *keys):
+        """The first of keys whose value is present (0 counts), else None."""
+        for key in keys:
+            value = data.get(key)
+            if value not in (None, ""):
+                return value
+        return None
+
+    # lTrdT / ltt are IST wall-clock strings ("01 Oct 2019, 06:47:03 PM"),
+    # lttUTC the same instant in UTC (docs 13-streaming-data.md).
+    _TRADE_TIME_FORMAT = "%d %b %Y, %I:%M:%S %p"
+    _IST = timezone(timedelta(hours=5, minutes=30))
+
+    def _parse_trade_time(self, data: dict) -> int | None:
+        """Return the exchange last-trade time as epoch milliseconds, or None.
+
+        Prefers lTrdT/ltt (IST), then lttUTC. A purely numeric value is taken
+        as epoch milliseconds (seconds if it is too small to be milliseconds).
+        Anything unparseable or non-positive yields None so ltt is omitted.
+        """
+        candidates = (
+            (data.get("lTrdT"), self._IST),
+            (data.get("ltt"), self._IST),
+            (data.get("lttUTC"), UTC),
+        )
+        for value, tz in candidates:
+            if value in (None, ""):
+                continue
+            text = str(value).strip()
+            try:
+                if text.replace(".", "", 1).isdigit():
+                    number = int(float(text))
+                    if number <= 0:
+                        continue
+                    return number if number >= 10**11 else number * 1000
+                parsed = datetime.strptime(text, self._TRADE_TIME_FORMAT).replace(tzinfo=tz)
+                return int(parsed.timestamp() * 1000)
+            except (ValueError, TypeError, OverflowError):
+                continue
+        return None
 
     def _safe_float(self, value) -> float:
         """Safely convert value to float"""
@@ -665,9 +755,34 @@ class SamcoWebSocket:
         except (ValueError, TypeError):
             return 0
 
+    def _is_auth_error(self, detail) -> bool:
+        """True when `detail` reads as the broker refusing a dead credential."""
+        if self.auth_error_check is None or detail in (None, ""):
+            return False
+        try:
+            return bool(self.auth_error_check(str(detail)))
+        except Exception:
+            self.logger.exception("samco auth_error_check raised; treating as non-auth error")
+            return False
+
+    def _record_auth_failure(self, reason: str) -> None:
+        """Latch the auth-failure verdict for the adapter to act on."""
+        if self.auth_failed:
+            return
+        self.auth_failed = True
+        self.auth_failure_reason = reason
+        self.logger.error(f"Samco WebSocket auth failure: {reason}")
+
     def _on_error(self, ws, error) -> None:
         """Handle WebSocket connection errors — reconnection is handled by the adapter"""
         self.logger.error(f"Samco WebSocket error: {error}")
+
+        # websocket-client raises WebSocketBadStatusException with the HTTP
+        # status attached when the handshake itself is rejected; the status
+        # attribute is more reliable than the stringified message.
+        status = getattr(error, "status_code", None)
+        if status in (401, 403) or self._is_auth_error(error):
+            self._record_auth_failure(str(error))
 
         if self._on_error_callback:
             try:
@@ -681,6 +796,11 @@ class SamcoWebSocket:
         """Handle WebSocket connection close event"""
         self.connected = False
         self.logger.info(f"Samco WebSocket closed: {close_status_code} - {close_msg}")
+
+        # The adapter's on_close callback only receives `ws`, so the close
+        # reason has to be judged here and latched on the client.
+        if self._is_auth_error(close_msg) or self._is_auth_error(close_status_code):
+            self._record_auth_failure(f"close code={close_status_code} msg={close_msg}")
 
         self._stop_heartbeat()
         self._stop_subscription_flusher()
@@ -760,12 +880,13 @@ class SamcoWebSocket:
     def _check_connection_health(self) -> bool:
         """Check connection health based on last message timestamp"""
         with self._heartbeat_lock:
-            if self._last_message_time:
-                time_since_message = time.time() - self._last_message_time
-                if time_since_message > self.HEARTBEAT_TIMEOUT:
-                    self.logger.error("Connection timeout - no messages received")
-                    self._close_websocket()
-                    return False
+            last_message_time = self._last_message_time
+        # Closed outside the lock: a reconnect's _on_open waits on it, and the
+        # close can take seconds.
+        if last_message_time and time.time() - last_message_time > self.HEARTBEAT_TIMEOUT:
+            self.logger.error("Connection timeout - no messages received")
+            self._close_websocket()
+            return False
         return True
 
     # Subscription Management

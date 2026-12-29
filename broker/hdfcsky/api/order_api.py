@@ -29,6 +29,12 @@ from broker.hdfcsky.mapping.transform_data import (
 from database.token_db import get_oa_symbol
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
+from utils.position_read import (
+    PositionReadError,
+    read_position_book,
+    refuse_smart_order_on_read_failure,
+)
+from utils.smart_order_guard import PositionBookCache, SymbolLocks
 
 logger = get_logger(__name__)
 
@@ -70,21 +76,31 @@ def get_order_book(auth):
     HDFC Sky splits the book across two calls (`type=pending` and
     `type=completed`); OpenAlgo's orderbook is a single list, so both are
     fetched and merged. A failure on one half is logged and skipped rather
-    than sinking the whole book.
+    than sinking the whole book; when neither half can be read the book is
+    an error, never an empty list.
     """
     orders = []
+    failures = []
+    read_any_half = False
     for order_type in ("pending", "completed"):
         try:
             payload = _request("GET", "/oapi/v1/orders", auth, params={"type": order_type})
-            if payload.get("status") == "error":
-                logger.warning(
-                    f"HDFC Sky {order_type} order book error: {payload.get('message')}"
-                )
+            if payload.get("status") != "success":
+                reason = payload.get("message") or payload.get("error") or "no status in reply"
+                logger.warning(f"HDFC Sky {order_type} order book error: {reason}")
+                failures.append(str(reason))
                 continue
             rows = (payload.get("data") or {}).get("orders") or []
             orders.extend(rows)
+            read_any_half = True
         except Exception as e:
             logger.exception(f"Error fetching HDFC Sky {order_type} orders: {e}")
+            failures.append(str(e))
+    if not read_any_half:
+        return {
+            "status": "error",
+            "message": f"Could not read the order book from HDFC Sky: {failures[0]}",
+        }
     return {"status": "success", "data": {"orders": orders}}
 
 
@@ -105,40 +121,50 @@ def get_holdings(auth):
 # --- Per-Symbol Smart Order Lock ---
 # Mirrors the Zerodha adapter: only one smart order per symbol executes at a
 # time; others queue and each gets a fresh position book.
-_symbol_locks = {}
-_symbol_locks_lock = threading.Lock()
+# The registry only holds the symbols in use right now, and under the gthread
+# worker a smart order gives up after SMART_ORDER_LOCK_WAIT_SECONDS rather
+# than hold a request thread behind a slow broker. Under eventlet and the dev
+# server it waits as long as it takes, as before.
+_symbol_locks = SymbolLocks(name="hdfcsky smart orders")
 
 # --- Position Book Cache (1s TTL) ---
-_position_cache = {}
-_position_cache_lock = threading.Lock()
-_POSITION_CACHE_TTL = 1.0
+# A fetch still in flight when an order invalidates the book is returned to
+# its own caller but never cached, so the next order cannot size itself
+# against the position from before that fill.
+_position_cache = PositionBookCache()
 
 
 def _get_symbol_lock(symbol, exchange, product):
-    key = f"{symbol}:{exchange}:{product}"
-    with _symbol_locks_lock:
-        if key not in _symbol_locks:
-            _symbol_locks[key] = threading.Lock()
-        return _symbol_locks[key]
+    """Hold the per-symbol smart-order lock for the body of a ``with`` block.
+
+    Yields True while held, or False when the bounded wait under the gthread
+    worker ran out; the caller then returns ``SymbolLocks.busy(symbol)`` and
+    places nothing.
+    """
+    return _symbol_locks.hold(symbol, exchange, product)
+
+
+def _position_book_ok(positions_data):
+    """HDFC Sky wraps a book it read as {"status": "success", "data": [...]}.
+
+    An expired token answers {"error": "invalid credentials"} with no status.
+    """
+    if not isinstance(positions_data, dict) or positions_data.get("error"):
+        return False
+    return positions_data.get("status") == "success"
 
 
 def _get_cached_positions(auth):
-    with _position_cache_lock:
-        cached = _position_cache.get(auth)
-        if cached and (time.monotonic() - cached["timestamp"]) < _POSITION_CACHE_TTL:
-            logger.debug("Position book served from cache")
-            return cached["data"]
-
-    positions_data = get_positions(auth)
-
-    with _position_cache_lock:
-        _position_cache[auth] = {"data": positions_data, "timestamp": time.monotonic()}
-    return positions_data
+    """Get positions from cache if fresh, otherwise fetch from broker API."""
+    return _position_cache.get(
+        auth,
+        lambda: read_position_book("hdfcsky", lambda: get_positions(auth), _position_book_ok),
+    )
 
 
 def _invalidate_position_cache(auth):
-    with _position_cache_lock:
-        _position_cache.pop(auth, None)
+    """Invalidate the position cache so the next queued order fetches fresh data."""
+    _position_cache.invalidate(auth)
 
 
 def _position_rows(positions_data):
@@ -217,6 +243,7 @@ def place_order_api(data, auth):
     return response, response_data, orderid
 
 
+@refuse_smart_order_on_read_failure
 def place_smartorder_api(data, auth):
     """Reconcile the live position to data['position_size'] and place the
     difference order. Same algorithm as the Zerodha reference."""
@@ -233,7 +260,9 @@ def place_smartorder_api(data, auth):
             logger.debug("Missing required parameters in place_smartorder_api")
             return res, response_data, orderid
 
-        with _get_symbol_lock(symbol, exchange, product):
+        with _get_symbol_lock(symbol, exchange, product) as acquired:
+            if not acquired:
+                return SymbolLocks.busy(symbol)
             position_size = int(data.get("position_size", "0"))
             current_position = int(
                 get_open_position(symbol, exchange, map_product_type(product), auth)
@@ -281,6 +310,8 @@ def place_smartorder_api(data, auth):
             }
             return res, response_data, orderid
 
+    except PositionReadError:
+        raise
     except Exception as e:
         error_msg = f"Error in place_smartorder_api: {e}"
         logger.exception(error_msg)
@@ -288,11 +319,28 @@ def place_smartorder_api(data, auth):
 
 
 def close_all_positions(current_api_key, auth):
-    """Square off every open position with market orders."""
-    positions = _position_rows(get_positions(auth))
+    """Square off every open position with market orders.
+
+    A position book that could not be read is an error, not "no positions",
+    and every square-off HDFC Sky refuses is reported with its reason.
+    """
+    positions_data = get_positions(auth)
+    if not _position_book_ok(positions_data):
+        reason = None
+        if isinstance(positions_data, dict):
+            reason = positions_data.get("message") or positions_data.get("error")
+        logger.error(f"HDFC Sky position book could not be read for close-all: {reason}")
+        return {
+            "status": "error",
+            "message": f"Could not read positions from HDFC Sky: {reason or 'unknown error'}. "
+            "No position was closed.",
+        }, 502
+
+    positions = _position_rows(positions_data)
     if not positions:
         return {"message": "No Open Positions Found"}, 200
 
+    failures: list[str] = []
     for position in positions:
         net_qty = int(float(position.get("net_quantity", 0) or 0))
         if net_qty == 0:
@@ -314,12 +362,30 @@ def close_all_positions(current_api_key, auth):
         }
         logger.debug(f"Close position payload: {payload}")
         try:
-            _, api_response, _ = place_order_api(payload, auth)
+            res, api_response, orderid = place_order_api(payload, auth)
             logger.debug(f"Close position response: {api_response}")
         except Exception as e:
             logger.exception(f"Error squaring off {exchange}:{symbol}: {e}")
+            failures.append(f"{symbol} ({exchange}): {e}")
+            continue
+        if getattr(res, "status", None) != 200 or not orderid:
+            reason = (
+                api_response.get("message") or "order was refused"
+                if isinstance(api_response, dict)
+                else "order was refused"
+            )
+            logger.error(f"HDFC Sky square-off failed for {exchange}:{symbol}: {reason}")
+            failures.append(f"{symbol} ({exchange}): {reason}")
 
     _invalidate_position_cache(auth)
+    if failures:
+        return {
+            "status": "error",
+            "message": (
+                f"{len(failures)} position(s) could not be squared off and are still "
+                f"open: {'; '.join(failures)}"
+            ),
+        }, 500
     return {"status": "success", "message": "All Open Positions SquaredOff"}, 200
 
 

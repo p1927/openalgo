@@ -75,7 +75,13 @@ class StrategyLegs(Resource):
         SandboxPositions column, since it already tags every filled order by strategy
         via the same (symbol, exchange, product) key OpenAlgo's positionbook uses.
         """
-        from database.strategy_book_db import StrategyBookUnavailable, get_strategy_legs
+        from database.settings_db import get_analyze_mode
+        from database.strategy_book_db import (
+            LIVE,
+            SANDBOX,
+            StrategyBookUnavailable,
+            get_counted_legs,
+        )
 
         try:
             data = strategy_legs_schema.load(request.json)
@@ -87,7 +93,8 @@ class StrategyLegs(Resource):
                 )
 
             try:
-                legs = get_strategy_legs(user_id=user_id, strategy=data["strategy"])
+                mode = SANDBOX if get_analyze_mode() else LIVE
+                legs = get_counted_legs(mode, user_id=user_id, strategy=data["strategy"])[0]
             except StrategyBookUnavailable:
                 # Book not initialized -- degrade to "no grouping known" rather than a
                 # 500, same discipline as the other portfolio-ledger endpoints when

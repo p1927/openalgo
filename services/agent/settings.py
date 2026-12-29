@@ -37,6 +37,7 @@ is on. A database that cannot be read must not be a database that trades.
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -99,6 +100,40 @@ KEY_MAX_FUNDS_UTILIZATION_PCT = "max_funds_utilization_pct"
 KEY_ALLOW_BULK_DESTRUCTIVE = "allow_bulk_destructive"
 KEY_KILL_SWITCH_FILE = "kill_switch_file"
 
+# The voice surface. Two of these are spoken values and they are deliberately
+# separate: `voice_agent_name` is how a trader addresses the agent all day and
+# carries no authority: an order is approved by confirming it out loud after the
+# agent has read it back, or by tapping the card on screen.
+KEY_VOICE_ENABLED = "voice_enabled"
+KEY_VOICE_PROVIDER = "voice_provider"
+KEY_VOICE_MODEL = "voice_model"
+KEY_VOICE_SPEAKER = "voice_speaker"
+KEY_VOICE_AGENT_NAME = "voice_agent_name"
+KEY_VOICE_TRADING_ENABLED = "voice_trading_enabled"
+KEY_VOICE_CONFIRM_WINDOW_SECONDS = "voice_confirm_window_seconds"
+KEY_VOICE_IDLE_TIMEOUT_SECONDS = "voice_idle_timeout_seconds"
+
+# The external data servers in services/agent/mcp/registry.py, reached over MCP.
+KEY_MCP_ENABLED = "mcp_enabled"
+# A short message with nothing to act on goes to the provider's quick model.
+KEY_QUICK_MODEL = "quick_model"
+# The model row that answers an engine chat while its engine cannot; 0 is off.
+KEY_BACKUP_MODEL_ID = "backup_model_id"
+# US dollars that API models billed per token may spend in one IST calendar month.
+KEY_MONTHLY_SPEND_LIMIT_USD = "monthly_spend_limit_usd"
+# Whether a model reads finished chats for lasting facts the trader stated about themselves.
+KEY_MEMORY_NOTICE = "memory_notice"
+# Whether a chat shows each answer's tokens and cost, and the conversation's total.
+KEY_SHOW_USAGE = "show_usage"
+# Whether an engine whose program updated is safety-tested again without the trader.
+KEY_ENGINE_RETEST = "engine_retest"
+# What Enter does with a message sent while a bot works: steer it in, or queue it.
+KEY_FOLLOW_UP_DEFAULT = "follow_up_default"
+# Whether a chat shows each tool call a turn made, and its reasoning, as steps.
+KEY_SHOW_TOOL_CALLS = "show_tool_calls"
+# Whether the trader's own messages are drawn in the answering bot's colour.
+KEY_COLOR_USER_BUBBLES = "color_user_bubbles"
+
 
 @dataclass(frozen=True)
 class _Field:
@@ -122,21 +157,20 @@ class _Field:
 
 _SPEC: Mapping[str, _Field] = MappingProxyType(
     {
-        # The master switch, ON by default at the operator's explicit direction.
+        # The master switch, OFF by default at the operator's explicit direction.
         #
-        # This is a deliberate reversal of where the defaults previously sat,
-        # and it is worth stating plainly because it changes what a fresh
-        # install can do: opening /agent and typing a sentence can now reach an
-        # order tool without anyone having opted in. What still stands between
-        # that sentence and a broker is the approval pause on every mutating
-        # tool, the risk guard that runs inside the tool body after approval,
-        # and the per-session and per-order limits below.
+        # It was ON for a while and is now back off, because a fresh install
+        # where typing a sentence can reach an order tool asks the operator to
+        # notice a capability they never chose. Placing, modifying and
+        # cancelling are opt-in: the tools are not offered at all until this is
+        # switched on, so the agent declines rather than asking for approval.
         #
-        # An existing installation that never touched this setting also picks
-        # the new value up on upgrade, because the default is what a missing row
-        # resolves to. An operator who explicitly set it either way keeps what
-        # they set.
-        KEY_TRADING_ENABLED: _Field("bool", True),
+        # An existing installation that never touched this setting picks the new
+        # value up on upgrade, because the default is what a missing row
+        # resolves to - which for this switch means an agent that could trade
+        # stops being able to. An operator who explicitly set it either way
+        # keeps what they set.
+        KEY_TRADING_ENABLED: _Field("bool", False),
         # Off by default for the same reason: the operator asked for trading to
         # work in live mode as well, and leaving this on would have allowed
         # orders only while the platform sat in analyzer mode, which is the same
@@ -165,6 +199,54 @@ _SPEC: Mapping[str, _Field] = MappingProxyType(
         KEY_ALLOW_BULK_DESTRUCTIVE: _Field("bool", False),
         KEY_KILL_SWITCH: _Field("bool", False),
         KEY_KILL_SWITCH_FILE: _Field("text", DEFAULT_KILL_SWITCH_FILE),
+        # The voice surface ships off. It needs a second credential and it
+        # speaks out loud in a room the operator may not control, so it is the
+        # one part of this module a fresh install must ask for.
+        KEY_VOICE_ENABLED: _Field("bool", False),
+        # One provider today. The vocabulary lives in
+        # `services.agent.voice_providers`, so adding another is a spec entry
+        # rather than a change here.
+        KEY_VOICE_PROVIDER: _Field("text", "openai"),
+        KEY_VOICE_MODEL: _Field("text", "gpt-live-1"),
+        KEY_VOICE_SPEAKER: _Field("text", "marin"),
+        # Chosen to sit far from the order phrase phonetically. The name is
+        # said constantly and the order phrase reaches a broker, so the two must
+        # not be confusable by a speech model on a noisy desk - and "Vega" is
+        # an options Greek, which reads as deliberate on a trading platform.
+        KEY_VOICE_AGENT_NAME: _Field("text", "Vega"),
+        # Subject to KEY_TRADING_ENABLED: turning this on while the master
+        # switch is off changes nothing, so there stays exactly one place to
+        # stop all order flow.
+        KEY_VOICE_TRADING_ENABLED: _Field("bool", False),
+        KEY_VOICE_CONFIRM_WINDOW_SECONDS: _Field("int", 30, minimum=5, maximum=300),
+        # An open microphone is billed for as long as it is open, because
+        # silence is still audio being streamed. A trading screen is left open
+        # all day, so a mic left on by accident is a real cost rather than a
+        # tidiness problem. Three minutes of nobody speaking ends the session;
+        # the thread and the transcript are already saved, so starting again
+        # costs a button press.
+        KEY_VOICE_IDLE_TIMEOUT_SECONDS: _Field("int", 180, minimum=30, maximum=3600),
+        # ON by default, unlike the switches above, because it is read-only:
+        # every registered MCP server offers market data only, and the toolkit
+        # cannot touch the account.
+        # A key-value row, so an existing install needs no migration and simply
+        # reads the default until the operator turns it off.
+        KEY_MCP_ENABLED: _Field("bool", True),
+        KEY_QUICK_MODEL: _Field("bool", False),
+        KEY_BACKUP_MODEL_ID: _Field("int", 0, minimum=0),
+        # Zero is no limit, the default: a fresh install has spent nothing and
+        # the operator has said nothing about a budget.
+        KEY_MONTHLY_SPEND_LIMIT_USD: _Field("money", Decimal("0"), minimum=Decimal("0")),
+        # Off by default: it is a model call the trader did not ask for, billed
+        # like an answer.
+        KEY_MEMORY_NOTICE: _Field("bool", False),
+        KEY_SHOW_USAGE: _Field("bool", False),
+        # On by default: it runs the Test the trader would otherwise press, on
+        # the same sign-in, and only for an engine that already passed it.
+        KEY_ENGINE_RETEST: _Field("bool", True),
+        KEY_FOLLOW_UP_DEFAULT: _Field("enum", "steer", choices=frozenset({"steer", "queue"})),
+        KEY_SHOW_TOOL_CALLS: _Field("bool", False),
+        KEY_COLOR_USER_BUBBLES: _Field("bool", True),
     }
 )
 
@@ -594,6 +676,18 @@ def get_default_reasoning_effort(*, fresh: bool = False) -> str:
     return str(_typed(_load_all(fresh=fresh), KEY_DEFAULT_REASONING_EFFORT))
 
 
+def get_follow_up_default(*, fresh: bool = False) -> str:
+    """What a message sent while a bot works does when the sender did not say.
+
+    Args:
+        fresh: Read past the cache.
+
+    Returns:
+        ``steer`` or ``queue``.
+    """
+    return str(_typed(_load_all(fresh=fresh), KEY_FOLLOW_UP_DEFAULT))
+
+
 def get_max_orders_per_session(*, fresh: bool = True) -> int:
     """How many orders one agent session may claim.
 
@@ -682,6 +776,23 @@ def get_all(*, fresh: bool = False) -> dict[str, Any]:
         str(payload[KEY_SYSTEM_PROMPT_OVERRIDE] or "").strip() or None
     )
     return payload
+
+
+def checked_value(key: str, raw: Any) -> Any:
+    """``raw`` as setting ``key``'s typed value, checked as a write checks it.
+
+    Raises:
+        ValueError: The key is not a setting, or the value cannot be used.
+    """
+    field = _SPEC.get(key)
+    if field is None:
+        raise ValueError(f"Unknown agent setting: {key}")
+    return _parse(key, field, raw, strict=True)
+
+
+def stored_text(key: str, value: Any) -> str:
+    """A typed value of setting ``key`` as its ``ag_setting`` row holds it."""
+    return _serialise(_SPEC[key], value)
 
 
 def update(values: Mapping[str, Any]) -> dict[str, Any]:
@@ -848,8 +959,13 @@ def set_risk_limits(**limits: Any) -> dict[str, Any]:
 WEBSEARCH_DUCKDUCKGO = "duckduckgo"
 WEBSEARCH_TAVILY = "tavily"
 WEBSEARCH_PERPLEXITY = "perplexity"
+WEBSEARCH_FIRECRAWL = "firecrawl"
+WEBSEARCH_TINYFISH = "tinyfish"
 
 KEY_WEBSEARCH_PROVIDER = "websearch_provider"
+KEY_WEBFETCH_PROVIDER = "webfetch_provider"
+KEY_WEBFETCH_DIRECT = "webfetch_direct"
+KEY_WEBSEARCH_PREFERRED_SOURCES = "websearch_preferred_sources"
 KEY_WEBSEARCH_PERPLEXITY_MODEL = "websearch_perplexity_model"
 KEY_WEBSEARCH_MAX_CALLS_PER_TURN = "websearch_max_calls_per_turn"
 KEY_WEBSEARCH_DAILY_CAP = "websearch_daily_cap"
@@ -862,7 +978,19 @@ WEBSEARCH_SECRET_PREFIX = "websearch:"
 #: nothing leaves the machine to a paid API until an operator asks for it.
 DEFAULT_WEBSEARCH_PROVIDER = WEBSEARCH_DUCKDUCKGO
 DEFAULT_WEBSEARCH_PERPLEXITY_MODEL = "openai/gpt-5.6-luna"
-DEFAULT_WEBSEARCH_MAX_CALLS_PER_TURN = 5
+#: Which keyed provider reads pages first. Fetch has no keyless provider, so this
+#: only orders the ones that hold a key.
+DEFAULT_WEBFETCH_PROVIDER = WEBSEARCH_FIRECRAWL
+
+#: Where company fundamentals are looked for first, best first. A search with
+#: ``topic="fundamentals"`` tries these in order and only then the open web.
+DEFAULT_WEBSEARCH_PREFERRED_SOURCES: tuple[str, ...] = (
+    "screener.in",
+    "scanx.trade",
+    "tickertape.in",
+)
+MAX_PREFERRED_SOURCES = 5
+DEFAULT_WEBSEARCH_MAX_CALLS_PER_TURN = 10
 DEFAULT_WEBSEARCH_DAILY_CAP = 200
 
 #: The ceilings the tool module clamps the same two settings to. A value above
@@ -882,6 +1010,9 @@ MAX_WEBSEARCH_KEY_CHARS = 500
 #: what is meant to be the cheapest real call that settles the question.
 WEBSEARCH_PROBE_QUERY = "who wrote Hamlet"
 WEBSEARCH_PROBE_MAX_RESULTS = 3
+
+#: The page a fetch test reads: a stable, tiny page that exists to be fetched.
+WEBFETCH_PROBE_URL = "https://example.com"
 
 #: Indian markets, Indian trading day. The daily cap resets on the IST date,
 #: matching how `tools/websearch.py` counts it.
@@ -904,6 +1035,8 @@ class WebSearchProviderSpec:
             is why they are different tools.
         tool: The agent tool this provider answers.
         description: One sentence an operator can choose on.
+        fetch: Whether the provider also reads a whole page for ``web_fetch``.
+            One key serves both tools.
     """
 
     id: str
@@ -912,6 +1045,7 @@ class WebSearchProviderSpec:
     result_kind: str
     tool: str
     description: str
+    fetch: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         """Render the spec as JSON-safe primitives.
@@ -926,6 +1060,7 @@ class WebSearchProviderSpec:
             "result_kind": self.result_kind,
             "tool": self.tool,
             "description": self.description,
+            "fetch": self.fetch,
         }
 
 
@@ -966,9 +1101,38 @@ WEBSEARCH_PROVIDERS: tuple[WebSearchProviderSpec, ...] = (
             "web_search on DuckDuckGo."
         ),
     ),
+    WebSearchProviderSpec(
+        id=WEBSEARCH_FIRECRAWL,
+        label="Firecrawl",
+        needs_key=True,
+        result_kind="links",
+        tool="web_search",
+        fetch=True,
+        description=(
+            "Searches the web and reads a whole page as clean text, tables included. One key "
+            "answers both web_search and web_fetch, so the agent can find a page and then open it."
+        ),
+    ),
+    WebSearchProviderSpec(
+        id=WEBSEARCH_TINYFISH,
+        label="TinyFish",
+        needs_key=True,
+        result_kind="links",
+        tool="web_search",
+        fetch=True,
+        description=(
+            "Searches the web and reads a whole page as text, with a free daily allowance. One key "
+            "answers both web_search and web_fetch."
+        ),
+    ),
 )
 
 WEBSEARCH_PROVIDER_IDS: tuple[str, ...] = tuple(spec.id for spec in WEBSEARCH_PROVIDERS)
+
+#: The providers ``web_fetch`` can use, in the order the tool borrows one.
+WEBFETCH_PROVIDER_IDS: tuple[str, ...] = tuple(
+    spec.id for spec in WEBSEARCH_PROVIDERS if spec.fetch
+)
 
 WEBSEARCH_KEYED_PROVIDER_IDS: tuple[str, ...] = tuple(
     spec.id for spec in WEBSEARCH_PROVIDERS if spec.needs_key
@@ -983,6 +1147,9 @@ _WEBSEARCH_BY_ID: Mapping[str, WebSearchProviderSpec] = MappingProxyType(
 #: does nothing is indistinguishable from a setting that was never applied.
 WEBSEARCH_UPDATABLE_KEYS: tuple[str, ...] = (
     "provider",
+    "fetch_provider",
+    "fetch_direct",
+    "preferred_sources",
     "perplexity_model",
     "max_calls_per_turn",
     "daily_cap",
@@ -1031,6 +1198,25 @@ def websearch_provider_spec(provider: Any) -> WebSearchProviderSpec:
     return spec
 
 
+def webfetch_provider_spec(provider: Any) -> WebSearchProviderSpec:
+    """Resolve a provider that can read a page.
+
+    Args:
+        provider: The submitted provider id.
+
+    Returns:
+        The matching spec.
+
+    Raises:
+        ValueError: For anything that cannot fetch, naming the ones that can.
+    """
+    key = str(provider or "").strip().lower()
+    spec = _WEBSEARCH_BY_ID.get(key)
+    if spec is None or not spec.fetch:
+        raise ValueError(f"fetch_provider must be one of: {', '.join(WEBFETCH_PROVIDER_IDS)}")
+    return spec
+
+
 def _keyed_provider_spec(provider: Any) -> WebSearchProviderSpec:
     """Resolve a provider that is allowed to hold a key.
 
@@ -1053,7 +1239,7 @@ def websearch_secret_name(provider: str) -> str:
     """The ``ag_secret`` name holding one provider's key.
 
     Args:
-        provider: ``tavily`` or ``perplexity``.
+        provider: A keyed provider id.
 
     Returns:
         The secret name, for example ``websearch:tavily``.
@@ -1150,6 +1336,132 @@ def _websearch_selected(values: Mapping[str, Any]) -> str:
     return DEFAULT_WEBSEARCH_PROVIDER
 
 
+_DOMAIN_PATTERN = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$"
+)
+
+
+def normalise_source(raw: Any) -> str:
+    """Reduce what an operator typed to a bare domain name.
+
+    Accepts ``screener.in``, ``https://www.screener.in/company/TCS/`` and
+    ``Screener.in`` alike, because a pasted address is the natural thing to type.
+
+    Args:
+        raw: The submitted text.
+
+    Returns:
+        The lower-case domain without scheme, ``www.``, path or port.
+
+    Raises:
+        ValueError: When the text is not a domain name, naming the text so the
+            operator can see which entry was refused.
+    """
+    text = str(raw or "").strip().lower()
+    host = text.split("://", 1)[-1].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    host = host.rsplit("@", 1)[-1].split(":", 1)[0].strip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    if not host or len(host) > 120 or not _DOMAIN_PATTERN.match(host):
+        raise ValueError(f"'{str(raw).strip()[:60]}' is not a website address such as screener.in")
+    return host
+
+
+def preferred_sources_from(raw: Any) -> tuple[str, ...]:
+    """Read the stored preferred sources.
+
+    Args:
+        raw: The stored row: a JSON list of domains, or nothing.
+
+    Returns:
+        The domains, best first. A missing row is the shipped default, while a
+        stored empty list means the operator turned the preference off. A row
+        that is not a list of domains reads as the default, because a bad row
+        must not take the preference away silently in either direction.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return DEFAULT_WEBSEARCH_PREFERRED_SOURCES
+    try:
+        parsed = json.loads(text)
+        if not isinstance(parsed, list):
+            raise ValueError
+        found: list[str] = []
+        for item in parsed:
+            domain = normalise_source(item)
+            if domain not in found:
+                found.append(domain)
+    except ValueError:
+        logger.warning(
+            "Agent setting %s is not a list of domains; using the default",
+            KEY_WEBSEARCH_PREFERRED_SOURCES,
+        )
+        return DEFAULT_WEBSEARCH_PREFERRED_SOURCES
+    return tuple(found[:MAX_PREFERRED_SOURCES])
+
+
+def get_preferred_sources() -> tuple[str, ...]:
+    """The preferred sources as configured now, read fresh.
+
+    Returns:
+        The domains, best first. The default when the store cannot be read.
+    """
+    try:
+        return preferred_sources_from(_load_all(fresh=True).get(KEY_WEBSEARCH_PREFERRED_SOURCES))
+    except Exception:
+        logger.exception("Could not read the preferred web sources; using the default")
+        return DEFAULT_WEBSEARCH_PREFERRED_SOURCES
+
+
+def _validated_preferred_sources(raw: Any) -> str:
+    """Validate a submitted list of preferred sources.
+
+    Args:
+        raw: A list of domains or addresses. An empty list turns the preference
+            off, so the open web is searched straight away.
+
+    Returns:
+        The JSON text to store.
+
+    Raises:
+        ValueError: When it is not a list, is too long, or holds a non-domain.
+    """
+    if isinstance(raw, str):
+        raw = [part for part in re.split(r"[,\s]+", raw) if part]
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("preferred_sources must be a list of website addresses")
+    found: list[str] = []
+    for item in raw:
+        domain = normalise_source(item)
+        if domain not in found:
+            found.append(domain)
+    if len(found) > MAX_PREFERRED_SOURCES:
+        raise ValueError(f"preferred_sources can hold at most {MAX_PREFERRED_SOURCES} sites")
+    return json.dumps(found)
+
+
+def _webfetch_direct(values: Mapping[str, Any]) -> bool:
+    """Whether web_fetch may read a page from this server; on unless switched off."""
+    raw = values.get(KEY_WEBFETCH_DIRECT)
+    return raw is None or str(raw).strip().lower() not in _FALSE_TOKENS
+
+
+def _webfetch_selected(values: Mapping[str, Any]) -> str:
+    """The provider ``web_fetch`` is configured to try first.
+
+    Args:
+        values: The raw setting rows.
+
+    Returns:
+        A fetch-capable provider id. An unset or unrecognised value reads as the
+        default, matching the tool module.
+    """
+    raw = str(values.get(KEY_WEBFETCH_PROVIDER) or "").strip().lower()
+    if raw in WEBFETCH_PROVIDER_IDS:
+        return raw
+    return DEFAULT_WEBFETCH_PROVIDER
+
+
 def _websearch_perplexity_model(values: Mapping[str, Any]) -> str:
     """The model ``web_research`` runs.
 
@@ -1220,6 +1532,9 @@ def get_websearch_defaults() -> dict[str, Any]:
     """
     return {
         "provider": DEFAULT_WEBSEARCH_PROVIDER,
+        "fetch_provider": DEFAULT_WEBFETCH_PROVIDER,
+        "fetch_direct": True,
+        "preferred_sources": list(DEFAULT_WEBSEARCH_PREFERRED_SOURCES),
         "perplexity_model": DEFAULT_WEBSEARCH_PERPLEXITY_MODEL,
         "max_calls_per_turn": DEFAULT_WEBSEARCH_MAX_CALLS_PER_TURN,
         "daily_cap": DEFAULT_WEBSEARCH_DAILY_CAP,
@@ -1258,6 +1573,14 @@ def get_websearch_config() -> dict[str, Any]:
 
     return {
         "provider": _websearch_selected(values),
+        "fetch_provider": _webfetch_selected(values),
+        "fetch_direct": _webfetch_direct(values),
+        # Whether web_fetch can run at all: a keyed provider, or the direct read.
+        "fetch_ready": _webfetch_direct(values)
+        or any(entry["ready"] for entry in providers if entry["id"] in WEBFETCH_PROVIDER_IDS),
+        "preferred_sources": list(
+            preferred_sources_from(values.get(KEY_WEBSEARCH_PREFERRED_SOURCES))
+        ),
         "perplexity_model": _websearch_perplexity_model(values),
         "max_calls_per_turn": _websearch_int(
             values,
@@ -1358,6 +1681,16 @@ def update_websearch(values: Mapping[str, Any]) -> dict[str, Any]:
     prepared: dict[str, str] = {}
     if "provider" in values:
         prepared[KEY_WEBSEARCH_PROVIDER] = websearch_provider_spec(values["provider"]).id
+    if "fetch_provider" in values:
+        prepared[KEY_WEBFETCH_PROVIDER] = webfetch_provider_spec(values["fetch_provider"]).id
+    if "fetch_direct" in values:
+        if not isinstance(values["fetch_direct"], bool):
+            raise ValueError("fetch_direct must be true or false")
+        prepared[KEY_WEBFETCH_DIRECT] = "true" if values["fetch_direct"] else "false"
+    if "preferred_sources" in values:
+        prepared[KEY_WEBSEARCH_PREFERRED_SOURCES] = _validated_preferred_sources(
+            values["preferred_sources"]
+        )
     if "perplexity_model" in values:
         prepared[KEY_WEBSEARCH_PERPLEXITY_MODEL] = _validated_perplexity_model(
             values["perplexity_model"]
@@ -1557,6 +1890,7 @@ def probe_websearch_provider(provider: Any, api_key: Any = None) -> WebSearchPro
 
     model = _websearch_perplexity_model(_load_all(fresh=True))
     started = time.perf_counter()
+    fetch_outcome = None
     try:
         # The tool module's own dispatch. Reaching past the leading underscore is
         # deliberate: a request written here would be a second implementation,
@@ -1564,11 +1898,14 @@ def probe_websearch_provider(provider: Any, api_key: Any = None) -> WebSearchPro
         if spec.id == WEBSEARCH_PERPLEXITY:
             outcome = websearch._perplexity_research(WEBSEARCH_PROBE_QUERY, model, key)
             count = len(outcome.citations)
-        elif spec.id == WEBSEARCH_TAVILY:
-            outcome = websearch._tavily_search(
+        elif spec.id in websearch._LINK_SEARCH:
+            outcome = websearch._LINK_SEARCH[spec.id](
                 WEBSEARCH_PROBE_QUERY, WEBSEARCH_PROBE_MAX_RESULTS, key
             )
             count = len(outcome.results)
+            if spec.fetch and outcome.ok and count:
+                # One key answers both tools, so a pass has to mean both work.
+                fetch_outcome = websearch._PAGE_FETCH[spec.id](WEBFETCH_PROBE_URL, key)
         else:
             outcome = websearch._duckduckgo_search(
                 WEBSEARCH_PROBE_QUERY, WEBSEARCH_PROBE_MAX_RESULTS
@@ -1617,10 +1954,402 @@ def probe_websearch_provider(provider: Any, api_key: Any = None) -> WebSearchPro
 
     noun = "citation" if spec.result_kind == "answer" else "result"
     plural = "" if count == 1 else "s"
+    message = f"{spec.label} answered with {count} {noun}{plural}."
+    if fetch_outcome is not None:
+        if not fetch_outcome.ok:
+            return WebSearchProbe(
+                ok=False,
+                provider=spec.id,
+                message=f"Search works, but reading a page failed. {fetch_outcome.error}",
+                latency_ms=latency_ms,
+                result_count=count,
+            )
+        message += " Reading a page worked too."
     return WebSearchProbe(
         ok=True,
         provider=spec.id,
-        message=f"{spec.label} answered with {count} {noun}{plural}.",
+        message=message,
         latency_ms=latency_ms,
         result_count=count,
     )
+
+
+# ---------------------------------------------------------------------------
+# The voice surface
+#
+# Shaped like the web search block above: one credential, a handful of
+# tunables, and no key value ever leaving this module. The two spoken values
+# are validated by `services.agent.safety.voice_confirm`, which is also what
+# the approval matcher uses, so a name and a phrase that are accepted here are
+# exactly the pair the matcher will later be asked about.
+# ---------------------------------------------------------------------------
+
+
+def voice_secret_name(provider: Any = None) -> str:
+    """The ``ag_secret`` row holding one speech provider's key.
+
+    Per provider rather than one shared row, so an operator who later configures
+    a second provider does not overwrite the first one's key by switching.
+
+    Args:
+        provider: The provider id. The configured one when omitted.
+
+    Returns:
+        The secret name, for example ``voice:openai``.
+    """
+    from services.agent.voice_providers import voice_provider_spec
+
+    if provider is None:
+        values = _load_all(fresh=False)
+        provider = _parse(
+            KEY_VOICE_PROVIDER,
+            _SPEC[KEY_VOICE_PROVIDER],
+            values.get(KEY_VOICE_PROVIDER),
+            strict=False,
+        )
+    return voice_provider_spec(provider).secret_name
+
+
+def get_voice_defaults() -> dict[str, Any]:
+    """The shipped voice configuration, with no database access.
+
+    Returns:
+        What each configurable field reverts to, so the settings screen can show
+        it without a second endpoint.
+    """
+    return {
+        KEY_VOICE_ENABLED: _SPEC[KEY_VOICE_ENABLED].default,
+        KEY_VOICE_PROVIDER: _SPEC[KEY_VOICE_PROVIDER].default,
+        KEY_VOICE_MODEL: _SPEC[KEY_VOICE_MODEL].default,
+        KEY_VOICE_SPEAKER: _SPEC[KEY_VOICE_SPEAKER].default,
+        KEY_VOICE_AGENT_NAME: _SPEC[KEY_VOICE_AGENT_NAME].default,
+        KEY_VOICE_TRADING_ENABLED: _SPEC[KEY_VOICE_TRADING_ENABLED].default,
+        KEY_VOICE_CONFIRM_WINDOW_SECONDS: _SPEC[KEY_VOICE_CONFIRM_WINDOW_SECONDS].default,
+        KEY_VOICE_IDLE_TIMEOUT_SECONDS: _SPEC[KEY_VOICE_IDLE_TIMEOUT_SECONDS].default,
+    }
+
+
+def _voice_secret_row() -> dict[str, Any]:
+    """Presence and fingerprint of the stored OpenAI voice key, never its value.
+
+    Returns:
+        A mapping with ``has_value``, ``fingerprint`` and ``last_used_at``. A
+        database that cannot be read reports absence rather than raising, so the
+        settings screen degrades to "no key stored" instead of erroring.
+    """
+    try:
+        from database import agent_db
+
+        name = voice_secret_name()
+        for row in agent_db.list_secrets():
+            if row.get("name") == name:
+                return {
+                    "has_value": bool(row.get("has_value")),
+                    "fingerprint": row.get("fingerprint"),
+                    "last_used_at": row.get("last_used_at"),
+                }
+    except Exception:
+        logger.exception("Could not read the voice key row")
+    return {"has_value": False, "fingerprint": None, "last_used_at": None}
+
+
+def get_voice_config(*, fresh: bool = True) -> dict[str, Any]:
+    """The whole voice configuration, with the key described and never shown.
+
+    Read fresh by default for the same reason the web search block is: this
+    answers a settings screen that has usually just written.
+
+    Args:
+        fresh: Read past the TTL snapshot.
+
+    Returns:
+        Every tunable, whether a key is stored, the selectable voices, and
+        ``trading_effective`` - whether voice may actually reach a mutating
+        tool once the master switch is taken into account. **No field here is a
+        key value**, masked or otherwise.
+    """
+    values = _load_all(fresh=fresh)
+    payload = {
+        key: _parse(key, _SPEC[key], values.get(key), strict=False) for key in get_voice_defaults()
+    }
+    master = bool(
+        _parse(
+            KEY_TRADING_ENABLED,
+            _SPEC[KEY_TRADING_ENABLED],
+            values.get(KEY_TRADING_ENABLED),
+            strict=False,
+        )
+    )
+    payload["trading_enabled_master"] = master
+    payload["trading_effective"] = master and bool(payload[KEY_VOICE_TRADING_ENABLED])
+    from services.agent import voice_providers
+
+    spec = voice_providers.voice_provider_spec(payload[KEY_VOICE_PROVIDER])
+    payload["speakers"] = list(spec.speakers)
+    # Advisory, like the LLM catalogue: the picker offers what this build knows
+    # about, and the field stays free text so a model released tomorrow can be
+    # typed in and used today.
+    payload["known_models"] = list(spec.known_models)
+    payload["providers"] = [
+        {"id": p.id, "label": p.label, "default_model": p.default_model}
+        for p in voice_providers.VOICE_PROVIDERS.values()
+    ]
+    payload["defaults"] = get_voice_defaults()
+    payload["key"] = _voice_secret_row()
+    return payload
+
+
+def update_voice(values: Mapping[str, Any]) -> dict[str, Any]:
+    """Persist a partial voice configuration update.
+
+    The two spoken values are validated together, because the rule that matters
+    is a relationship between them rather than a property of either: an order
+    phrase that also appears in the agent's name is rejected however it arrived,
+    whether the operator changed the phrase, the name, or both in one request.
+
+    Args:
+        values: Mapping of voice setting key to new value. Unknown keys are
+            rejected.
+
+    Returns:
+        The voice configuration after the write.
+
+    Raises:
+        ValueError: For an unknown key or an unusable value. Nothing is written.
+    """
+    from services.agent.safety import voice_confirm
+
+    allowed = set(get_voice_defaults())
+    unknown = sorted(set(values) - allowed)
+    if unknown:
+        raise ValueError(f"Unknown voice settings: {', '.join(unknown)}")
+
+    current = _load_all(fresh=True)
+    pending: dict[str, Any] = {}
+
+    name_raw = values.get(KEY_VOICE_AGENT_NAME, current.get(KEY_VOICE_AGENT_NAME))
+    if KEY_VOICE_AGENT_NAME in values:
+        pending[KEY_VOICE_AGENT_NAME] = voice_confirm.normalise_wake_phrase(
+            name_raw if name_raw not in (None, "") else _SPEC[KEY_VOICE_AGENT_NAME].default
+        )
+
+    from services.agent import voice_providers
+
+    provider_id = values.get(KEY_VOICE_PROVIDER, current.get(KEY_VOICE_PROVIDER)) or "openai"
+    spec = voice_providers.voice_provider_spec(provider_id)
+    if KEY_VOICE_PROVIDER in values:
+        pending[KEY_VOICE_PROVIDER] = spec.id
+
+    if KEY_VOICE_SPEAKER in values:
+        speaker = str(values[KEY_VOICE_SPEAKER] or "").strip().lower()
+        if speaker not in spec.speakers:
+            raise ValueError(f"Voice must be one of: {', '.join(spec.speakers)}")
+        pending[KEY_VOICE_SPEAKER] = speaker
+
+    if KEY_VOICE_MODEL in values:
+        # Deliberately not checked against spec.known_models: a successor to
+        # gpt-live-1 must be usable the day it ships, without an upgrade. The
+        # provider rejects a name it does not serve, and the Test button on the
+        # settings screen is what surfaces that.
+        model = str(values[KEY_VOICE_MODEL] or "").strip()
+        if not model:
+            raise ValueError("The voice model cannot be empty")
+        pending[KEY_VOICE_MODEL] = model
+
+    for key in (
+        KEY_VOICE_ENABLED,
+        KEY_VOICE_TRADING_ENABLED,
+        KEY_VOICE_CONFIRM_WINDOW_SECONDS,
+        KEY_VOICE_IDLE_TIMEOUT_SECONDS,
+    ):
+        if key in values:
+            pending[key] = values[key]
+
+    if pending:
+        update(pending)
+    return get_voice_config()
+
+
+def voice_key() -> str | None:
+    """The stored OpenAI voice key, for minting a session.
+
+    The only caller is :mod:`services.agent.voice`. It is not exposed over HTTP
+    and is never written to a log or a response.
+
+    Returns:
+        The plaintext key, or None when none is stored.
+    """
+    try:
+        from database import agent_db
+
+        return agent_db.get_secret(voice_secret_name())
+    except Exception:
+        logger.exception("Could not read the voice key")
+        return None
+
+
+def set_voice_key(api_key: Any) -> dict[str, Any]:
+    """Store the OpenAI key the voice session is minted with.
+
+    Args:
+        api_key: The plaintext key.
+
+    Returns:
+        The voice configuration after the write, with no key in it.
+
+    Raises:
+        ValueError: For an unusable value.
+        RuntimeError: When the secret could not be stored.
+    """
+    key = str(api_key or "").strip()
+    if len(key) < 20:
+        raise ValueError("That does not look like an OpenAI API key.")
+    try:
+        from database import agent_db
+
+        stored, message = agent_db.set_secret(voice_secret_name(), key)
+    except Exception:
+        # No traceback and the cause suppressed: this frame's locals hold the
+        # plaintext key, and nothing derived from the original exception may
+        # reach a log or a response.
+        logger.error("Could not store the voice key")
+        raise RuntimeError("Could not store the voice key") from None
+    finally:
+        key = ""
+
+    if not stored:
+        raise RuntimeError(message or "Could not store the voice key")
+    logger.info("Voice key stored")
+    return get_voice_config()
+
+
+def clear_voice_key() -> dict[str, Any]:
+    """Remove the stored OpenAI voice key.
+
+    Returns:
+        The voice configuration after the removal.
+    """
+    try:
+        from database import agent_db
+
+        agent_db.delete_secret(voice_secret_name())
+    except Exception:
+        logger.exception("Could not remove the voice key")
+        raise RuntimeError("Could not remove the voice key") from None
+    logger.info("Voice key removed")
+    return get_voice_config()
+
+
+def voice_enabled(*, fresh: bool = False) -> bool:
+    """Whether the operator has switched the voice surface on.
+
+    Deliberately narrow and deliberately cached. The only caller outside this
+    module is `csp.py`, which runs on **every** response including static
+    assets, so this must not become a database read per request: `_load_all`
+    serves it from the settings TTL snapshot.
+
+    Args:
+        fresh: Read past the cache. A caller on a hot path should not.
+
+    Returns:
+        True when voice is enabled. A settings read that fails returns False,
+        which keeps the header closed rather than opening a capability because
+        a query errored.
+    """
+    try:
+        values = _load_all(fresh=fresh)
+        return bool(
+            _parse(
+                KEY_VOICE_ENABLED,
+                _SPEC[KEY_VOICE_ENABLED],
+                values.get(KEY_VOICE_ENABLED),
+                strict=False,
+            )
+        )
+    except Exception:
+        logger.exception("Could not read the voice switch; treating it as off")
+        return False
+
+
+def get_backup_model_id(*, fresh: bool = False) -> int | None:
+    """The model row chosen to answer an engine chat while its engine cannot.
+
+    Returns:
+        None when none is chosen, or when the store cannot be read: an engine
+        that cannot answer then says so, as it always did.
+    """
+    values = _load_all(fresh=fresh)
+    if values is _EMPTY:
+        return None
+    chosen = int(_typed(values, KEY_BACKUP_MODEL_ID))
+    return chosen or None
+
+
+def is_quick_model_enabled(*, fresh: bool = False) -> bool:
+    """Whether a simple message may go to the provider's quick model.
+
+    Returns:
+        False when the store cannot be read: the operator's chosen model is
+        what answers unless they asked otherwise.
+    """
+    values = _load_all(fresh=fresh)
+    if values is _EMPTY:
+        return False
+    return bool(_typed(values, KEY_QUICK_MODEL))
+
+
+def is_memory_notice_enabled(*, fresh: bool = False) -> bool:
+    """Whether finished chats are read for facts to keep in their bot's memory.
+
+    Returns:
+        False when the store cannot be read: nothing is noticed unless the
+        operator asked for it.
+    """
+    values = _load_all(fresh=fresh)
+    if values is _EMPTY:
+        return False
+    return bool(_typed(values, KEY_MEMORY_NOTICE))
+
+
+def retests_engines_after_update(*, fresh: bool = False) -> bool:
+    """Whether OpenAlgo safety-tests an engine by itself, after a sign-in or an update.
+
+    Returns:
+        False when the store cannot be read: the engine then waits for the
+        trader's Test, as it does with the setting off.
+    """
+    values = _load_all(fresh=fresh)
+    if values is _EMPTY:
+        return False
+    return bool(_typed(values, KEY_ENGINE_RETEST))
+
+
+def get_monthly_spend_limit(*, fresh: bool = False) -> Decimal | None:
+    """The month's limit on metered model spend, in US dollars.
+
+    Returns:
+        The limit, zero when there is none, or None when the store cannot be
+        read and the limit is not known.
+    """
+    values = _load_all(fresh=fresh)
+    if values is _EMPTY:
+        return None
+    return Decimal(_typed(values, KEY_MONTHLY_SPEND_LIMIT_USD))
+
+
+def is_mcp_enabled(*, fresh: bool = True) -> bool:
+    """Whether the agent may read the external MCP data servers.
+
+    Args:
+        fresh: Read past the cache. True by default so switching it off takes
+            effect on the next message rather than after the TTL.
+
+    Returns:
+        True when the switch is on. False when the store cannot be read: a
+        connector may offer tools that change something on its service, so
+        this switch fails closed like the trading switch.
+    """
+    values = _load_all(fresh=fresh)
+    if values is _EMPTY:
+        return False
+    return bool(_typed(values, KEY_MCP_ENABLED))

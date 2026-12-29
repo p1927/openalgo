@@ -139,6 +139,36 @@ def copy_from_dataframe(df):
         db_session.rollback()
 
 
+def replace_symtoken_table(frames):
+    """Swap the master contract in one transaction.
+
+    ``frames`` is the list of segment DataFrames. A row whose token was
+    already taken by an earlier segment is dropped, which is what the
+    per-segment copy_from_dataframe calls did. The delete and the insert
+    commit together, so any failure rolls back to the previous contract
+    instead of leaving the table empty or half-filled.
+    """
+    records = []
+    seen_tokens = set()
+    for df in frames:
+        rows = [row for row in df.to_dict(orient="records") if str(row["token"]) not in seen_tokens]
+        seen_tokens.update(str(row["token"]) for row in rows)
+        records.extend(rows)
+
+    try:
+        SymToken.query.delete()
+        db_session.bulk_insert_mappings(SymToken, records)
+        db_session.commit()
+        logger.info(f"Replaced symtoken table with {len(records)} records")
+    except Exception:
+        db_session.rollback()
+        raise
+
+
+# Names of the frames master_contract_download() builds, in the same order.
+SEGMENT_NAMES = ("NSE", "BSE", "BFO", "NFO", "CDS", "MCX")
+
+
 def download_csv_fyers_data(output_path: str) -> tuple[bool, list[str], str | None]:
     """
     Download Fyers master contract CSV files using a shared HTTPX client with connection pooling.
@@ -175,6 +205,8 @@ def download_csv_fyers_data(output_path: str) -> tuple[bool, list[str], str | No
             try:
                 response = client.get(url, timeout=30.0)
                 response.raise_for_status()  # Raises an exception for 4XX/5XX responses
+                if not response.content:
+                    raise ValueError("the file came back empty")
 
                 ext = ".json" if url.endswith(".json") else ".csv"
                 file_path = os.path.join(output_path, f"{key}{ext}")
@@ -206,6 +238,48 @@ def download_csv_fyers_data(output_path: str) -> tuple[bool, list[str], str | No
     return success, downloaded_files, error_msg
 
 
+INDEX_HSM_NAMES_URL = "https://public.fyers.in/sym_details/index_hsm_mapping.json"
+
+
+def fetch_index_hsm_names() -> dict[str, str]:
+    """Return Fyers' index display names keyed by ticker, or {} if unavailable.
+
+    The HSM market-data socket subscribes an index by its display name
+    ("if|nse_cm|Nifty IT"), which no master-contract column carries. Fyers
+    publishes the table separately and the official SDK loads it on connect;
+    here it is loaded once per download and stored in symtoken.name, so the
+    streaming side reads it from the database like every other symbol field.
+    """
+    try:
+        response = get_httpx_client().get(INDEX_HSM_NAMES_URL, timeout=30.0)
+        response.raise_for_status()
+        names = response.json()
+        if not isinstance(names, dict):
+            raise ValueError("index name table is not an object")
+        logger.info(f"Loaded {len(names)} Fyers index display names")
+        return {str(k): str(v) for k, v in names.items()}
+    except Exception as e:
+        logger.warning(f"Could not fetch the Fyers index display names, keeping ticker stems: {e}")
+        return {}
+
+
+def _apply_index_names(df: pd.DataFrame, index_names: dict[str, str] | None) -> None:
+    """Set name on index rows of a processed frame to the HSM display name.
+
+    Equity rows keep the company name from Symbol Details. An index row gets
+    the published display name when there is one and otherwise the ticker
+    stem ("NSE:NIFTYIT-INDEX" -> "NIFTYIT"), which the feed also accepts and
+    which the token converter derives the same way, never the "X-INDEX"
+    description that nothing can subscribe with.
+    """
+    if "brsymbol" not in df or "exchange" not in df:
+        return
+    mask = df["exchange"].astype(str).str.endswith("_INDEX")
+    tickers = df.loc[mask, "brsymbol"].astype(str)
+    stems = tickers.str.split(":", n=1).str[-1].str.replace("-INDEX", "", regex=False)
+    df.loc[mask, "name"] = tickers.map(index_names or {}).fillna(stems)
+
+
 def reformat_symbol_detail(s):
     parts = s.split()  # Split the string into parts
     # Reorder and format the parts to match the OpenAlgo standard symbol format
@@ -213,6 +287,14 @@ def reformat_symbol_detail(s):
     # Output format: Name + DD + MMM + YY + Strike (e.g., "NIFTY02MAR2630600")
     # This matches the DDMMMYY convention used by all other brokers
     return f"{parts[0]}{parts[1]}{parts[2].upper()}{parts[3]}{parts[4]}"
+
+
+# NSE_CM instrument types that trade as a series of an underlying rather than
+# as the underlying itself: 2 = NCDs and bonds (-N0..-NM, -GB), 3 = warrants
+# (-W1), 4 = InvITs and similar units (-IV, -SF, -D1), 5 = state loans (-SG),
+# 6 = government loans (-GS), 7 = treasury bills (-TB). Type 8 (-MF) is left
+# out: Kite does not list those units either.
+NSE_SERIES_INSTRUMENT_TYPES = [2, 3, 4, 5, 6, 7]
 
 
 def process_fyers_nse_csv(path):
@@ -229,7 +311,11 @@ def process_fyers_nse_csv(path):
 
     df["token"] = df["Fytoken"]
     df["name"] = df["Symbol Details"]
-    df["expiry"] = df["Expiry date"]
+    # Cash and index rows have no expiry. Fyers' file leaves the column empty
+    # for most of them but holds a single space for some older indices
+    # (NIFTY200, HANGSENG BEES-NAV, ...), which stored ' ' as an expiry (MC-05).
+    expiry = df["Expiry date"].str.strip()
+    df["expiry"] = expiry.mask(expiry == "")
     df["strike"] = df["Strike price"]
     df["lotsize"] = df["Minimum lot size"]
     df["tick_size"] = df["Tick size"]
@@ -238,21 +324,30 @@ def process_fyers_nse_csv(path):
     # Filtering the DataFrame based on 'Exchange Instrument type' and assigning values to 'exchange'
     df.loc[df["Exchange Instrument type"].isin([0, 9]), "exchange"] = "NSE"
     df.loc[df["Exchange Instrument type"].isin([0, 9]), "instrumenttype"] = "EQ"
-    df.loc[
-        (df["Exchange Instrument type"] == 2) & (df["Symbol ticker"].str.endswith("-GB")),
-        "exchange",
-    ] = "NSE"
-    df.loc[
-        (df["Exchange Instrument type"] == 2) & (df["Symbol ticker"].str.endswith("-GB")),
-        "instrumenttype",
-    ] = "GB"
+    # Typed EQ, as Kite types these rows; a debt or unit type would be a fifth
+    # instrumenttype no consumer knows (QA MC-04).
+    series_mask = df["Exchange Instrument type"].isin(NSE_SERIES_INSTRUMENT_TYPES)
+    df.loc[series_mask, "exchange"] = "NSE"
+    df.loc[series_mask, "instrumenttype"] = "EQ"
     df.loc[df["Exchange Instrument type"] == 10, "exchange"] = "NSE_INDEX"
-    df.loc[df["Exchange Instrument type"] == 10, "instrumenttype"] = "INDEX"
+    # Typed EQ, not INDEX: instrumenttype is the platform's four-value vocabulary
+    # -- EQ, FUT, CE, PE -- taken from Kite, which types its INDICES segment EQ.
+    # The NSE_INDEX exchange is what says this is an index (QA MC-04).
+    df.loc[df["Exchange Instrument type"] == 10, "instrumenttype"] = "EQ"
 
     # Keeping only rows where 'exchange' column has been filled ('NSE' or 'NSE_INDEX')
     df_filtered = df[df["exchange"].isin(["NSE", "NSE_INDEX"])].copy()
 
     df_filtered.loc[:, "symbol"] = df_filtered["Underlying symbol"]
+
+    # The underlying cannot name these rows: series share one (IMC1-N1, -N2 and
+    # -N3 are all IMC1), and some share it with the equity itself
+    # (MOTHERSON-D1). Use the ticker without its exchange prefix, which keeps
+    # the series and matches Kite's tradingsymbol (10ISFL26-N3, SGBAPR28I-GB).
+    series_filtered = df_filtered["Exchange Instrument type"].isin(NSE_SERIES_INSTRUMENT_TYPES)
+    df_filtered.loc[series_filtered, "symbol"] = df_filtered.loc[
+        series_filtered, "Symbol ticker"
+    ].str.replace("NSE:", "", n=1, regex=False)
 
     # Normalize NSE_INDEX symbols: remove spaces and hyphens
     nse_idx_mask = df_filtered["exchange"] == "NSE_INDEX"
@@ -313,7 +408,11 @@ def process_fyers_bse_csv(path):
 
     df["token"] = df["Fytoken"]
     df["name"] = df["Symbol Details"]
-    df["expiry"] = df["Expiry date"]
+    # Cash and index rows have no expiry. Fyers' file leaves the column empty
+    # for most of them but holds a single space for some older indices
+    # (NIFTY200, HANGSENG BEES-NAV, ...), which stored ' ' as an expiry (MC-05).
+    expiry = df["Expiry date"].str.strip()
+    df["expiry"] = expiry.mask(expiry == "")
     df["strike"] = df["Strike price"]
     df["lotsize"] = df["Minimum lot size"]
     df["tick_size"] = df["Tick size"]
@@ -323,7 +422,8 @@ def process_fyers_bse_csv(path):
     df.loc[df["Exchange Instrument type"].isin([0, 4, 50]), "exchange"] = "BSE"
     df.loc[df["Exchange Instrument type"].isin([0, 4, 50]), "instrumenttype"] = "EQ"
     df.loc[df["Exchange Instrument type"] == 10, "exchange"] = "BSE_INDEX"
-    df.loc[df["Exchange Instrument type"] == 10, "instrumenttype"] = "INDEX"
+    # EQ, not INDEX -- the BSE_INDEX exchange marks it as an index (QA MC-04).
+    df.loc[df["Exchange Instrument type"] == 10, "instrumenttype"] = "EQ"
 
     # Keeping only rows where 'exchange' column has been filled ('BSE' or 'BSE_INDEX')
     df_filtered = df[df["Exchange Instrument type"].isin([0, 4, 10, 50])].copy()
@@ -373,6 +473,28 @@ def process_fyers_bse_csv(path):
         "SME IPO": "BSESMEIPO",
         "TECK": "BSETECK",
         "TELCOM": "BSETELECOM",
+        # Indices Fyers lists that had no entry above and so fell through to
+        # the raw stem (ALLCAP, UTILS, BHRT22...). Named on the same pattern as
+        # the rest: BSE plus the index's own name, INDEX kept only where S&P's
+        # name ends in it. Listed in docs/prompt/symbol-format.md.
+        "100LARGECAPTMC": "BSE100LARGECAPTMCINDEX",
+        "250SMALLCAP": "BSE250SMALLCAPINDEX",
+        "ALLCAP": "BSEALLCAP",
+        "BASMTR": "BSEBASICMATERIALS",
+        "BHRT22": "BSEBHARAT22INDEX",
+        "BSHOSP": "BSEHOSPITALS",
+        "CDGS": "BSECONSUMERDISCRETIONARYGOODS&SERVICES",
+        "DFRG": "BSEDIVERSIFIEDFINANCIALSREVENUEGROWTHINDEX",
+        "DIVIDENDSTABILITY": "BSEDIVIDENDSTABILITY",
+        "ENHANCEDVALUE": "BSEENHANCEDVALUE",
+        "ESG100": "BSE100ESG",
+        "FOCIT": "BSEFOCUSEDIT",
+        "INDIAMANUFACTURING": "BSEINDIAMANUFACTURING",
+        "LOWVOLATILITY": "BSELOWVOLATILITY",
+        "MOMENTUM": "BSEMOMENTUM",
+        "PRIVATEBANKS": "BSEPRIVATEBANKS",
+        "QUALITY": "BSEQUALITY",
+        "UTILS": "BSEUTILITIES",
     }
     original_bse = df_filtered.loc[bse_idx_mask, "symbol"]
     mapped_bse = original_bse.map(bse_index_map)
@@ -700,24 +822,49 @@ def master_contract_download():
 
     output_path = "tmp"
     try:
-        download_csv_fyers_data(output_path)
-        delete_symtoken_table()
-        token_df = process_fyers_nse_csv(output_path)
-        copy_from_dataframe(token_df)
-        token_df = process_fyers_bse_csv(output_path)
-        copy_from_dataframe(token_df)
-        token_df = process_fyers_bfo_csv(output_path)
-        copy_from_dataframe(token_df)
-        token_df = process_fyers_nfo_csv(output_path)
-        copy_from_dataframe(token_df)
-        token_df = process_fyers_cds_json(output_path)
-        copy_from_dataframe(token_df)
-        token_df = process_fyers_mcx_json(output_path)
-        copy_from_dataframe(token_df)
-        delete_fyers_temp_data(output_path)
-        # token_df['token'] = pd.to_numeric(token_df['token'], errors='coerce').fillna(-1).astype(int)
+        # download_csv_fyers_data catches every per-file network error and
+        # reports the outcome in its return value rather than raising, so the
+        # except below never sees a failed download. Deleting on the strength
+        # of the call having returned emptied symtoken and left the instance
+        # with no symbols at all, which is strictly worse than yesterday's
+        # contract: nothing resolves until a later download happens to succeed.
+        downloaded, _, download_error = download_csv_fyers_data(output_path)
+        if not downloaded:
+            # Raise, not return: the shared caller records success unless
+            # this function raises, so a returned error left the status page
+            # saying success while yesterday's symbols were still in use.
+            raise RuntimeError(
+                f"Master contract download failed, keeping the existing symbols: {download_error}"
+            )
 
-        # token_df = token_df.drop_duplicates(subset='symbol', keep='first')
+        index_names = fetch_index_hsm_names()
+
+        # Parse every segment before touching symtoken, so a file that
+        # downloaded but cannot be read also leaves the existing symbols.
+        nse_df = process_fyers_nse_csv(output_path)
+        _apply_index_names(nse_df, index_names)
+        bse_df = process_fyers_bse_csv(output_path)
+        _apply_index_names(bse_df, index_names)
+        frames = [
+            nse_df,
+            bse_df,
+            process_fyers_bfo_csv(output_path),
+            process_fyers_nfo_csv(output_path),
+            process_fyers_cds_json(output_path),
+            process_fyers_mcx_json(output_path),
+        ]
+
+        empty = [name for name, df in zip(SEGMENT_NAMES, frames, strict=True) if df is None or df.empty]
+        if empty:
+            raise RuntimeError(
+                f"The Fyers symbol file for {', '.join(empty)} had no usable rows. "
+                "Your existing symbols were kept; try the download again."
+            )
+
+        # Delete and insert in one transaction: a failed insert rolls back to
+        # the existing symbols instead of leaving the table empty or partial.
+        replace_symtoken_table(frames)
+        delete_fyers_temp_data(output_path)
 
         return socketio.emit(
             "master_contract_download", {"status": "success", "message": "Successfully Downloaded"}
@@ -725,7 +872,8 @@ def master_contract_download():
 
     except Exception as e:
         logger.exception(f"{e}")
-        return socketio.emit("master_contract_download", {"status": "error", "message": f"{e}"})
+        socketio.emit("master_contract_download", {"status": "error", "message": f"{e}"})
+        raise
 
 
 def search_symbols(symbol, exchange):

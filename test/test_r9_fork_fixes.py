@@ -47,11 +47,13 @@ def test_the_json_line_formatter_redacts_a_traceback():
     assert "SUPERSECRET123" not in out and "hunter2" not in out
 
 
-def test_update_env_value_keeps_a_backslash_secret_verbatim():
-    from blueprints.broker_credentials import update_env_value
+def test_env_writer_keeps_a_backslash_secret_verbatim(tmp_path):
+    from utils.env_check import update_env_values
 
-    out = update_env_value("BROKER_API_SECRET = 'old'\n", "BROKER_API_SECRET", r"ab\dcd")
-    assert r"ab\dcd" in out
+    env = tmp_path / ".env"
+    env.write_text("BROKER_API_SECRET = 'old'\n", encoding="utf-8")
+    update_env_values(str(env), {"BROKER_API_SECRET": r"ab\dcd"})
+    assert r"ab\dcd" in env.read_text(encoding="utf-8")
 
 
 def test_win_probability_covers_breakevens_beyond_a_narrow_drawn_grid():

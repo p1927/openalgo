@@ -57,16 +57,20 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+from agno.exceptions import RetryAgentRun
 
 from database.token_db import get_token
 from services import depth_service, history_service, intervals_service, quotes_service
 from services.agent.prompts import wrap_tool_result
+from services.agent.tools import snapshot_cards
 from services.agent.tools.base import (
     MAX_JSON_CHARS,
     OpenAlgoToolkit,
@@ -74,6 +78,14 @@ from services.agent.tools.base import (
     invalid_argument,
     json_safe,
 )
+from services.agent.tools.near_month import (
+    NEAR_MONTH_EXCHANGES,
+    NearMonth,
+    Resolution,
+    resolve_unlisted,
+    unknown_name,
+)
+from services.agent.tools.trading_sessions import last_sessions, session_count
 from services.indicator_service import MAX_HISTORY_CALENDAR_DAYS, calendar_days_for_bars
 from utils.constants import VALID_EXCHANGES
 from utils.logging import get_logger
@@ -122,6 +134,47 @@ _CANDLE_FIELDS: tuple[str, ...] = ("timestamp", "open", "high", "low", "close", 
 _EPOCH_MILLISECOND_FLOOR = 100_000_000_000
 
 _DATE_FORMAT = "%Y-%m-%d"
+
+#: Candles a history or chart call covers when the model names no start date.
+#: About five months of daily bars, or a little over a session of five minute
+#: bars, which answers "show me NIFTY" without asking which dates to use.
+DEFAULT_HISTORY_BARS = 100
+
+#: Month abbreviations in calendar order. Spelled out rather than taken from
+#: ``%b``, which follows the server locale.
+MONTHS: tuple[str, ...] = (
+    "JAN",
+    "FEB",
+    "MAR",
+    "APR",
+    "MAY",
+    "JUN",
+    "JUL",
+    "AUG",
+    "SEP",
+    "OCT",
+    "NOV",
+    "DEC",
+)
+
+# The date spellings a model reaches for besides YYYY-MM-DD. Each is read in one
+# fixed order, so 09-10-2026 is always the ninth of October, never September.
+_ISO_DATETIME = re.compile(r"\A(\d{4}-\d{2}-\d{2})[T ]")
+_DAY_MONTH_YEAR = re.compile(r"\A(\d{1,2})-(\d{1,2})-(\d{4})\Z")
+_YEAR_SLASH = re.compile(r"\A(\d{4})/(\d{1,2})/(\d{1,2})\Z")
+_DAY_MONTHNAME_YEAR = re.compile(r"\A(\d{1,2})-([A-Za-z]{3})-(\d{4})\Z")
+
+# Interval spellings a model uses for OpenAlgo's own D, W, M, Nm and Nh. Matched
+# case-insensitively, which is safe because none of them is a bare 'm' or 'M':
+# those are minutes and months, and only the case tells them apart.
+_DAILY_ALIAS = re.compile(r"\A(?:1\s*d|1\s*day|day|daily)\Z", re.IGNORECASE)
+_WEEKLY_ALIAS = re.compile(r"\A(?:1\s*w|1\s*week|week|weekly)\Z", re.IGNORECASE)
+_MONTHLY_ALIAS = re.compile(r"\A(?:1\s*mo|1\s*month|month|monthly)\Z", re.IGNORECASE)
+_MINUTE_ALIAS = re.compile(r"\A(\d+)\s*(?:min|mins|minute|minutes)\Z", re.IGNORECASE)
+_HOUR_ALIAS = re.compile(r"\A(\d+)\s*(?:hr|hrs|hour|hours)\Z", re.IGNORECASE)
+
+#: Spellings of the daily interval a broker might advertise, in preference order.
+_DAILY_SPELLINGS: tuple[str, ...] = ("D", "1D", "1d", "day", "1day")
 
 
 # ---------------------------------------------------------------------------
@@ -383,7 +436,7 @@ def chart_bars(
     seconds, then ``open``, ``high``, ``low``, ``close`` and an optional
     ``volume``. It is exactly what the library's ``OpenAlgoDataFeed`` builds when
     the terminal fetches history itself, so a chart in the conversation and a
-    chart on ``/trading`` are drawn from identically shaped data.
+    chart on ``/charts`` are drawn from identically shaped data.
 
     Module level, and here rather than in a chart module, because every tool
     that draws price over time needs the same conversion: the candle chart, the
@@ -631,8 +684,31 @@ def resolve_exchange(symbol: str, exchange: str) -> tuple[str, str | None]:
     return exchange, None
 
 
+def clean_exchange(value: Any) -> str:
+    """Spell an exchange code the way OpenAlgo stores it.
+
+    The one place this happens, so ``nse index``, ``NSE-INDEX`` and
+    ``NSE_INDEX`` mean the same thing in every toolkit rather than in whichever
+    one happened to copy the replacement. It only spells; whether the code is
+    one the caller accepts is the caller's check.
+
+    Args:
+        value: The exchange the model supplied.
+
+    Returns:
+        The code in capitals with spaces and hyphens as underscores, or an
+        empty string when nothing was given.
+    """
+    text = "" if value is None else str(value).strip().upper()
+    return re.sub(r"[\s-]+", "_", text)
+
+
 def normalise_pair(symbol: Any, exchange: Any) -> tuple[str, str, list[str]]:
     """Normalise one symbol and exchange, correcting an index exchange.
+
+    A symbol written as ``EXCHANGE:SYMBOL`` (``NSE:INFY``) is split, and its
+    prefix wins over the exchange argument, which may then be empty. A prefix
+    that is not an exchange code leaves the symbol as given.
 
     Args:
         symbol: The symbol the model supplied.
@@ -646,7 +722,42 @@ def normalise_pair(symbol: Any, exchange: Any) -> tuple[str, str, list[str]]:
         RetryAgentRun: If either argument is empty or the exchange is not an
             OpenAlgo exchange code.
     """
+    cleaned_symbol, cleaned_exchange, notices = checked_pair(symbol, exchange)
+    resolved, notice = resolve_exchange(cleaned_symbol, cleaned_exchange)
+    if notice:
+        notices.append(notice)
+    return cleaned_symbol, resolved, notices
+
+
+def checked_pair(symbol: Any, exchange: Any) -> tuple[str, str, list[str]]:
+    """Clean and check one symbol and exchange, before any exchange is corrected.
+
+    Args:
+        symbol: The symbol the model supplied, or ``EXCHANGE:SYMBOL``.
+        exchange: The exchange the model supplied.
+
+    Returns:
+        The symbol in capitals, the exchange, and any notices.
+
+    Raises:
+        RetryAgentRun: If either argument is empty or the exchange is not an
+            OpenAlgo exchange code.
+    """
+    notices: list[str] = []
     cleaned_symbol = str(symbol or "").strip().upper()
+    cleaned_exchange = clean_exchange(exchange)
+
+    prefix, colon, rest = cleaned_symbol.partition(":")
+    if colon and clean_exchange(prefix) in VALID_EXCHANGES:
+        prefixed = clean_exchange(prefix)
+        if cleaned_exchange and cleaned_exchange != prefixed:
+            notices.append(
+                f"The symbol was written as {cleaned_symbol!r}, so {prefixed} was used rather "
+                f"than the exchange {cleaned_exchange} passed beside it."
+            )
+        cleaned_symbol = rest.strip()
+        cleaned_exchange = prefixed
+
     if not cleaned_symbol:
         invalid_argument(
             "symbol",
@@ -654,7 +765,6 @@ def normalise_pair(symbol: Any, exchange: Any) -> tuple[str, str, list[str]]:
             "Pass the OpenAlgo symbol in capitals, for example 'INFY' or 'NIFTY'.",
         )
 
-    cleaned_exchange = str(exchange or "").strip().upper().replace(" ", "_").replace("-", "_")
     if not cleaned_exchange:
         invalid_argument(
             "exchange",
@@ -667,9 +777,97 @@ def normalise_pair(symbol: Any, exchange: Any) -> tuple[str, str, list[str]]:
             f"{cleaned_exchange!r} is not an OpenAlgo exchange code",
             f"Pass one of: {', '.join(VALID_EXCHANGES)}.",
         )
+    return cleaned_symbol, cleaned_exchange, notices
 
-    resolved, notice = resolve_exchange(cleaned_symbol, cleaned_exchange)
-    return cleaned_symbol, resolved, [notice] if notice else []
+
+@dataclass(frozen=True)
+class Contract:
+    """The instrument a market data tool reads for the name and exchange it was given.
+
+    Attributes:
+        symbol: The listed symbol to read.
+        exchange: Its exchange.
+        notices: What was corrected, for the answer.
+        near: The near-month future a bare underlying was read as, if it was.
+        unknown: The name is neither listed on a derivatives exchange nor the
+            base of a future there, so a failed read offers near matches.
+        unreadable: Why the instrument list could not place the name at all,
+            and how to load it, when it could not.
+    """
+
+    symbol: str
+    exchange: str
+    notices: tuple[str, ...] = ()
+    near: NearMonth | None = None
+    unknown: bool = False
+    unreadable: str = ""
+
+    @property
+    def resolved(self) -> tuple[NearMonth, ...]:
+        """The near-month future read, as the card's ``resolved`` list holds it."""
+        return (self.near,) if self.near is not None else ()
+
+    def failure_hint(self, api_key: str) -> str:
+        """What a failed read of this contract adds: why the list could not place it, or
+        the listed symbols near it; empty for a contract that was placed."""
+        if self.unreadable:
+            return self.unreadable
+        if self.unknown:
+            return unknown_name(self.symbol, self.exchange, api_key)
+        return ""
+
+
+def normalise_contract(symbol: Any, exchange: Any) -> Contract:
+    """:func:`normalise_pair` for a market data read: a bare underlying is its near month.
+
+    The future is looked for before the index exchanges, so NIFTY asked on NFO
+    is the NIFTY future while NIFTY on NSE_INDEX stays the index, and a listed
+    symbol is never moved.
+
+    Args:
+        symbol: The symbol the model supplied.
+        exchange: The exchange the model supplied.
+
+    Returns:
+        The contract to read.
+
+    Raises:
+        RetryAgentRun: If either argument is empty or the exchange is not an
+            OpenAlgo exchange code.
+    """
+    cleaned, venue, notices = checked_pair(symbol, exchange)
+    listed = is_listed(cleaned, venue)
+    found = Resolution() if listed else resolve_unlisted(cleaned, venue)
+    near = found.near
+    if near is not None:
+        return Contract(near.symbol, near.exchange, (*notices, near.notice), near)
+    resolved, notice = resolve_exchange(cleaned, venue)
+    if notice:
+        notices.append(notice)
+    unplaced = not listed and resolved == venue and venue in NEAR_MONTH_EXCHANGES
+    return Contract(
+        cleaned,
+        resolved,
+        tuple(notices),
+        unknown=unplaced and not found.unreadable,
+        unreadable=found.unreadable if unplaced else "",
+    )
+
+
+def read_contract(toolkit: OpenAlgoToolkit, contract: Contract, fn: Any, **kwargs: Any) -> Any:
+    """``toolkit.service_call(fn, **kwargs)``, saying why when a name it could not place fails.
+
+    Raises:
+        RetryAgentRun: The read failed; for a name the instrument list could
+            not place, the message adds :meth:`Contract.failure_hint`.
+    """
+    try:
+        return toolkit.service_call(fn, **kwargs)
+    except RetryAgentRun as refused:
+        hint = contract.failure_hint(toolkit.api_key)
+        if not hint:
+            raise
+        raise RetryAgentRun(f"{refused} {hint}") from refused
 
 
 def normalise_source(source: Any) -> str:
@@ -695,8 +893,50 @@ def normalise_source(source: Any) -> str:
     return cleaned
 
 
+def _parse_date(text: str) -> date | None:
+    """Read the date spellings a model uses, or None for anything else.
+
+    Args:
+        text: The stripped argument.
+
+    Returns:
+        The date, or None when the text is none of the accepted spellings or
+        names a day the calendar does not have.
+    """
+    lowered = text.lower()
+    if lowered == "today":
+        return datetime.now(IST).date()
+    if lowered == "yesterday":
+        return datetime.now(IST).date() - timedelta(days=1)
+
+    iso = _ISO_DATETIME.match(text)
+    if iso:
+        text = iso.group(1)
+
+    try:
+        if match := _DAY_MONTH_YEAR.match(text):
+            day, month, year = match.groups()
+            return date(int(year), int(month), int(day))
+        if match := _YEAR_SLASH.match(text):
+            year, month, day = match.groups()
+            return date(int(year), int(month), int(day))
+        if match := _DAY_MONTHNAME_YEAR.match(text):
+            day, name, year = match.groups()
+            if name.upper() not in MONTHS:
+                return None
+            return date(int(year), MONTHS.index(name.upper()) + 1, int(day))
+        return datetime.strptime(text, _DATE_FORMAT).date()
+    except ValueError:
+        return None
+
+
 def normalise_date(field: str, value: Any) -> str:
-    """Parse one ``YYYY-MM-DD`` date argument.
+    """Parse one date argument into ``YYYY-MM-DD``.
+
+    ``YYYY-MM-DD`` is the documented form. Also read, because a model sends them
+    often enough to be worth one turn: an ISO datetime (its date part),
+    ``DD-MM-YYYY``, ``YYYY/MM/DD``, ``DD-MMM-YYYY`` such as ``09-Oct-2026``,
+    and the words ``today`` and ``yesterday``, resolved in IST.
 
     Args:
         field: The argument name, named in the error message.
@@ -712,14 +952,47 @@ def normalise_date(field: str, value: Any) -> str:
         return value.strftime(_DATE_FORMAT)
 
     text = str(value or "").strip()
-    try:
-        return datetime.strptime(text, _DATE_FORMAT).strftime(_DATE_FORMAT)
-    except ValueError:
+    parsed = _parse_date(text)
+    if parsed is None:
         invalid_argument(
             field,
             f"{text!r} is not a date",
             "Use YYYY-MM-DD, for example 2026-01-15.",
         )
+    return parsed.strftime(_DATE_FORMAT)
+
+
+def history_range(
+    interval: str,
+    start_date: Any,
+    end_date: Any,
+    bars: int = DEFAULT_HISTORY_BARS,
+) -> tuple[str, str]:
+    """Resolve a history range whose dates the model may have left out.
+
+    A missing end is today in IST. A missing start is the
+    :func:`lookback_range` covering ``bars`` candles at ``interval``, ending on
+    that end date, so naming only an end date still gives a sensible window.
+
+    Args:
+        interval: The candle interval, already normalised.
+        start_date: First day, or None or an empty string for the lookback.
+        end_date: Last day, or None or an empty string for today in IST.
+        bars: Candles the default start should cover.
+
+    Returns:
+        The two dates as ``YYYY-MM-DD``.
+
+    Raises:
+        RetryAgentRun: If a given date is unparseable or the range is backwards.
+    """
+    end_given = end_date is not None and str(end_date).strip() != ""
+    end = normalise_date("end_date", end_date) if end_given else None
+    if start_date is None or str(start_date).strip() == "":
+        anchor = datetime.strptime(end, _DATE_FORMAT).date() if end else None
+        start_date, default_end = lookback_range(interval, bars, end_date=anchor)
+        end = end or default_end
+    return normalise_range(start_date, end or datetime.now(IST).strftime(_DATE_FORMAT))
 
 
 def normalise_range(start_date: Any, end_date: Any) -> tuple[str, str]:
@@ -746,6 +1019,48 @@ def normalise_range(start_date: Any, end_date: Any) -> tuple[str, str]:
     return start, end
 
 
+def _interval_alias(text: str) -> str | None:
+    """Translate a common interval spelling into OpenAlgo's own.
+
+    Args:
+        text: The stripped interval.
+
+    Returns:
+        ``D``, ``W``, ``M``, ``Nm`` or ``Nh`` for ``1d``, ``weekly``,
+        ``monthly``, ``5min``, ``2hours`` and the like, or None when the text is
+        none of them or is already in OpenAlgo's spelling.
+    """
+    if _DAILY_ALIAS.match(text):
+        alias = "D"
+    elif _WEEKLY_ALIAS.match(text):
+        alias = "W"
+    elif _MONTHLY_ALIAS.match(text):
+        alias = "M"
+    elif match := _MINUTE_ALIAS.match(text):
+        alias = f"{int(match.group(1))}m"
+    elif match := _HOUR_ALIAS.match(text):
+        alias = f"{int(match.group(1))}h"
+    else:
+        return None
+    return None if alias == text else alias
+
+
+def daily_interval(accepted: Sequence[str] | None) -> str:
+    """Pick the broker's spelling of the daily interval.
+
+    Args:
+        accepted: The intervals this broker accepts, or None when unknown.
+
+    Returns:
+        The first daily spelling the broker advertises, or ``D``, OpenAlgo's
+        own, when it advertises none of them or the list is unknown.
+    """
+    for spelling in _DAILY_SPELLINGS:
+        if accepted and spelling in accepted:
+            return spelling
+    return "D"
+
+
 def normalise_interval(
     interval: Any, source: str, accepted: list[str] | None
 ) -> tuple[str, str | None]:
@@ -753,9 +1068,12 @@ def normalise_interval(
 
     The accepted set comes from ``services.intervals_service`` through
     :class:`BrokerIntervals`, never from a list in this file, because it is per
-    broker. Two deliberate softenings: a value that differs only in case from an
-    accepted one is corrected with a notice (a model asking for ``5M`` means five
-    minutes), and the check is skipped entirely for ``source='db'``, whose
+    broker. Three deliberate softenings: a common spelling such as ``1d``,
+    ``daily``, ``5min`` or ``1hour`` is translated to OpenAlgo's own (``D``,
+    ``5m``, ``1h``) with a notice, as is ``60m`` to ``1h`` where the broker
+    offers only the latter; a value that differs only in case from an accepted
+    one is corrected with a notice (a model asking for ``5M`` means five
+    minutes); and the broker check is skipped entirely for ``source='db'``, whose
     candles come from the local Historify store and whose resolutions are the
     ones the operator downloaded rather than the ones the broker serves.
 
@@ -780,14 +1098,32 @@ def normalise_interval(
             "ones this broker accepts.",
         )
 
-    if source != "api":
+    if source == "api" and accepted and cleaned in accepted:
         return cleaned, None
 
-    if not accepted or cleaned in accepted:
+    alias = _interval_alias(cleaned)
+    alias_notice = (
+        f"The interval was read as {alias!r} rather than {cleaned!r}. OpenAlgo writes "
+        "minutes as 'm', hours as 'h', and days, weeks and months as 'D', 'W' and 'M'."
+        if alias
+        else None
+    )
+
+    if source != "api" or not accepted:
         # No list means the intervals lookup failed. This is a read-only tool,
         # so it is skipped rather than failing closed; the history service
-        # validates the interval again anyway.
-        return cleaned, None
+        # validates the interval again anyway. The aliases are OpenAlgo's own
+        # vocabulary, which the local store speaks too, so they still apply.
+        return (alias, alias_notice) if alias else (cleaned, None)
+
+    if alias and alias in accepted:
+        return alias, alias_notice
+
+    if (alias or cleaned) == "60m" and "1h" in accepted and "60m" not in accepted:
+        return "1h", (
+            f"The interval was read as '1h' rather than {cleaned!r}, because this broker "
+            "offers hourly candles as '1h' and not as '60m'."
+        )
 
     matches = [value for value in accepted if value.lower() == cleaned.lower()]
     if len(matches) == 1:
@@ -801,6 +1137,118 @@ def normalise_interval(
         f"{cleaned!r} is not one this broker accepts",
         f"Use one of: {', '.join(accepted)}.",
     )
+
+
+#: Intervals a broker without them can still be answered in, by rolling its
+#: daily candles up. Several brokers serve nothing above ``D``, and refusing a
+#: question about the weekly trend for that reason refuses something the daily
+#: candles already hold.
+ROLLUP_INTERVALS: dict[str, str] = {"W": "weekly", "M": "monthly"}
+
+
+def plan_interval(
+    interval: Any, source: str, accepted: list[str] | None
+) -> tuple[str, str | None, str | None]:
+    """Choose the interval to fetch, rolling daily candles up when the broker must.
+
+    Everything :func:`normalise_interval` accepts is accepted unchanged. The one
+    addition: a weekly or monthly request on a broker that lists neither but
+    does list a daily interval is fetched daily and rolled up by
+    :func:`roll_up_candles`, with a notice saying so, instead of being refused.
+
+    Args:
+        interval: The value the model supplied.
+        source: ``api`` or ``db``.
+        accepted: The intervals this broker accepts, or None when unknown.
+
+    Returns:
+        The interval to fetch, a notice when anything was changed, and the
+        roll-up target (``W`` or ``M``) when the fetched candles must be rolled
+        up, otherwise None.
+
+    Raises:
+        RetryAgentRun: When the interval is neither accepted nor rollable.
+    """
+    cleaned = str(interval or "").strip()
+    target = _interval_alias(cleaned) or cleaned
+    if source == "api" and accepted and target in ROLLUP_INTERVALS and target not in accepted:
+        daily = daily_interval(accepted)
+        if daily in accepted:
+            label = ROLLUP_INTERVALS[target]
+            return (
+                daily,
+                f"This broker serves no {label} candles, so {label} candles were built from "
+                "its daily ones: the open of the first day, the high and low across the "
+                "period, the close of the last day and the volume summed.",
+                target,
+            )
+    fetched, notice = normalise_interval(interval, source, accepted)
+    return fetched, notice, None
+
+
+def roll_up_candles(
+    records: Sequence[Mapping[str, Any]], columns: Mapping[str, str], target: str
+) -> list[dict[str, Any]]:
+    """Roll daily candles up into weekly (ISO week) or calendar-month candles.
+
+    Each period keeps the first day's timestamp and open, the highest high, the
+    lowest low, the last day's close, the summed volume and the last open
+    interest, under the frame's own keys so every later step reads the result
+    exactly as it reads a broker frame. A record whose timestamp cannot be read
+    is dropped rather than filed under the wrong period.
+
+    Args:
+        records: Daily candles, oldest first.
+        columns: The mapping from :func:`candle_columns`.
+        target: ``W`` or ``M``.
+
+    Returns:
+        The rolled-up candles, oldest first.
+    """
+    stamp_key = columns.get("timestamp")
+    if not stamp_key:
+        return [dict(row) for row in records]
+
+    periods: dict[tuple[int, int], list[Mapping[str, Any]]] = {}
+    for row in records:
+        seconds = epoch_seconds(row.get(stamp_key))
+        if seconds is None:
+            continue
+        day = datetime.fromtimestamp(seconds, IST).date()
+        if target == "W":
+            iso = day.isocalendar()
+            key = (iso[0], iso[1])
+        else:
+            key = (day.year, day.month)
+        periods.setdefault(key, []).append(row)
+
+    def numbers(rows: Sequence[Mapping[str, Any]], field: str) -> list[float]:
+        key = columns.get(field)
+        if not key:
+            return []
+        values = (as_number(row.get(key)) for row in rows)
+        return [value for value in values if value is not None]
+
+    rolled: list[dict[str, Any]] = []
+    for key in sorted(periods):
+        rows = periods[key]
+        first, last = rows[0], rows[-1]
+        candle: dict[str, Any] = {stamp_key: first.get(stamp_key)}
+        if "open" in columns:
+            candle[columns["open"]] = first.get(columns["open"])
+        highs, lows = numbers(rows, "high"), numbers(rows, "low")
+        if "high" in columns:
+            candle[columns["high"]] = max(highs) if highs else None
+        if "low" in columns:
+            candle[columns["low"]] = min(lows) if lows else None
+        if "close" in columns:
+            candle[columns["close"]] = last.get(columns["close"])
+        if "volume" in columns:
+            candle[columns["volume"]] = sum(numbers(rows, "volume"))
+        if "oi" in columns:
+            candle[columns["oi"]] = last.get(columns["oi"])
+        rolled.append(candle)
+    return rolled
 
 
 def pair_fields(item: Any, index: int, field: str = "symbols") -> tuple[Any, Any]:
@@ -822,7 +1270,10 @@ def pair_fields(item: Any, index: int, field: str = "symbols") -> tuple[Any, Any
         lowered = {str(key).strip().lower(): value for key, value in item.items()}
         symbol = lowered.get("symbol")
         exchange = lowered.get("exchange")
-        if symbol is None or exchange is None:
+        # An 'NSE:INFY' symbol carries its own exchange, which normalise_pair
+        # reads, so the entry needs no separate exchange field.
+        prefixed = isinstance(symbol, str) and ":" in symbol
+        if symbol is None or (exchange is None and not prefixed):
             invalid_argument(
                 field,
                 f"entry {index + 1} is missing 'symbol' or 'exchange'",
@@ -848,6 +1299,7 @@ def symbol_pairs(
     field: str = "symbols",
     limit: int = MAX_MULTIQUOTE_SYMBOLS,
     truncate: bool = False,
+    normalise: Callable[[Any, Any], tuple[str, str, list[str]]] | None = None,
 ) -> tuple[list[dict[str, str]], list[str]]:
     """Normalise a list of instruments a model passed as a tool argument.
 
@@ -882,11 +1334,17 @@ def symbol_pairs(
         try:
             raw = json.loads(raw)
         except ValueError:
-            invalid_argument(
-                field,
-                "it is a string that is not valid JSON",
-                'Pass a list of objects, for example [{"symbol": "INFY", "exchange": "NSE"}].',
-            )
+            # 'NSE:INFY, NSE:SBIN' is the other shape a model sends as text.
+            parts = [part.strip() for part in re.split(r"[,;\n]", raw) if part.strip()]
+            if not parts or not all(":" in part for part in parts):
+                invalid_argument(
+                    field,
+                    "it is a string that is neither valid JSON nor a list of EXCHANGE:SYMBOL "
+                    "entries",
+                    'Pass a list of objects, for example [{"symbol": "INFY", "exchange": "NSE"}], '
+                    "or a comma separated string such as 'NSE:INFY, NSE:SBIN'.",
+                )
+            raw = parts
     if isinstance(raw, Mapping):
         raw = [raw]
     if not isinstance(raw, (list, tuple)) or not raw:
@@ -917,7 +1375,7 @@ def symbol_pairs(
 
     for index, item in enumerate(raw):
         symbol, exchange = pair_fields(item, index, field)
-        symbol, exchange, item_notices = normalise_pair(symbol, exchange)
+        symbol, exchange, item_notices = (normalise or normalise_pair)(symbol, exchange)
         notices.extend(item_notices)
         key = (symbol, exchange)
         if key in seen:
@@ -1061,7 +1519,7 @@ class MarketToolkit(OpenAlgoToolkit):
 
     # -- tools ---------------------------------------------------------------
 
-    def get_quote(self, symbol: str, exchange: str) -> str:
+    def get_quote(self, symbol: str, exchange: str, display: bool = True) -> str:
         """Fetch the latest quote for one instrument.
 
         Use this for a single symbol. For several at once use ``get_quotes``,
@@ -1070,31 +1528,42 @@ class MarketToolkit(OpenAlgoToolkit):
         Args:
             symbol: OpenAlgo symbol, in capitals, exactly as the instrument is
                 listed. For example ``RELIANCE``, ``BANKNIFTY24APR24FUT`` or
-                ``NIFTY28MAR2420800CE``.
-            exchange: Exchange code the symbol is listed on. One of NSE, BSE
-                (equity), NFO, BFO (futures and options), CDS, BCD (currency),
-                MCX, NCDEX, NCO (commodity), CRYPTO, or the quote-only index
-                codes NSE_INDEX, BSE_INDEX, MCX_INDEX and GLOBAL_INDEX. An index
-                such as NIFTY or SENSEX is quoted on an index code, never on NSE
-                or BSE.
+                ``NIFTY28MAR2420800CE``. A bare MCX, NFO, BFO or CDS underlying
+                reads its near-month future.
+            exchange: Exchange code the symbol is listed on. One of NSE, BSE,
+                NFO, BFO, CDS, BCD, MCX, NCDEX, NCO, CRYPTO, or the quote-only
+                index codes NSE_INDEX, BSE_INDEX, MCX_INDEX and GLOBAL_INDEX. An
+                index such as NIFTY or SENSEX is quoted on an index code, never
+                on NSE or BSE.
+            display: No card when false.
 
         Returns:
             JSON carrying the last traded price, open, high, low, previous
             close, bid, ask and volume for the symbol, plus a note when the
             exchange had to be corrected to an index exchange.
         """
-        symbol, exchange, notices = normalise_pair(symbol, exchange)
-        response = self.service_call(quotes_service.get_quotes, symbol=symbol, exchange=exchange)
+        contract = normalise_contract(symbol, exchange)
+        symbol, exchange = contract.symbol, contract.exchange
+        response = read_contract(
+            self, contract, quotes_service.get_quotes, symbol=symbol, exchange=exchange
+        )
 
         payload: dict[str, Any] = {
             "symbol": symbol,
             "exchange": exchange,
             "quote": response.get("data") if isinstance(response, Mapping) else response,
         }
-        self._note(payload, notices)
-        return self._wrapped("get_quote", payload, symbol=symbol, exchange=exchange)
+        self._note(payload, list(contract.notices))
+        return snapshot_cards.show(
+            self,
+            snapshot_cards.Asked(
+                "get_quote", "quotes", {"symbol": symbol, "exchange": exchange}, contract.resolved
+            ),
+            text=self._wrapped("get_quote", payload, symbol=symbol, exchange=exchange),
+            display=display,
+        )
 
-    def get_quotes(self, symbols: list[dict[str, str]]) -> str:
+    def get_quotes(self, symbols: list[str | dict[str, str]] | str, display: bool = True) -> str:
         """Fetch the latest quote for several instruments in one call.
 
         Prefer this over repeated ``get_quote`` calls: it is a single broker
@@ -1106,16 +1575,30 @@ class MarketToolkit(OpenAlgoToolkit):
                 ``[{"symbol": "INFY", "exchange": "NSE"}, {"symbol": "NIFTY",
                 "exchange": "NSE_INDEX"}]``. Both fields are required on every
                 entry; the exchange is not inherited from the entry before it.
-                At most 50 entries per call, so split a longer watchlist into
-                batches. A plain ``"NSE:INFY"`` string is accepted in place of
-                an object.
+                At most 50 entries per call. A plain ``"NSE:INFY"`` string is
+                accepted in place of an object, and so is one comma separated
+                string of them, such as ``"NSE:INFY, NSE_INDEX:NIFTY"``. A bare
+                MCX, NFO, BFO or CDS underlying reads its near-month future.
+            display: No card when false.
 
         Returns:
             JSON with one result per requested instrument, each carrying either
             its quote or the reason that instrument failed, so a bad symbol
             costs its own row rather than the whole call.
         """
-        pairs, notices = self._pairs(symbols)
+        contracts: list[Contract] = []
+
+        def contract_pair(symbol: Any, exchange: Any) -> tuple[str, str, list[str]]:
+            contract = normalise_contract(symbol, exchange)
+            contracts.append(contract)
+            return contract.symbol, contract.exchange, list(contract.notices)
+
+        pairs, notices = symbol_pairs(
+            symbols, limit=MAX_MULTIQUOTE_SYMBOLS, normalise=contract_pair
+        )
+        unplaced = {(c.symbol, c.exchange): c for c in contracts if c.unknown or c.unreadable}
+        hints = (unplaced[pair].failure_hint(self.api_key) for pair in sorted(unplaced))
+        notices.extend(dict.fromkeys(hints))
         response = self.service_call(quotes_service.get_multiquotes, symbols=pairs)
 
         results = response.get("results") if isinstance(response, Mapping) else None
@@ -1139,9 +1622,20 @@ class MarketToolkit(OpenAlgoToolkit):
             return payload
 
         payload = fit_to_budget(build, total)
-        return self._wrapped("get_quotes", payload, count=len(pairs))
+        resolved: dict[str, NearMonth] = {}
+        for contract in contracts:
+            if contract.near is not None:
+                resolved.setdefault(contract.near.symbol, contract.near)
+        return snapshot_cards.show(
+            self,
+            snapshot_cards.Asked(
+                "get_quotes", "multi_quotes", {"symbols": pairs}, tuple(resolved.values())
+            ),
+            text=self._wrapped("get_quotes", payload, count=len(pairs)),
+            display=display,
+        )
 
-    def get_depth(self, symbol: str, exchange: str) -> str:
+    def get_depth(self, symbol: str, exchange: str, display: bool = True) -> str:
         """Fetch the order book depth for one instrument.
 
         Depth is the resting bid and ask ladder, normally five levels a side,
@@ -1151,40 +1645,53 @@ class MarketToolkit(OpenAlgoToolkit):
 
         Args:
             symbol: OpenAlgo symbol, in capitals, exactly as the instrument is
-                listed. For example ``SBIN`` or ``NIFTY28MAR2420800CE``.
+                listed. For example ``SBIN`` or ``NIFTY28MAR2420800CE``. A bare
+                MCX, NFO, BFO or CDS underlying reads its near-month future.
             exchange: Exchange code the symbol is listed on: NSE, BSE, NFO, BFO,
                 CDS, BCD, MCX, NCDEX, NCO or CRYPTO. Depth on a quote-only index
                 exchange is normally unavailable.
+            display: No card when false.
 
         Returns:
             JSON with the bid and ask ladders, total buy and sell quantity, the
             last traded price and the day's open, high, low and previous close.
         """
-        symbol, exchange, notices = normalise_pair(symbol, exchange)
-        response = self.service_call(depth_service.get_depth, symbol=symbol, exchange=exchange)
+        contract = normalise_contract(symbol, exchange)
+        symbol, exchange = contract.symbol, contract.exchange
+        response = read_contract(
+            self, contract, depth_service.get_depth, symbol=symbol, exchange=exchange
+        )
 
         payload: dict[str, Any] = {
             "symbol": symbol,
             "exchange": exchange,
             "depth": response.get("data") if isinstance(response, Mapping) else response,
         }
-        self._note(payload, notices)
-        return self._wrapped("get_depth", payload, symbol=symbol, exchange=exchange)
+        self._note(payload, list(contract.notices))
+        return snapshot_cards.show(
+            self,
+            snapshot_cards.Asked(
+                "get_depth", "depth", {"symbol": symbol, "exchange": exchange}, contract.resolved
+            ),
+            text=self._wrapped("get_depth", payload, symbol=symbol, exchange=exchange),
+            display=display,
+        )
 
     def get_history(
         self,
         symbol: str,
         exchange: str,
-        interval: str,
-        start_date: str,
-        end_date: str,
+        interval: str = "D",
+        start_date: str | None = None,
+        end_date: str | None = None,
         source: str = "api",
+        sessions: int | None = None,
+        display: bool = True,
     ) -> str:
         """Fetch historical candles for one instrument.
 
         The result is a summary of the whole range plus the most recent candles,
-        not the whole frame: a minute interval over a month is tens of thousands
-        of bars. The summary is computed over every candle in the range, so the
+        not the whole frame. The summary is computed over every candle in the range, so the
         high, the low and the volume are the real ones even when older candles
         were dropped, and the result says how many were dropped.
 
@@ -1194,7 +1701,8 @@ class MarketToolkit(OpenAlgoToolkit):
         Args:
             symbol: OpenAlgo symbol, in capitals, exactly as the instrument is
                 listed. For example ``INFY``, ``NIFTY`` or
-                ``BANKNIFTY24APR24FUT``.
+                ``BANKNIFTY24APR24FUT``. A bare MCX, NFO, BFO or CDS underlying
+                reads its near-month future.
             exchange: Exchange code the symbol is listed on: NSE, BSE, NFO, BFO,
                 CDS, BCD, MCX, NCDEX, NCO, CRYPTO, or an index code such as
                 NSE_INDEX or BSE_INDEX for an index.
@@ -1203,15 +1711,21 @@ class MarketToolkit(OpenAlgoToolkit):
                 seconds, ``1m`` to ``30m`` for minutes, ``1h`` to ``4h`` for
                 hours, and ``D``, ``W``, ``M`` for daily, weekly and monthly.
                 Case matters: ``1m`` is one minute and ``M`` is one month.
+                Defaults to ``D``.
             start_date: First day of the range, as ``YYYY-MM-DD``, for example
-                ``2026-01-15``. Inclusive, and interpreted in IST.
+                ``2026-01-15``. Inclusive, and interpreted in IST. Leave it out
+                for about the last 100 candles at ``interval`` up to
+                ``end_date``.
             end_date: Last day of the range, as ``YYYY-MM-DD``. Inclusive, and
                 interpreted in IST. It must not be before ``start_date``.
+                Defaults to today.
             source: Where the candles come from. ``api`` (the default) asks the
-                broker, which is what you want for anything current. ``db``
-                reads the local Historify store, which only holds what the
-                operator has already downloaded and answers with a download
-                instruction when it holds nothing for the request.
+                broker. ``db`` reads the local Historify store, which only holds
+                what the operator has already downloaded.
+            sessions: Keep only the last this many trading sessions of the
+                range, 1 to 60. The last week of dates with ``sessions`` 1 is
+                the latest session that traded.
+            display: No chart when false.
 
         Returns:
             JSON carrying ``summary`` (first open, last close, highest high,
@@ -1219,18 +1733,27 @@ class MarketToolkit(OpenAlgoToolkit):
             recent candles in ``candles`` oldest first with IST timestamps, and
             ``rows_total`` and ``rows_omitted`` so the count is never guessed.
         """
-        symbol, exchange, notices = normalise_pair(symbol, exchange)
+        contract = normalise_contract(symbol, exchange)
+        symbol, exchange, notices = contract.symbol, contract.exchange, list(contract.notices)
         source = normalise_source(source)
-        interval, interval_notice = normalise_interval(interval, source, self._intervals.accepted())
+        fetched, interval_notice, rollup = plan_interval(
+            interval, source, self._intervals.accepted()
+        )
         if interval_notice:
             notices.append(interval_notice)
-        start, end = normalise_range(start_date, end_date)
+        # The interval the answer is in: the roll-up target when daily candles
+        # are rolled up, so the default range is sized in weeks or months.
+        interval = rollup or fetched
+        start, end = history_range(interval, start_date, end_date)
+        kept_sessions = session_count(sessions)
 
-        response = self.service_call(
+        response = read_contract(
+            self,
+            contract,
             history_service.get_history,
             symbol=symbol,
             exchange=exchange,
-            interval=interval,
+            interval=fetched,
             start_date=start,
             end_date=end,
             source=source,
@@ -1240,8 +1763,15 @@ class MarketToolkit(OpenAlgoToolkit):
         if not isinstance(rows, list):
             rows = []
         records = [row for row in rows if isinstance(row, Mapping)]
-        total = len(records)
         columns = candle_columns(records[0]) if records else {}
+        if rollup:
+            records = roll_up_candles(records, columns, rollup)
+        if kept_sessions is not None:
+            time_key = columns.get("timestamp", "")
+            records = last_sessions(
+                records, kept_sessions, lambda row: epoch_seconds(row.get(time_key))
+            )
+        total = len(records)
         summary = summarise_candles(records, columns)
 
         def build(limit: int) -> dict[str, Any]:
@@ -1275,8 +1805,28 @@ class MarketToolkit(OpenAlgoToolkit):
             return payload
 
         payload = fit_to_budget(build, min(total, MAX_HISTORY_ROWS))
-        return self._wrapped(
+        text = self._wrapped(
             "get_history", payload, symbol=symbol, exchange=exchange, interval=interval
+        )
+        from services.agent.tools.candles_card import Candles, ChartRange, candles_spec
+        from services.agent.tools.price_reference import DailyReader
+
+        span = ChartRange(
+            symbol, exchange, interval, start, end, source, kept_sessions, contract.resolved
+        )
+
+        def chart() -> dict[str, Any] | None:
+            reader = DailyReader(
+                self.service_call,
+                symbol,
+                exchange,
+                source,
+                daily_interval(self._intervals.accepted()),
+            )
+            return candles_spec(span, Candles(records, columns, summary), reader, list(notices))
+
+        return snapshot_cards.show_chart(
+            self, tool="get_history", span=span, text=text, display=display, build=chart
         )
 
     def get_intervals(self) -> str:
@@ -1311,21 +1861,11 @@ class MarketToolkit(OpenAlgoToolkit):
                 payload["error"] = self._intervals.error
         return self._wrapped("get_intervals", payload)
 
+    def daily_spelling(self) -> str:
+        """The connected broker's spelling of the daily interval."""
+        return daily_interval(self._intervals.accepted())
+
     # -- argument handling ---------------------------------------------------
-
-    def _pairs(self, symbols: Any) -> tuple[list[dict[str, str]], list[str]]:
-        """Normalise the ``symbols`` argument of :meth:`get_quotes`.
-
-        Args:
-            symbols: Whatever the model passed.
-
-        Returns:
-            The de-duplicated pairs to request, and any notices for the result.
-
-        Raises:
-            RetryAgentRun: If the argument is not a usable list of pairs.
-        """
-        return symbol_pairs(symbols, limit=MAX_MULTIQUOTE_SYMBOLS)
 
     # -- result shaping ------------------------------------------------------
 

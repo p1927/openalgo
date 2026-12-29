@@ -16,8 +16,8 @@
  * the rest of this page lifetime to avoid noise.
  */
 
+import { API_BASE_URL } from '@/api/basePath'
 import { tryAutoReloadOnChunkError } from '@/utils/chunkReload'
-import { API_BASE_URL } from '@/api/client'
 
 interface ClientErrorPayload {
   message: string
@@ -28,7 +28,7 @@ interface ClientErrorPayload {
   level?: 'ERROR' | 'WARN'
 }
 
-const ENDPOINT = '/admin/api/errors/client'
+const ENDPOINT = `${API_BASE_URL}/admin/api/errors/client`
 const DEDUP_WINDOW_MS = 30_000
 const MAX_REPORTS_PER_MINUTE = 30
 const RECENT_TTL_MS = 60_000

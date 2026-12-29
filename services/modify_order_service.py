@@ -5,6 +5,7 @@ from typing import Any, Dict, Optional, Tuple
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, OrderModifiedEvent, OrderModifyFailedEvent
+from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.logging import get_logger
 
@@ -137,6 +138,25 @@ def modify_order_with_auth(
     try:
         # Use the dynamically imported module's function to modify the order
         response_message, status_code = broker_module.modify_order(order_data, auth_token)
+    except BrokerBusyError as e:
+        # Refused before it was sent: the broker's request queue was longer
+        # than a caller may wait under the gthread worker. Never raised under
+        # eventlet or the development server.
+        logger.warning(f"Modify not sent, broker busy: {e}")
+        error_response = {"status": "error", "message": str(e)}
+        bus.publish(
+            OrderModifyFailedEvent(
+                mode="live",
+                api_type=API_TYPE,
+                symbol=order_data.get("symbol", ""),
+                orderid=order_data.get("orderid", ""),
+                error_message=str(e),
+                request_data=order_request_data,
+                response_data=error_response,
+                api_key=original_data.get("apikey", ""),
+            )
+        )
+        return False, error_response, 429
     except Exception as e:
         logger.exception(f"Error in broker_module.modify_order: {e}")
         error_response = {
@@ -209,31 +229,31 @@ def modify_order(
     if api_key and not (auth_token and broker):
         # Check if user is in semi-auto mode (modifyorder is blocked in semi-auto)
         # BUT allow execution in analyze/sandbox mode (sandbox trading should always work)
-        from database.auth_db import get_order_mode, verify_api_key
         from database.settings_db import get_analyze_mode
+        from services.order_router_service import refuse_unless_auto
 
         # Check analyze mode first - if in analyze mode, allow execution
         if not get_analyze_mode():
-            user_id = verify_api_key(api_key)
-            if user_id:
-                order_mode = get_order_mode(user_id)
-                if order_mode == "semi_auto":
-                    error_response = {
-                        "status": "error",
-                        "message": "Modify order operation is not allowed in Semi-Auto mode. Please switch to Auto mode to modify orders.",
-                    }
-                    logger.warning(f"Modify order blocked for user {user_id} (semi-auto mode)")
-                    order_request_data = copy.deepcopy(original_data)
-                    if "apikey" in order_request_data:
-                        order_request_data.pop("apikey", None)
-                    bus.publish(OrderModifyFailedEvent(
-                        mode="live", api_type=API_TYPE,
-                        symbol=order_data.get("symbol", ""), orderid=order_data.get("orderid", ""),
-                        error_message=error_response["message"],
-                        request_data=order_request_data, response_data=error_response,
-                        api_key=api_key,
-                    ))
-                    return False, error_response, 403
+
+            def publish_refusal(error_response: dict[str, Any]) -> None:
+                order_request_data = copy.deepcopy(original_data)
+                order_request_data.pop("apikey", None)
+                bus.publish(OrderModifyFailedEvent(
+                    mode="live", api_type=API_TYPE,
+                    symbol=order_data.get("symbol", ""), orderid=order_data.get("orderid", ""),
+                    error_message=error_response["message"],
+                    request_data=order_request_data, response_data=error_response,
+                    api_key=api_key,
+                ))
+
+            refused = refuse_unless_auto(
+                api_key,
+                API_TYPE,
+                "Modify order operation is not allowed in Semi-Auto mode. Please switch to Auto mode to modify orders.",
+                publish_refusal,
+            )
+            if refused is not None:
+                return refused
 
         # Add API key to order data
         order_data["apikey"] = api_key

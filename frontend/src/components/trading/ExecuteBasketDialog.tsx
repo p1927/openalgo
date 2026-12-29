@@ -1,5 +1,15 @@
 import { CheckCircle2, Send, XCircle } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
+import {
+  CODE_TAG,
+  MICRO_LABEL,
+  PHONE_SHEET,
+  RULE,
+  SEGMENT_TRACK,
+  SHEET_BUTTON,
+  segmentClass,
+  sideChipClass,
+} from '@/components/strategy-builder/tags'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -13,16 +23,16 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
-  type BasketRow as RowState,
   contractKey,
   hasInvalidLimitPrice,
   type PriceType,
   type ProductType,
+  type BasketRow as RowState,
   roundToTick,
   rowFromLeg,
   useBasketSubmit,
 } from '@/lib/basketExecution'
-import { isLegExecutable, type StrategyLeg } from '@/lib/strategyMath'
+import { type ExecutableStrategyLeg, isLegExecutable, type StrategyLeg } from '@/lib/strategyMath'
 import { cn } from '@/lib/utils'
 
 const PRODUCT_TYPES: ProductType[] = ['NRML', 'MIS']
@@ -38,6 +48,47 @@ export interface ExecuteBasketDialogProps {
   apiKey: string
 }
 
+/**
+ * Rows for an open basket after the market data under it changed: matched to
+ * the previous rows by exact contract, so a trader's edits and deselections
+ * stay with the contract they were made on.
+ */
+function reconcileRows(previous: RowState[], legs: ExecutableStrategyLeg[]): RowState[] {
+  const previousByContract = new Map(previous.map((row) => [row.contractKey, row]))
+  return legs.map((leg) => {
+    const existing = previousByContract.get(contractKey(leg))
+    if (!existing) return rowFromLeg(leg)
+    return {
+      ...existing,
+      // These are broker-owned metadata, not user choices.
+      lotSize: leg.lotSize,
+      tickSize: leg.tickSize,
+    }
+  })
+}
+
+/**
+ * The basket's rows, reset only for a fresh open. While open, market updates
+ * reconcile by the exact contract identity so edits and deselections are never
+ * silently lost. Done while rendering, as React allows for state that follows a
+ * prop, so a fresh open never shows the previous basket for a frame.
+ */
+function useBasketRows(open: boolean, legs: ExecutableStrategyLeg[], onFreshOpen: () => void) {
+  const [rows, setRows] = useState<RowState[]>([])
+  const [synced, setSynced] = useState({ open: false, legs })
+  if (synced.open !== open || (open && synced.legs !== legs)) {
+    const isFreshOpen = open && !synced.open
+    setSynced({ open, legs })
+    if (isFreshOpen) {
+      onFreshOpen()
+      setRows(legs.map(rowFromLeg))
+    } else if (open) {
+      setRows((previous) => reconcileRows(previous, legs))
+    }
+  }
+  return [rows, setRows] as const
+}
+
 export function ExecuteBasketDialog({
   open,
   onOpenChange,
@@ -47,42 +98,14 @@ export function ExecuteBasketDialog({
   apiKey,
 }: ExecuteBasketDialogProps) {
   const executableLegs = useMemo(() => legs.filter(isLegExecutable), [legs])
-  const [rows, setRows] = useState<RowState[]>([])
   const [product, setProduct] = useState<ProductType>('NRML')
   const [pricetype, setPricetype] = useState<PriceType>('LIMIT')
   const { submitting, results, submit, reset } = useBasketSubmit()
-  const wasOpenRef = useRef(false)
-
-  // Reset only for a fresh open. While open, market updates reconcile by the
-  // exact contract identity so edits and deselections are never silently lost.
-  useEffect(() => {
-    if (!open) {
-      wasOpenRef.current = false
-      return
-    }
-    const isFreshOpen = !wasOpenRef.current
-    if (isFreshOpen) {
-      reset()
-      setProduct('NRML')
-      setPricetype('LIMIT')
-    }
-    setRows((previous) => {
-      if (isFreshOpen) return executableLegs.map(rowFromLeg)
-      const previousByContract = new Map(previous.map((row) => [row.contractKey, row]))
-      return executableLegs.map((leg) => {
-        const key = contractKey(leg)
-        const existing = previousByContract.get(key)
-        if (!existing) return rowFromLeg(leg)
-        return {
-          ...existing,
-          // These are broker-owned metadata, not user choices.
-          lotSize: leg.lotSize,
-          tickSize: leg.tickSize,
-        }
-      })
-    })
-    wasOpenRef.current = true
-  }, [open, executableLegs, reset])
+  const [rows, setRows] = useBasketRows(open, executableLegs, () => {
+    reset()
+    setProduct('NRML')
+    setPricetype('LIMIT')
+  })
 
   const updateRow = (legId: string, patch: Partial<RowState>) =>
     setRows((prev) => prev.map((r) => (r.legId === legId ? { ...r, ...patch } : r)))
@@ -107,76 +130,55 @@ export function ExecuteBasketDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className={cn('max-w-2xl', PHONE_SHEET)}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Send className="h-4 w-4" /> Execute Basket Order
+            <Send className="size-4 text-text-2" /> Execute Basket Order
           </DialogTitle>
           <DialogDescription className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-muted-foreground">Strategy</span>
+            <span className="text-text-3">Strategy</span>
             <span
-              className="rounded-md border bg-muted/40 px-2 py-0.5 font-mono text-[11px] font-semibold text-foreground"
+              className="min-w-0 rounded-sm bg-raised px-1.5 font-mono text-xs leading-5 text-foreground [overflow-wrap:anywhere]"
               title={strategyName}
             >
               {strategyName}
             </span>
-            <span className="text-muted-foreground">·</span>
-            <span className="text-muted-foreground">Exchange</span>
-            <span className="rounded-md border bg-muted/40 px-2 py-0.5 font-mono text-[11px] font-semibold text-foreground">
+            <span className="text-text-3">·</span>
+            <span className="text-text-3">Exchange</span>
+            <span className="rounded-sm bg-raised px-1.5 font-mono text-xs leading-5 text-foreground">
               {exchange}
             </span>
           </DialogDescription>
         </DialogHeader>
 
         {/* Global controls — compact inline row */}
-        <div className="flex min-w-0 max-w-full items-end gap-4 rounded-lg border bg-muted/20 p-3">
-          <div className="flex-1 space-y-1">
-            <Label className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Product Type
-            </Label>
-            <fieldset
-              aria-label="Product type"
-              className="inline-flex h-9 w-full min-w-0 overflow-hidden rounded-md border bg-background"
-            >
-              {PRODUCT_TYPES.map((p, idx) => (
+        <div className="flex min-w-0 max-w-full flex-col gap-3 sm:flex-row sm:items-end sm:gap-4">
+          <div className="min-w-0 flex-1 space-y-1">
+            <Label className={MICRO_LABEL}>Product Type</Label>
+            <fieldset aria-label="Product type" className={SEGMENT_TRACK}>
+              {PRODUCT_TYPES.map((p) => (
                 <button
                   key={p}
                   type="button"
                   aria-pressed={product === p}
                   onClick={() => setProduct(p)}
                   disabled={submitting || !!results}
-                  className={cn(
-                    'flex-1 text-xs font-semibold transition-colors',
-                    idx > 0 && 'border-l',
-                    product === p
-                      ? 'bg-primary text-primary-foreground'
-                      : 'text-muted-foreground hover:bg-muted'
-                  )}
+                  className={segmentClass(product === p)}
                 >
                   {p}
                 </button>
               ))}
             </fieldset>
           </div>
-          <div className="flex-1 space-y-1">
-            <Label className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Price Type
-            </Label>
-            <fieldset
-              aria-label="Price type"
-              className="inline-flex h-9 w-full min-w-0 overflow-hidden rounded-md border bg-background"
-            >
+          <div className="min-w-0 flex-1 space-y-1">
+            <Label className={MICRO_LABEL}>Price Type</Label>
+            <fieldset aria-label="Price type" className={SEGMENT_TRACK}>
               <button
                 type="button"
                 aria-pressed={pricetype === 'LIMIT'}
                 onClick={() => setPricetype('LIMIT')}
                 disabled={submitting || !!results}
-                className={cn(
-                  'flex-1 text-xs font-semibold transition-colors',
-                  pricetype === 'LIMIT'
-                    ? 'bg-primary text-primary-foreground'
-                    : 'text-muted-foreground hover:bg-muted'
-                )}
+                className={segmentClass(pricetype === 'LIMIT')}
               >
                 LIMIT
               </button>
@@ -185,12 +187,7 @@ export function ExecuteBasketDialog({
                 aria-pressed={pricetype === 'MARKET'}
                 onClick={() => setPricetype('MARKET')}
                 disabled={submitting || !!results}
-                className={cn(
-                  'flex-1 border-l text-xs font-semibold transition-colors',
-                  pricetype === 'MARKET'
-                    ? 'bg-primary text-primary-foreground'
-                    : 'text-muted-foreground hover:bg-muted'
-                )}
+                className={segmentClass(pricetype === 'MARKET')}
               >
                 MKT
               </button>
@@ -200,10 +197,17 @@ export function ExecuteBasketDialog({
 
         {/* Leg rows — compact rectangular grid. Symbol + side badges share
             one flex cell so the OpenAlgo symbol has the maximum possible
-            width and wraps rather than truncates on narrow viewports. */}
-        <div className="overflow-hidden rounded-lg border">
+            width and wraps rather than truncates on narrow viewports. Below
+            640 a row is two lines: the symbol, then its lot line beside the
+            Lots and Price inputs. */}
+        <div className={cn('overflow-hidden border-y', RULE)}>
           {/* Header */}
-          <div className="grid grid-cols-[32px_1fr_72px_104px] items-center gap-2 border-b bg-muted/30 px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+          <div
+            className={cn(
+              'grid grid-cols-[32px_1fr_72px_104px] items-center gap-2 border-b px-1 py-2 text-xs leading-4 font-medium tracking-[0.06em] text-text-3 uppercase max-sm:grid-cols-[32px_minmax(0,1fr)_64px_96px]',
+              RULE
+            )}
+          >
             <span className="text-center">Use</span>
             <span>Symbol</span>
             <span className="text-right">Lots</span>
@@ -212,7 +216,7 @@ export function ExecuteBasketDialog({
           {/* Body */}
           <div className="max-h-[40vh] overflow-y-auto">
             {rows.length === 0 ? (
-              <div className="p-6 text-center text-sm text-muted-foreground">
+              <div className="p-6 text-center text-sm text-text-2">
                 No active legs in the strategy.
               </div>
             ) : (
@@ -223,15 +227,14 @@ export function ExecuteBasketDialog({
                   <div
                     key={r.legId}
                     className={cn(
-                      'grid grid-cols-[32px_1fr_72px_104px] items-start gap-2 px-3 py-2 text-sm',
-                      idx !== rows.length - 1 && 'border-b',
+                      'grid grid-cols-[32px_1fr_72px_104px] items-start gap-2 px-1 py-2 text-sm max-sm:grid-cols-[32px_minmax(0,1fr)_64px_96px]',
+                      idx !== rows.length - 1 && cn('border-b', RULE),
                       !r.include && 'opacity-50',
-                      result?.status === 'success' && 'bg-emerald-500/5',
-                      result?.status === 'error' && 'bg-rose-500/5'
+                      result?.status === 'error' && 'bg-loss-soft'
                     )}
                   >
                     {/* Include */}
-                    <div className="flex h-8 items-center justify-center">
+                    <div className="flex h-8 items-center justify-center max-sm:col-start-1 max-sm:row-start-1 max-sm:h-5">
                       <Checkbox
                         aria-label={`Include ${r.symbol}`}
                         checked={r.include}
@@ -243,63 +246,50 @@ export function ExecuteBasketDialog({
                     {/* Symbol cell — side/type badges inline, full OpenAlgo
                         symbol wraps onto a second line if needed (break-all)
                         instead of truncating. */}
-                    <div className="min-w-0 flex-col">
-                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-                        <span
-                          className={cn(
-                            'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold text-white',
-                            r.action === 'BUY' ? 'bg-emerald-700' : 'bg-rose-700'
-                          )}
-                        >
+                    <div className="min-w-0 max-sm:contents">
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 max-sm:col-span-3 max-sm:col-start-2 max-sm:row-start-1">
+                        <span className={cn(sideChipClass(r.action), 'size-5')}>
                           {r.action === 'BUY' ? 'B' : 'S'}
                         </span>
                         {r.segment === 'OPTION' && r.optionType && (
-                          <span
-                            className={cn(
-                              'shrink-0 rounded px-1 py-0.5 text-[10px] font-bold text-white',
-                              r.optionType === 'CE' ? 'bg-emerald-700' : 'bg-rose-700'
-                            )}
-                          >
-                            {r.optionType}
-                          </span>
+                          <span className={CODE_TAG}>{r.optionType}</span>
                         )}
-                        {r.segment === 'FUTURE' && (
-                          <span className="shrink-0 rounded bg-sky-700 px-1 py-0.5 text-[10px] font-bold text-white">
-                            FUT
-                          </span>
-                        )}
+                        {r.segment === 'FUTURE' && <span className={CODE_TAG}>FUT</span>}
                         <span
-                          className="break-all font-mono text-xs font-semibold leading-tight"
+                          className="font-mono text-xs leading-4 font-medium break-all"
                           title={r.symbol}
                         >
                           {r.symbol}
                         </span>
                       </div>
-                      <div className="mt-0.5 text-[10px] text-muted-foreground">
-                        Lot size: {r.lotSize} · Qty: {r.lots * r.lotSize}
-                      </div>
-                      {result && (
-                        <div className="mt-0.5 flex items-center gap-1 text-[10px]">
-                          {result.status === 'success' ? (
-                            <>
-                              <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-                              <span className="truncate text-emerald-600 dark:text-emerald-400">
-                                #{result.orderid}
-                              </span>
-                            </>
-                          ) : (
-                            <>
-                              <XCircle className="h-3 w-3 text-rose-500" />
-                              <span
-                                className="truncate text-rose-600 dark:text-rose-400"
-                                title={result.message}
-                              >
-                                {result.message || 'Failed'}
-                              </span>
-                            </>
-                          )}
+                      <div className="min-w-0 max-sm:col-start-2 max-sm:row-start-2 max-sm:self-center">
+                        <div className="mt-0.5 font-mono text-xs leading-4 text-text-3">
+                          <span className="whitespace-nowrap">Lot size: {r.lotSize}</span> ·{' '}
+                          <span className="whitespace-nowrap">Qty: {r.lots * r.lotSize}</span>
                         </div>
-                      )}
+                        {result && (
+                          <div className="mt-0.5 flex items-center gap-1 text-xs leading-4">
+                            {result.status === 'success' ? (
+                              <>
+                                <CheckCircle2 className="size-3 text-profit" />
+                                <span className="min-w-0 font-mono text-profit [overflow-wrap:anywhere]">
+                                  #{result.orderid}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <XCircle className="size-3 text-loss" />
+                                <span
+                                  className="min-w-0 text-loss [overflow-wrap:anywhere]"
+                                  title={result.message}
+                                >
+                                  {result.message || 'Failed'}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     {/* Lots — user edits lots; contract qty = lots × lotSize
@@ -316,7 +306,7 @@ export function ExecuteBasketDialog({
                         })
                       }
                       disabled={submitting || !!results || !r.include}
-                      className="h-8 text-right font-mono text-xs"
+                      className="h-11 text-right font-mono text-sm max-sm:col-start-3 max-sm:row-start-2 md:h-8"
                     />
 
                     {/* Price (disabled for MARKET) — snapped to the leg's
@@ -337,13 +327,13 @@ export function ExecuteBasketDialog({
                       }}
                       disabled={submitting || !!results || pricetype !== 'LIMIT' || !r.include}
                       placeholder={pricetype === 'MARKET' ? 'MKT' : '0.00'}
-                      className="h-8 text-right font-mono text-xs"
+                      className="h-11 text-right font-mono text-sm max-sm:col-start-4 max-sm:row-start-2 md:h-8"
                     />
                     {r.price === null && (
                       <span
                         id={priceErrorId}
                         role="alert"
-                        className="text-[10px] text-rose-700 dark:text-rose-400"
+                        className="col-span-full text-xs leading-4 text-loss"
                       >
                         {r.symbol}: price is outside the supported tick range
                       </span>
@@ -355,16 +345,25 @@ export function ExecuteBasketDialog({
           </div>
         </div>
 
-        <DialogFooter className="flex-row items-center justify-between sm:justify-between">
-          <div className="text-xs text-muted-foreground">
+        <DialogFooter className="sm:items-center sm:justify-between">
+          <div className="font-mono text-xs text-text-3 max-sm:text-center">
             {includedRows.length} of {rows.length} legs selected
           </div>
-          <div className="flex items-center gap-2">
-            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+            <Button
+              variant="outline"
+              className={SHEET_BUTTON}
+              onClick={() => onOpenChange(false)}
+              disabled={submitting}
+            >
               {results ? 'Close' : 'Cancel'}
             </Button>
-            <Button onClick={handleExecute} disabled={!canSubmit || !!results} className="gap-1.5">
-              <Send className="h-3.5 w-3.5" />
+            <Button
+              className={SHEET_BUTTON}
+              onClick={handleExecute}
+              disabled={!canSubmit || !!results}
+            >
+              <Send />
               {submitting ? 'Placing…' : `Execute (${includedRows.length})`}
             </Button>
           </div>

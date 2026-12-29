@@ -118,15 +118,16 @@ another.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytz
 
 from services import history_service, quotes_service, symbol_service
-from services.agent.tools.account import CURRENCY, current_mode, looks_flat
+from services.agent.tools.account import CURRENCY, account_allowed, current_mode, looks_flat
 from services.agent.tools.base import (
     OpenAlgoToolkit,
     as_number,
@@ -141,12 +142,16 @@ from services.agent.tools.market import (
     candle_columns,
     chart_bars,
     is_listed,
-    normalise_interval,
 )
 from services.agent.tools.options import normalise_expiry, normalise_int, normalise_symbol
 from services.agent.tools.symbols import DERIVATIVE_EXCHANGES, symbol_expiry
-from services.agent.tools.viz import CALL_COLOUR, PUT_COLOUR, plotly_spec, tool_answer
-from services.agent.viz_sink import emit, no_sink_message, sink_of
+from services.agent.tools.viz import (
+    CALL_COLOUR,
+    PUT_COLOUR,
+    normalise_indicators,
+    tool_answer,
+)
+from services.agent.viz_sink import emit, not_drawn, sink_of
 from services.expiry_service import get_expiry_dates
 from services.intervals_service import get_intervals
 from services.option_greeks_service import (
@@ -177,21 +182,93 @@ __all__ = [
     "leg_symbol",
     "listed_expiries",
     "resolve_contract",
+    "premium_interval",
     "resolve_expiry",
     "resolve_underlying_exchange",
     "signed_multiplier",
+    "DEFAULT_EXPIRY_CHOICE",
+    "EXPIRY_CHOICES",
+    "choose_expiry",
+    "monthly_expiry",
+    "within_this_week",
 ]
 
 #: The renderer selector the payoff tool emits. One kind, one branch in the
-#: client's ``VizBlock``: that is the whole cost of adding a renderer. The
-#: premium series needs no new kind at all, because a line chart is what the
-#: existing ``plotly`` renderer already draws.
+#: client's ``VizBlock``: that is the whole cost of adding a renderer.
 PAYOFF_VIZ = "payoff"
+
+#: The renderer the premium series emits, which is the platform's own chart
+#: engine, the same one ``plot_price_chart`` and ``/charts`` draw with.
+#:
+#: It drew through the generic plotting renderer once, on the reasoning that a
+#: line chart needs no new kind. That was true of the line and false of
+#: everything around it. A study reads the chart's **primary** series, so a
+#: premium drawn as a plot of points can carry no study at all: asked for a
+#: supertrend on a straddle there was nothing to attach it to. Sending the
+#: combined series as the frame's bars puts it where the engine looks, and the
+#: indicator argument below then works exactly as it does on a price chart.
+PREMIUM_VIZ = "candles"
 
 #: Candle size for a premium series when the model does not name one. Five
 #: minutes is what a straddle chart opens on: fine enough to show the shape of
 #: the session, coarse enough that a full day is under eighty points.
 DEFAULT_PREMIUM_INTERVAL = "5m"
+
+#: What to draw when the asked-for candle size is not one this broker serves.
+#: One minute, because every broker that serves intraday candles at all serves
+#: these, and a premium series aggregates upward cleanly by eye.
+FALLBACK_PREMIUM_INTERVAL = "1m"
+
+
+def premium_interval(value: Any, accepted: list[str] | None) -> tuple[str, str | None]:
+    """Settle the candle size for a premium series, falling back rather than refusing.
+
+    The price chart refuses an interval the broker does not serve, which is
+    right there: the model named an instrument and can name another size for
+    it. Here it is wrong. The operator asked to see a combination, the size is
+    incidental to that question, and answering "this broker has no 3m" draws
+    nothing at all when a minute chart would have answered them.
+
+    So an unavailable size steps down to one minute and says so. What it never
+    does is silently draw something else: the notice names both sizes, because
+    a 1m chart presented as the 15m chart that was asked for is a different
+    picture of the same session.
+
+    Args:
+        value: The size the model named, or an empty value for the default.
+        accepted: The sizes this broker serves, or None when the lookup failed
+            and there is nothing to check against.
+
+    Returns:
+        The size to draw, and a notice when it is not the one asked for.
+    """
+    cleaned = str(value or "").strip() or DEFAULT_PREMIUM_INTERVAL
+    if not accepted or cleaned in accepted:
+        # No list means the intervals lookup failed. The history service
+        # validates the interval again, so this stays a read rather than
+        # failing closed on a lookup that is not the operator's problem.
+        return cleaned, None
+
+    matches = [item for item in accepted if item.lower() == cleaned.lower()]
+    if len(matches) == 1:
+        return matches[0], (
+            f"The interval was read as {matches[0]!r} rather than {cleaned!r}. Interval "
+            "names are case sensitive: 'm' is minutes and 'M' is months."
+        )
+
+    for candidate in (FALLBACK_PREMIUM_INTERVAL, DEFAULT_PREMIUM_INTERVAL):
+        if candidate in accepted:
+            return candidate, (
+                f"This broker does not serve {cleaned!r} candles, so the series was drawn at "
+                f"{candidate!r} instead. It is a different picture of the same session."
+            )
+
+    fallback = accepted[0]
+    return fallback, (
+        f"This broker does not serve {cleaned!r} candles, so the series was drawn at "
+        f"{fallback!r}, the first size it does serve."
+    )
+
 
 #: Trading sessions a premium series spans when the model does not ask for more.
 DEFAULT_PREMIUM_DAYS = 1
@@ -226,9 +303,6 @@ _LEG_SEARCH_ORDER: tuple[str, ...] = ("NFO", "BFO", "MCX", "CDS", "BCD", "NCDEX"
 _UNDERLYING_SEARCH_ORDER: tuple[str, ...] = ("NSE_INDEX", "BSE_INDEX", "NSE", "BSE", "MCX", "CDS")
 
 #: The combined series line. Deliberately neither the call nor the put colour:
-#: it is the thing being charted and the legs are context beneath it.
-_COMBINED_COLOUR = "#0ea5e9"
-
 #: A leg colour when the leg is neither a call nor a put, for example a future.
 _OTHER_LEG_COLOUR = "#a855f7"
 
@@ -254,8 +328,6 @@ _SELL = "SELL"
 _SEGMENT_OPTION = "OPTION"
 _SEGMENT_FUTURE = "FUTURE"
 
-_NO_SINK_CHART = no_sink_message("chart")
-_NO_SINK_PAYOFF = no_sink_message("payoff diagram")
 
 #: The window helpers in ``strategy_chart_service`` take a pytz zone, which is
 #: what ``straddle_chart_service`` hands them, so the fixed-leg series is framed
@@ -269,23 +341,6 @@ _MAX_HEADING_LEGS = 3
 # ---------------------------------------------------------------------------
 # Small pure helpers
 # ---------------------------------------------------------------------------
-
-
-def _ist_label(epoch: Any) -> str | None:
-    """Render a UTC epoch second as the ISO instant a Plotly date axis reads.
-
-    Args:
-        epoch: UTC epoch seconds, as every series in this file carries them.
-
-    Returns:
-        The instant in IST, to the second, or None when the value is not a
-        timestamp, in which case the point is dropped rather than placed at the
-        epoch.
-    """
-    moment = as_number(epoch)
-    if moment is None:
-        return None
-    return datetime.fromtimestamp(moment, IST).isoformat(timespec="seconds")
 
 
 def leg_entries(value: Any, field: str) -> list[Any]:
@@ -309,7 +364,7 @@ def leg_entries(value: Any, field: str) -> list[Any]:
         return []
     if isinstance(raw, str):
         text = raw.strip()
-        if text.startswith("["):
+        if text.startswith(("[", "{")):
             try:
                 raw = json.loads(text)
             except ValueError:
@@ -384,6 +439,123 @@ def leg_lots(value: Any, position: int) -> int:
     return normalise_int(value, f"legs (leg {position} lots)", 1, 100)
 
 
+#: Keys a model uses for a leg's side. ``action`` and ``transaction_type`` are
+#: the order API's own words, so a model that has just placed an order reaches
+#: for them.
+_SIDE_KEYS: tuple[str, ...] = ("side", "action", "transaction_type")
+
+#: Keys a model uses for a leg's size in units rather than lots.
+_QUANTITY_KEYS: tuple[str, ...] = ("quantity", "qty")
+
+#: One expiry parser for every toolkit: the spellings a model produces
+#: (``28NOV25``, ``28-NOV-25``, ``28 NOV 25``, ``28NOV2025``, ``2025-11-28``)
+#: all read as ``DDMMMYY``. Keywords such as ``current_month`` are resolved by
+#: the callers against the listed expiries before this is reached.
+normalise_leg_expiry = normalise_expiry
+
+
+def leg_side_and_lots(
+    entry: Any,
+    position: int,
+    lot_size: Callable[[], int | None],
+    notices: list[str],
+) -> tuple[str, int]:
+    """Read a leg's side and lot count, whatever keys the model spelled them with.
+
+    Keys are matched case-insensitively, the side may arrive as ``side``,
+    ``action`` or ``transaction_type``, and a size given as ``quantity`` is
+    converted to lots with the contract's lot size. Reading only ``side`` and
+    ``lots`` drew ``{"action": "SELL"}`` as a bought leg of one lot, silently.
+
+    Args:
+        entry: One entry of the ``legs`` argument. A string carries neither, so
+            it is a single bought lot.
+        position: Its place in the list, named in failure messages.
+        lot_size: Returns the contract's lot size from the instrument master, or
+            None when the master has none. Called only for a quantity.
+        notices: Collected notices, appended to when a null lot count defaults.
+
+    Returns:
+        The side, ``BUY`` or ``SELL``, and a whole number of lots.
+
+    Raises:
+        RetryAgentRun: For an unreadable side, a lot count out of range, or a
+            quantity that cannot be expressed in whole lots.
+    """
+    if not isinstance(entry, Mapping):
+        return _BUY, 1
+    lowered = {str(key).strip().lower(): value for key, value in entry.items()}
+    side_value = next(
+        (lowered[key] for key in _SIDE_KEYS if lowered.get(key) not in (None, "")), None
+    )
+    side = leg_side(side_value, position)
+
+    if "lots" in lowered and lowered["lots"] is not None:
+        return side, leg_lots(lowered["lots"], position)
+
+    quantity_key = next((key for key in _QUANTITY_KEYS if lowered.get(key) is not None), None)
+    if quantity_key is None:
+        if "lots" in lowered:
+            notices.append(f"Leg {position} gave no lot count, so one lot was used.")
+        return side, 1
+
+    field = f"legs (leg {position} {quantity_key})"
+    quantity = normalise_int(lowered[quantity_key], field, 1, 10_000_000)
+    size = lot_size()
+    if not size:
+        invalid_argument(
+            field,
+            "a quantity was given, but the instrument master has no lot size for this "
+            "contract, so it cannot be turned into lots",
+            "Pass 'lots' instead, for example {\"lots\": 1}.",
+        )
+    if quantity % size:
+        invalid_argument(
+            field,
+            f"{quantity} is not a whole number of lots; one lot of this contract is {size}",
+            f"Pass a multiple of {size}, or pass 'lots' instead.",
+        )
+    return side, leg_lots(quantity // size, position)
+
+
+def master_lot_size(call: Callable[..., Any], symbol: str, exchange: str) -> int | None:
+    """Read one contract's lot size from the instrument master.
+
+    Args:
+        call: The toolkit's ``service_call``.
+        symbol: The OpenAlgo symbol.
+        exchange: The exchange it lists on.
+
+    Returns:
+        The lot size, or None when the master holds no positive one.
+    """
+    payload = call(symbol_service.get_symbol_info, symbol=symbol, exchange=exchange)
+    info = payload.get("data") if isinstance(payload, Mapping) else None
+    size = as_number(info.get("lotsize")) if isinstance(info, Mapping) else None
+    return int(size) if size and size > 0 else None
+
+
+def _json_text(value: Any) -> Any:
+    """Decode a JSON object a model sent as a string, leaving anything else alone.
+
+    The list normalisers already decode a JSON array, but a single object sent
+    as text would be split on its commas. A string that is not valid JSON is
+    passed through unchanged so the normaliser's own message reports it.
+
+    Args:
+        value: The raw argument.
+
+    Returns:
+        The decoded object, or ``value`` unchanged.
+    """
+    if isinstance(value, str) and value.strip().startswith("{"):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
 def leg_symbol(entry: Any, position: int, underlying: str, expiry: str) -> tuple[str, str]:
     """Read the symbol and the exchange one leg entry names.
 
@@ -410,6 +582,11 @@ def leg_symbol(entry: Any, position: int, underlying: str, expiry: str) -> tuple
         lowered = {str(key).strip().lower(): value for key, value in entry.items()}
         symbol = str(lowered.get("symbol") or lowered.get("tradingsymbol") or "").strip().upper()
         exchange = str(lowered.get("exchange") or "").strip().upper()
+        right = str(lowered.get("option_type") or lowered.get("right") or "").strip().upper()
+        strike = as_number(lowered.get("strike"))
+        if not symbol and strike is not None and right in ("CE", "PE"):
+            # {"strike": 23850.5, "option_type": "CE"} is the shorthand as an object.
+            symbol = f"{format(strike, 'f').rstrip('0').rstrip('.')}{right}"
     elif isinstance(entry, str):
         symbol = entry.strip().upper()
     else:
@@ -645,43 +822,201 @@ def listed_expiries(call: Callable[..., Any], base: str, venue: str) -> list[str
     return [item for item in (symbol_expiry(entry) for entry in dates) if item]
 
 
+#: How the model may name an expiry without knowing the dates. Every one of
+#: these resolves against the **listed** expiries, so a tool always names a real
+#: date back rather than repeating the word it was given.
+#:
+#: This lives here because this module is the one vocabulary the option tools
+#: share. It was written twice: the live card understood "current month" while
+#: the premium chart refused it, so the same question drew a card one way and a
+#: chart another, or not at all.
+EXPIRY_CHOICES: tuple[str, ...] = (
+    "current_week",
+    "next_week",
+    "current_month",
+    "next_month",
+)
+
+#: What an unnamed expiry means. The nearest listed one, which for an index is
+#: this week and for a stock is this month.
+DEFAULT_EXPIRY_CHOICE = "current_week"
+
+#: Spellings of each choice that a model reasonably produces, including the
+#: spaced and hyphenated forms of a phrase like "current month".
+_EXPIRY_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "current_week": ("", "current_week", "nearest", "weekly", "this_week", "front", "front_week"),
+    "next_week": ("next_week", "next", "following_week"),
+    "current_month": ("current_month", "monthly", "this_month", "month", "front_month"),
+    "next_month": ("next_month", "following_month"),
+}
+
+
+def _expiry_keyword(value: Any) -> str | None:
+    """Which choice a model's wording means, or None when it named a date.
+
+    Args:
+        value: Whatever the model passed for an expiry.
+
+    Returns:
+        One of :data:`EXPIRY_CHOICES`, or None when the text is not a keyword
+        and should be read as an exact date.
+    """
+    text = str(value or "").strip().lower().replace(" ", "_").replace("-", "_")
+    for choice, spellings in _EXPIRY_SYNONYMS.items():
+        if text in spellings:
+            return choice
+    return None
+
+
+def within_this_week(expiry: str) -> bool:
+    """Whether a ``DDMMMYY`` expiry falls inside the current calendar week.
+
+    Args:
+        expiry: The expiry, as every OpenAlgo symbol spells it.
+
+    Returns:
+        True when the date is on or before the coming Sunday. An unparseable
+        date answers False, so a caller says "the nearest listed one" rather
+        than claiming a week it could not check.
+    """
+    try:
+        moment = datetime.strptime(expiry, "%d%b%y").date()
+    except ValueError:
+        return False
+    today = datetime.now(IST).date()
+    return today <= moment <= today + timedelta(days=6 - today.weekday())
+
+
+def monthly_expiry(listed: Sequence[str], *, later: bool) -> str:
+    """The last expiry listed in a contract month.
+
+    The monthly contract is the last weekly of its month, which is why this
+    groups by the month segment rather than counting entries: an index lists
+    four or five expiries a month and a stock lists one.
+
+    Args:
+        listed: The listed expiries, nearest first.
+        later: True for the month after the nearest expiry's month.
+
+    Returns:
+        The last expiry of that month, falling back to the last listed expiry
+        when the month has none.
+    """
+    months: list[str] = []
+    for entry in listed:
+        month = entry[2:]
+        if month not in months:
+            months.append(month)
+    wanted = months[1] if later and len(months) > 1 else months[0]
+    matching = [entry for entry in listed if entry[2:] == wanted]
+    return matching[-1] if matching else listed[-1]
+
+
+def choose_expiry(listed: Sequence[str], value: Any, notices: list[str]) -> str:
+    """Turn an expiry choice into one of the expiries actually listed.
+
+    "Current month" has to come out as a real date or the caller is naming a
+    contract that does not exist, so every branch picks from ``listed`` and
+    says which date it picked.
+
+    Args:
+        listed: The listed expiries in ``DDMMMYY`` form, nearest first.
+        value: The model's choice or an exact date.
+        notices: Collected notices, appended to.
+
+    Returns:
+        One of ``listed``.
+
+    Raises:
+        RetryAgentRun: If an exact date was named and is not listed.
+    """
+    keyword = _expiry_keyword(value)
+
+    if keyword == "current_week":
+        picked = listed[0]
+        if within_this_week(picked):
+            notices.append(f"{picked} is this week's expiry and was used.")
+        else:
+            # "Current week" has to come out as a contract that exists. A stock
+            # lists monthly expiries only, and this week's index expiry is
+            # behind us by Wednesday evening, so saying "the current week" back
+            # would name a date nothing trades on.
+            notices.append(
+                f"No expiry is listed inside the current week, so {picked}, the nearest "
+                "listed one, was used."
+            )
+        return picked
+
+    if keyword == "next_week":
+        picked = listed[1] if len(listed) > 1 else listed[0]
+        if picked == listed[0]:
+            notices.append(
+                f"{picked} is the only listed expiry, so the next one could not be used."
+            )
+        else:
+            notices.append(f"{picked} is the next listed expiry after {listed[0]}.")
+        return picked
+
+    if keyword in ("current_month", "next_month"):
+        picked = monthly_expiry(listed, later=keyword == "next_month")
+        notices.append(
+            f"{picked} is the last expiry listed in "
+            f"{'the following' if keyword == 'next_month' else 'the current'} contract month."
+        )
+        return picked
+
+    exact = normalise_leg_expiry(value, "expiry")
+    if exact not in listed:
+        invalid_argument(
+            "expiry",
+            f"{exact} is not a listed expiry",
+            "The listed ones are " + ", ".join(listed[:8]) + ". Pass one of those, or one "
+            f"of {', '.join(EXPIRY_CHOICES)}.",
+        )
+    return exact
+
+
 def resolve_expiry(
     call: Callable[..., Any], base: str, venue: str, value: Any, notices: list[str]
 ) -> str:
-    """Settle which expiry to price, defaulting to the nearest listed one.
+    """Settle which expiry to price, from a date or from the shared vocabulary.
 
     Resolving it here rather than making the model call ``get_expiry_dates``
     first is a whole round trip saved on the most common question this tool
-    answers.
+    answers, and an exact date still costs none: only a word like "current
+    month" needs the listed set to resolve against.
 
     Args:
         call: The toolkit's ``service_call``, so this stays a plain function
             that any toolkit can hand its own service access to.
         base: The already-normalised underlying.
         venue: The underlying's exchange.
-        value: The expiry the model named, or an empty value.
+        value: An exact ``DDMMMYY`` date, one of :data:`EXPIRY_CHOICES`, or an
+            empty value for the nearest listed expiry.
         notices: Collected notices, appended to when one is resolved here.
 
     Returns:
         The expiry in ``DDMMMYY`` form.
 
     Raises:
-        RetryAgentRun: If the underlying lists no options at all.
+        RetryAgentRun: If the underlying lists no options at all, or a named
+            date is not among them.
     """
-    text = "" if value is None else str(value).strip().upper()
-    if text:
-        return normalise_expiry(text, base, allow_embedded=False)
+    text = "" if value is None else str(value).strip()
+    if text and _expiry_keyword(text) is None:
+        # An exact date, so the listed set is not needed and the round trip to
+        # fetch it is saved. This is the common call.
+        return normalise_leg_expiry(text, "expiry_date")
 
-    nearest = next(iter(listed_expiries(call, base, venue)), None)
-    if not nearest:
+    listed = listed_expiries(call, base, venue)
+    if not listed:
         invalid_argument(
             "expiry_date",
             f"{base} lists no option expiries on {get_option_exchange(venue)}",
             "Confirm the underlying has listed options, or name the expiry explicitly in "
             "DDMMMYY form.",
         )
-    notices.append(f"{nearest} is the nearest listed expiry and was used.")
-    return nearest
+    return choose_expiry(listed, text, notices)
 
 
 def resolve_contract(
@@ -801,67 +1136,32 @@ class OptionVizToolkit(OpenAlgoToolkit):
         underlying: str = "",
         exchange: str = "",
         expiry_date: str = "",
-        legs: list[str | dict[str, str | int]] | None = None,
+        legs: list[str | dict[str, str | int | float | None]]
+        | dict[str, str | int | float | None]
+        | str
+        | None = None,
         interval: str = DEFAULT_PREMIUM_INTERVAL,
         days: int = DEFAULT_PREMIUM_DAYS,
+        indicators: list[str | dict] | dict | str | None = None,
     ) -> str:
-        """Chart the combined premium of several option legs over time.
-
-        Two different series live behind this one tool, and which you get is
-        decided by whether you name contracts. Say which one you asked for when
-        you describe the result, because they diverge as soon as spot moves:
-
-        - **Leave ``legs`` empty** and you get the **rolling ATM** straddle of
-          ``underlying``: for every candle the ATM strike is recomputed from the
-          underlying close and that straddle is priced, so the strike follows
-          spot. This is the volatility view, and it is what "the NIFTY straddle
-          today" usually means.
-        - **Name contracts in ``legs``** and you get those exact contracts,
-          summed, with the **strikes held constant**. As spot moves away from
-          the strike this becomes a directional position, which the rolling
-          series never is.
-
-        The series is built from closes and drawn as a line, deliberately. A
-        combined high is not the sum of the legs' highs: the legs move against
-        each other, so their highs happen at different moments inside one bar
-        and adding them invents a peak that never traded. Do not ask for a
-        combined candle and do not describe one.
-
-        Sensible defaults, so this usually answers in one call: the latest
-        session, five minute candles, and for the rolling series the nearest
-        listed expiry and whichever exchange the underlying is listed on. The
-        result says what was used, so correct it on a second call only if the
-        operator meant something else.
+        """Chart the combined premium of option legs over time as a line; never
+        ask for or describe a combined candle. Without ``legs``: the rolling ATM
+        straddle of ``underlying``, its strike following spot. With ``legs``: those
+        contracts summed, strikes fixed. Say which you drew.
 
         Args:
-            underlying: Underlying symbol for the rolling ATM series:
-                ``NIFTY``, ``BANKNIFTY``, ``SENSEX``, ``RELIANCE``,
-                ``CRUDEOIL``. Required when ``legs`` is empty. When ``legs`` is
-                given it is optional, and is only used to expand a shorthand leg
-                such as ``23850CE``.
-            exchange: Exchange of the **underlying**, not of the options:
-                ``NSE_INDEX`` for NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY;
-                ``BSE_INDEX`` for SENSEX, BANKEX; ``NSE`` or ``BSE`` for a
-                stock; ``MCX`` for a commodity. Leave it empty to have it looked
-                up in the instrument master, which is right almost always.
-            expiry_date: Expiry in DDMMMYY format, for example ``08SEP26``.
-                Leave it empty for the nearest listed expiry, which is looked up
-                here. Only the rolling series needs it; a named contract carries
-                its own.
-            legs: The contracts to sum, at most eight, each either an OpenAlgo
-                symbol such as ``"NIFTY08SEP2623850CE"``, an exchange-qualified
-                ``"NFO:NIFTY08SEP2623850CE"``, the shorthand ``"23850CE"`` when
-                ``underlying`` and ``expiry_date`` are set, or an object such as
-                ``{"symbol": "NIFTY08SEP2623850CE", "exchange": "NFO", "side":
-                "SELL", "lots": 1}``. ``side`` defaults to BUY, so a plain list
-                of two symbols is their sum; a sold leg is subtracted, which is
-                what makes a spread come out as a spread. A contract that is not
-                in the instrument master is refused, never guessed.
-            interval: Candle size, defaulting to ``5m``. Call ``get_intervals``
-                for the ones this broker accepts. Case matters: ``1m`` is one
-                minute and ``M`` is one month.
-            days: How many recent trading sessions the series spans, defaulting
-                to 1, which is the latest session. At most 5.
+            underlying: Such as NIFTY: needed without ``legs``, and expands a
+                shorthand leg such as "23850CE".
+            exchange: The underlying's exchange; empty to look it up.
+            expiry_date: DDMMMYY, current_week, next_week, current_month or
+                next_month; empty for the nearest.
+            legs: At most eight: symbols such as "NIFTY08SEP2623850CE", the
+                shorthand "23850CE", or objects such as {"symbol": ..., "side":
+                "SELL", "lots": 1}. A sold leg is subtracted.
+            interval: Candle size, 5m by default.
+            days: Recent sessions to span, 1 to 5.
+            indicators: At most six studies of the line, such as
+                ["supertrend", "ema:20"].
 
         Returns:
             One line naming which series was drawn, the last combined value and
@@ -869,13 +1169,18 @@ class OptionVizToolkit(OpenAlgoToolkit):
             this answer, so describe what it shows rather than listing points.
         """
         entries = leg_entries(legs, "legs")
-        interval, notice = normalise_interval(interval, "api", self._intervals.accepted())
+        interval, notice = premium_interval(interval, self._intervals.accepted())
         notices = [notice] if notice else []
         sessions = normalise_int(days, "days", 1, MAX_PREMIUM_DAYS)
+        overlays = normalise_indicators(_json_text(indicators))
 
         if entries:
-            return self._fixed_legs(entries, underlying, expiry_date, interval, sessions, notices)
-        return self._rolling_atm(underlying, exchange, expiry_date, interval, sessions, notices)
+            return self._fixed_legs(
+                entries, underlying, expiry_date, interval, sessions, overlays, notices
+            )
+        return self._rolling_atm(
+            underlying, exchange, expiry_date, interval, sessions, overlays, notices
+        )
 
     def _rolling_atm(
         self,
@@ -884,6 +1189,7 @@ class OptionVizToolkit(OpenAlgoToolkit):
         expiry_date: Any,
         interval: str,
         sessions: int,
+        overlays: Sequence[Mapping[str, Any]],
         notices: list[str],
     ) -> str:
         """Draw the rolling ATM straddle, computed by ``straddle_chart_service``.
@@ -898,6 +1204,7 @@ class OptionVizToolkit(OpenAlgoToolkit):
             expiry_date: The model's expiry, or an empty value for the nearest.
             interval: The already-checked candle size.
             sessions: How many recent trading sessions to span.
+            overlays: Studies the chart computes from the combined series.
             notices: Collected notices, appended to.
 
         Returns:
@@ -956,11 +1263,14 @@ class OptionVizToolkit(OpenAlgoToolkit):
             title=f"{base} {expiry} rolling ATM straddle, {interval}",
             subtitle=subtitle,
             axis="Straddle premium",
+            interval=interval,
+            indicators=overlays,
             source="straddle_chart_service",
             notices=notices,
         )
         if not drawn:
-            return tool_answer("plot_combined_premium", _NO_SINK_CHART, notices, underlying=base)
+            missing = not_drawn(self._sink, "chart", base)
+            return tool_answer("plot_combined_premium", missing, notices, underlying=base)
 
         last = series[-1]
         message = (
@@ -986,6 +1296,7 @@ class OptionVizToolkit(OpenAlgoToolkit):
         expiry_date: Any,
         interval: str,
         sessions: int,
+        overlays: Sequence[Mapping[str, Any]],
         notices: list[str],
     ) -> str:
         """Draw the sum of the contracts the operator named, strikes held fixed.
@@ -996,6 +1307,7 @@ class OptionVizToolkit(OpenAlgoToolkit):
             expiry_date: The model's expiry, used to expand a shorthand leg.
             interval: The already-checked candle size.
             sessions: How many recent trading sessions to span.
+            overlays: Studies the chart computes from the combined series.
             notices: Collected notices, appended to.
 
         Returns:
@@ -1004,7 +1316,7 @@ class OptionVizToolkit(OpenAlgoToolkit):
         base = str(underlying or "").strip().upper()
         shorthand_expiry = str(expiry_date or "").strip().upper()
         if shorthand_expiry:
-            shorthand_expiry = normalise_expiry(shorthand_expiry, base, allow_embedded=False)
+            shorthand_expiry = normalise_leg_expiry(shorthand_expiry, "expiry_date")
 
         legs: list[dict[str, Any]] = []
         for index, entry in enumerate(entries, start=1):
@@ -1012,17 +1324,22 @@ class OptionVizToolkit(OpenAlgoToolkit):
             symbol, exchange = leg_symbol(entry, index, base, shorthand_expiry)
             exchange = _resolve_leg_exchange(symbol, exchange, where)
             option_type = symbol[-2:] if _OPTION_SUFFIX.search(symbol) else ""
+            segment = _segment_of(symbol, where)
+            side, lots = leg_side_and_lots(
+                entry,
+                index,
+                lambda symbol=symbol, exchange=exchange: master_lot_size(
+                    self.service_call, symbol, exchange
+                ),
+                notices,
+            )
             legs.append(
                 {
                     "symbol": symbol,
                     "exchange": exchange,
-                    "segment": _segment_of(symbol, where),
-                    "side": leg_side(
-                        entry.get("side") if isinstance(entry, Mapping) else None, index
-                    ),
-                    "lots": leg_lots(
-                        entry.get("lots") if isinstance(entry, Mapping) else None, index
-                    ),
+                    "segment": segment,
+                    "side": side,
+                    "lots": lots,
                     "option_type": option_type,
                 }
             )
@@ -1122,11 +1439,14 @@ class OptionVizToolkit(OpenAlgoToolkit):
             title=f"{heading}, combined premium at {interval}",
             subtitle=subtitle,
             axis="Combined premium",
+            interval=interval,
+            indicators=overlays,
             source="history_service",
             notices=notices,
         )
         if not drawn:
-            return tool_answer("plot_combined_premium", _NO_SINK_CHART, notices)
+            missing = not_drawn(self._sink, "chart", heading)
+            return tool_answer("plot_combined_premium", missing, notices)
 
         parts = " plus ".join(
             f"{leg_label(leg)} at {format_price(seen[times[-1]])}"
@@ -1144,57 +1464,28 @@ class OptionVizToolkit(OpenAlgoToolkit):
 
     def plot_payoff(
         self,
-        legs: list[str | dict[str, str | int]] | None = None,
+        legs: list[str | dict[str, str | int | float | None]]
+        | dict[str, str | int | float | None]
+        | str
+        | None = None,
         underlying: str = "",
         expiry_date: str = "",
         include_open_positions: bool = False,
     ) -> str:
-        """Draw the payoff diagram of an option structure at expiry.
-
-        Reach for this whenever the operator asks what a structure makes or
-        loses, where it breaks even, what its maximum profit or loss is, or
-        simply "what is my payoff". Do not describe a payoff shape in prose and
-        never draw one out of characters: this tool exists so the operator sees
-        the real curve.
-
-        Two sources of legs, and they can be combined:
-
-        - **Contracts the operator named**, in ``legs``. Use this for a
-          structure they are considering.
-        - **Their own open positions.** Call with no arguments at all and the
-          position book is read: that is the right call for "what is my payoff"
-          and "show me my current risk". Set ``include_open_positions`` to add
-          the book to legs you also named.
-
-        Every number on the curve is fetched here: the lot size and tick size
-        from the instrument master, the premium from the live quote or, for a
-        held position, its own average price, the implied volatility from the
-        platform's Black-76 inversion, and the spot from the underlying's quote.
-        You supply which contracts, which side and how many, and nothing else.
-
-        Cash equity is not on the curve, because a payoff leg is an option or a
-        future. When the operator holds shares in the same underlying, the card
-        says so and so must you: a covered call charted without its shares looks
-        like a naked short call.
+        """Draw an option structure's payoff at expiry: profit and loss, breakevens,
+        maximum profit and loss. Never describe or draw a payoff in text. Name contracts
+        in ``legs``, set ``include_open_positions`` for the open positions, or both.
+        Every number on the curve is fetched here; you supply only which contracts,
+        which side and how many.
 
         Args:
-            legs: The contracts in the structure, at most eight, each either an
-                OpenAlgo symbol such as ``"NIFTY08SEP2623850CE"``, an
-                exchange-qualified ``"NFO:NIFTY08SEP2623850CE"``, the shorthand
-                ``"23850CE"`` when ``underlying`` and ``expiry_date`` are set,
-                or an object such as ``{"symbol": "NIFTY08SEP2623850CE",
-                "exchange": "NFO", "side": "SELL", "lots": 2}``. ``side``
-                defaults to BUY and ``lots`` to 1. Leave the whole argument out
-                to chart the operator's own open positions instead. A contract
-                that is not in the instrument master is refused, never guessed.
-            underlying: Optional, and only used to expand a shorthand leg such
-                as ``23850CE``. The underlying of the curve itself is read from
-                the legs.
-            expiry_date: Optional, in DDMMMYY format, and only used to expand a
-                shorthand leg.
-            include_open_positions: True to add the operator's open F&O
-                positions to the legs named above. Ignored when ``legs`` is
-                empty, because the position book is then the source anyway.
+            legs: At most eight: symbols such as "NIFTY08SEP2623850CE", the shorthand
+                "23850CE" with ``underlying`` and ``expiry_date``, or objects such as
+                {"symbol": "NIFTY08SEP2623850CE", "side": "SELL", "lots": 2} (BUY and
+                1 lot by default). A contract not in the instrument master is refused.
+            underlying: Only to expand a shorthand leg.
+            expiry_date: DDMMMYY, only to expand a shorthand leg.
+            include_open_positions: True to chart the open F&O positions.
 
         Returns:
             One line naming the structure, the spot it was priced against and
@@ -1203,18 +1494,32 @@ class OptionVizToolkit(OpenAlgoToolkit):
             listing numbers you do not have.
         """
         entries = leg_entries(legs, "legs")
+        if not entries and not include_open_positions:
+            invalid_argument(
+                "legs",
+                "it names no contracts and include_open_positions is false.",
+                "Name the contracts in legs, or set include_open_positions to true for the "
+                "open positions.",
+            )
         base = str(underlying or "").strip().upper()
         shorthand_expiry = str(expiry_date or "").strip().upper()
         if shorthand_expiry:
-            shorthand_expiry = normalise_expiry(shorthand_expiry, base, allow_embedded=False)
+            shorthand_expiry = normalise_leg_expiry(shorthand_expiry, "expiry_date")
 
         notices: list[str] = []
         excluded: list[dict[str, str]] = []
         sources = ["symbol_service", "quotes_service"]
 
-        named = self._named_legs(entries, base, shorthand_expiry)
+        named = self._named_legs(entries, base, shorthand_expiry, notices)
         held: list[dict[str, Any]] = []
-        if not named or include_open_positions:
+        if include_open_positions:
+            if not account_allowed(self.context):
+                invalid_argument(
+                    "legs",
+                    "this bot has its account tools off, so its position book is not read.",
+                    "Name the contracts of the structure in legs and leave "
+                    "include_open_positions out.",
+                )
             held = self._position_legs(excluded)
             sources.append("positionbook_service")
 
@@ -1296,7 +1601,8 @@ class OptionVizToolkit(OpenAlgoToolkit):
             source=", ".join(sources),
         )
         if not drawn:
-            return tool_answer("plot_payoff", _NO_SINK_PAYOFF, notices)
+            missing = not_drawn(self._sink, "payoff diagram", chosen[0]["base"])
+            return tool_answer("plot_payoff", missing, notices)
 
         message = (
             f"Drew the payoff at expiry for {len(resolved)} "
@@ -1314,13 +1620,16 @@ class OptionVizToolkit(OpenAlgoToolkit):
 
     # -- leg resolution ------------------------------------------------------
 
-    def _named_legs(self, entries: Sequence[Any], base: str, expiry: str) -> list[dict[str, Any]]:
+    def _named_legs(
+        self, entries: Sequence[Any], base: str, expiry: str, notices: list[str]
+    ) -> list[dict[str, Any]]:
         """Resolve the contracts the operator named against the symbol master.
 
         Args:
             entries: The raw ``legs`` entries.
             base: The call's underlying, used to expand a shorthand leg.
             expiry: The call's expiry, used to expand a shorthand leg.
+            notices: Collected notices, appended to when a leg's size defaults.
 
         Returns:
             One resolved contract per entry, carrying the master's own lot size,
@@ -1335,11 +1644,13 @@ class OptionVizToolkit(OpenAlgoToolkit):
         for index, entry in enumerate(entries, start=1):
             symbol, exchange = leg_symbol(entry, index, base, expiry)
             contract = resolve_contract(self.service_call, symbol, exchange, f"leg {index}")
-            contract["side"] = leg_side(
-                entry.get("side") if isinstance(entry, Mapping) else None, index
-            )
-            contract["lots"] = leg_lots(
-                entry.get("lots") if isinstance(entry, Mapping) else None, index
+            contract["side"], contract["lots"] = leg_side_and_lots(
+                entry,
+                index,
+                lambda contract=contract: master_lot_size(
+                    self.service_call, contract["symbol"], contract["exchange"]
+                ),
+                notices,
             )
             contract["origin"] = "named"
             legs.append(contract)
@@ -1565,24 +1876,34 @@ class OptionVizToolkit(OpenAlgoToolkit):
         title: str,
         subtitle: str,
         axis: str,
+        interval: str,
+        indicators: Sequence[Mapping[str, Any]],
         source: str,
         notices: list[str],
     ) -> bool:
         """Put one combined premium line chart on the run's sink.
 
-        The combined series is the thick line and every leg is a thin one under
-        it, so the reader can see which leg moved. The figure is a line and only
-        a line: see the module docstring for why a candle would be a lie.
+        The combined series is the frame's bars and nothing else is drawn. The
+        figure is a line and only a line: see the module docstring for why a
+        combined candle would be a lie.
+
+        The combined series travels as bars rather than as one more line
+        because a study reads the chart's primary series. Sending it any other
+        way is what made "plot the straddle with a supertrend" impossible: the
+        line was there and there was nothing for the study to attach to.
 
         Args:
             series: The aligned rows, each carrying ``time`` in epoch seconds.
             combined: The combined value per row.
             legs: One entry per leg, carrying ``label``, ``colour`` and
-                ``values`` parallel to ``series``.
+                ``values`` parallel to ``series``. Read for the summary line
+                rather than drawn.
             title: Heading shown above the chart.
             subtitle: The line under the heading that says which of the two
                 series this is.
-            axis: The y axis title.
+            axis: What the values are, for the reader.
+            interval: The candle size the series was built at.
+            indicators: Studies the chart computes from the combined series.
             source: The service the data came from.
             notices: Collected notices, appended to when points are dropped to
                 fit the frame.
@@ -1598,57 +1919,52 @@ class OptionVizToolkit(OpenAlgoToolkit):
                 "chart carries, so it starts later than the range asked for."
             )
         rows = list(series)[-keep:]
-        x = [_ist_label(row.get("time")) for row in rows]
-
-        traces: list[dict[str, Any]] = [
+        combined_values = list(combined)[-keep:]
+        bars = [
             {
-                "type": "scatter",
-                "mode": "lines",
-                "name": "Combined",
-                "x": x,
-                "y": list(combined)[-keep:],
-                "line": {"color": _COMBINED_COLOUR, "width": 2},
+                "time": int(row.get("time") or 0),
+                "open": float(value),
+                "high": float(value),
+                "low": float(value),
+                "close": float(value),
             }
+            for row, value in zip(rows, combined_values, strict=False)
+            if isinstance(value, (int, float)) and math.isfinite(float(value))
         ]
-        for leg in legs:
-            traces.append(
-                {
-                    "type": "scatter",
-                    "mode": "lines",
-                    "name": str(leg.get("label") or ""),
-                    "x": x,
-                    "y": list(leg.get("values") or [])[-keep:],
-                    "line": {"color": str(leg.get("colour") or _OTHER_LEG_COLOUR), "width": 1},
-                    "opacity": 0.65,
-                }
-            )
+        if not bars:
+            return False
 
-        spec = plotly_spec(
-            data=traces,
-            layout={
-                "margin": {"l": 56, "r": 24, "t": 48, "b": 48},
-                "xaxis": {"title": {"text": "Time (IST)"}},
-                "yaxis": {"title": {"text": axis}},
-                "legend": {"orientation": "h"},
-                "annotations": [
-                    {
-                        "x": 0,
-                        "xref": "paper",
-                        "xanchor": "left",
-                        "y": 1.12,
-                        "yref": "paper",
-                        "yanchor": "bottom",
-                        "showarrow": False,
-                        "text": subtitle,
-                        "font": {"size": 11},
-                    }
-                ],
-            },
-        )
+        # The legs are not drawn. A combined premium is one number, and the
+        # question "what is the straddle doing" is answered by that number: the
+        # individual premiums move against each other, so putting them on the
+        # same axis fills the card with two lines that cross and re-cross while
+        # the combination, the thing that was asked about, reads as the flattest
+        # of the three. `get_history` on a leg answers the other question.
+        #
+        # `legs` still arrives because the callers compute it on the way here
+        # and the summary line quotes from it.
+
+        spec: dict[str, Any] = {
+            "symbol": title,
+            "exchange": "",
+            "interval": interval,
+            # A line and only a line: see the module docstring for why a
+            # combined candle would be a lie.
+            "chart_type": "line",
+            "timezone": "Asia/Kolkata",
+            "bar_count": len(bars),
+            "bars": bars,
+            "indicators": list(indicators),
+            "value_label": axis,
+            "subtitle": subtitle,
+        }
+        if notices:
+            spec["notices"] = list(notices)
+
         return emit(
             self._sink,
             tool="plot_combined_premium",
-            kind="plotly",
+            kind=PREMIUM_VIZ,
             spec=spec,
             title=title,
             source=source,

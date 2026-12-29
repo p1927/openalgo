@@ -2,7 +2,7 @@
 Custom Chart Indicators Blueprint.
 
 Serves the user's own indicator modules from ``strategies/indicators`` to the
-/trading chart, which imports each one at runtime and hands it the charting
+/charts chart, which imports each one at runtime and hands it the charting
 library's registration API.
 
 Why they are served rather than bundled: ``frontend/dist`` is built by CI from
@@ -21,7 +21,7 @@ container rebuilds for free.
 import re
 from pathlib import Path
 
-from flask import Blueprint, jsonify, send_from_directory
+from flask import Blueprint, jsonify, request, send_from_directory
 
 from utils.logging import get_logger
 from utils.session import check_session_validity
@@ -52,7 +52,9 @@ def index():
     ``mtime`` is returned so the chart can bust the browser's module cache on
     the next load. Without it an edited indicator keeps running its previous
     version until a hard refresh, since a dynamic import of an unchanged URL is
-    served from memory.
+    served from memory. It is in microseconds, so a file saved twice within one
+    second still gets a new URL; that stays below JavaScript's largest safe
+    integer, so the chart reads it exactly.
     """
     directory = _module_dir()
     if not directory.is_dir():
@@ -63,12 +65,16 @@ def index():
         if not entry.is_file() or not _SAFE_NAME.match(entry.name):
             continue
         try:
-            modules.append({"file": entry.name, "mtime": int(entry.stat().st_mtime)})
+            modules.append({"file": entry.name, "mtime": entry.stat().st_mtime_ns // 1000})
         except OSError:
             # A file that vanished between listing and stat is not an error
             # worth failing the whole picker over.
             logger.exception("Could not stat custom indicator %s", entry.name)
-    return jsonify(modules)
+    response = jsonify(modules)
+    # Always revalidated: the list is what tells the chart a file was added,
+    # removed or edited, so a cached copy would hide exactly those changes.
+    response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 @custom_indicators_bp.route("/<path:filename>", methods=["GET"])
@@ -87,4 +93,15 @@ def module(filename: str):
     if not directory.is_dir():
         return jsonify({"error": "No indicators directory"}), 404
 
-    return send_from_directory(directory, filename, mimetype="text/javascript")
+    response = send_from_directory(directory, filename, mimetype="text/javascript")
+    # The chart asks for ``?v=<mtime>``, so the bytes behind a versioned URL
+    # never change: an edit changes the mtime and with it the URL. That makes
+    # the module safe to keep for good, and a page reload then reads a folder of
+    # hundreds of modules from the browser cache instead of fetching every one
+    # again. ``private`` because the route is behind the session. A request
+    # without a version is served fresh, so nothing unversioned goes stale.
+    if request.args.get("v"):
+        response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+    else:
+        response.headers["Cache-Control"] = "no-cache"
+    return response

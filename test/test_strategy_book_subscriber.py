@@ -59,6 +59,7 @@ class _FakeOrderPlacedEvent:
         self.exchange = exchange
         self.product = product
         self.request_data = {}
+        self.mode = "analyze"
 
 
 def test_on_order_placed_resolves_user_id_from_api_key(api_key, user_id):
@@ -79,7 +80,7 @@ def test_on_order_placed_resolves_user_id_from_api_key(api_key, user_id):
         )
     )
 
-    tag = get_order_tag(orderid)
+    tag = get_order_tag(orderid, "sandbox")
     assert tag is not None
     assert tag.user_id == user_id
     assert tag.strategy == "subscriber_test_strategy"
@@ -103,7 +104,7 @@ def test_on_order_placed_falls_back_to_request_data_user_id_without_api_key():
     event.request_data = {"user_id": "explicit-user-id"}
     on_order_placed(event)
 
-    tag = get_order_tag(orderid)
+    tag = get_order_tag(orderid, "sandbox")
     assert tag is not None
     assert tag.user_id == "explicit-user-id"
 
@@ -127,6 +128,6 @@ def test_on_order_placed_with_invalid_api_key_does_not_crash():
         )
     )
 
-    tag = get_order_tag(orderid)
+    tag = get_order_tag(orderid, "sandbox")
     assert tag is not None
     assert tag.user_id == ""

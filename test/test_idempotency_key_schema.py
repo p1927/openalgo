@@ -15,7 +15,7 @@ def test_order_key_optional_and_dropped():
 
 
 def test_basket_key_optional_and_dropped():
-    base = {"apikey": "k", "strategy": "s", "orders": []}
+    base = {"apikey": "k", "strategy": "s", "orders": [{k: v for k, v in ORDER.items() if k not in ("apikey", "strategy")}]}
     assert "idempotency_key" not in BasketOrderSchema().load(base)
     assert "idempotency_key" not in BasketOrderSchema().load({**base, "idempotency_key": "abc"})
 

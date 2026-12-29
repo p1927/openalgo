@@ -24,7 +24,9 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import subprocess
 import sys
+import types
 from pathlib import Path
 
 import httpx
@@ -96,8 +98,12 @@ REVIEWED_WRITE_SCOPE_EXCEPTIONS = frozenset({
     # money or place an order. Rationale recorded alongside its entry in
     # utils/mcp_tool_registry.py.
     "send_telegram_alert",
+    # Deliver only to a Slack or Discord webhook the owner saved and switched on at /alerts.
+    "send_slack_alert",
+    "send_discord_alert",
 })
-MAX_WRITE_SCOPE_EXCEPTIONS = 1
+MAX_WRITE_SCOPE_EXCEPTIONS = 3
+ALERT_TOOLS = sorted(REVIEWED_WRITE_SCOPE_EXCEPTIONS)
 
 
 def test_write_scope_exceptions_match_the_reviewed_contract():
@@ -165,6 +171,32 @@ def _fresh_server(env_extra: dict[str, str]):
         registry._load_mcpserver_module._module = saved_cache
 
 
+def _run_isolated(env_extra: dict[str, str], snippet: str) -> dict:
+    """Import the MCP server in a fresh process under given env vars.
+
+    Toolset filtering is evaluated at import time, so it cannot be
+    exercised by mutating os.environ in this process — the module is
+    already loaded and cached.
+    """
+    env = {**os.environ, "OPENALGO_MCP_HTTP_BOOT": "1", **env_extra}
+    code = (
+        "import sys, json;"
+        f"sys.path.insert(0, {str(PROJECT_ROOT)!r});"
+        "from utils.mcp_tool_registry import _load_mcpserver_module;"
+        "m = _load_mcpserver_module();"
+        f"{snippet}"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert proc.returncode == 0, f"subprocess failed: {proc.stderr[-2000:]}"
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
 # ---------------------------------------------------------------- drift
 
 
@@ -228,10 +260,10 @@ def test_write_tools_require_the_write_scope(server):
     """The check that actually matters: a write tool filed under a read
     scope would be callable with a read-only OAuth token.
 
-    One documented exception, matching the rationale recorded in
-    utils/mcp_tool_registry.py: send_telegram_alert has an outward side
-    effect but delivers only to the account owner's own bot, so it is
-    account-scoped rather than write-scoped. Any *other* tool that
+    Documented exceptions, matching the rationale recorded in
+    utils/mcp_tool_registry.py: the three alert tools have an outward side
+    effect but deliver only to destinations the account owner set up, so
+    they are account-scoped rather than write-scoped. Any *other* tool that
     drifts into this state fails here.
     """
     offenders = [
@@ -277,18 +309,25 @@ def test_read_scoped_tools_are_annotated_read_only(server):
         if scope not in READ_SCOPES:
             continue
         meta = server.TOOL_META[name]
-        if name == "send_telegram_alert":
+        if name in WRITE_SCOPE_EXCEPTIONS:
             # Account-scoped but has an outward side effect, so it is
             # deliberately not read-only. Asserted explicitly below.
             continue
         assert meta.read_only, f"{name} is read-scoped but not annotated read-only"
 
 
-def test_send_telegram_alert_is_not_read_only(server):
-    """It sends something outward, so read-only mode must drop it."""
-    meta = server.TOOL_META["send_telegram_alert"]
+@pytest.mark.parametrize("name", ALERT_TOOLS)
+def test_alert_tools_are_not_read_only(server, name):
+    """Each sends something outward, so read-only mode must drop it."""
+    meta = server.TOOL_META[name]
     assert not meta.read_only
     assert not meta.destructive
+
+
+@pytest.mark.parametrize("name", ALERT_TOOLS)
+def test_alert_tools_are_account_scoped(name):
+    """Not write:orders: that scope promises orders and is off on most installs."""
+    assert TOOL_SCOPES[name] == SCOPE_READ_ACCOUNT
 
 
 # ------------------------------------------------------------ descriptions
@@ -525,14 +564,17 @@ def test_all_tools_registered_by_default_in_a_fresh_load(server):
 
 
 def test_read_only_mode_drops_every_write_tool():
-    with _fresh_server({"OPENALGO_MCP_READ_ONLY": "1"}) as m:
-        registered = sorted(m.mcp._tool_manager._tools)
-        writes = [n for n, x in m.TOOL_META.items() if x.registered and not x.read_only]
-    assert writes == []
-    for name in ("place_order", "cancel_all_orders", "analyzer_toggle", "send_telegram_alert"):
-        assert name not in registered, f"{name} survived read-only mode"
-    assert "get_quote" in registered
-    assert "get_order_book" in registered
+    out = _run_isolated(
+        {"OPENALGO_MCP_READ_ONLY": "1"},
+        "print(json.dumps({"
+        "'registered': sorted(m.mcp._tool_manager._tools),"
+        "'writes': [n for n, x in m.TOOL_META.items() if x.registered and not x.read_only]}))",
+    )
+    assert out["writes"] == []
+    for name in ("place_order", "cancel_all_orders", "analyzer_toggle", *ALERT_TOOLS):
+        assert name not in out["registered"], f"{name} survived read-only mode"
+    assert "get_quote" in out["registered"]
+    assert "get_order_book" in out["registered"]
 
 
 def test_toolset_filter_narrows_registration():
@@ -702,3 +744,120 @@ def test_raw_order_tools_refuse_an_autonomous_agent_session(server, fastmcp_tool
     server.place_options_multi_order(**kwargs, vibe_session_id="human-sess")
     server.place_options_multi_order(**kwargs)
     assert len(calls) == 2 and all("vibe_session_id" not in kw for kw in calls)
+# ------------------------------------------- exchange defaults for indices
+#
+# A model asked about SENSEX calls get_quote / get_expiry_dates with the
+# symbol alone. With fixed NSE and NFO defaults both failed: SENSEX is
+# quoted on BSE_INDEX and its options trade on BFO (NIFTY is NSE_INDEX,
+# so get_quote failed for it too). These pin what reaches the SDK.
+
+
+class _RecordingClient:
+    """Stands in for the SDK client and records each call's arguments."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+
+    def quotes(self, **kwargs):
+        self.calls.append(("quotes", kwargs))
+        return {"status": "success", "data": {"ltp": 1.0}}
+
+    def expiry(self, **kwargs):
+        self.calls.append(("expiry", kwargs))
+        return {"status": "success", "data": []}
+
+
+@pytest.fixture
+def recording_client(server, monkeypatch):
+    fake = _RecordingClient()
+    monkeypatch.setattr(server, "client", fake)
+    # Fork: get_quote goes through Trade's hub capture; route it back to the recorder.
+    channel = types.ModuleType("trade_integrations.hub_capture.channel")
+    channel.get_quote = lambda symbol, fetch, policy=None: fetch(symbol)
+    market = types.ModuleType("trade_integrations.openalgo.market_data")
+    market.fetch_quote_raw = lambda symbol, exchange: fake.quotes(symbol=symbol, exchange=exchange)
+    freshness = types.ModuleType("trade_integrations.openalgo.freshness")
+    freshness.FreshnessPolicy = types.SimpleNamespace(NORMAL=None)
+    for module in (channel, market, freshness):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr(server, "_ensure_trade_stack_import", lambda: None, raising=False)
+    return fake
+
+
+@pytest.mark.parametrize(
+    "symbol, expected",
+    [
+        ("SENSEX", "BSE_INDEX"),
+        ("bankex", "BSE_INDEX"),
+        ("SENSEX50", "BSE_INDEX"),
+        ("NIFTY", "NSE_INDEX"),
+        ("BANKNIFTY", "NSE_INDEX"),
+        ("INDIAVIX", "NSE_INDEX"),
+        ("RELIANCE", "NSE"),
+        ("BSE", "NSE"),  # BSE Ltd, the NSE-listed stock, not an index
+    ],
+)
+def test_quote_without_exchange_uses_the_symbols_exchange(
+    server, recording_client, symbol, expected
+):
+    server.get_quote(symbol)
+    assert recording_client.calls == [("quotes", {"symbol": symbol.upper(), "exchange": expected})]
+
+
+def test_quote_treats_an_empty_exchange_as_omitted(server, recording_client):
+    server.get_quote("SENSEX", exchange="")
+    assert recording_client.calls[0][1]["exchange"] == "BSE_INDEX"
+
+
+@pytest.mark.parametrize(
+    "symbol, exchange, expected",
+    [("SENSEX", "nse", "NSE"), ("RELIANCE", "BSE", "BSE"), ("NIFTY", "NSE_INDEX", "NSE_INDEX")],
+)
+def test_quote_keeps_the_exchange_the_caller_named(
+    server, recording_client, symbol, exchange, expected
+):
+    server.get_quote(symbol, exchange=exchange)
+    assert recording_client.calls[0][1]["exchange"] == expected
+
+
+@pytest.mark.parametrize(
+    "symbol, expected",
+    [
+        ("SENSEX", "BFO"),
+        ("BANKEX", "BFO"),
+        ("sensex50", "BFO"),
+        ("NIFTY", "NFO"),
+        ("BANKNIFTY", "NFO"),
+        ("RELIANCE", "NFO"),
+    ],
+)
+def test_expiry_without_exchange_uses_the_underlyings_fo_exchange(
+    server, recording_client, symbol, expected
+):
+    server.get_expiry_dates(symbol)
+    assert recording_client.calls == [
+        (
+            "expiry",
+            {"symbol": symbol.upper(), "exchange": expected, "instrumenttype": "options"},
+        )
+    ]
+
+
+def test_expiry_keeps_the_exchange_the_caller_named(server, recording_client):
+    server.get_expiry_dates("CRUDEOIL", exchange="mcx", instrument_type="Futures")
+    assert recording_client.calls == [
+        ("expiry", {"symbol": "CRUDEOIL", "exchange": "MCX", "instrumenttype": "futures"})
+    ]
+
+
+@pytest.mark.parametrize(
+    "name, must_mention",
+    [("get_quote", ("BSE_INDEX", "NSE_INDEX")), ("get_expiry_dates", ("BFO", "NFO"))],
+)
+def test_exchange_is_optional_and_described(fastmcp_tools, name, must_mention):
+    """The schema and description are all a client's model sees."""
+    tool = fastmcp_tools[name]
+    assert "exchange" in tool.parameters["properties"]
+    assert "exchange" not in tool.parameters.get("required", [])
+    for code in must_mention:
+        assert code in tool.description, f"{name} description does not mention {code}"

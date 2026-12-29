@@ -115,10 +115,10 @@ def test_unreadable_symbol_count_is_not_swallowed(wired, monkeypatch) -> None:
     ],
 )
 def test_one_redirect_url_parser_for_configured_and_default_broker(monkeypatch, url, want) -> None:
-    from utils import broker_env_sync, broker_registry
+    from utils import broker_env_sync
 
     monkeypatch.setenv("REDIRECT_URL", url)
-    assert broker_env_sync.get_configured_broker() == broker_registry.get_default_broker() == want
+    assert broker_env_sync.get_configured_broker() == want
 
 
 @pytest.mark.unit

@@ -79,14 +79,8 @@ vi.mock('@/hooks/useMarketData', () => ({
 }))
 
 vi.mock('@/components/strategy-builder/PayoffChart', () => ({
-  PayoffChart: (props: {
-    belowChart?: import('react').ReactNode
-    belowSliders?: import('react').ReactNode
-  }) => (
-    <div data-testid="mock-payoff-chart">
-      {props.belowChart}
-      {props.belowSliders}
-    </div>
+  PayoffChart: (props: { belowChart?: import('react').ReactNode }) => (
+    <div data-testid="mock-payoff-chart">{props.belowChart}</div>
   ),
 }))
 vi.mock('@/components/strategy-builder/PnLTab', () => ({ PnLTab: () => null }))
@@ -226,6 +220,17 @@ async function chooseExchange(exchange: string) {
   fireEvent.click(await screen.findByRole('option', { name: exchange }))
 }
 
+/**
+ * How long a wait gets before it is called a failure.
+ *
+ * The default is one second, which is enough on a developer's machine and is
+ * not enough on a loaded runner under coverage instrumentation: the Greeks tab
+ * appears once a strategy's legs have been priced, and `npm run test:coverage`
+ * on the slowest of the three Node versions in CI has taken longer than that.
+ * The symptom is a green suite that fails roughly one run in several, always on
+ * a different test, which reads as a regression in whatever pull request
+ * happened to be open.
+ */
 const ASYNC_READY_TIMEOUT = 5_000
 const SLOW_INTEGRATION_TEST_TIMEOUT = 15_000
 
@@ -372,13 +377,9 @@ describe('StrategyBuilder live request orchestration', () => {
     await waitFor(() =>
       expect(mocks.getExpiries).toHaveBeenCalledWith('NCDEX', 'GUARSEED', 'options')
     )
-    expect(screen.getByRole('combobox', { name: 'Derivative exchange' })).toHaveTextContent(
-      'NCDEX'
-    )
+    expect(screen.getByRole('combobox', { name: 'Derivative exchange' })).toHaveTextContent('NCDEX')
     await waitFor(() =>
-      expect(screen.getByRole('combobox', { name: 'Option expiry' })).toHaveTextContent(
-        '13AUG26'
-      )
+      expect(screen.getByRole('combobox', { name: 'Option expiry' })).toHaveTextContent('13AUG26')
     )
   })
 
@@ -427,14 +428,10 @@ describe('StrategyBuilder live request orchestration', () => {
     await user.click(screen.getByRole('tab', { name: 'Multi Strike OI' }))
 
     expect(
-      mocks.strategyChartProps.some(
-        (props) => !props.underlyingSymbol || !props.underlyingExchange
-      )
+      mocks.strategyChartProps.some((props) => !props.underlyingSymbol || !props.underlyingExchange)
     ).toBe(false)
     expect(
-      mocks.multiStrikeOIProps.some(
-        (props) => !props.underlyingSymbol || !props.underlyingExchange
-      )
+      mocks.multiStrikeOIProps.some((props) => !props.underlyingSymbol || !props.underlyingExchange)
     ).toBe(false)
 
     await act(async () => {
@@ -554,7 +551,7 @@ describe('StrategyBuilder live request orchestration', () => {
     await waitFor(() => expect(mocks.getOptionChain).toHaveBeenCalledTimes(1))
 
     await chooseExpiry('18AUG26')
-    await screen.findByText('24650.00')
+    await screen.findByText('24,650.00')
 
     const staleResponse = chainFixture('NIFTY', '18AUG26')
     if (staleResponse.chain[0].ce) {
@@ -574,7 +571,9 @@ describe('StrategyBuilder live request orchestration', () => {
     expect(screen.getAllByText('₹125.00').length).toBeGreaterThan(0)
     expect(screen.queryByText('₹225.00')).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('tab', { name: 'Greeks' }))
+    await user.click(
+      await screen.findByRole('tab', { name: 'Greeks' }, { timeout: ASYNC_READY_TIMEOUT })
+    )
     const rows = await screen.findAllByRole('row')
     const row = rows.find((item) => item.textContent?.includes('24600CE'))
     expect(row).toBeDefined()
@@ -891,9 +890,15 @@ describe('StrategyBuilder live request orchestration', () => {
     await waitFor(() => expect(requests('/api/v1/optionchain')).toHaveLength(1))
 
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
-    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
-    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
 
     await waitFor(() => expect(requests('/api/v1/optionchain')).toHaveLength(2))
   })
@@ -927,12 +932,14 @@ describe('StrategyBuilder live request orchestration', () => {
     ltp = 175
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(requests('/api/v1/optionchain')).toHaveLength(2))
-    await screen.findByText('24700.00')
+    await screen.findByText('24,700.00')
     await screen.findByTitle('Current mark ₹175.00')
 
     expect(screen.getAllByText('₹125.00').length).toBeGreaterThan(0)
 
-    await user.click(screen.getByRole('tab', { name: 'Greeks' }))
+    await user.click(
+      await screen.findByRole('tab', { name: 'Greeks' }, { timeout: ASYNC_READY_TIMEOUT })
+    )
     const greekRows = await screen.findAllByRole('row')
     const positionRow = greekRows.find((row) => row.textContent?.includes('13AUG26 24600CE'))
     expect(positionRow).toBeDefined()
@@ -962,7 +969,7 @@ describe('StrategyBuilder live request orchestration', () => {
     await waitFor(() => expect(requests('/api/v1/optionchain')).toHaveLength(1))
     await chooseExchange('BFO')
     await waitFor(() => expect(requests('/api/v1/optionchain')).toHaveLength(2))
-    await screen.findByText('24600.00')
+    await screen.findByText('24,600.00')
 
     await act(async () => {
       oldExchangeChain.resolve(chainFixture('NIFTY', '13AUG26', 11_111))
@@ -970,437 +977,473 @@ describe('StrategyBuilder live request orchestration', () => {
     })
 
     await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(screen.getByText('24600.00')).toBeInTheDocument()
-    expect(screen.queryByText('11111.00')).not.toBeInTheDocument()
+    expect(screen.getByText('24,600.00')).toBeInTheDocument()
+    expect(screen.queryByText('11,111.00')).not.toBeInTheDocument()
   })
 
-  it('hydrates calendar legs from each expiry response with Greeks requested', async () => {
-    const user = userEvent.setup()
-    const farChain = chainFixture('NIFTY', '18AUG26')
-    farChain.expiry_ts = 1_797_000_000
-    farChain.server_ts = 1_786_000_100
-    farChain.forward_price = 24_880
-    farChain.underlying_ltp = 24_850
-    if (farChain.chain[0].ce) {
-      farChain.chain[0].ce.symbol = 'NIFTY18AUG2624600CE'
-      farChain.chain[0].ce.ltp = 225
-      farChain.chain[0].ce.implied_volatility = 33
-      farChain.chain[0].ce.delta = 0.44
-      farChain.chain[0].ce.gamma = 0.0012
-      farChain.chain[0].ce.theta = -8
-      farChain.chain[0].ce.vega = 9
-      farChain.chain[0].ce.lotsize = 50
-      farChain.chain[0].ce.tick_size = 0.1
-    }
-    mocks.getOptionChain.mockResolvedValue(farChain)
-
-    renderBuilder()
-    await waitForAddButton()
-    fireEvent.click(screen.getByRole('button', { name: /Neutral/ }))
-    fireEvent.click(screen.getByRole('button', { name: /Call Calendar/ }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Add Strategy' }))
-
-    await waitFor(() =>
-      expect(screen.getAllByRole('button', { name: 'Remove position' })).toHaveLength(2)
-    )
-    expect(mocks.getOptionChain).toHaveBeenCalledWith(
-      'test-api-key',
-      'NIFTY',
-      'NSE_INDEX',
-      '18AUG26',
-      20,
-      { withGreeks: true }
-    )
-    expect(screen.getAllByText('18AUG26').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('₹225.00').length).toBeGreaterThan(0)
-
-    await user.click(screen.getByRole('tab', { name: 'Greeks' }))
-    const greekRows = await screen.findAllByRole('row')
-    const farGreekRow = greekRows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
-    expect(farGreekRow).toBeDefined()
-    expect(farGreekRow).toHaveTextContent('33.00')
-    expect(farGreekRow).toHaveTextContent('22.00')
-    expect(farGreekRow).toHaveTextContent('-400.00')
-    expect(farGreekRow).toHaveTextContent('0.060000')
-    expect(farGreekRow).toHaveTextContent('450.00')
-    // Full-builder test: well under 5s on a plain run, over it under `vitest --coverage`
-    // on CI runners (Trade backlog 2026-09-11-openalgo-strategybuilder-test-timeouts).
-  }, SLOW_INTEGRATION_TEST_TIMEOUT)
-
-  it('refreshes each calendar expiry from its own option-chain Greeks response', async () => {
-    const user = userEvent.setup()
-    const intervalSpy = vi.spyOn(window, 'setInterval')
-    let farIv = 33
-    let farDelta = 0.44
-    mocks.getOptionChain.mockImplementation(
-      async (_apiKey: string, underlying: string, _exchange: string, expiry: string) => {
-        const response = chainFixture(underlying, expiry)
-        if (expiry === '18AUG26' && response.chain[0].ce) {
-          response.chain[0].ce.symbol = 'NIFTY18AUG2624600CE'
-          response.chain[0].ce.ltp = farIv === 33 ? 225 : 245
-          response.chain[0].ce.implied_volatility = farIv
-          response.chain[0].ce.delta = farDelta
-          response.chain[0].ce.gamma = farIv === 33 ? 0.0012 : 0.0015
-          response.chain[0].ce.theta = farIv === 33 ? -8 : -9
-          response.chain[0].ce.vega = farIv === 33 ? 9 : 10
-        }
-        return response
+  it(
+    'hydrates calendar legs from each expiry response with Greeks requested',
+    async () => {
+      const user = userEvent.setup()
+      const farChain = chainFixture('NIFTY', '18AUG26')
+      farChain.expiry_ts = 1_797_000_000
+      farChain.server_ts = 1_786_000_100
+      farChain.forward_price = 24_880
+      farChain.underlying_ltp = 24_850
+      if (farChain.chain[0].ce) {
+        farChain.chain[0].ce.symbol = 'NIFTY18AUG2624600CE'
+        farChain.chain[0].ce.ltp = 225
+        farChain.chain[0].ce.implied_volatility = 33
+        farChain.chain[0].ce.delta = 0.44
+        farChain.chain[0].ce.gamma = 0.0012
+        farChain.chain[0].ce.theta = -8
+        farChain.chain[0].ce.vega = 9
+        farChain.chain[0].ce.lotsize = 50
+        farChain.chain[0].ce.tick_size = 0.1
       }
-    )
+      mocks.getOptionChain.mockResolvedValue(farChain)
 
-    renderBuilder()
-    await waitForAddButton()
-    fireEvent.click(screen.getByRole('button', { name: /Neutral/ }))
-    fireEvent.click(screen.getByRole('button', { name: /Call Calendar/ }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Add Strategy' }))
+      renderBuilder()
+      await waitForAddButton()
+      fireEvent.click(screen.getByRole('button', { name: /Neutral/ }))
+      fireEvent.click(screen.getByRole('button', { name: /Call Calendar/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Add Strategy' }))
 
-    await waitFor(() =>
-      expect(screen.getAllByRole('button', { name: 'Remove position' })).toHaveLength(2)
-    )
-    await waitFor(() => expect(mocks.getOptionChain).toHaveBeenCalledTimes(1))
-    expect(mocks.getOptionChain).toHaveBeenLastCalledWith(
-      'test-api-key',
-      'NIFTY',
-      'NSE_INDEX',
-      '18AUG26',
-      20,
-      { withGreeks: true }
-    )
+      await waitFor(() =>
+        expect(screen.getAllByRole('button', { name: 'Remove position' })).toHaveLength(2)
+      )
+      expect(mocks.getOptionChain).toHaveBeenCalledWith(
+        'test-api-key',
+        'NIFTY',
+        'NSE_INDEX',
+        '18AUG26',
+        20,
+        { withGreeks: true }
+      )
+      expect(screen.getAllByText('18AUG26').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('₹225.00').length).toBeGreaterThan(0)
 
-    await user.click(screen.getByRole('tab', { name: 'Greeks' }))
-    let rows = await screen.findAllByRole('row')
-    let farRow = rows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
-    const nearRow = rows.find((row) => row.textContent?.includes('13AUG26 24600CE'))
-    expect(farRow).toHaveTextContent('33.00')
-    expect(nearRow).not.toHaveTextContent('33.00')
-    const initialFarGreeks = within(farRow as HTMLElement)
-      .getAllByRole('cell')
-      .slice(1)
-      .map((cell) => cell.textContent)
-    const initialNearGreeks = within(nearRow as HTMLElement)
-      .getAllByRole('cell')
-      .slice(1)
-      .map((cell) => cell.textContent)
-    expect(initialFarGreeks).not.toEqual(initialNearGreeks)
+      await user.click(
+        await screen.findByRole('tab', { name: 'Greeks' }, { timeout: ASYNC_READY_TIMEOUT })
+      )
+      const greekRows = await screen.findAllByRole('row')
+      const farGreekRow = greekRows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
+      expect(farGreekRow).toBeDefined()
+      expect(farGreekRow).toHaveTextContent('33.00')
+      expect(farGreekRow).toHaveTextContent('22.00')
+      expect(farGreekRow).toHaveTextContent('-400.00')
+      expect(farGreekRow).toHaveTextContent('0.060000')
+      expect(farGreekRow).toHaveTextContent('450.00')
+      // Full-builder test: well under 5s on a plain run, over it under `vitest --coverage`
+      // on CI runners (Trade backlog 2026-09-11-openalgo-strategybuilder-test-timeouts).
+    },
+    SLOW_INTEGRATION_TEST_TIMEOUT
+  )
 
-    farIv = 41
-    farDelta = 0.52
-    const supplementalTimer = intervalSpy.mock.calls
-      .filter(([, delay]) => delay === 30_000)
-      .at(-1)?.[0]
-    expect(typeof supplementalTimer).toBe('function')
-    act(() => {
-      if (typeof supplementalTimer === 'function') supplementalTimer()
-    })
+  it(
+    'refreshes each calendar expiry from its own option-chain Greeks response',
+    async () => {
+      const user = userEvent.setup()
+      const intervalSpy = vi.spyOn(window, 'setInterval')
+      let farIv = 33
+      let farDelta = 0.44
+      mocks.getOptionChain.mockImplementation(
+        async (_apiKey: string, underlying: string, _exchange: string, expiry: string) => {
+          const response = chainFixture(underlying, expiry)
+          if (expiry === '18AUG26' && response.chain[0].ce) {
+            response.chain[0].ce.symbol = 'NIFTY18AUG2624600CE'
+            response.chain[0].ce.ltp = farIv === 33 ? 225 : 245
+            response.chain[0].ce.implied_volatility = farIv
+            response.chain[0].ce.delta = farDelta
+            response.chain[0].ce.gamma = farIv === 33 ? 0.0012 : 0.0015
+            response.chain[0].ce.theta = farIv === 33 ? -8 : -9
+            response.chain[0].ce.vega = farIv === 33 ? 9 : 10
+          }
+          return response
+        }
+      )
 
-    await waitFor(() => expect(mocks.getOptionChain).toHaveBeenCalledTimes(2))
-    rows = await screen.findAllByRole('row')
-    farRow = rows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
-    expect(farRow).toHaveTextContent('41.00')
-    expect(farRow).not.toHaveTextContent('12.00')
-    const refreshedFarGreeks = within(farRow as HTMLElement)
-      .getAllByRole('cell')
-      .slice(1)
-      .map((cell) => cell.textContent)
-    expect(refreshedFarGreeks).toHaveLength(initialFarGreeks.length)
-    refreshedFarGreeks.forEach((value, index) => {
-      expect(value).not.toBe(initialFarGreeks[index])
-    })
+      renderBuilder()
+      await waitForAddButton()
+      fireEvent.click(screen.getByRole('button', { name: /Neutral/ }))
+      fireEvent.click(screen.getByRole('button', { name: /Call Calendar/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Add Strategy' }))
 
-    farIv = 47
-    farDelta = 0.57
-    await user.click(screen.getByRole('button', { name: 'Refresh' }))
-    await waitFor(() => expect(mocks.getOptionChain).toHaveBeenCalledTimes(3))
-    rows = await screen.findAllByRole('row')
-    farRow = rows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
-    expect(farRow).toHaveTextContent('47.00')
+      await waitFor(() =>
+        expect(screen.getAllByRole('button', { name: 'Remove position' })).toHaveLength(2)
+      )
+      await waitFor(() => expect(mocks.getOptionChain).toHaveBeenCalledTimes(1))
+      expect(mocks.getOptionChain).toHaveBeenLastCalledWith(
+        'test-api-key',
+        'NIFTY',
+        'NSE_INDEX',
+        '18AUG26',
+        20,
+        { withGreeks: true }
+      )
 
-    farIv = 53
-    farDelta = 0.61
-    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
-    act(() => document.dispatchEvent(new Event('visibilitychange')))
-    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
-    act(() => document.dispatchEvent(new Event('visibilitychange')))
-
-    await waitFor(() => expect(mocks.getOptionChain).toHaveBeenCalledTimes(4))
-    rows = await screen.findAllByRole('row')
-    farRow = rows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
-    expect(farRow).toHaveTextContent('53.00')
-  }, SLOW_INTEGRATION_TEST_TIMEOUT)
-
-  it('recalculates a supplemental-expiry leg from its exact WebSocket contract and parity ticks', async () => {
-    const user = userEvent.setup()
-    const farChain = chainFixture('NIFTY', '18AUG26')
-    farChain.expiry_ts = 1_786_900_000
-    farChain.server_ts = 1_786_000_000
-    farChain.forward_price = 24_620
-    farChain.atm_strike = 24_500
-    if (farChain.chain[0].ce) {
-      farChain.chain[0].ce.symbol = 'NIFTY18AUG2624600CE'
-      farChain.chain[0].ce.ltp = 225
-      farChain.chain[0].ce.implied_volatility = 33
-      farChain.chain[0].ce.delta = 0.44
-      farChain.chain[0].ce.gamma = 0.0012
-      farChain.chain[0].ce.theta = -8
-      farChain.chain[0].ce.vega = 9
-    }
-    if (farChain.chain[0].pe) {
-      farChain.chain[0].pe.symbol = 'NIFTY18AUG2624600PE'
-      farChain.chain[0].pe.ltp = 105
-    }
-    farChain.chain.push({
-      strike: 24_500,
-      ce: option('NIFTY18AUG2624500CE', 260),
-      pe: option('NIFTY18AUG2624500PE', 140),
-    })
-    mocks.getOptionChain.mockResolvedValue(farChain)
-
-    const view = renderBuilder()
-    await waitForAddButton()
-    fireEvent.click(screen.getByRole('button', { name: /Neutral/ }))
-    fireEvent.click(screen.getByRole('button', { name: /Call Calendar/ }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Add Strategy' }))
-    await waitFor(() =>
-      expect(screen.getAllByRole('button', { name: 'Remove position' })).toHaveLength(2)
-    )
-
-    await user.click(screen.getByRole('tab', { name: 'Greeks' }))
-    let rows = await screen.findAllByRole('row')
-    let farRow = rows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
-    const initialGreeks = within(farRow as HTMLElement)
-      .getAllByRole('cell')
-      .slice(1)
-      .map((cell) => cell.textContent)
-
-    mocks.marketConnected = true
-    mocks.marketAuthenticated = true
-    mocks.marketConnectionEpoch = 1
-    mocks.marketData = new Map([
-      [
-        'NFO:NIFTY18AUG2624600CE',
-        {
-          exchange: 'NFO',
-          symbol: 'NIFTY18AUG2624600CE',
-          lastUpdate: 1_786_000_099_000,
-          updateSource: 'rest' as const,
-          data: { ltp: 999 },
-        },
-      ],
-    ])
-    view.rerender(
-      <MemoryRouter initialEntries={['/strategybuilder']}>
-        <StrategyBuilder />
-      </MemoryRouter>
-    )
-    rows = await screen.findAllByRole('row')
-    farRow = rows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
-    expect(
-      within(farRow as HTMLElement)
+      await user.click(
+        await screen.findByRole('tab', { name: 'Greeks' }, { timeout: ASYNC_READY_TIMEOUT })
+      )
+      let rows = await screen.findAllByRole('row')
+      let farRow = rows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
+      const nearRow = rows.find((row) => row.textContent?.includes('13AUG26 24600CE'))
+      expect(farRow).toHaveTextContent('33.00')
+      expect(nearRow).not.toHaveTextContent('33.00')
+      const initialFarGreeks = within(farRow as HTMLElement)
         .getAllByRole('cell')
         .slice(1)
         .map((cell) => cell.textContent)
-    ).toEqual(initialGreeks)
+      const initialNearGreeks = within(nearRow as HTMLElement)
+        .getAllByRole('cell')
+        .slice(1)
+        .map((cell) => cell.textContent)
+      expect(initialFarGreeks).not.toEqual(initialNearGreeks)
 
-    mocks.marketData = new Map([
-      [
-        'NFO:NIFTY18AUG2624600CE',
-        {
-          exchange: 'NFO',
-          symbol: 'NIFTY18AUG2624600CE',
-          lastUpdate: 1_786_000_100_000,
-          updateSource: 'websocket' as const,
-          connectionEpoch: 1,
-          data: {
-            ltp: 250,
-            depth: {
-              buy: [{ price: 249, quantity: 75 }],
-              sell: [{ price: 251, quantity: 75 }],
-            },
-          },
-        },
-      ],
-      [
-        'NFO:NIFTY18AUG2624500CE',
-        {
-          exchange: 'NFO',
-          symbol: 'NIFTY18AUG2624500CE',
-          lastUpdate: 1_786_000_100_000,
-          updateSource: 'websocket' as const,
-          connectionEpoch: 1,
-          data: {
-            ltp: 280,
-            depth: {
-              buy: [{ price: 279, quantity: 75 }],
-              sell: [{ price: 281, quantity: 75 }],
-            },
-          },
-        },
-      ],
-      [
-        'NFO:NIFTY18AUG2624500PE',
-        {
-          exchange: 'NFO',
-          symbol: 'NIFTY18AUG2624500PE',
-          lastUpdate: 1_786_000_100_000,
-          updateSource: 'websocket' as const,
-          connectionEpoch: 1,
-          data: {
-            ltp: 130,
-            depth: {
-              buy: [{ price: 129, quantity: 75 }],
-              sell: [{ price: 131, quantity: 75 }],
-            },
-          },
-        },
-      ],
-    ])
-    view.rerender(
-      <MemoryRouter initialEntries={['/strategybuilder']}>
-        <StrategyBuilder />
-      </MemoryRouter>
-    )
+      farIv = 41
+      farDelta = 0.52
+      const supplementalTimer = intervalSpy.mock.calls
+        .filter(([, delay]) => delay === 30_000)
+        .at(-1)?.[0]
+      expect(typeof supplementalTimer).toBe('function')
+      act(() => {
+        if (typeof supplementalTimer === 'function') supplementalTimer()
+      })
 
-    await waitFor(() =>
+      await waitFor(() => expect(mocks.getOptionChain).toHaveBeenCalledTimes(2))
+      rows = await screen.findAllByRole('row')
+      farRow = rows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
+      expect(farRow).toHaveTextContent('41.00')
+      expect(farRow).not.toHaveTextContent('12.00')
+      const refreshedFarGreeks = within(farRow as HTMLElement)
+        .getAllByRole('cell')
+        .slice(1)
+        .map((cell) => cell.textContent)
+      expect(refreshedFarGreeks).toHaveLength(initialFarGreeks.length)
+      refreshedFarGreeks.forEach((value, index) => {
+        expect(value).not.toBe(initialFarGreeks[index])
+      })
+
+      farIv = 47
+      farDelta = 0.57
+      await user.click(screen.getByRole('button', { name: 'Refresh' }))
+      await waitFor(() => expect(mocks.getOptionChain).toHaveBeenCalledTimes(3))
+      rows = await screen.findAllByRole('row')
+      farRow = rows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
+      expect(farRow).toHaveTextContent('47.00')
+
+      farIv = 53
+      farDelta = 0.61
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+
+      await waitFor(() => expect(mocks.getOptionChain).toHaveBeenCalledTimes(4))
+      rows = await screen.findAllByRole('row')
+      farRow = rows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
+      expect(farRow).toHaveTextContent('53.00')
+    },
+    SLOW_INTEGRATION_TEST_TIMEOUT
+  )
+
+  it(
+    'recalculates a supplemental-expiry leg from its exact WebSocket contract and parity ticks',
+    async () => {
+      const user = userEvent.setup()
+      const farChain = chainFixture('NIFTY', '18AUG26')
+      farChain.expiry_ts = 1_786_900_000
+      farChain.server_ts = 1_786_000_000
+      farChain.forward_price = 24_620
+      farChain.atm_strike = 24_500
+      if (farChain.chain[0].ce) {
+        farChain.chain[0].ce.symbol = 'NIFTY18AUG2624600CE'
+        farChain.chain[0].ce.ltp = 225
+        farChain.chain[0].ce.implied_volatility = 33
+        farChain.chain[0].ce.delta = 0.44
+        farChain.chain[0].ce.gamma = 0.0012
+        farChain.chain[0].ce.theta = -8
+        farChain.chain[0].ce.vega = 9
+      }
+      if (farChain.chain[0].pe) {
+        farChain.chain[0].pe.symbol = 'NIFTY18AUG2624600PE'
+        farChain.chain[0].pe.ltp = 105
+      }
+      farChain.chain.push({
+        strike: 24_500,
+        ce: option('NIFTY18AUG2624500CE', 260),
+        pe: option('NIFTY18AUG2624500PE', 140),
+      })
+      mocks.getOptionChain.mockResolvedValue(farChain)
+
+      const view = renderBuilder()
+      await waitForAddButton()
+      fireEvent.click(screen.getByRole('button', { name: /Neutral/ }))
+      fireEvent.click(screen.getByRole('button', { name: /Call Calendar/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Add Strategy' }))
+      await waitFor(() =>
+        expect(screen.getAllByRole('button', { name: 'Remove position' })).toHaveLength(2)
+      )
+
+      await user.click(
+        await screen.findByRole('tab', { name: 'Greeks' }, { timeout: ASYNC_READY_TIMEOUT })
+      )
+      let rows = await screen.findAllByRole('row')
+      let farRow = rows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
+      const initialGreeks = within(farRow as HTMLElement)
+        .getAllByRole('cell')
+        .slice(1)
+        .map((cell) => cell.textContent)
+
+      mocks.marketConnected = true
+      mocks.marketAuthenticated = true
+      mocks.marketConnectionEpoch = 1
+      mocks.marketData = new Map([
+        [
+          'NFO:NIFTY18AUG2624600CE',
+          {
+            exchange: 'NFO',
+            symbol: 'NIFTY18AUG2624600CE',
+            lastUpdate: 1_786_000_099_000,
+            updateSource: 'rest' as const,
+            data: { ltp: 999 },
+          },
+        ],
+      ])
+      view.rerender(
+        <MemoryRouter initialEntries={['/strategybuilder']}>
+          <StrategyBuilder />
+        </MemoryRouter>
+      )
+      rows = await screen.findAllByRole('row')
+      farRow = rows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
       expect(
-        mocks.marketSubscriptions.some(
-          (symbols) =>
-            symbols.some(
-              (item) => item.exchange === 'NFO' && item.symbol === 'NIFTY18AUG2624600CE'
-            ) &&
-            symbols.some(
-              (item) => item.exchange === 'NFO' && item.symbol === 'NIFTY18AUG2624500CE'
-            ) &&
-            symbols.some(
-              (item) => item.exchange === 'NFO' && item.symbol === 'NIFTY18AUG2624500PE'
-            )
-        )
-      ).toBe(true)
-    )
-    rows = await screen.findAllByRole('row')
-    farRow = rows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
-    const liveGreeks = within(farRow as HTMLElement)
-      .getAllByRole('cell')
-      .slice(1)
-      .map((cell) => cell.textContent)
-    expect(liveGreeks).toHaveLength(initialGreeks.length)
-    liveGreeks.forEach((value, index) => {
-      expect(value).not.toBe(initialGreeks[index])
-    })
-  }, SLOW_INTEGRATION_TEST_TIMEOUT)
+        within(farRow as HTMLElement)
+          .getAllByRole('cell')
+          .slice(1)
+          .map((cell) => cell.textContent)
+      ).toEqual(initialGreeks)
 
-  it('does not show a prior contract Greek snapshot after editing a calendar leg', async () => {
-    const user = userEvent.setup()
-    const farChain = chainFixture('NIFTY', '18AUG26')
-    if (farChain.chain[0].ce) {
-      farChain.chain[0].ce.symbol = 'NIFTY18AUG2624600CE'
-      farChain.chain[0].ce.implied_volatility = 33
-      farChain.chain[0].ce.delta = 0.44
-      farChain.chain[0].ce.gamma = 0.0012
-      farChain.chain[0].ce.theta = -8
-      farChain.chain[0].ce.vega = 9
-    }
-    mocks.getOptionChain.mockResolvedValue(farChain)
+      mocks.marketData = new Map([
+        [
+          'NFO:NIFTY18AUG2624600CE',
+          {
+            exchange: 'NFO',
+            symbol: 'NIFTY18AUG2624600CE',
+            lastUpdate: 1_786_000_100_000,
+            updateSource: 'websocket' as const,
+            connectionEpoch: 1,
+            data: {
+              ltp: 250,
+              depth: {
+                buy: [{ price: 249, quantity: 75 }],
+                sell: [{ price: 251, quantity: 75 }],
+              },
+            },
+          },
+        ],
+        [
+          'NFO:NIFTY18AUG2624500CE',
+          {
+            exchange: 'NFO',
+            symbol: 'NIFTY18AUG2624500CE',
+            lastUpdate: 1_786_000_100_000,
+            updateSource: 'websocket' as const,
+            connectionEpoch: 1,
+            data: {
+              ltp: 280,
+              depth: {
+                buy: [{ price: 279, quantity: 75 }],
+                sell: [{ price: 281, quantity: 75 }],
+              },
+            },
+          },
+        ],
+        [
+          'NFO:NIFTY18AUG2624500PE',
+          {
+            exchange: 'NFO',
+            symbol: 'NIFTY18AUG2624500PE',
+            lastUpdate: 1_786_000_100_000,
+            updateSource: 'websocket' as const,
+            connectionEpoch: 1,
+            data: {
+              ltp: 130,
+              depth: {
+                buy: [{ price: 129, quantity: 75 }],
+                sell: [{ price: 131, quantity: 75 }],
+              },
+            },
+          },
+        ],
+      ])
+      view.rerender(
+        <MemoryRouter initialEntries={['/strategybuilder']}>
+          <StrategyBuilder />
+        </MemoryRouter>
+      )
 
-    renderBuilder()
-    await waitForAddButton()
-    fireEvent.click(screen.getByRole('button', { name: /Neutral/ }))
-    fireEvent.click(screen.getByRole('button', { name: /Call Calendar/ }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Add Strategy' }))
-    await waitFor(() =>
-      expect(screen.getAllByRole('button', { name: 'Edit position' })).toHaveLength(2)
-    )
+      await waitFor(() =>
+        expect(
+          mocks.marketSubscriptions.some(
+            (symbols) =>
+              symbols.some(
+                (item) => item.exchange === 'NFO' && item.symbol === 'NIFTY18AUG2624600CE'
+              ) &&
+              symbols.some(
+                (item) => item.exchange === 'NFO' && item.symbol === 'NIFTY18AUG2624500CE'
+              ) &&
+              symbols.some(
+                (item) => item.exchange === 'NFO' && item.symbol === 'NIFTY18AUG2624500PE'
+              )
+          )
+        ).toBe(true)
+      )
+      rows = await screen.findAllByRole('row')
+      farRow = rows.find((row) => row.textContent?.includes('18AUG26 24600CE'))
+      const liveGreeks = within(farRow as HTMLElement)
+        .getAllByRole('cell')
+        .slice(1)
+        .map((cell) => cell.textContent)
+      expect(liveGreeks).toHaveLength(initialGreeks.length)
+      liveGreeks.forEach((value, index) => {
+        expect(value).not.toBe(initialGreeks[index])
+      })
+    },
+    SLOW_INTEGRATION_TEST_TIMEOUT
+  )
 
-    await user.click(screen.getAllByRole('button', { name: 'Edit position' })[1])
-    const dialog = await screen.findByRole('dialog', { name: 'Edit Position' })
-    const optionType = within(dialog).getAllByRole('combobox')[2]
-    fireEvent.keyDown(optionType, { key: 'ArrowDown' })
-    fireEvent.click(await screen.findByRole('option', { name: 'PE' }))
-    await user.click(within(dialog).getByRole('button', { name: 'Modify' }))
+  it(
+    'does not show a prior contract Greek snapshot after editing a calendar leg',
+    async () => {
+      const user = userEvent.setup()
+      const farChain = chainFixture('NIFTY', '18AUG26')
+      if (farChain.chain[0].ce) {
+        farChain.chain[0].ce.symbol = 'NIFTY18AUG2624600CE'
+        farChain.chain[0].ce.implied_volatility = 33
+        farChain.chain[0].ce.delta = 0.44
+        farChain.chain[0].ce.gamma = 0.0012
+        farChain.chain[0].ce.theta = -8
+        farChain.chain[0].ce.vega = 9
+      }
+      mocks.getOptionChain.mockResolvedValue(farChain)
 
-    await user.click(screen.getByRole('tab', { name: 'Greeks' }))
-    const rows = await screen.findAllByRole('row')
-    const editedRow = rows.find((row) => row.textContent?.includes('18AUG26 24600PE'))
-    expect(editedRow).toBeDefined()
-    const greekCells = within(editedRow as HTMLElement)
-      .getAllByRole('cell')
-      .slice(1)
-    expect(greekCells[0]).toHaveTextContent('12.00')
-    for (const cell of greekCells.slice(1)) expect(cell).toHaveTextContent('-')
-    expect(editedRow).not.toHaveTextContent('0.4400')
-    // Full-builder test: well under 5s on a plain run, over it under `vitest --coverage`
-    // on CI runners (Trade backlog 2026-09-11-openalgo-strategybuilder-test-timeouts).
-  }, SLOW_INTEGRATION_TEST_TIMEOUT)
+      renderBuilder()
+      await waitForAddButton()
+      fireEvent.click(screen.getByRole('button', { name: /Neutral/ }))
+      fireEvent.click(screen.getByRole('button', { name: /Call Calendar/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Add Strategy' }))
+      await waitFor(() =>
+        expect(screen.getAllByRole('button', { name: 'Edit position' })).toHaveLength(2)
+      )
+
+      await user.click(screen.getAllByRole('button', { name: 'Edit position' })[1])
+      const dialog = await screen.findByRole('dialog', { name: 'Edit Position' })
+      const optionType = within(dialog).getAllByRole('combobox')[2]
+      fireEvent.keyDown(optionType, { key: 'ArrowDown' })
+      fireEvent.click(await screen.findByRole('option', { name: 'PE' }))
+      await user.click(within(dialog).getByRole('button', { name: 'Modify' }))
+
+      await user.click(
+        await screen.findByRole('tab', { name: 'Greeks' }, { timeout: ASYNC_READY_TIMEOUT })
+      )
+      const rows = await screen.findAllByRole('row')
+      const editedRow = rows.find((row) => row.textContent?.includes('18AUG26 24600PE'))
+      expect(editedRow).toBeDefined()
+      const greekCells = within(editedRow as HTMLElement)
+        .getAllByRole('cell')
+        .slice(1)
+      expect(greekCells[0]).toHaveTextContent('12.00')
+      for (const cell of greekCells.slice(1)) expect(cell).toHaveTextContent('-')
+      expect(editedRow).not.toHaveTextContent('0.4400')
+      // Full-builder test: well under 5s on a plain run, over it under `vitest --coverage`
+      // on CI runners (Trade backlog 2026-09-11-openalgo-strategybuilder-test-timeouts).
+    },
+    SLOW_INTEGRATION_TEST_TIMEOUT
+  )
 })
 
 describe('StrategyBuilder identity orchestration', () => {
-  it('persists a contracted time horizon after the maximum remaining time shrinks', async () => {
-    const timedChain = (underlying: string, expiry: string) => {
-      const chain = chainFixture(underlying, expiry)
-      chain.server_ts = 1_786_000_000
-      chain.expiry_ts = /18.*AUG.*26/i.test(expiry)
-        ? chain.server_ts + 5 * 86_400
-        : chain.server_ts + 0.25 * 86_400
-      return chain
-    }
-    mocks.getOptionChain.mockImplementation(
-      async (_apiKey: string, underlying: string, _exchange: string, expiry: string) =>
-        timedChain(underlying, expiry)
-    )
-    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input)
-      const body = JSON.parse(String(init?.body)) as Record<string, string>
-      mocks.fetchRequests.push({ url, body })
-      return new Response(JSON.stringify(timedChain(body.underlying, body.expiry_date)), {
-        status: 200,
-      })
-    })
-
-    renderBuilder()
-    const add = await waitForAddButton()
-    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Expiry' }), { key: 'ArrowDown' })
-    fireEvent.click(await screen.findByRole('option', { name: '18AUG26' }))
-    await screen.findByText('NIFTY18AUG2624600CE')
-    await addOneLeg()
-
-    const timeSlider = await screen.findByRole('slider', { name: 'Time forward' })
-    fireEvent.change(timeSlider, { target: { value: '4' } })
-    expect(timeSlider).toHaveValue('4')
-
-    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Expiry' }), { key: 'ArrowDown' })
-    fireEvent.click(await screen.findByRole('option', { name: '13AUG26' }))
-    await waitFor(() => expect(add).toBeEnabled(), { timeout: ASYNC_READY_TIMEOUT })
-    fireEvent.click(add)
-    await waitFor(() =>
-      expect(screen.getAllByRole('button', { name: 'Remove position' })).toHaveLength(2)
-    )
-    await waitFor(() => {
-      const contractedSlider = screen.getByRole('slider', { name: 'Time forward' }) as HTMLInputElement
-      expect(contractedSlider).toHaveValue(contractedSlider.max)
-      expect(Number(contractedSlider.max)).toBeLessThanOrEqual(7)
-    })
-
-    const removeButtons = screen.getAllByRole('button', { name: 'Remove position' })
-    const removeNearLeg = removeButtons.find((button) =>
-      button.closest('li')?.textContent?.includes('13AUG26')
-    )
-    expect(removeNearLeg).toBeDefined()
-    fireEvent.click(removeNearLeg as HTMLButtonElement)
-    await waitFor(() =>
-      expect(screen.getAllByRole('button', { name: 'Remove position' })).toHaveLength(1)
-    )
-    expect(
-      Number(screen.getByRole('slider', { name: 'Time forward' }).getAttribute('max'))
-    ).toBeGreaterThan(4)
-    await waitFor(() => {
-      const persistedDays = Number(
-        (screen.getByRole('slider', { name: 'Time forward' }) as HTMLInputElement).value
+  it(
+    'persists a contracted time horizon after the maximum remaining time shrinks',
+    async () => {
+      const timedChain = (underlying: string, expiry: string) => {
+        const chain = chainFixture(underlying, expiry)
+        chain.server_ts = 1_786_000_000
+        chain.expiry_ts = /18.*AUG.*26/i.test(expiry)
+          ? chain.server_ts + 5 * 86_400
+          : chain.server_ts + 0.25 * 86_400
+        return chain
+      }
+      mocks.getOptionChain.mockImplementation(
+        async (_apiKey: string, underlying: string, _exchange: string, expiry: string) =>
+          timedChain(underlying, expiry)
       )
-      expect(persistedDays).toBeGreaterThan(0.24)
-      expect(persistedDays).toBeLessThan(0.26)
-    })
-    // Full-builder test: well under 5s on a plain run, over it under `vitest --coverage`
-    // on CI runners (Trade backlog 2026-09-11-openalgo-strategybuilder-test-timeouts).
-  }, SLOW_INTEGRATION_TEST_TIMEOUT)
+      vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const body = JSON.parse(String(init?.body)) as Record<string, string>
+        mocks.fetchRequests.push({ url, body })
+        return new Response(JSON.stringify(timedChain(body.underlying, body.expiry_date)), {
+          status: 200,
+        })
+      })
+
+      renderBuilder()
+      const add = await waitForAddButton()
+      fireEvent.keyDown(screen.getByRole('combobox', { name: 'Expiry' }), { key: 'ArrowDown' })
+      fireEvent.click(await screen.findByRole('option', { name: '18AUG26' }))
+      await screen.findByText('NIFTY18AUG2624600CE')
+      await addOneLeg()
+
+      const timeSlider = await screen.findByRole('slider', { name: 'Time forward' })
+      fireEvent.change(timeSlider, { target: { value: '4' } })
+      expect(timeSlider).toHaveValue('4')
+
+      fireEvent.keyDown(screen.getByRole('combobox', { name: 'Expiry' }), { key: 'ArrowDown' })
+      fireEvent.click(await screen.findByRole('option', { name: '13AUG26' }))
+      await waitFor(() => expect(add).toBeEnabled(), { timeout: ASYNC_READY_TIMEOUT })
+      fireEvent.click(add)
+      await waitFor(() =>
+        expect(screen.getAllByRole('button', { name: 'Remove position' })).toHaveLength(2)
+      )
+      await waitFor(() => {
+        const contractedSlider = screen.getByRole('slider', {
+          name: 'Time forward',
+        }) as HTMLInputElement
+        expect(contractedSlider).toHaveValue(contractedSlider.max)
+        expect(Number(contractedSlider.max)).toBeLessThanOrEqual(7)
+      })
+
+      const removeButtons = screen.getAllByRole('button', { name: 'Remove position' })
+      const removeNearLeg = removeButtons.find((button) =>
+        button.closest('li')?.textContent?.includes('13AUG26')
+      )
+      expect(removeNearLeg).toBeDefined()
+      fireEvent.click(removeNearLeg as HTMLButtonElement)
+      await waitFor(() =>
+        expect(screen.getAllByRole('button', { name: 'Remove position' })).toHaveLength(1)
+      )
+      expect(
+        Number(screen.getByRole('slider', { name: 'Time forward' }).getAttribute('max'))
+      ).toBeGreaterThan(4)
+      await waitFor(() => {
+        const persistedDays = Number(
+          (screen.getByRole('slider', { name: 'Time forward' }) as HTMLInputElement).value
+        )
+        expect(persistedDays).toBeGreaterThan(0.24)
+        expect(persistedDays).toBeLessThan(0.26)
+      })
+      // Full-builder test: well under 5s on a plain run, over it under `vitest --coverage`
+      // on CI runners (Trade backlog 2026-09-11-openalgo-strategybuilder-test-timeouts).
+    },
+    SLOW_INTEGRATION_TEST_TIMEOUT
+  )
 
   it('disables Add immediately when expiry changes until the matching chain arrives', async () => {
     const nextChain = deferred<OptionChainResponse>()
@@ -1432,113 +1475,121 @@ describe('StrategyBuilder identity orchestration', () => {
     await waitForAddButton()
   })
 
-  it('keeps a controlled identity and legs on cancel, then clears legs and scenarios on acceptance', async () => {
-    renderBuilder()
-    await screen.findByText('NIFTY13AUG2624600CE')
-    await addOneLeg()
-    const spotShift = await screen.findByRole('slider', { name: 'Spot price shift' })
-    fireEvent.change(spotShift, { target: { value: '5' } })
-    expect(spotShift).toHaveValue('5')
+  it(
+    'keeps a controlled identity and legs on cancel, then clears legs and scenarios on acceptance',
+    async () => {
+      renderBuilder()
+      await screen.findByText('NIFTY13AUG2624600CE')
+      await addOneLeg()
+      const spotShift = await screen.findByRole('slider', { name: 'Spot price shift' })
+      fireEvent.change(spotShift, { target: { value: '5' } })
+      expect(spotShift).toHaveValue('5')
 
-    await chooseUnderlying('BANKNIFTY')
-    expect(screen.getByRole('alertdialog')).toHaveTextContent('Clear the current strategy')
-    expect(screen.getByRole('combobox', { name: 'Underlying', hidden: true })).toHaveTextContent(
-      'NIFTY'
-    )
+      await chooseUnderlying('BANKNIFTY')
+      expect(screen.getByRole('alertdialog')).toHaveTextContent('Clear the current strategy')
+      expect(screen.getByRole('combobox', { name: 'Underlying', hidden: true })).toHaveTextContent(
+        'NIFTY'
+      )
 
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(screen.getByRole('combobox', { name: 'Underlying' })).toHaveTextContent('NIFTY')
-    expect(screen.getByRole('button', { name: 'Remove position' })).toBeInTheDocument()
-    expect(screen.getByRole('slider', { name: 'Spot price shift' })).toHaveValue('5')
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(screen.getByRole('combobox', { name: 'Underlying' })).toHaveTextContent('NIFTY')
+      expect(screen.getByRole('button', { name: 'Remove position' })).toBeInTheDocument()
+      expect(screen.getByRole('slider', { name: 'Spot price shift' })).toHaveValue('5')
 
-    await chooseUnderlying('BANKNIFTY')
-    fireEvent.click(screen.getByRole('button', { name: 'Clear strategy' }))
+      await chooseUnderlying('BANKNIFTY')
+      fireEvent.click(screen.getByRole('button', { name: 'Clear strategy' }))
 
-    await waitFor(() =>
-      expect(screen.getByRole('combobox', { name: 'Underlying' })).toHaveTextContent('BANKNIFTY')
-    )
-    expect(screen.queryByRole('button', { name: 'Remove position' })).not.toBeInTheDocument()
+      await waitFor(() =>
+        expect(screen.getByRole('combobox', { name: 'Underlying' })).toHaveTextContent('BANKNIFTY')
+      )
+      expect(screen.queryByRole('button', { name: 'Remove position' })).not.toBeInTheDocument()
 
-    await addOneLeg()
-    expect(screen.getByRole('slider', { name: 'Spot price shift' })).toHaveValue('0')
-    // Slow for the same reason as its neighbours: it drives the full builder
-    // through two identity changes and rebuilds the legs each time. It fits in
-    // the default 5s on a plain run and does not under `vitest --coverage`,
-    // where v8 instrumentation pushed this file to 65s in CI. The work is real,
-    // so the timeout is what is wrong, not the test.
-  }, SLOW_INTEGRATION_TEST_TIMEOUT)
+      await addOneLeg()
+      expect(screen.getByRole('slider', { name: 'Spot price shift' })).toHaveValue('0')
+      // Slow for the same reason as its neighbours: it drives the full builder
+      // through two identity changes and rebuilds the legs each time. It fits in
+      // the default 5s on a plain run and does not under `vitest --coverage`,
+      // where v8 instrumentation pushed this file to 65s in CI. The work is real,
+      // so the timeout is what is wrong, not the test.
+    },
+    SLOW_INTEGRATION_TEST_TIMEOUT
+  )
 
-  it('does not let an in-flight margin response repopulate state after an identity reset', async () => {
-    const staleMargin = deferred<{
-      status: number
-      data: { status: string; data: { total_margin_required: number } }
-    }>()
-    // The post-reset request is deferred too, so the assertion below is not
-    // racing it. Returning an immediate 20,000 here made the tile appear on its
-    // own once the margin effect's 400ms debounce fired, which is what the
-    // slower `vitest --coverage` run was losing to.
-    const freshMargin = deferred<{
-      status: number
-      data: { status: string; data: { total_margin_required: number } }
-    }>()
-    let marginRequestCount = 0
-    mocks.apiPost.mockImplementation(async (url: string) => {
-      if (url === '/margin') {
-        marginRequestCount += 1
-        if (marginRequestCount === 1) return staleMargin.promise
-        return freshMargin.promise
-      }
-      if (url === '/optiongreeks') {
-        return { status: 200, data: { status: 'success', implied_volatility: 12 } }
-      }
-      if (url === '/syntheticfuture') {
-        return { status: 200, data: { status: 'success', synthetic_future_price: 24_620 } }
-      }
-      return { status: 200, data: { status: 'success' } }
-    })
-
-    renderBuilder()
-    await addOneLeg()
-    await waitFor(
-      () => expect(mocks.apiPost.mock.calls.some(([url]) => url === '/margin')).toBe(true),
-      { timeout: 2_000 }
-    )
-
-    await chooseUnderlying('BANKNIFTY')
-    fireEvent.click(screen.getByRole('button', { name: 'Clear strategy' }))
-    await waitFor(() =>
-      expect(screen.getByRole('combobox', { name: 'Underlying' })).toHaveTextContent('BANKNIFTY')
-    )
-
-    await act(async () => {
-      staleMargin.resolve({
-        status: 200,
-        data: { status: 'success', data: { total_margin_required: 10_000 } },
+  it(
+    'does not let an in-flight margin response repopulate state after an identity reset',
+    async () => {
+      const staleMargin = deferred<{
+        status: number
+        data: { status: string; data: { total_margin_required: number } }
+      }>()
+      // The post-reset request is deferred too, so the assertion below is not
+      // racing it. Returning an immediate 20,000 here made the tile appear on its
+      // own once the margin effect's 400ms debounce fired, which is what the
+      // slower `vitest --coverage` run was losing to.
+      const freshMargin = deferred<{
+        status: number
+        data: { status: string; data: { total_margin_required: number } }
+      }>()
+      let marginRequestCount = 0
+      mocks.apiPost.mockImplementation(async (url: string) => {
+        if (url === '/margin') {
+          marginRequestCount += 1
+          if (marginRequestCount === 1) return staleMargin.promise
+          return freshMargin.promise
+        }
+        if (url === '/optiongreeks') {
+          return { status: 200, data: { status: 'success', implied_volatility: 12 } }
+        }
+        if (url === '/syntheticfuture') {
+          return { status: 200, data: { status: 'success', synthetic_future_price: 24_620 } }
+        }
+        return { status: 200, data: { status: 'success' } }
       })
-      await staleMargin.promise
-    })
 
-    await addOneLeg()
+      renderBuilder()
+      await addOneLeg()
+      await waitFor(
+        () => expect(mocks.apiPost.mock.calls.some(([url]) => url === '/margin')).toBe(true),
+        { timeout: 2_000 }
+      )
 
-    // With the post-reset request still in flight, nothing legitimate can
-    // populate this tile: its presence could only mean the stale in-flight
-    // response repopulated state after the identity reset.
-    expect(screen.queryByText('Margin Req.')).not.toBeInTheDocument()
+      await chooseUnderlying('BANKNIFTY')
+      fireEvent.click(screen.getByRole('button', { name: 'Clear strategy' }))
+      await waitFor(() =>
+        expect(screen.getByRole('combobox', { name: 'Underlying' })).toHaveTextContent('BANKNIFTY')
+      )
 
-    // Non-vacuity: the tile is absent because the stale response was discarded,
-    // not because nothing is able to render it. Let the fresh request land and
-    // the fresh figure appears - never the stale 10,000.
-    await act(async () => {
-      freshMargin.resolve({
-        status: 200,
-        data: { status: 'success', data: { total_margin_required: 20_000 } },
+      await act(async () => {
+        staleMargin.resolve({
+          status: 200,
+          data: { status: 'success', data: { total_margin_required: 10_000 } },
+        })
+        await staleMargin.promise
       })
-      await freshMargin.promise
-    })
-    const marginTile = (await screen.findByText('Margin Req.')).closest('div')
-    await waitFor(() => expect(marginTile).toHaveTextContent('₹20,000.00'))
-    expect(marginTile).not.toHaveTextContent('₹10,000.00')
-  }, SLOW_INTEGRATION_TEST_TIMEOUT)
+
+      await addOneLeg()
+
+      // With the post-reset request still in flight, nothing legitimate can
+      // populate this tile: its presence could only mean the stale in-flight
+      // response repopulated state after the identity reset.
+      expect(screen.queryByText('Margin Req.')).not.toBeInTheDocument()
+
+      // Non-vacuity: the tile is absent because the stale response was discarded,
+      // not because nothing is able to render it. Let the fresh request land and
+      // the fresh figure appears - never the stale 10,000.
+      await act(async () => {
+        freshMargin.resolve({
+          status: 200,
+          data: { status: 'success', data: { total_margin_required: 20_000 } },
+        })
+        await freshMargin.promise
+      })
+      const marginTile = (await screen.findByText('Margin Req.')).closest('div')
+      await waitFor(() => expect(marginTile).toHaveTextContent('₹20,000.00'))
+      expect(marginTile).not.toHaveTextContent('₹10,000.00')
+    },
+    SLOW_INTEGRATION_TEST_TIMEOUT
+  )
 
   it('hydrates a saved non-default identity and legs before defaulting or fetch effects run', async () => {
     const portfolio = deferred<PortfolioEntry>()
@@ -1741,9 +1792,15 @@ describe('StrategyBuilder identity orchestration', () => {
     await waitFor(() => expect(requests('/api/v1/optionchain')).toHaveLength(1))
 
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
-    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
-    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
 
     await waitFor(() => expect(requests('/api/v1/optionchain')).toHaveLength(2))
     expect(

@@ -26,7 +26,9 @@ The pipeline, in this exact order, for every tool
    transient fault.
 4. **The service is called**, through ``services.*`` directly. No tool here
    makes an HTTP request back into this process and none of them touches the
-   ``openalgo`` SDK.
+   ``openalgo`` SDK. Under the eventlet worker the call (and the reads before
+   the guard) are made on the hub rather than on the agent's real thread; see
+   :meth:`OrdersToolkit._run_mutation`.
 5. **An audit result row is written** with the outcome and the broker order ids.
 
 Two things the guard cannot do for itself
@@ -92,15 +94,25 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from agno.exceptions import RetryAgentRun
 
-from services.agent import prompts
 from services.agent.safety import audit as audit_trail
-from services.agent.safety.risk import Verdict, get_guard
-from services.agent.tools.base import OpenAlgoToolkit
+from services.agent.safety.risk import RiskCode, Verdict, get_guard
+from services.agent.tools.base import OpenAlgoToolkit, extract_detail
+from services.agent.tools.order_vocab import (
+    canonical_action,
+    canonical_price_type,
+    canonical_product,
+    split_exchange_prefix,
+)
+from utils import real_threading
 from utils.constants import (
+    EXCHANGE_BSE_INDEX,
+    EXCHANGE_GLOBAL_INDEX,
+    EXCHANGE_MCX_INDEX,
+    EXCHANGE_NSE_INDEX,
     PRICE_TYPE_LIMIT,
     PRICE_TYPE_MARKET,
     PRICE_TYPE_SL,
@@ -117,6 +129,21 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from services.agent.tools import ToolContext
 
 logger = get_logger(__name__)
+
+#: How long a tool waits for its preparation (the quote, funds and position
+#: reads and the risk guard) to run in the web server's world. See
+#: :meth:`OrdersToolkit._run_mutation`.
+AGENT_PREPARE_TIMEOUT_SECONDS = 60.0
+
+#: How long a tool waits for its service call. A call still running when this
+#: runs out may yet reach the broker, so the outcome is reported as unknown.
+AGENT_DISPATCH_TIMEOUT_SECONDS = 120.0
+
+#: What the model is told when the web server could not take the call at all.
+_HUB_BUSY_MESSAGE = (
+    "The web server is too busy to take this call right now, so nothing was sent "
+    "to the broker. Try again in a few seconds."
+)
 
 #: The strategy name every order this toolkit sends is tagged with. It appears
 #: in the order book, the logs and the alerts, so an operator can tell an
@@ -157,6 +184,62 @@ _FUNDS_KEYS: tuple[str, ...] = (
 #: type does not use is an error rather than a harmless extra field.
 _NEEDS_PRICE: frozenset[str] = frozenset({PRICE_TYPE_LIMIT, PRICE_TYPE_SL})
 _NEEDS_TRIGGER: frozenset[str] = frozenset({PRICE_TYPE_SL, PRICE_TYPE_SLM})
+
+#: Quote-only index codes, each mapped to where its tradable contracts live.
+#: An index itself cannot be bought or sold; its futures and options can.
+_INDEX_TRADING_VENUES: dict[str, str | None] = {
+    EXCHANGE_NSE_INDEX: "NFO",
+    EXCHANGE_BSE_INDEX: "BFO",
+    EXCHANGE_MCX_INDEX: "MCX",
+    EXCHANGE_GLOBAL_INDEX: None,
+}
+
+
+def _refusal_message(detail: str) -> str:
+    """Word a clean service refusal so it agrees with ``retry`` being false.
+
+    Args:
+        detail: The reason the broker or the service gave, possibly empty.
+
+    Returns:
+        A message that relays the reason and tells the model not to resend on
+        its own, since a corrected order is a new order needing new approval.
+    """
+    reason = f"The reason given was: {detail.rstrip('.')}." if detail else "No reason was given."
+    return (
+        f"The broker or the platform refused this request, so nothing was placed or changed. "
+        f"{reason} Do not send it again on your own. Tell the operator the reason in plain "
+        "words. If it names something that can be corrected, such as a price off the tick "
+        "size, a quantity that is not a whole number of lots or a product the segment does not "
+        "allow, say what you would change and send a corrected request only if they ask, "
+        "because it needs their approval again."
+    )
+
+
+def index_refusal(exchange: str) -> str | None:
+    """Explain why an order on a quote-only index code cannot be placed.
+
+    Args:
+        exchange: An upper-cased exchange code.
+
+    Returns:
+        A sentence naming the tradable alternative when the code is a
+        quote-only index, otherwise None.
+    """
+    if exchange not in _INDEX_TRADING_VENUES:
+        return None
+    venue = _INDEX_TRADING_VENUES[exchange]
+    if venue is None:
+        return (
+            f"{exchange} is a quote-only code for a global index, and there is no contract "
+            "for it that this platform can trade."
+        )
+    return (
+        f"{exchange} is a quote-only index code: an index itself cannot be bought or sold. "
+        f"Trade its future or one of its options on {venue} instead, with the exact symbol "
+        "the symbol search or option chain tool returns, and state the new contract to the "
+        "operator before placing it."
+    )
 
 
 #: Set once the ``restx_api`` cycle has been warmed, so the check is a boolean
@@ -217,6 +300,22 @@ def _decimal(value: Any) -> Decimal | None:
     return parsed if parsed.is_finite() else None
 
 
+def _smart_order_leg(target: int, held: int, action: str, quantity: int) -> tuple[str, int]:
+    """The side and size a smart order sends: the difference between ``target`` and ``held``.
+
+    With no position and no target it sends ``quantity`` in ``action``. A target
+    already held sends nothing, and is checked at the target's size.
+    """
+    difference = target - held
+    if difference > 0:
+        return "BUY", difference
+    if difference < 0:
+        return "SELL", -difference
+    if target == 0:
+        return action, quantity
+    return action, abs(target)
+
+
 @dataclass(frozen=True, slots=True)
 class _Plan:
     """Everything :meth:`OrdersToolkit._run_mutation` needs after the guard ran.
@@ -238,6 +337,79 @@ class _Plan:
     dispatch: Callable[[], Any]
     label: str
     extra: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _NothingToClose:
+    """What a square-off dispatch returns when it sent no order.
+
+    The position service read zero, so nothing was sent. That is reported as
+    neither a success nor a failure, because zero is not proof the position is
+    closed: several brokers read every position as flat even when it is not,
+    and a symbol, exchange or product that differs from the position book reads
+    as zero too. Telling the operator a position is closed when it is still
+    open is the dangerous direction to be wrong in.
+
+    Attributes:
+        symbol: OpenAlgo symbol that was looked up.
+        exchange: Exchange code that was looked up.
+        product: Product that was looked up.
+    """
+
+    symbol: str
+    exchange: str
+    product: str
+    status: ClassVar[str] = "nothing_to_close"
+
+    def message(self) -> str:
+        """The sentence the model reads.
+
+        Returns:
+            What happened, why it does not prove the position is closed, and
+            what to check next.
+        """
+        return (
+            f"The position service reported no open quantity for {self.symbol} on "
+            f"{self.exchange} under {self.product}, so no order was sent. That does not prove "
+            "the position is closed: some brokers report positions as flat when they are not, "
+            "and a symbol, exchange or product that differs from the position book also reads "
+            "as zero. Call get_positions and check this exact symbol, exchange and product "
+            "before telling the operator anything is closed."
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _AlreadyAtTarget:
+    """What a smart order dispatch returns when the position read is the target.
+
+    Nothing was sent. Like :class:`_NothingToClose`, it is neither a success nor
+    a failure: the position read can be wrong in the same ways.
+
+    Attributes:
+        symbol: OpenAlgo symbol that was looked up.
+        exchange: Exchange code that was looked up.
+        product: Product that was looked up.
+        held: The signed quantity the position service read.
+    """
+
+    symbol: str
+    exchange: str
+    product: str
+    held: int
+    status: ClassVar[str] = "already_at_target"
+
+    def message(self) -> str:
+        """The sentence the model reads.
+
+        Returns:
+            What was read, that no order was sent, and what to check next.
+        """
+        return (
+            f"The position service reported {self.held} for {self.symbol} on {self.exchange} "
+            f"under {self.product}, which is already the size asked for, so no order was sent. "
+            "Call get_positions and check this exact symbol, exchange and product before "
+            "telling the operator the position is in place."
+        )
 
 
 class OrdersToolkit(OpenAlgoToolkit):
@@ -301,8 +473,8 @@ class OrdersToolkit(OpenAlgoToolkit):
         quantity: int,
         product: str,
         price_type: str = "MARKET",
-        price: float = 0.0,
-        trigger_price: float = 0.0,
+        price: float | None = 0.0,
+        trigger_price: float | None = 0.0,
     ) -> str:
         """Place a real order on the operator's live broker account.
 
@@ -330,19 +502,22 @@ class OrdersToolkit(OpenAlgoToolkit):
             quantity: Whole number of units, not lots. For example ``10`` shares
                 of RELIANCE, or ``75`` for one NIFTY option lot of 75. Look the
                 lot size up rather than assuming it.
-            product: ``CNC`` for delivery in a cash segment, ``NRML`` to carry a
-                derivative overnight, ``MIS`` for intraday in either. CNC on a
-                derivatives exchange is always wrong.
+            product: Required, with no default: ``CNC`` for delivery in a cash
+                segment, ``NRML`` to carry a derivative overnight, ``MIS`` for
+                intraday in either. It decides whether the position is squared
+                off automatically before the close, so take it from the operator
+                and ask if they did not say. CNC on a derivatives exchange is
+                always wrong.
             price_type: ``MARKET`` (default, no price and no trigger), ``LIMIT``
                 (needs price), ``SL`` (stop-loss limit, needs both price and
                 trigger_price) or ``SL-M`` (stop-loss market, needs
                 trigger_price only). Use MARKET unless the operator asked for
                 something else.
             price: Limit price in rupees, for example ``1450.5``. Required for
-                LIMIT and SL, and must be left at 0 for MARKET and SL-M. It must
-                respect the instrument's tick size.
+                LIMIT and SL. Leave it out, or pass 0, for MARKET and SL-M. It
+                must respect the instrument's tick size.
             trigger_price: Trigger price in rupees, for example ``1440.0``.
-                Required for SL and SL-M, and must be left at 0 for MARKET and
+                Required for SL and SL-M. Leave it out, or pass 0, for MARKET and
                 LIMIT.
 
         Returns:
@@ -404,12 +579,12 @@ class OrdersToolkit(OpenAlgoToolkit):
         symbol: str,
         exchange: str,
         action: str,
-        quantity: int,
+        quantity: int | None,
         position_size: int,
         product: str,
         price_type: str = "MARKET",
-        price: float = 0.0,
-        trigger_price: float = 0.0,
+        price: float | None = 0.0,
+        trigger_price: float | None = 0.0,
     ) -> str:
         """Place a real order that moves a position to a target size.
 
@@ -424,10 +599,9 @@ class OrdersToolkit(OpenAlgoToolkit):
         reports that no action was needed. Use it when the operator describes a
         position they want to end up with rather than a trade they want to send.
 
-        Because the order the broker finally sends is a difference this tool
-        cannot know in advance, the risk check is sized on the larger of
-        ``quantity`` and the absolute target position, which is the closest
-        conservative figure available.
+        The difference comes from the position read just before sending, is
+        risk-checked, and is sent as an order of exactly that side and size. An
+        unreadable position refuses the order.
 
         Args:
             symbol: OpenAlgo symbol, exactly as a lookup returned it, for
@@ -438,19 +612,21 @@ class OrdersToolkit(OpenAlgoToolkit):
                 no position in this symbol and the target is zero; otherwise the
                 direction is derived from the difference.
             quantity: Whole number of units to send when there is no position
-                and no target, for example ``50``. Not lots.
+                and no target, for example ``50``. Not lots. Pass 0 when only
+                ``position_size`` matters.
             position_size: The position to end up holding, in units and signed:
                 ``150`` for long 150, ``-75`` for short 75, ``0`` for flat. To
                 flatten an existing position use the ``close_position`` tool
                 instead, which is built for it.
-            product: ``CNC``, ``NRML`` or ``MIS``. The position is matched
-                within this product, so it must be the product the position is
-                held under.
+            product: Required, with no default: ``CNC``, ``NRML`` or ``MIS``.
+                The position is matched within this product, so it must be the
+                product the position is held under, and MIS is squared off
+                automatically before the close while the others are not.
             price_type: ``MARKET`` (default), ``LIMIT``, ``SL`` or ``SL-M``.
             price: Limit price in rupees, for example ``1450.5``. Required for
-                LIMIT and SL, left at 0 otherwise.
+                LIMIT and SL. Leave it out, or pass 0, otherwise.
             trigger_price: Trigger price in rupees, for example ``1440.0``.
-                Required for SL and SL-M, left at 0 otherwise.
+                Required for SL and SL-M. Leave it out, or pass 0, otherwise.
 
         Returns:
             JSON carrying ``ok``, the broker ``order_ids``, the order as it was
@@ -471,16 +647,15 @@ class OrdersToolkit(OpenAlgoToolkit):
         }
 
         def plan() -> _Plan:
-            from services.place_smart_order_service import (
-                place_smart_order as place_smart_order_service,
-            )
+            from services.place_order_service import place_order as place_order_service
 
             target = self._whole_number("position_size", position_size, minimum=None)
             order = self._build_order(
                 symbol=symbol,
                 exchange=exchange,
                 action=action,
-                quantity=quantity,
+                # Unused whenever a target is given, so a null reads as zero.
+                quantity=0 if quantity is None else quantity,
                 product=product,
                 price_type=price_type,
                 price=price,
@@ -489,8 +664,7 @@ class OrdersToolkit(OpenAlgoToolkit):
             )
             order["position_size"] = target
 
-            exposure = max(abs(target), order["quantity"])
-            if exposure <= 0:
+            if target == 0 and order["quantity"] <= 0:
                 self.invalid_argument(
                     "position_size",
                     "a smart order with both quantity and position_size at zero flattens "
@@ -500,10 +674,40 @@ class OrdersToolkit(OpenAlgoToolkit):
                     "position_size for the position you want to end up with.",
                 )
 
+            held = self._open_position_quantity(
+                order["symbol"], order["exchange"], order["product"]
+            )
+            if held is None:
+                return _Plan(
+                    verdict=Verdict(
+                        allowed=False,
+                        reason=(
+                            f"The position in {order['symbol']} ({order['product']}) could "
+                            "not be read, so the size of this order is unknown. Try again."
+                        ),
+                        code=RiskCode.POSITION_UNKNOWN,
+                    ),
+                    dispatch=lambda: None,
+                    label="place_order_service.place_order",
+                )
+            side, exposure = _smart_order_leg(target, held, order["action"], order["quantity"])
+            sent = {key: value for key, value in order.items() if key != "position_size"}
+            sent.update(action=side, quantity=exposure)
+
+            def dispatch() -> Any:
+                if target != 0 and held == target:
+                    return _AlreadyAtTarget(
+                        symbol=order["symbol"],
+                        exchange=order["exchange"],
+                        product=order["product"],
+                        held=held,
+                    )
+                return place_order_service(order_data=dict(sent), api_key=self.api_key)
+
             verdict = self._guard().check_order(
                 symbol=order["symbol"],
                 exchange=order["exchange"],
-                action=order["action"],
+                action=side,
                 quantity=exposure,
                 product=order["product"],
                 price_type=order["pricetype"],
@@ -515,11 +719,9 @@ class OrdersToolkit(OpenAlgoToolkit):
             )
             return _Plan(
                 verdict=verdict,
-                dispatch=lambda: place_smart_order_service(
-                    order_data=dict(order), api_key=self.api_key
-                ),
-                label="place_smart_order_service.place_smart_order",
-                extra={"order": order, "risk_checked_quantity": exposure},
+                dispatch=dispatch,
+                label="place_order_service.place_order",
+                extra={"order": sent, "position_held": held, "position_target": target},
             )
 
         return self._run_mutation(
@@ -528,21 +730,22 @@ class OrdersToolkit(OpenAlgoToolkit):
 
     def modify_order(
         self,
-        order_id: str,
+        order_id: str | int,
         symbol: str,
         exchange: str,
         action: str,
         quantity: int,
         product: str,
         price_type: str,
-        price: float = 0.0,
-        trigger_price: float = 0.0,
+        price: float | None = 0.0,
+        trigger_price: float | None = 0.0,
     ) -> str:
         """Modify a real pending order on the broker.
 
         THIS CHANGES A REAL ORDER and pauses for the operator's explicit
         approval before it runs. A risk check runs inside this tool after that
-        approval and can still refuse it.
+        approval and can still refuse it: the changed order must meet the same
+        per-order limits as a new one.
 
         The broker replaces the order wholesale, so every field below is sent
         whether or not it changed. Read the order book first and repeat the
@@ -557,13 +760,17 @@ class OrdersToolkit(OpenAlgoToolkit):
             action: ``BUY`` or ``SELL``. This is the side of the existing order;
                 a modify does not flip it.
             quantity: The order quantity after the change, in whole units.
-            product: ``CNC``, ``NRML`` or ``MIS``, matching the existing order.
+            product: Required: ``CNC``, ``NRML`` or ``MIS``, matching the
+                existing order. Read it from the order book rather than
+                assuming, because MIS is squared off automatically and the
+                others are not.
             price_type: ``MARKET``, ``LIMIT``, ``SL`` or ``SL-M`` after the
                 change. There is no default: state what the order should become.
             price: Limit price in rupees after the change, for example
-                ``1455.0``. Required for LIMIT and SL, left at 0 otherwise.
+                ``1455.0``. Required for LIMIT and SL. Leave it out, or pass 0,
+                otherwise.
             trigger_price: Trigger price in rupees after the change. Required
-                for SL and SL-M, left at 0 otherwise.
+                for SL and SL-M. Leave it out, or pass 0, otherwise.
 
         Returns:
             JSON carrying ``ok``, the ``order_ids`` the broker confirmed, the
@@ -596,13 +803,18 @@ class OrdersToolkit(OpenAlgoToolkit):
                 trigger_price=trigger_price,
             )
             order["orderid"] = identifier
-            verdict = self._guard().check_destructive(
-                "modify_order",
-                analyzer_mode=self._analyzer_mode(),
+            verdict = self._guard().check_modify(
                 orderid=identifier,
                 symbol=order["symbol"],
                 exchange=order["exchange"],
+                action=order["action"],
                 quantity=order["quantity"],
+                product=order["product"],
+                price_type=order["pricetype"],
+                price=order["price"],
+                trigger_price=order["trigger_price"],
+                ltp=self._last_traded_price(order["symbol"], order["exchange"]),
+                analyzer_mode=self._analyzer_mode(),
             )
             return _Plan(
                 verdict=verdict,
@@ -620,7 +832,7 @@ class OrdersToolkit(OpenAlgoToolkit):
             order_id=str(order_id),
         )
 
-    def cancel_order(self, order_id: str) -> str:
+    def cancel_order(self, order_id: str | int) -> str:
         """Cancel one real pending order on the broker.
 
         THIS CANCELS A REAL ORDER and pauses for the operator's explicit
@@ -705,8 +917,10 @@ class OrdersToolkit(OpenAlgoToolkit):
 
         The position held in this symbol and product is read first, and an
         offsetting market order for exactly that quantity is sent: a long is
-        sold, a short is bought back. If the account holds nothing there,
-        nothing is sent and the result says so.
+        sold, a short is bought back. If the position service reads zero
+        there, nothing is sent and the result carries ``status`` of
+        ``nothing_to_close`` with ``ok`` false. That is not proof the position
+        is closed: check ``get_positions`` before saying so.
 
         This closes one named position. To flatten the entire account use
         ``close_all_positions``, which is a different and much larger action.
@@ -728,8 +942,9 @@ class OrdersToolkit(OpenAlgoToolkit):
         args = {"symbol": symbol, "exchange": exchange, "product": product}
 
         def plan() -> _Plan:
-            clean_symbol = self._required_text("symbol", symbol).upper()
-            clean_exchange = self._exchange(exchange)
+            bare_symbol, venue = split_exchange_prefix(symbol, exchange)
+            clean_symbol = self._required_text("symbol", bare_symbol).upper()
+            clean_exchange = self._exchange(venue)
             clean_product = self._product(product)
             verdict = self._guard().check_destructive(
                 "close_position",
@@ -803,6 +1018,15 @@ class OrdersToolkit(OpenAlgoToolkit):
         method is the only place it is implemented, so no tool can accidentally
         run them in a different order or skip one.
 
+        This runs on the agent's real OS thread. Under the gthread worker and
+        the development server the service layer is safe to call from it
+        directly. Under the eventlet worker it is not: sandbox orders take
+        green locks (the fund manager's, the execution engine's), and a real
+        thread that waits on one while a greenlet holds it is left blocked
+        forever. So ``plan_factory`` and the dispatch both go through
+        :func:`utils.real_threading.run_on_hub`, which runs them on the hub
+        under eventlet and simply calls them everywhere else.
+
         Args:
             tool: The tool's registered name, used on both audit rows.
             args: The arguments the model supplied, recorded on the attempt row
@@ -828,7 +1052,7 @@ class OrdersToolkit(OpenAlgoToolkit):
             # or through the dispatch it returns, so warming the restx_api cycle
             # here covers all seven of them from one place.
             _ensure_order_services_importable()
-            plan = plan_factory()
+            plan = real_threading.run_on_hub(plan_factory, timeout=AGENT_PREPARE_TIMEOUT_SECONDS)
         except RetryAgentRun as exc:
             self.audit_result(
                 tool,
@@ -839,14 +1063,24 @@ class OrdersToolkit(OpenAlgoToolkit):
             )
             raise
         except Exception as exc:
+            # The detail goes to the error log; the model gets a sentence it can
+            # relay, because a class name and a traceback line are not something
+            # a trader can act on.
             logger.exception("Agent tool %s could not be prepared", tool)
+            message = (
+                "The platform hit an internal error while checking this request, before "
+                "anything was sent to the broker, so nothing was placed or changed. Tell the "
+                "operator it failed on the platform side and that the details are in the "
+                "platform's error log. Do not call the tool again."
+            )
             self.audit_result(
                 tool,
                 ok=False,
                 response={
                     "status": "error",
                     "stage": "validation",
-                    "message": f"{type(exc).__name__}: {exc}",
+                    "message": message,
+                    "exception": f"{type(exc).__name__}: {exc}",
                 },
                 order_ids=[],
                 attempt_id=attempt_id,
@@ -857,11 +1091,7 @@ class OrdersToolkit(OpenAlgoToolkit):
                     "ok": False,
                     "tool": tool,
                     "status": "error",
-                    "message": (
-                        f"{tool} could not be prepared: {type(exc).__name__}: {exc}. Nothing "
-                        "was sent to the broker. Report this to the operator rather than "
-                        "calling the tool again."
-                    ),
+                    "message": message,
                     "retry": False,
                 },
                 **attributes,
@@ -897,51 +1127,20 @@ class OrdersToolkit(OpenAlgoToolkit):
 
         guard = self._guard()
         try:
-            raw = plan.dispatch()
-        except Exception as exc:
-            # The outcome is unknown: the order may have reached the broker
-            # before this failed. The claim is deliberately NOT released, so the
-            # duplicate window still refuses an identical immediate resend.
-            logger.exception("Agent tool %s raised while dispatching", tool)
+            raw = real_threading.run_on_hub(plan.dispatch, timeout=AGENT_DISPATCH_TIMEOUT_SECONDS)
+        except real_threading.HubQueueFull:
+            # Refused before it was queued, so it never ran: nothing was sent
+            # and the claim goes back, as for a clean refusal.
+            guard.release(verdict)
+            logger.warning("Agent tool %s was not dispatched: the hub queue is full", tool)
             self.audit_result(
                 tool,
                 ok=False,
                 response={
-                    "status": "unknown",
-                    "message": f"{type(exc).__name__}: {exc}",
+                    "status": "error",
+                    "message": _HUB_BUSY_MESSAGE,
                     "risk": verdict.as_dict(),
                 },
-                order_ids=[],
-                attempt_id=attempt_id,
-                risk_verdict=str(verdict.code),
-            )
-            return self._emit(
-                tool,
-                {
-                    "ok": False,
-                    "tool": tool,
-                    "status": "unknown",
-                    "message": (
-                        f"{plan.label} raised {type(exc).__name__}: {exc}. Whether the broker "
-                        "received it is not known, so do NOT send it again. Tell the operator "
-                        "to check the order book."
-                    ),
-                    "risk": verdict.as_dict(),
-                    "retry": False,
-                },
-                **attributes,
-            )
-
-        try:
-            payload = self.unwrap_service_result(raw, label=plan.label)
-        except RetryAgentRun as exc:
-            # A clean refusal from the service layer: nothing was placed, so the
-            # claim goes back and the session keeps its budget.
-            guard.release(verdict)
-            self.audit_result(
-                tool,
-                ok=False,
-                response={"status": "error", "message": str(exc), "risk": verdict.as_dict()},
                 order_ids=[],
                 attempt_id=attempt_id,
                 risk_verdict=str(verdict.code),
@@ -952,7 +1151,106 @@ class OrdersToolkit(OpenAlgoToolkit):
                     "ok": False,
                     "tool": tool,
                     "status": "error",
-                    "message": str(exc),
+                    "message": _HUB_BUSY_MESSAGE,
+                    "risk": verdict.as_dict(),
+                    "retry": False,
+                },
+                **attributes,
+            )
+        except Exception as exc:
+            # A TimeoutError from run_on_hub lands here too: a call that was
+            # still running when the wait ran out may yet reach the broker.
+            # The outcome is unknown: the order may have reached the broker
+            # before this failed. The claim is deliberately NOT released, so the
+            # duplicate window still refuses an identical immediate resend.
+            logger.exception("Agent tool %s raised while dispatching", tool)
+            message = (
+                "The platform failed while sending this to the broker. Whether the broker "
+                "received it is not known, so do NOT send it again. Tell the operator to check "
+                "the order book and positions before doing anything else."
+            )
+            self.audit_result(
+                tool,
+                ok=False,
+                response={
+                    "status": "unknown",
+                    "message": message,
+                    "exception": f"{type(exc).__name__}: {exc}",
+                    "risk": verdict.as_dict(),
+                },
+                order_ids=[],
+                attempt_id=attempt_id,
+                risk_verdict=str(verdict.code),
+            )
+            return self._emit(
+                tool,
+                {
+                    "ok": False,
+                    "tool": tool,
+                    "status": "unknown",
+                    "message": message,
+                    "risk": verdict.as_dict(),
+                    "retry": False,
+                },
+                **attributes,
+            )
+
+        if isinstance(raw, (_NothingToClose, _AlreadyAtTarget)):
+            # No order was sent, so the claim goes back, and the result is
+            # neither a success nor a failure: see each class.
+            guard.release(verdict)
+            message = raw.message()
+            self.audit_result(
+                tool,
+                ok=False,
+                response={"status": raw.status, "message": message},
+                order_ids=[],
+                attempt_id=attempt_id,
+                risk_verdict=str(verdict.code),
+            )
+            return self._emit(
+                tool,
+                {
+                    "ok": False,
+                    "tool": tool,
+                    "status": raw.status,
+                    "message": message,
+                    "symbol": raw.symbol,
+                    "exchange": raw.exchange,
+                    "product": raw.product,
+                    "quantity": 0,
+                    "order_ids": [],
+                    "retry": False,
+                },
+                **attributes,
+            )
+
+        try:
+            payload = self.unwrap_service_result(raw, label=plan.label)
+        except RetryAgentRun:
+            # A clean refusal from the service layer: nothing was placed, so the
+            # claim goes back and the session keeps its budget. The message is
+            # written here rather than taken from the exception, whose wording
+            # for an invalid request invites calling the tool again, which for
+            # an order means a second order and a second approval.
+            guard.release(verdict)
+            _ok, failure, _status = self._split_service_result(raw)
+            message = _refusal_message(extract_detail(failure))
+            self.audit_result(
+                tool,
+                ok=False,
+                response={"status": "error", "message": message, "risk": verdict.as_dict()},
+                order_ids=[],
+                attempt_id=attempt_id,
+                risk_verdict=str(verdict.code),
+            )
+            return self._emit(
+                tool,
+                {
+                    "ok": False,
+                    "tool": tool,
+                    "status": "error",
+                    "message": message,
                     "risk": verdict.as_dict(),
                     "retry": False,
                 },
@@ -997,7 +1295,7 @@ class OrdersToolkit(OpenAlgoToolkit):
         Returns:
             A ``<tool_result>`` block wrapping the capped JSON.
         """
-        return prompts.wrap_tool_result(tool, self.to_json(payload), **attributes)
+        return self.wrap_result(tool, payload, **attributes)
 
     def _guard(self) -> RiskGuard:
         """The risk guard for this agent session.
@@ -1071,25 +1369,34 @@ class OrdersToolkit(OpenAlgoToolkit):
                 "so it needs one.",
                 "Pass the trigger in rupees, for example trigger_price=1440.0.",
             )
+        # A price the order type ignores is refused rather than silently zeroed.
+        # The operator approved the arguments as written, and a card showing a
+        # price beside MARKET reads as a priced order; sending something else
+        # after that approval would execute an order nobody looked at.
         if kind not in _NEEDS_PRICE and limit_price > 0:
             self.invalid_argument(
                 "price",
-                f"a {kind} order carries no limit price, and sending one is an error rather "
-                "than a harmless extra field.",
-                f"Leave price at 0, or use {PRICE_TYPE_LIMIT} if you meant to name a price.",
+                f"a {kind} order carries no limit price, yet price={limit_price:g} was sent, so "
+                "the order the operator approved does not say which of the two they meant.",
+                f"Drop price (or pass 0) to keep it a {kind} order, or switch price_type to "
+                f"{PRICE_TYPE_LIMIT} to trade at that price. Restate the corrected order to the "
+                "operator, since it needs their approval again.",
             )
         if kind not in _NEEDS_TRIGGER and trigger > 0:
             self.invalid_argument(
                 "trigger_price",
-                f"a {kind} order carries no trigger price.",
-                f"Leave trigger_price at 0, or use {PRICE_TYPE_SL} or {PRICE_TYPE_SLM} if you "
-                "meant a stop order.",
+                f"a {kind} order carries no trigger, yet trigger_price={trigger:g} was sent, so "
+                "the order the operator approved does not say whether they wanted a stop.",
+                f"Drop trigger_price (or pass 0) to keep it a {kind} order, or switch "
+                f"price_type to {PRICE_TYPE_SL} or {PRICE_TYPE_SLM} for a stop order. Restate "
+                "the corrected order to the operator, since it needs their approval again.",
             )
 
+        bare_symbol, venue = split_exchange_prefix(symbol, exchange)
         return {
             "strategy": self.strategy,
-            "symbol": self._required_text("symbol", symbol).upper(),
-            "exchange": self._exchange(exchange),
+            "symbol": self._required_text("symbol", bare_symbol).upper(),
+            "exchange": self._exchange(venue),
             "action": self._action(action),
             "quantity": self._whole_number(
                 "quantity", quantity, minimum=0 if allow_zero_quantity else 1
@@ -1127,6 +1434,9 @@ class OrdersToolkit(OpenAlgoToolkit):
     def _order_id(self, value: Any) -> str:
         """Validate a broker order id.
 
+        A model often sends a numeric id as a JSON number, so an int is taken
+        as its decimal text. A bool is refused, since True is not an id.
+
         Args:
             value: The order id the model supplied.
 
@@ -1136,7 +1446,7 @@ class OrdersToolkit(OpenAlgoToolkit):
         Raises:
             RetryAgentRun: When it is empty.
         """
-        text = "" if value is None else str(value).strip()
+        text = "" if value is None or isinstance(value, bool) else str(value).strip()
         if not text:
             self.invalid_argument(
                 "order_id",
@@ -1155,9 +1465,13 @@ class OrdersToolkit(OpenAlgoToolkit):
             The upper-cased exchange code.
 
         Raises:
-            RetryAgentRun: When it is not an OpenAlgo exchange code.
+            RetryAgentRun: When it is not an OpenAlgo exchange code, or is a
+                quote-only index code that no order can be placed on.
         """
         text = self._required_text("exchange", value).upper()
+        refusal = index_refusal(text)
+        if refusal:
+            self.invalid_argument("exchange", refusal)
         if text not in VALID_EXCHANGES:
             self.invalid_argument(
                 "exchange",
@@ -1167,18 +1481,18 @@ class OrdersToolkit(OpenAlgoToolkit):
         return text
 
     def _action(self, value: Any) -> str:
-        """Validate a BUY or SELL action.
+        """Validate a BUY or SELL action, accepting B and S.
 
         Args:
             value: The action the model supplied.
 
         Returns:
-            The upper-cased action.
+            The canonical action.
 
         Raises:
             RetryAgentRun: When it is neither BUY nor SELL.
         """
-        text = self._required_text("action", value).upper()
+        text = canonical_action(self._required_text("action", value))
         if text not in VALID_ACTIONS:
             self.invalid_argument(
                 "action", f"{text} is not a side.", f"Use one of: {', '.join(VALID_ACTIONS)}."
@@ -1186,18 +1500,18 @@ class OrdersToolkit(OpenAlgoToolkit):
         return text
 
     def _product(self, value: Any) -> str:
-        """Validate a product type.
+        """Validate a product type, accepting the aliases in ``order_vocab``.
 
         Args:
             value: The product the model supplied.
 
         Returns:
-            The upper-cased product type.
+            The canonical product type.
 
         Raises:
             RetryAgentRun: When it is not a product OpenAlgo accepts.
         """
-        text = self._required_text("product", value).upper()
+        text = canonical_product(self._required_text("product", value))
         if text not in VALID_PRODUCT_TYPES:
             self.invalid_argument(
                 "product",
@@ -1208,7 +1522,7 @@ class OrdersToolkit(OpenAlgoToolkit):
         return text
 
     def _price_type(self, value: Any) -> str:
-        """Validate a price type, accepting SLM as a spelling of SL-M.
+        """Validate a price type, accepting the aliases in ``order_vocab``.
 
         Args:
             value: The price type the model supplied.
@@ -1219,9 +1533,7 @@ class OrdersToolkit(OpenAlgoToolkit):
         Raises:
             RetryAgentRun: When it is not a price type OpenAlgo accepts.
         """
-        text = self._required_text("price_type", value).upper()
-        if text == "SLM":
-            text = PRICE_TYPE_SLM
+        text = canonical_price_type(self._required_text("price_type", value))
         if text not in VALID_PRICE_TYPES:
             self.invalid_argument(
                 "price_type",
@@ -1304,96 +1616,12 @@ class OrdersToolkit(OpenAlgoToolkit):
     # -- reads the guard needs, all of them fail open ------------------------
 
     def _last_traded_price(self, symbol: str, exchange: str) -> Decimal | None:
-        """Fetch the last traded price for the guard's pricing checks.
-
-        The guard does no I/O, so the number it compares against is fetched
-        here. This read **fails open**: on any failure it returns None and the
-        guard skips the notional and deviation checks with a warning, because
-        refusing an order the operator already approved over a quote endpoint
-        hiccup is the worse failure, and the broker still runs its own checks.
-
-        Args:
-            symbol: OpenAlgo symbol.
-            exchange: Exchange code.
-
-        Returns:
-            The last traded price, or None when it could not be read.
-        """
-        try:
-            from services.quotes_service import get_quotes
-
-            success, response, status = get_quotes(
-                symbol=symbol, exchange=exchange, api_key=self.api_key
-            )
-        except Exception:
-            logger.exception(
-                "Agent order tools could not read a quote for %s on %s; the guard's pricing "
-                "checks will be skipped",
-                symbol,
-                exchange,
-            )
-            return None
-
-        if not success or not isinstance(response, Mapping):
-            logger.warning(
-                "Agent order tools got no usable quote for %s on %s (HTTP %s); the guard's "
-                "pricing checks will be skipped",
-                symbol,
-                exchange,
-                status,
-            )
-            return None
-
-        data = response.get("data")
-        source = data if isinstance(data, Mapping) else response
-        for key in _LTP_KEYS:
-            price = _decimal(source.get(key))
-            if price is not None and price > 0:
-                return price
-
-        logger.warning(
-            "Agent order tools found no last traded price in the quote for %s on %s",
-            symbol,
-            exchange,
-        )
-        return None
+        """The last traded price for the guard's pricing checks; see :func:`last_traded_price`."""
+        return last_traded_price(symbol, exchange, self.api_key)
 
     def _available_funds(self) -> Decimal | None:
-        """Fetch spendable cash for the guard's affordability check.
-
-        Fails open for the same reason as :meth:`_last_traded_price`.
-
-        Returns:
-            Available cash, or None when it could not be read.
-        """
-        try:
-            from services.funds_service import get_funds
-
-            success, response, status = get_funds(api_key=self.api_key)
-        except Exception:
-            logger.exception(
-                "Agent order tools could not read account funds; the guard's affordability "
-                "check will be skipped"
-            )
-            return None
-
-        if not success or not isinstance(response, Mapping):
-            logger.warning(
-                "Agent order tools got no usable funds payload (HTTP %s); the guard's "
-                "affordability check will be skipped",
-                status,
-            )
-            return None
-
-        data = response.get("data")
-        source = data if isinstance(data, Mapping) else response
-        for key in _FUNDS_KEYS:
-            cash = _decimal(source.get(key))
-            if cash is not None:
-                return cash
-
-        logger.warning("Agent order tools found no cash figure in the funds payload")
-        return None
+        """Spendable cash for the guard's affordability check; see :func:`available_funds`."""
+        return available_funds(self.api_key)
 
     def _analyzer_mode(self) -> bool | None:
         """Read the platform analyzer toggle for the guard.
@@ -1468,9 +1696,9 @@ class OrdersToolkit(OpenAlgoToolkit):
             product: The product the position is held under.
 
         Returns:
-            The raw service result, or a synthetic success when the account
-            holds nothing to close, so an empty position reads as "nothing to
-            do" rather than as a failed order.
+            The raw service result, or a :class:`_NothingToClose` when the
+            position service read zero, which the pipeline reports as neither
+            a success nor a failure.
         """
         from services.place_smart_order_service import (
             place_smart_order as place_smart_order_service,
@@ -1478,19 +1706,7 @@ class OrdersToolkit(OpenAlgoToolkit):
 
         held = self._open_position_quantity(symbol, exchange, product)
         if held == 0:
-            return (
-                True,
-                {
-                    "status": "success",
-                    "message": (
-                        f"No open {product} position in {symbol} on {exchange}, so no order "
-                        "was sent."
-                    ),
-                    "quantity": 0,
-                    "closed": False,
-                },
-                200,
-            )
+            return _NothingToClose(symbol=symbol, exchange=exchange, product=product)
 
         order = {
             "strategy": self.strategy,
@@ -1530,6 +1746,102 @@ def _verify_toolkit() -> None:
             "list becomes a requires_confirmation_tools entry, and one that matches no tool "
             "silently removes the human approval gate instead of failing."
         )
+
+
+def last_traded_price(symbol: str, exchange: str, api_key: str | None) -> Decimal | None:
+    """Fetch the last traded price for the guard's pricing checks.
+
+    The guard does no I/O, so the number it compares against is fetched
+    here. This read **fails open**: on any failure it returns None and the
+    guard skips the notional and deviation checks with a warning, because
+    refusing an order the operator already approved over a quote endpoint
+    hiccup is the worse failure, and the broker still runs its own checks.
+
+    Args:
+        symbol: OpenAlgo symbol.
+        exchange: Exchange code.
+        api_key: The account's API key the quote is read with.
+
+    Returns:
+        The last traded price, or None when it could not be read.
+    """
+    try:
+        from services.quotes_service import get_quotes
+
+        success, response, status = get_quotes(symbol=symbol, exchange=exchange, api_key=api_key)
+    except Exception:
+        logger.exception(
+            "Agent order tools could not read a quote for %s on %s; the guard's pricing "
+            "checks will be skipped",
+            symbol,
+            exchange,
+        )
+        return None
+
+    if not success or not isinstance(response, Mapping):
+        logger.warning(
+            "Agent order tools got no usable quote for %s on %s (HTTP %s); the guard's "
+            "pricing checks will be skipped",
+            symbol,
+            exchange,
+            status,
+        )
+        return None
+
+    data = response.get("data")
+    source = data if isinstance(data, Mapping) else response
+    for key in _LTP_KEYS:
+        price = _decimal(source.get(key))
+        if price is not None and price > 0:
+            return price
+
+    logger.warning(
+        "Agent order tools found no last traded price in the quote for %s on %s",
+        symbol,
+        exchange,
+    )
+    return None
+
+
+def available_funds(api_key: str | None) -> Decimal | None:
+    """Fetch spendable cash for the guard's affordability check.
+
+    Fails open for the same reason as :func:`last_traded_price`.
+
+    Args:
+        api_key: The account's API key the funds are read with.
+
+    Returns:
+        Available cash, or None when it could not be read.
+    """
+    try:
+        from services.funds_service import get_funds
+
+        success, response, status = get_funds(api_key=api_key)
+    except Exception:
+        logger.exception(
+            "Agent order tools could not read account funds; the guard's affordability "
+            "check will be skipped"
+        )
+        return None
+
+    if not success or not isinstance(response, Mapping):
+        logger.warning(
+            "Agent order tools got no usable funds payload (HTTP %s); the guard's "
+            "affordability check will be skipped",
+            status,
+        )
+        return None
+
+    data = response.get("data")
+    source = data if isinstance(data, Mapping) else response
+    for key in _FUNDS_KEYS:
+        cash = _decimal(source.get(key))
+        if cash is not None:
+            return cash
+
+    logger.warning("Agent order tools found no cash figure in the funds payload")
+    return None
 
 
 _verify_toolkit()
