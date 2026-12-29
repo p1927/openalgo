@@ -94,6 +94,29 @@ describe('GttTab under a refusing host', () => {
   })
 })
 
+describe('GttTab saving a single trigger', () => {
+  beforeEach(() => {
+    getGttOrderbook.mockReset()
+    vi.mocked(tradingApi.modifyGttOrder).mockReset()
+    vi.mocked(tradingApi.modifyGttOrder).mockResolvedValue({ status: 'success' } as never)
+  })
+
+  it.each([
+    ['the reported direction', { direction: 'above' as const }, 700],
+    ['the last price when none is reported', {}, 790],
+  ])('keeps an above trigger above, from %s', async (_name, leg, lastPrice) => {
+    const above: GttOrder = { ...gtt, last_price: lastPrice, legs: [{ ...gtt.legs[0], ...leg }] }
+    getGttOrderbook.mockResolvedValue({ status: 'success', data: [above] } as never)
+    render(<GttTab />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Modify GTT T1' }))
+    await userEvent.click(await screen.findByRole('button', { name: /save|modify/i }))
+    await waitFor(() => expect(tradingApi.modifyGttOrder).toHaveBeenCalled())
+    expect(vi.mocked(tradingApi.modifyGttOrder).mock.calls[0]).toContainEqual(
+      expect.objectContaining({ triggerprice_sl: 0, triggerprice_tg: 800 })
+    )
+  })
+})
+
 describe('GttTab with an empty book', () => {
   beforeEach(() => {
     getGttOrderbook.mockReset()

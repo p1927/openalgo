@@ -8,6 +8,24 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Replayed GTT triggers
+
+- **In a replay, a live tick no longer fires ahead of an earlier bar.** The
+  default WebSocket engine could fire an OCO's target although the stop had
+  traded first.
+- **The login and restart catch-up fires no GTT on a stale price,** which could
+  cancel the other leg of an OCO.
+
+### Changing a GTT, and closing a position from the chart
+
+- **Saving a single-trigger GTT keeps its trigger on the side it was on.** The
+  GTT tab turned an above trigger (a sell target, say) into a below one, which
+  in Sandbox mode fired at once, even when only the quantity was changed.
+- **Two clicks on the chart's position close send one order.** The second used
+  to send another and could reverse the position.
+- **An Upstox GTT reports which side its trigger is on**, so the GTT tab keeps
+  an above trigger above even when the price lookup on save fails.
+
 ### Repeating a close that is waiting for a price
 
 - **A second close or smart order no longer sends the same quantity again.** A
