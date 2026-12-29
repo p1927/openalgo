@@ -145,6 +145,8 @@ def place_single_order(
                 "symbol": order_data["symbol"],
                 "exchange": order_data.get("exchange", ""),
                 "product": order_data.get("product", ""),
+                # Freeze slices share a symbol: the size says which slice this order id is.
+                "quantity": order_data.get("quantity"),
                 "status": "success",
                 "orderid": order_id,
             }
@@ -271,6 +273,7 @@ def process_basket_order_with_auth(
                         "symbol": order.get("symbol", "Unknown"),
                         "exchange": order.get("exchange", ""),
                         "product": order.get("product", ""),
+                        "quantity": order.get("quantity"),
                         "status": "success",
                         "orderid": response.get("orderid"),
                         "batch_order": True,

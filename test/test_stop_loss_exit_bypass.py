@@ -90,6 +90,7 @@ def venue(monkeypatch):
                 "results": [
                     {
                         "symbol": o["symbol"],
+                        "quantity": o["quantity"],
                         "status": "success",
                         "orderid": f"o{len(state.sent)}{i}",
                     }
@@ -363,7 +364,9 @@ def _approve(monkeypatch, data, reply=None):
             True,
             {
                 "status": "success",
-                "results": [{"symbol": CE, "status": "success", "orderid": "77"}],
+                "results": [
+                    {"symbol": CE, "quantity": 75, "status": "success", "orderid": "77"}
+                ],
             },
             200,
         )
@@ -666,3 +669,76 @@ def test_an_unmapped_status_is_not_the_previous_rows(broker, key, raw, expected)
 
     assert [row["order_status"] for row in rows] == ["complete", expected]
     assert mapping.transform_order_data([{key: raw}])[0]["order_status"] == expected
+
+
+@pytest.mark.parametrize("filled, left", [(0, 75), (40, 35)])
+def test_a_cancelled_zerodha_close_counts_only_what_it_filled(venue, monkeypatch, filled, left):
+    """A stop after cancelling a resting close must not wait for approval."""
+    clock = [1000.0]
+    monkeypatch.setattr(reduce_only.time, "monotonic", lambda: clock[0])
+    close = _exit(pricetype="LIMIT", price=10)
+    with monkeypatch.context() as patch:  # it stubs the basket send
+        assert _approve(patch, {"strategy": "s", "orders": [close], "reduce_only": True})[0][0]
+    clock[0] += 600
+    mapping = importlib.import_module("broker.zerodha.mapping.order_data")
+    venue.orders = mapping.transform_order_data(
+        [
+            {
+                "order_id": "77",
+                "tradingsymbol": CE,
+                "exchange": "NFO",
+                "product": "NRML",
+                "transaction_type": "SELL",
+                "order_type": "LIMIT",
+                "status": "CANCELLED",
+                "quantity": 75,
+                "filled_quantity": filled,
+                "pending_quantity": 0,
+            }
+        ]
+    )  # the position book still shows 75
+
+    if filled:
+        assert not _send(_exit(quantity=left + 1), stop_loss_exit=True)[0]
+    ok, response, _ = _send(_exit(quantity=left), stop_loss_exit=True)
+
+    assert ok, response
+
+
+def test_a_lost_slice_is_counted_at_its_own_size(venue, monkeypatch):
+    """A freeze-sliced exit: the 1800 reply is lost, the 600 one answers."""
+    venue.positions = [_position(quantity=2400)]
+    reply = [
+        {"symbol": CE, "status": "error", "message": "Failed to place order"},
+        {"symbol": CE, "quantity": 600, "status": "success", "orderid": "small"},
+    ]
+    monkeypatch.setattr(
+        basket,
+        "process_basket_order_with_auth",
+        lambda *a: (True, {"status": "success", "results": reply}, 200),
+    )
+    assert _send(_exit(quantity=1800), _exit(quantity=600), stop_loss_exit=True)[0]
+    venue.orders = [_done("small", 600), _done("lost", 1800)]  # positions still show 2400
+
+    assert not _send(_exit(quantity=1200), stop_loss_exit=True)[0]
+
+
+@pytest.mark.parametrize("analyze", [True, False])
+def test_a_basket_result_says_which_size_its_order_id_is(monkeypatch, analyze):
+    monkeypatch.setattr(basket, "get_analyze_mode", lambda: analyze)
+    monkeypatch.setattr(basket.bus, "publish", lambda _event: None)
+    monkeypatch.setattr(
+        sandbox_service, "sandbox_place_order", lambda *a, **k: (True, {"orderid": "1"}, 200)
+    )
+    import services.quotes_service as quotes_service
+
+    monkeypatch.setattr(quotes_service, "get_multiquotes", lambda **_: (False, {}, 500))
+    broker = SimpleNamespace(place_order_api=lambda data, token: (SimpleNamespace(status=200), {}, "1"))
+    monkeypatch.setattr(basket, "import_broker_module", lambda _name: broker)
+    order = _exit(quantity=600)
+
+    _, response, _ = basket.process_basket_order_with_auth(
+        {"strategy": "s", "apikey": "k", "orders": [order]}, "token", "zerodha", {}
+    )
+
+    assert response["results"][0]["quantity"] == 600

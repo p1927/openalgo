@@ -354,19 +354,23 @@ def note_sent(
     now = time.monotonic()
     _recent[:] = [s for s in _recent if s.at >= now - _KEEP_SECONDS]
     results = response.get("results") if isinstance(response, dict) else None
-    accepted: dict[str, list[str]] = {}
+    # Matched on size too: freeze slices share a symbol and reply in any order, and an id on the
+    # wrong slice would count a lost one as smaller than it is.
+    accepted: dict[tuple[str, float], list[str]] = {}
     for result in results if isinstance(results, list) else []:
         if isinstance(result, dict) and result.get("status") == "success":
-            accepted.setdefault(_text(result.get("symbol")), []).append(_order_id(result))
+            size = (_text(result.get("symbol")), float(result.get("quantity") or 0))
+            accepted.setdefault(size, []).append(_order_id(result))
     for order in orders:
         key = _leg_key(order)
+        quantity = float(order.get("quantity") or 0)
         # No order id (error, lost reply): it may still be at the broker, so it counts.
-        sent = accepted.get(key[0]) or []
+        sent = accepted.get((key[0], quantity)) or []
         _recent.append(
             _Sent(
                 user_id,
                 key,
-                float(order.get("quantity") or 0),
+                quantity,
                 sent.pop(0) if sent else "",
                 now,
                 *measured[key],

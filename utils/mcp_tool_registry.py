@@ -86,6 +86,8 @@ TOOL_SCOPES: dict[str, str] = {
     "get_index_trade_plan": SCOPE_READ_MARKET,
     "get_index_trade_widget": SCOPE_READ_MARKET,
     "get_plan_position_status": SCOPE_READ_ACCOUNT,
+    "draft_custom_strategy": SCOPE_READ_MARKET,
+    "build_custom_strategy": SCOPE_READ_MARKET,  # persists a plan widget, places nothing
     "get_strategy_payoff": SCOPE_READ_MARKET,
     "get_trade_charges": SCOPE_READ_MARKET,
     "run_tradingagents_analysis": SCOPE_READ_MARKET,

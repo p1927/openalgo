@@ -202,37 +202,29 @@ def extend_master_contract_for_expiry(
 
     bundle_file = options_dir(data_root, slug) / f"{expiry_iso}.parquet"
     legs: set[tuple[float, str]] = set()
-    if bundle_file.is_file():
-        try:
-            import pandas as pd
-            raw = pd.read_parquet(
-                bundle_file, columns=["strike", "option_type"]
-            )
-        except Exception:
-            logger.exception(
-                "lazy MC extend: failed to read bundle parquet %s; opting out",
-                bundle_file,
-            )
-            return 0
+    try:
+        from datetime import date
 
-        if raw.empty:
-            return 0
+        from trade_integrations.stock_simulator.master_contract import _all_strikes
 
-        for _, row in raw.drop_duplicates(subset=["strike", "option_type"]).iterrows():
-            strike = float(row["strike"])
-            opt_type = str(row["option_type"]).upper()
-            if opt_type in {"CE", "PE"}:
-                legs.add((strike, opt_type))
-    else:
+        # The bulk build's own reader: strikes first recorded after the replay window are not listed.
+        config = replay_service.config
+        legs = _all_strikes(
+            bundle_file,
+            date.fromisoformat(config.replay_date[:10]),
+            date.fromisoformat(config.window_end[:10]),
+        )
+    except Exception:
+        logger.exception("lazy MC extend: failed to read bundle parquet %s; opting out", bundle_file)
+        return 0
+
+    if not legs and not bundle_file.is_file():
         # No replay bundle for this expiry — the simulator is live,
         # not replaying. Try the live INDmoney chain instead of
         # opting out (see docstring on ``_legs_from_live``).
-        live_legs = _legs_from_live(
+        legs = _legs_from_live(
             base_symbol=base_symbol, expiry_iso=expiry_iso, options_exchange=options_exchange
-        )
-        if not live_legs:
-            return 0
-        legs = live_legs
+        ) or set()
 
     if not legs:
         return 0
