@@ -840,7 +840,13 @@ def close_all_positions(current_api_key, auth):
     AUTH_TOKEN = auth
     # Fetch the current open positions. Squaring off only needs net quantity,
     # so skip the LTP enrichment round trip.
-    positions_response = get_positions(AUTH_TOKEN, include_ltp=False)
+    # strict: a query that failed must not read as "nothing to close".
+    try:
+        positions_response = get_positions(AUTH_TOKEN, include_ltp=False, strict=True)
+    except PositionReadError as exc:
+        logger.error(f"Close all: positions not read: {exc.detail}")
+        return {"status": "error", "message": str(exc)}, 502
+    unread = sorted(getattr(positions_response, "failed_segments", ()))
     logger.debug(f"Positions response for closing all: {positions_response}")
 
     # Handle the actual flat array format from IndMoney API
@@ -855,11 +861,12 @@ def close_all_positions(current_api_key, auth):
         all_positions = net_positions + day_positions
 
     # Check if the positions data is null or empty
-    if not all_positions:
+    if not all_positions and not unread:
         return {"message": "No Open Positions Found"}, 200
 
     refused = 0
     attempted = 0
+    failed = []  # positions still open (or unknown), with why
     if all_positions:
         # Loop through each position to close
         for position in all_positions:
@@ -884,6 +891,7 @@ def close_all_positions(current_api_key, auth):
                     f"Cannot square off token {position.get('security_id')} on {exchange}: "
                     "symbol not found in the master contract; skipping"
                 )
+                failed.append(f"{position.get('security_id')} on {exchange}: unknown symbol.")
                 continue
             logger.debug(f"The Symbol is {symbol}")
 
@@ -908,15 +916,32 @@ def close_all_positions(current_api_key, auth):
 
             logger.debug(f"Close position payload: {place_order_payload}")
 
-            # Place the order to close the position
-            res, api_response, _ = place_order_api(place_order_payload, AUTH_TOKEN)
+            # Place the order to close the position. One failure must not stop the others.
             attempted += 1
+            try:
+                res, api_response, _ = place_order_api(place_order_payload, AUTH_TOKEN)
+            except Exception as exc:
+                logger.exception(f"Close position order for {symbol} got no answer")
+                failed.append(f"{symbol}: no answer ({exc}), the order may have been placed.")
+                continue
             if isinstance(res, BusyResponse):
                 refused += 1
+            elif not (isinstance(api_response, dict) and api_response.get("status") == "success"):
+                reason = api_response
+                if isinstance(api_response, dict):
+                    error = api_response.get("error")
+                    reason = api_response.get("message") or (
+                        error.get("msg") if isinstance(error, dict) else error
+                    )
+                failed.append(f"{symbol}: {reason}.")
 
             logger.debug(f"Close position response: {api_response}")
 
-            # Note: Ensure place_order_api handles any errors and logs accordingly
+    if attempted:
+        _invalidate_position_cache(AUTH_TOKEN)
+
+    if unread:
+        failed.append(f"The {', '.join(unread)} positions could not be read.")
 
     if refused:
         # Only under the gthread worker, where the order pacer refuses a
@@ -928,9 +953,15 @@ def close_all_positions(current_api_key, auth):
                 f"{refused} of {attempted} open positions were not squared off, because "
                 "IndMoney allows only a limited number of orders per second and their "
                 "turn was too far away. Check your positions and square off the rest "
-                "again."
-            ),
+                "again. " + " ".join(failed)
+            ).strip(),
         }, 429
+
+    if failed:
+        return {
+            "status": "error",
+            "message": "Not every position was squared off. " + " ".join(failed) + " Check your positions.",
+        }, 500
 
     return {"status": "success", "message": "All Open Positions SquaredOff"}, 200
 
