@@ -45,6 +45,7 @@ export interface PortfolioSavePayload {
 interface ListResponse {
   status: 'success' | 'error'
   items?: PortfolioEntry[]
+  server_ts?: number
   message?: string
 }
 
@@ -60,7 +61,10 @@ interface StatusResponse {
 }
 
 export const strategyPortfolioApi = {
-  list: async (watchlist?: Watchlist): Promise<PortfolioEntry[]> => {
+  /** `serverTs` is the market's instant in epoch seconds: the simulator's under a replay. */
+  list: async (
+    watchlist?: Watchlist
+  ): Promise<{ items: PortfolioEntry[]; serverTs: number | undefined }> => {
     const url = watchlist
       ? `/api/strategy-portfolio?watchlist=${watchlist}`
       : '/api/strategy-portfolio'
@@ -68,7 +72,7 @@ export const strategyPortfolioApi = {
     if (res.data.status !== 'success' || !res.data.items) {
       throw new Error(res.data.message || 'Failed to list portfolio')
     }
-    return res.data.items
+    return { items: res.data.items, serverTs: res.data.server_ts }
   },
 
   get: async (id: number): Promise<PortfolioEntry> => {

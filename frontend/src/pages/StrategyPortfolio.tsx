@@ -214,12 +214,13 @@ function LegStatus({ isClosed, legExpired }: { isClosed: boolean; legExpired: bo
 interface LegRowProps {
   leg: PortfolioLeg
   currentLtp: number | undefined
+  clockOffsetMs: number
 }
 
 /** One leg below 768: symbol, side and P&L; then Qty and Entry; then Current, Exit and status. */
-function LegListItem({ leg, currentLtp }: LegRowProps) {
+function LegListItem({ leg, currentLtp, clockOffsetMs }: LegRowProps) {
   const isClosed = isLegClosed(leg)
-  const legExpired = !isClosed && isExpired(leg, new Date())
+  const legExpired = !isClosed && isExpired(leg, new Date(Date.now() + clockOffsetMs))
   const qty = leg.lots * leg.lotSize
   const pnl = legPnl(leg, currentLtp)
   return (
@@ -280,9 +281,9 @@ function LegListItem({ leg, currentLtp }: LegRowProps) {
 }
 
 /** One leg from 768: the expanded table's row, expiry inline after the symbol. */
-function LegTableRow({ leg, currentLtp }: LegRowProps) {
+function LegTableRow({ leg, currentLtp, clockOffsetMs }: LegRowProps) {
   const isClosed = isLegClosed(leg)
-  const legExpired = !isClosed && isExpired(leg, new Date())
+  const legExpired = !isClosed && isExpired(leg, new Date(Date.now() + clockOffsetMs))
   const qty = leg.lots * leg.lotSize
   const pnl = legPnl(leg, currentLtp)
   return (
@@ -382,15 +383,20 @@ export default function StrategyPortfolio() {
   const [pendingDelete, setPendingDelete] = useState<PortfolioEntry | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
 
+  // Server clock minus this machine's: under a replay, how far back the market is.
+  const [clockOffsetMs, setClockOffsetMs] = useState(0)
+
   const load = useCallback(async () => {
     setIsLoading(true)
     try {
       const [mt, sim] = await Promise.all([
-        strategyPortfolioApi.list('mytrades').catch(() => []),
-        strategyPortfolioApi.list('simulation').catch(() => []),
+        strategyPortfolioApi.list('mytrades').catch(() => null),
+        strategyPortfolioApi.list('simulation').catch(() => null),
       ])
-      setMyTrades(mt)
-      setSimulation(sim)
+      setMyTrades(mt?.items ?? [])
+      setSimulation(sim?.items ?? [])
+      const serverTs = mt?.serverTs ?? sim?.serverTs
+      setClockOffsetMs(serverTs ? serverTs * 1000 - Date.now() : 0)
     } finally {
       setIsLoading(false)
     }
@@ -409,7 +415,7 @@ export default function StrategyPortfolio() {
   // manager level too, so rapid add/delete of entries doesn't thrash the
   // underlying WebSocket.
   const symbolsToStream = useMemo(() => {
-    const now = new Date()
+    const now = new Date(Date.now() + clockOffsetMs)
     const seen = new Set<string>()
     const out: Array<{ symbol: string; exchange: string }> = []
     for (const entry of [...myTrades, ...simulation]) {
@@ -425,7 +431,7 @@ export default function StrategyPortfolio() {
       }
     }
     return out
-  }, [myTrades, simulation])
+  }, [myTrades, simulation, clockOffsetMs])
 
   // Real-time LTP streaming for every open leg across the portfolio.
   // useMarketData diffs the symbols array on every render (via a stable
@@ -876,6 +882,7 @@ export default function StrategyPortfolio() {
                                     key={i}
                                     leg={leg}
                                     currentLtp={pricesBySymbol[leg.symbol]}
+                                    clockOffsetMs={clockOffsetMs}
                                   />
                                 ))}
                               </ul>
@@ -913,6 +920,7 @@ export default function StrategyPortfolio() {
                                         key={i}
                                         leg={leg}
                                         currentLtp={pricesBySymbol[leg.symbol]}
+                                        clockOffsetMs={clockOffsetMs}
                                       />
                                     ))}
                                   </tbody>
