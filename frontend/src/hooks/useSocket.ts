@@ -317,7 +317,9 @@ export function useSocket() {
         }
       }
 
-      if (message) {
+      if (data.response.status === 'error') {
+        showToast.refusal(symbol, data.response.message ?? '', 'analyzer', message)
+      } else if (message) {
         showCategoryToast(type, message, 'analyzer')
       }
       showToast.leftover(data.response.warning)

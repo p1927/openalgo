@@ -21,7 +21,7 @@ vi.mock('@/api/trading', async () => {
 })
 
 vi.mock('@/utils/toast', () => ({
-  showToast: { error: vi.fn(), success: vi.fn() },
+  showToast: { error: vi.fn(), success: vi.fn(), refusal: vi.fn() },
 }))
 
 // The key the auth store holds. Null is the state an in-app broker login left
@@ -152,7 +152,7 @@ describe('PlaceOrderDialog', () => {
     )
     await userEvent.click(screen.getByRole('button', { name: 'Place BUY Order' }))
     await waitFor(() => expect(onError).toHaveBeenCalledWith(reason))
-    expect(showToast.error).toHaveBeenCalledWith(reason, 'orders')
+    expect(showToast.refusal).toHaveBeenCalledWith(nifty.symbol, reason, 'orders')
     expect(onOpenChange).not.toHaveBeenCalled()
     expect(placeOrder).not.toHaveBeenCalled()
   })
