@@ -1737,13 +1737,9 @@ def register(mcpserver):
     def _import_quant_review():
         _ensure_trade_stack_import()
         import trade_integrations  # noqa: F401
-        from trade_integrations.bridge.quant_review import run_quant_review
-        from trade_integrations.context.hub import (
-            is_quant_review_cache_fresh,
-            load_quant_review_json,
-        )
+        from trade_integrations.bridge.quant_review import cached_quant_review
 
-        return run_quant_review, load_quant_review_json, is_quant_review_cache_fresh
+        return cached_quant_review
 
 
     @tool('research', title='Run Quant Review', risk=RISK_EXTERNAL_TEXT)
@@ -1769,13 +1765,8 @@ def register(mcpserver):
         import json
 
         try:
-            run_review, load_review, is_fresh = _import_quant_review()
-            key = ticker.strip().upper()
-            if not refresh:
-                cached = load_review(key)
-                if cached and is_fresh(key):
-                    return json.dumps(cached, indent=2, default=str)
-            payload = run_review(key, horizon_days=horizon_days, save=True)
+            review = _import_quant_review()
+            payload = review(ticker.strip().upper(), horizon_days=horizon_days, refresh=refresh)
             return json.dumps(payload, indent=2, default=str)
         except Exception as e:
             logger.exception("run_quant_review failed: %s", e)
