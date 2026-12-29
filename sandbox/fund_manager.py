@@ -971,7 +971,8 @@ class FundManager:
                 f"Margin for {symbol} {exchange} {product} {action}: ₹{margin} (Trade value: ₹{trade_value}, Leverage: {leverage}x)"
             )
 
-            return margin, "Margin calculated successfully"
+            # Money is two places, as the column reads back: a margin kept longer never matched itself
+            return margin.quantize(Decimal("0.01")), "Margin calculated successfully"
 
         except MarginRuleError as e:
             logger.error(f"Margin cannot be priced for {symbol} {exchange}: {e}")

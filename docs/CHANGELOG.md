@@ -10,6 +10,9 @@ fix, live in [docs/releases](releases/).
 
 ### Paper: order faults
 
+- **An order whose margin had more than two decimals can be modified again**
+  (short options often do): it answered "Cannot modify order in open status".
+
 - **Two resting delivery (CNC) sells of the same shares no longer both fill**:
   the second is rejected when its price comes, instead of leaving a delivery
   short with no margin.
