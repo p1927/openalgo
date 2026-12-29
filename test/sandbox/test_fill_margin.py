@@ -19,8 +19,8 @@ from sandbox import fund_manager as fm_mod
 from sandbox import order_manager as om_mod
 
 LOT = 75
-CE = "NIFTY28MAR2424000CE"
-PE = "NIFTY28MAR2424000PE"
+CE = "NIFTY28MAR3024000CE"
+PE = "NIFTY28MAR3024000PE"
 USER = "fill-margin-user"
 SHORT_MARGIN = Decimal(24000 * LOT) / 16
 

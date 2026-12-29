@@ -17,7 +17,7 @@ def _settle(monkeypatch, symbol, close, simulator=True, ltp=100):
     monkeypatch.setattr(pm, "get_config", lambda k, d=None: d)
     monkeypatch.setattr(stock_simulator_session, "forces_sandbox_routing", lambda: simulator)
 
-    def close_on(underlying, day):
+    def close_on(underlying, day, **_):
         if close is None:
             raise LookupError("no close")
         assert underlying == "NIFTY" and day.isoformat() == "2026-03-24"
@@ -38,3 +38,21 @@ def test_index_option_settles_at_intrinsic(monkeypatch, symbol, expected):
 def test_another_broker_or_a_missing_close_keeps_the_last_ltp(monkeypatch):
     assert _settle(monkeypatch, "NIFTY24MAR2624000CE", 24150.5, simulator=False) == Decimal(100)
     assert _settle(monkeypatch, "NIFTY24MAR2624000CE", None) == Decimal(100)
+
+
+def test_a_new_order_on_an_expired_contract_is_refused():
+    from sandbox.position_manager import expired_contract_refusal
+
+    assert "no longer trades" in expired_contract_refusal("NIFTY28MAR2424000CE", "NFO")
+    assert expired_contract_refusal("NIFTY28MAR3024000CE", "NFO") is None
+    assert expired_contract_refusal("RELIANCE", "NSE") is None
+
+
+def test_a_recent_expiry_without_its_close_is_left_to_retry(monkeypatch):
+    import datetime as dt
+
+    from broker.stock_simulator.api import expiry_reference
+
+    monkeypatch.setattr(expiry_reference, "expiry_reference_now", lambda *a, **k: dt.datetime(2026, 3, 25, 10, 0))
+    with pytest.raises(LookupError):
+        _settle(monkeypatch, "NIFTY24MAR2624000CE", None)

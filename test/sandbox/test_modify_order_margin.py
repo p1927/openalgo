@@ -10,7 +10,7 @@ from sandbox import fund_manager as fm_mod
 from sandbox import order_manager as om_mod
 
 LOT = 75
-SYM = "NIFTY28MAR2424000CE"
+SYM = "NIFTY28MAR3024000CE"
 USER = "modify-margin-user"
 
 

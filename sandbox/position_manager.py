@@ -320,6 +320,7 @@ def _simulator_index_intrinsic(symbol):
     if not forces_sandbox_routing():
         return None
     from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
+    from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 
     ensure_trade_integrations_path()
     from trade_integrations.stock_simulator.lot_sizes import LOT_UNDERLYINGS
