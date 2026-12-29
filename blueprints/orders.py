@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import os
+import re
 from contextlib import nullcontext
 from importlib import import_module
 
@@ -1275,17 +1276,84 @@ _LEFT_PENDING_MESSAGE = (
 
 def _derivative_sides(order) -> set[str]:
     """The sides a queued order trades on derivative contracts."""
+    return {str(leg.get("action") or "").upper() for leg in _derivative_legs(order)[1]}
+
+
+def _derivative_legs(order) -> tuple[dict, list[dict]]:
+    """A queued order's data and its legs on derivative contracts."""
     try:
         data = json.loads(order.order_data)
         legs = data.get("orders") or data.get("legs") or [data]
-        return {
-            str(leg.get("action") or "").upper()
+        return data, [
+            leg
             for leg in legs
             if order.api_type in ("optionsorder", "optionsmultiorder")
             or leg.get("exchange") in _DERIVATIVE_EXCHANGES
-        }
+        ]
     except (TypeError, ValueError, AttributeError):
-        return set()
+        return {}, []
+
+
+_CONTRACT = re.compile(r"^(.+?)(\d{2}[A-Z]{3}\d{2})(?:[\d.]+(?:CE|PE)|FUT)$")
+
+
+def _contract_key(leg: dict, data: dict) -> tuple[str, str]:
+    """(underlying, expiry) of a leg; an empty part matches any."""
+    symbol = str(leg.get("symbol") or "").upper()
+    underlying = symbol or str(data.get("underlying") or "").upper()
+    match = _CONTRACT.match(underlying)
+    if match:
+        return match.group(1), match.group(2)
+    expiry = str(leg.get("expiry_date") or data.get("expiry_date") or "")
+    return underlying, expiry.upper().replace("-", "")
+
+
+def _same_contracts(a: tuple[str, str], b: tuple[str, str]) -> bool:
+    return all(not x or not y or x == y for x, y in zip(a, b))
+
+
+def _unfilled_earlier_buys(user_id: str) -> list[tuple[tuple[str, str], int]]:
+    """Derivative BUYs approved today that the order book does not show filled, as
+    ``(contract key, pending order id)``. An unreadable book shows nothing filled."""
+    from database.action_center_db import NO_ACTION, get_ist_timestamp, get_pending_orders
+
+    today = get_ist_timestamp()[:10]
+    book = None
+    unfilled = []
+    for row in get_pending_orders(user_id, status="approved"):
+        if not str(row.approved_at_ist or "").startswith(today) or row.broker_status == NO_ACTION:
+            continue
+        data, legs = _derivative_legs(row)
+        buys = [leg for leg in legs if str(leg.get("action") or "").upper() == "BUY"]
+        # A buy queued in the other mode (Sandbox or Live) hedges nothing here.
+        queued = data.get("queued_analyze")
+        if not buys or (isinstance(queued, bool) and queued is not bool(get_analyze_mode())):
+            continue
+        if book is None:
+            book = _order_book_by_id(user_id)
+        ids = str(row.broker_order_id or "").split(",")
+        sent = [book[i] for i in ids if i in book]
+        sent = [o for o in sent if str(o.get("action") or "").upper() == "BUY"]
+        for leg in buys:
+            symbol = leg.get("symbol")
+            mine = [o for o in sent if o.get("symbol") == symbol] if symbol else sent
+            if len(mine) < (1 if symbol else len(buys)) or any(
+                str(o.get("order_status") or "").lower() != "complete" for o in mine
+            ):
+                unfilled.append((_contract_key(leg, data), row.id))
+    return unfilled
+
+
+def _order_book_by_id(user_id: str) -> dict:
+    """This user's order book (sandbox or live, as the mode says) by order id; empty if unread."""
+    try:
+        api_key = get_api_key_for_tradingview(user_id)
+        ok, response, _ = get_orderbook(api_key=api_key) if api_key else (False, {}, 403)
+        orders = (response.get("data") or {}).get("orders") if ok else None
+        return {str(order.get("orderid")): order for order in orders or []}
+    except Exception:
+        logger.exception("Could not read the order book for Approve All")
+        return {}
 
 
 def _buy_order_ids(order, response_data) -> list:
@@ -1361,9 +1429,31 @@ def approve_all_pending_orders():
     buy_failed = False
     buy_ids: list = []
 
+    # Buys approved earlier today and still not filled hedge nothing either.
+    unfilled_earlier = (
+        _unfilled_earlier_buys(login_username)
+        if any(_derivative_sides(order) == {"SELL"} for order in pending_orders)
+        else []
+    )
+
     # Approve and execute each order
     for order in sorted(pending_orders, key=_approval_key):
         sides = _derivative_sides(order)
+        if sides == {"SELL"}:
+            data, legs = _derivative_legs(order)
+            waiting = [
+                row_id
+                for key, row_id in unfilled_earlier
+                if any(_same_contracts(key, _contract_key(leg, data)) for leg in legs)
+            ]
+            if waiting:
+                message = (
+                    f"Left pending: a buy approved earlier today (order {waiting[0]}) is not shown "
+                    "filled, so selling could leave an uncovered short. Check that buy, then "
+                    "approve this sell by itself if you still want it."
+                )
+                failed_executions.append({"order_id": order.id, "error": message})
+                continue
         if sides == {"SELL"} and buy_ids and not buy_failed:
             buy_failed = not _buys_filled(buy_ids, login_username)
             buy_ids = []

@@ -16,6 +16,8 @@ fix, live in [docs/releases](releases/).
   shorts back first on a stop, and keeps the longs until they are flat.
 - **A strategy order whose reply was lost is not re-sent**; it stays pending and
   is reported.
+- **A second Approve All keeps sells pending** while a buy approved earlier
+  today on the same underlying and expiry is not shown filled.
 - **Approve All sends a sell-only derivative row only once the buys before it
   show filled.**
 - **Approve All sends buys first**, and leaves sell-only derivative orders
