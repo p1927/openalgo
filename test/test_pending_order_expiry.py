@@ -229,7 +229,6 @@ def test_a_long_offset_by_a_short_in_another_product_still_keeps_its_sale(book):
     [
         ("open", [], True),
         ("complete", [], True),  # filled, the position book has not caught up
-        ("complete", [(CE, "NFO", 0.0)], False),  # a closed contract keeps its flat row
         ("rejected", [], False),
     ],
 )
@@ -241,3 +240,112 @@ def test_a_filled_sell_counts_until_the_position_book_shows_it(status, positions
         patch("services.reduce_only_service._orders", return_value=[row]),
     ):
         assert expiry._working_sells({}, USER) == ([row] if shown else [])
+
+
+def _row(action, status="complete", qty=75, **extra):
+    return {
+        "symbol": CE,
+        "exchange": "NFO",
+        "action": action,
+        "order_status": status,
+        "quantity": qty,
+        **extra,
+    }
+
+
+@pytest.mark.parametrize(
+    ("orders", "counted"),
+    [
+        ([_row("SELL")], True),  # a new short: the flat row is from before the fill
+        ([_row("BUY"), _row("SELL")], False),  # a long bought and sold again
+        ([_row("BUY"), _row("SELL"), _row("SELL")], True),  # and then shorted
+        ([_row("SELL", "cancelled", filled_quantity=25)], True),  # filled in part, then cancelled
+        ([_row("SELL", "cancelled", filled_quantity=0)], False),
+    ],
+)
+def test_a_new_short_on_a_flat_row_counts(orders, counted):
+    with (
+        patch.object(expiry, "_positions_of", return_value=[(CE, "NFO", 0.0)]),
+        patch.object(expiry, "_venue", return_value=("k", "t", "b", True)),
+        patch("services.reduce_only_service._orders", return_value=orders),
+    ):
+        assert bool(expiry._working_sells({}, USER)) is counted
+
+
+def test_a_sell_reaching_the_broker_mid_check_keeps_its_hedge(book):
+    hedge = _queue(_leg(WING, "BUY"))
+    short = _queue(_leg(CE, "SELL"), age=-5)
+    assert db.approve_pending_order(short, USER, USER)  # sending: no broker status yet
+
+    def order_book(data, user):
+        # read just before the broker has it; the send is recorded right after
+        db.update_broker_status(short, "1", "open")
+        return []
+
+    with patch.object(expiry, "_working_sells", order_book):
+        assert expiry.expire_if_due(hedge, USER) is None
+    assert _status(hedge) == "pending"
+
+
+def test_a_sell_filling_mid_check_keeps_its_hedge(book):
+    hedge = _queue(_leg(WING, "BUY"))
+
+    def order_book(data, user):
+        # the sell filled before this read, so it no longer works; only positions read now show it
+        book.append((CE, "NFO", -75))
+        return []
+
+    with patch.object(expiry, "_working_sells", order_book):
+        assert expiry.expire_if_due(hedge, USER) is None
+    assert _status(hedge) == "pending"
+
+
+def _approved(*legs, **data):
+    pid = _queue(*legs, age=-5, **data)
+    assert db.approve_pending_order(pid, USER, USER)
+    return pid
+
+
+def _execute(order_id):
+    """Send an approved row; returns (reply, whether anything went to the broker)."""
+    from services import pending_order_execution_service as execution
+
+    with (
+        patch.object(execution, "get_api_key_for_tradingview", return_value="k"),
+        patch.object(execution, "get_auth_token", return_value=None),
+        patch("services.place_order_service.place_order") as place,
+        patch("services.basket_order_service.place_basket_order") as basket,
+    ):
+        basket.return_value = place.return_value = (False, {"message": "not under test"}, 500)
+        reply = execution.execute_approved_order(order_id)
+    return reply, bool(place.called or basket.called)
+
+
+def test_an_entry_approved_while_the_stop_withdraw_is_on_its_way_is_not_sent(book):
+    pid = _approved(_leg(CE, "SELL"), _leg(WING, "BUY"))  # the click beat Trade's withdraw
+    with patch.object(expiry, "_agent_refusal", return_value="the agent is stopped") as asked:
+        (ok, reply, code), _sent = _execute(pid)
+    assert asked.called and not ok and code == 409
+    assert reply["message"] == "Not sent: the agent is stopped"
+    assert not _sent
+    db.db_session.remove()
+    assert db.get_pending_order_by_id(pid).broker_status == "blocked"
+
+
+@pytest.mark.parametrize(
+    ("held", "legs", "data"),
+    [
+        (None, [_leg(CE, "BUY")], {"reduce_only": True}),
+        (None, [_leg(CE, "SELL", pricetype="SL-M")], {}),
+        (None, [_leg(CE, "BUY")], {"expires_at": None}),  # an exit carries no stamp
+        ((CE, -75), [_leg(CE, "BUY"), _leg(WING, "SELL")], {}),  # a roll buys the short back
+        ((CE, -75), [_leg(WING, "BUY")], {}),  # a hedge for a held short
+    ],
+)
+def test_a_stopped_agent_never_blocks_a_close_or_a_hedge(book, held, legs, data):
+    if held:
+        book.append((held[0], "NFO", held[1]))
+    pid = _approved(*legs, **data)
+    with patch.object(expiry, "_agent_refusal", return_value="the agent is stopped"):
+        data = json.loads(db.get_pending_order_by_id(pid).order_data)
+        assert expiry.refuse_if_barred(pid, data, USER) is None
