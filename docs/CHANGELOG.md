@@ -8,6 +8,25 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### A queued entry no longer waits for approval forever
+
+- **An order queued with `expires_at` is withdrawn, unsent, once that time
+  passes**; approving it afterwards says so. Orders without it wait as before.
+- Exits, reduce-only and stop orders, and buys that close or hedge something,
+  never expire.
+
+### GTT from the order ticket
+
+- **The order ticket offers Day or GTT** (one trigger, Market or Limit, CNC or
+  NRML). The chart's own ticket does not yet.
+- **`placegttorder` accepts `require_analyze`**: a Sandbox screen's GTT is
+  refused if the platform has since moved to Live.
+
+### A refused order is said once
+
+- **The order ticket no longer shows the same refusal twice**: the reply and the
+  order event now share one notice.
+
 ### Multi-leg orders never leave a short ahead of its hedge
 
 - **A basket or options multi-order sends its SELL legs only once every

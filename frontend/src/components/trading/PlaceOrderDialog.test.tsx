@@ -16,12 +16,12 @@ vi.mock('@/api/trading', async () => {
   const actual = await vi.importActual<typeof import('@/api/trading')>('@/api/trading')
   return {
     ...actual,
-    tradingApi: { ...actual.tradingApi, placeOrder: vi.fn() },
+    tradingApi: { ...actual.tradingApi, placeOrder: vi.fn(), placeGttOrder: vi.fn() },
   }
 })
 
 vi.mock('@/utils/toast', () => ({
-  showToast: { error: vi.fn(), success: vi.fn() },
+  showToast: { error: vi.fn(), success: vi.fn(), refusal: vi.fn(), gttPlaced: vi.fn() },
 }))
 
 // The key the auth store holds. Null is the state an in-app broker login left
@@ -152,7 +152,7 @@ describe('PlaceOrderDialog', () => {
     )
     await userEvent.click(screen.getByRole('button', { name: 'Place BUY Order' }))
     await waitFor(() => expect(onError).toHaveBeenCalledWith(reason))
-    expect(showToast.error).toHaveBeenCalledWith(reason, 'orders')
+    expect(showToast.refusal).toHaveBeenCalledWith(nifty.symbol, reason, 'orders')
     expect(onOpenChange).not.toHaveBeenCalled()
     expect(placeOrder).not.toHaveBeenCalled()
   })
@@ -208,5 +208,75 @@ describe('PlaceOrderDialog', () => {
     } finally {
       host.remove()
     }
+  })
+})
+
+describe('a GTT from the ticket', () => {
+  const gtt = vi.mocked(tradingApi.placeGttOrder)
+  const sbin = { open: true, onOpenChange: () => {}, symbol: 'SBIN', exchange: 'NSE' }
+
+  beforeEach(() => {
+    storedApiKey = 'test-api-key'
+    gtt.mockReset().mockResolvedValue({ status: 'success', trigger_id: 'GTT-1' })
+  })
+
+  const setTrigger = async (value: string) => {
+    const box = screen.getByLabelText('Trigger Price')
+    await userEvent.clear(box)
+    await userEvent.type(box, value)
+  }
+
+  it('places a sell stop below the last price as a falling trigger, never as a day order', async () => {
+    const onOpenChange = vi.fn()
+    render(
+      <PlaceOrderDialog
+        {...sbin}
+        action="SELL"
+        product="MIS"
+        quantity={10}
+        onOpenChange={onOpenChange}
+      />
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'GTT' }))
+    await setTrigger('90')
+    await userEvent.click(screen.getByRole('button', { name: 'Place SELL GTT' }))
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect(gtt).toHaveBeenCalledWith({
+      apikey: 'test-api-key',
+      strategy: 'OptionChain',
+      trigger_type: 'SINGLE',
+      exchange: 'NSE',
+      symbol: 'SBIN',
+      action: 'SELL',
+      product: 'CNC',
+      quantity: 10,
+      pricetype: 'MARKET',
+      price: 0,
+      triggerprice_sl: 90,
+    })
+    expect(showToast.gttPlaced).toHaveBeenCalledWith('SBIN', 'GTT-1', 'orders')
+    expect(tradingApi.placeOrder).not.toHaveBeenCalled()
+  })
+
+  it('sends a trigger above the last price as a rising one', async () => {
+    render(<PlaceOrderDialog {...sbin} />)
+    await userEvent.click(screen.getByRole('button', { name: 'GTT' }))
+    await setTrigger('110')
+    await userEvent.click(screen.getByRole('button', { name: 'Place BUY GTT' }))
+    await waitFor(() => expect(gtt).toHaveBeenCalled())
+    expect(gtt.mock.calls[0][0]).toMatchObject({ triggerprice_tg: 110 })
+    expect(gtt.mock.calls[0][0]).not.toHaveProperty('triggerprice_sl')
+  })
+
+  it('does not send a trigger at the last price', async () => {
+    render(<PlaceOrderDialog {...sbin} />)
+    await userEvent.click(screen.getByRole('button', { name: 'GTT' }))
+    await setTrigger('100')
+    expect(screen.getByRole('button', { name: 'Place BUY GTT' })).toBeDisabled()
+  })
+
+  it('is not offered where the caller sends the order itself', () => {
+    render(<PlaceOrderDialog {...sbin} place={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: 'GTT' })).toBeNull()
   })
 })

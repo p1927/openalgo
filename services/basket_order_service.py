@@ -1,3 +1,4 @@
+import contextlib
 import copy
 import importlib
 import time
@@ -6,7 +7,12 @@ from contextvars import copy_context
 from typing import Any
 
 from database.auth_db import get_auth_token_broker
-from database.settings_db import get_analyze_mode, one_destination
+from database.settings_db import (
+    analyze_mode_pinned,
+    get_analyze_mode,
+    mode_change_refusal,
+    one_destination,
+)
 from events import AnalyzerErrorEvent, BasketCompletedEvent, OrderFailedEvent
 from services.reduce_only_service import send_freeze_safe
 from utils.broker_backpressure import BrokerBusyError
@@ -575,13 +581,23 @@ def place_basket_order(
             order_mode_for_api_key,
         )
 
+        # A basket confirmed as live stays live (Trade D729): refused once the switch reads Sandbox, and what
+        # is queued or sent below is pinned to live so a later flip is refused too.
+        live_only = basket_data.get("require_live") is True
+        if live_only and (refused := mode_change_refusal(False)):
+            return False, {"status": "error", "message": refused}, 409
+
+        def live_pin():
+            return analyze_mode_pinned(False) if live_only else contextlib.nullcontext()
+
         # Semi-auto queues everything except a stop-loss exit that is proven reduce-only below.
         stop_loss = (
             basket_data.get("stop_loss_exit") is True
             and order_mode_for_api_key(api_key) is OrderMode.SEMI_AUTO
         )
         if not stop_loss:
-            held = hold_for_approval(api_key, original_data, "basketorder")
+            with live_pin():
+                held = hold_for_approval(api_key, original_data, "basketorder")
             if held is not None:
                 return held
 
@@ -593,7 +609,8 @@ def place_basket_order(
 
         def send(paper_only: bool = False):
             data = {**basket_data, "require_analyze": True} if paper_only else basket_data
-            return process_basket_order_with_auth(data, AUTH_TOKEN, broker_name, original_data)
+            with live_pin():
+                return process_basket_order_with_auth(data, AUTH_TOKEN, broker_name, original_data)
 
         # The app's manual close (Trade D717) passes no risk limit because it only closes, so that is proven here:
         # a repeat sent before the position book moved would otherwise open the other side.
@@ -611,6 +628,7 @@ def place_basket_order(
             AUTH_TOKEN,
             broker_name,
             send,
+            expected=False if live_only else None,
         )
         if refused:
             what = "Stop-loss exit not sent without approval" if stop_loss else "Close not sent"
