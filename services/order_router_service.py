@@ -169,7 +169,12 @@ def queue_order(
             del order_data_clean["apikey"]
         # The destination the request had: an approval never moves it between Sandbox and Live
         # (services/pending_order_execution_service.py).
-        order_data_clean["queued_analyze"] = bool(get_analyze_mode())
+        try:
+            order_data_clean["queued_analyze"] = bool(get_analyze_mode())
+        except Exception:
+            # Queuing sends nothing; an order of unknown destination is refused at approval.
+            logger.exception("Could not read the Sandbox/Live mode of the order being queued")
+            order_data_clean["queued_analyze"] = "unknown"
 
         # Create pending order
         pending_order_id = create_pending_order(user_id, api_type, order_data_clean)

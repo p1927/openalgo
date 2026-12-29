@@ -31,7 +31,20 @@ def test_queueing_records_the_mode_the_order_was_meant_for(monkeypatch, mode):
     assert stored[0]["queued_analyze"] is mode
 
 
-@pytest.mark.parametrize("queued,now", [(True, False), (False, True)])
+def test_an_unreadable_mode_at_queueing_is_recorded_as_unknown(monkeypatch):
+    stored = []
+    monkeypatch.setattr(router, "verify_api_key", lambda key: "u")
+    monkeypatch.setattr(router, "create_pending_order", lambda u, t, data: stored.append(data) or 7)
+    monkeypatch.setattr(router, "get_analyze_mode", lambda: 1 / 0)
+    monkeypatch.setattr(router, "emit_from_any_thread", lambda *a, **k: None)
+    monkeypatch.setattr(router, "_ping_approval", lambda *a: None)
+
+    ok, _, _ = router.queue_order("k", dict(ORDER), "placeorder")
+
+    assert ok and stored[0]["queued_analyze"] == "unknown"
+
+
+@pytest.mark.parametrize("queued,now", [(True, False), (False, True), ("unknown", False), ("unknown", True)])
 def test_an_order_queued_in_the_other_mode_is_not_sent(monkeypatch, queued, now):
     updates = _configure_execution(monkeypatch, "placeorder", {**ORDER, "queued_analyze": queued}, "zerodha")
     monkeypatch.setattr(execution, "get_analyze_mode", lambda: now, raising=False)

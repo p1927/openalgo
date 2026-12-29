@@ -1803,11 +1803,12 @@ export function ChartPane({
           {sym && lotInfoText(sym, qty) && (
             // A phone-wide pane wraps the readout, and this line then prints over the
             // on-chart Sell and Buy. The readout already names the lot, so only the
-            // freeze warning stays there.
+            // freeze warning stays there. A quote-only pane has no buttons, so its
+            // notice stays too.
             <span
               className={cn(
                 'font-mono text-xs text-text-3',
-                !lotInfoText(sym, qty).includes('freeze') && '@max-[30rem]:hidden'
+                sym.lots && !lotInfoText(sym, qty).includes('freeze') && '@max-[30rem]:hidden'
               )}
             >
               {lotInfoText(sym, qty)}

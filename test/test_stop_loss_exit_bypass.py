@@ -81,7 +81,8 @@ def venue(monkeypatch):
     )
     monkeypatch.setattr(router, "emit_from_any_thread", lambda *a, **k: None)
     monkeypatch.setattr(basket, "get_auth_token_broker", lambda key: ("token", "zerodha"))
-    monkeypatch.setattr(reduce_only, "get_analyze_mode", lambda: state.analyze)
+    for module in (reduce_only, router, execution):
+        monkeypatch.setattr(module, "get_analyze_mode", lambda: state.analyze)
 
     def process(data, token, broker, original):
         state.sent.append(data["orders"])

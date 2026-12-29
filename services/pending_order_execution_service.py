@@ -25,6 +25,12 @@ MODE_CHANGED_MESSAGE = (
     "sent. Send it again if you still want it."
 )
 
+#: The same, when the mode could not be read as the order was queued.
+MODE_UNKNOWN_MESSAGE = (
+    "OpenAlgo could not read the Sandbox or Live mode when this order was queued, so it was "
+    "not sent. Send it again."
+)
+
 #: HTTP status for an approved order that another request is already sending.
 ALREADY_SUBMITTING_STATUS = 409
 
@@ -184,8 +190,11 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
         if queued_analyze is not None:
             if bool(get_analyze_mode()) is not queued_analyze:
                 update_broker_status(pending_order_id, None, "blocked")
-                names = ("Sandbox", "Live") if queued_analyze else ("Live", "Sandbox")
-                message = MODE_CHANGED_MESSAGE.format(queued=names[0], now=names[1])
+                if queued_analyze == "unknown":
+                    message = MODE_UNKNOWN_MESSAGE
+                else:
+                    names = ("Sandbox", "Live") if queued_analyze else ("Live", "Sandbox")
+                    message = MODE_CHANGED_MESSAGE.format(queued=names[0], now=names[1])
                 logger.warning(f"Approved order {pending_order_id} not sent: {message}")
                 return False, {"status": "error", "message": message}, 409
             # These three also check it on the branch that picks the pipe.
