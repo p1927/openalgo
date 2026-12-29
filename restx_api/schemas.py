@@ -239,6 +239,9 @@ class BasketOrderSchema(IdempotencyKeyMixin, Schema):
     require_reduce_only = fields.Bool()
     # Fork: display only. Shown on the Action Center row of a queued basket; never read by order handling.
     warning = fields.Str()
+    # Fork (absent by default): ISO time after which a queued entry is withdrawn, never sent
+    # (services/pending_order_expiry.py). Never set on an order that closes.
+    expires_at = fields.Str()
 
 
 class SplitOrderSchema(Schema):

@@ -478,6 +478,7 @@ jobs:
             test/test_mcp_propose_allowed_instruments_schema.py \
             test/test_mcp_run_browser_task_max_steps.py \
             test/test_option_chain_simulator_fastpath_partial.py \
+            test/test_pending_order_expiry.py \
             test/test_pending_order_status.py \
             test/test_portfolio_ledger_restx.py \
             test/test_portfolio_ledger_routes.py \
