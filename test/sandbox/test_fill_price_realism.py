@@ -65,11 +65,39 @@ def test_nothing_fills_or_triggers_on_a_stale_quote(price_type, prices):
     assert SandboxTrades.query.filter_by(user_id=USER).count() == 0
 
 
-@pytest.mark.parametrize("action,price", [("BUY", 101), ("SELL", 99)])
-def test_a_stop_met_at_placement_fills_on_its_side_of_the_book(action, price):
-    order = _place(action, "SL-M", QUOTE, trigger_price=100)
+@pytest.mark.parametrize("action,trigger", [("BUY", 99), ("BUY", 100), ("SELL", 101), ("SELL", 100)])
+def test_a_stop_the_price_has_already_passed_is_refused(action, trigger):
+    """NSE: a buy stop's trigger must be above the last price, a sell stop's below. It used to fill at once."""
+    ok, response, status = OrderManager(USER).place_order(
+        {"symbol": "ZEEL", "exchange": "NSE", "action": action, "quantity": 1, "product": "MIS",
+         "price_type": "SL-M", "trigger_price": trigger},
+        prefetched_quote=QUOTE,
+    )
 
-    assert (order.order_status, order.average_price) == ("complete", Decimal(price))
+    assert (ok, status) == (False, 400) and "last price" in response["message"]
+    assert SandboxOrders.query.filter_by(user_id=USER).count() == 0
+
+
+@pytest.mark.parametrize("action,trigger,limit", [("BUY", 101, 100.5), ("SELL", 99, 99.5)])
+def test_a_stop_limit_on_the_wrong_side_of_its_trigger_is_refused(action, trigger, limit):
+    ok, response, status = OrderManager(USER).place_order(
+        {"symbol": "ZEEL", "exchange": "NSE", "action": action, "quantity": 1, "product": "MIS",
+         "price_type": "SL", "trigger_price": trigger, "price": limit},
+        prefetched_quote=QUOTE,
+    )
+
+    assert (ok, status) == (False, 400) and "trigger" in response["message"]
+
+
+@pytest.mark.parametrize("change,word", [({"trigger_price": 99}, "last price"), ({"price": 100}, "trigger")])
+def test_a_modify_may_not_break_either_stop_rule(monkeypatch, change, word):
+    om = OrderManager(USER)
+    order = _place("BUY", "SL", QUOTE, trigger_price=101, price=102)
+    monkeypatch.setattr("sandbox.execution_engine.ExecutionEngine._fetch_quote", lambda *a, **k: QUOTE)
+
+    ok, response, status = om.modify_order(order.orderid, change)
+
+    assert (ok, status) == (False, 400) and word in response["message"]
 
 
 @pytest.mark.parametrize("action,price", [("BUY", 102), ("SELL", 98)])
@@ -172,14 +200,26 @@ def test_a_limit_at_the_ltp_inside_the_spread_rests(action):
     assert _place(action, "LIMIT", QUOTE, price=100).order_status == "open"
 
 
+def _trigger(action, price_type, sides=None, **prices):
+    """A stop that rested (trigger one rupee off the LTP), then saw the price reach its trigger."""
+    from sandbox.execution_engine import ExecutionEngine
+
+    trigger = 101 if action == "BUY" else 99
+    order = _place(action, price_type, QUOTE, trigger_price=trigger, **prices)
+    ExecutionEngine()._process_order(order, {**QUOTE, "ltp": float(trigger), "bid": trigger - 1.0,
+                                             "ask": trigger + 1.0, **(sides or {})})
+    db_session.expire_all()
+    return SandboxOrders.query.filter_by(id=order.id).one()
+
+
 @pytest.mark.parametrize("action,limit,expected", [
-    ("BUY", 105, ("complete", Decimal("101"))),
-    ("BUY", 100.5, ("open", None)),
-    ("SELL", 95, ("complete", Decimal("99"))),
-    ("SELL", 99.5, ("open", None)),
+    ("BUY", 105, ("complete", Decimal("102"))),
+    ("BUY", 101.5, ("open", None)),
+    ("SELL", 95, ("complete", Decimal("98"))),
+    ("SELL", 98.5, ("open", None)),
 ])
-def test_a_stop_limit_met_at_placement_takes_the_touch_or_rests(action, limit, expected):
-    order = _place(action, "SL", QUOTE, price=limit, trigger_price=100)
+def test_a_triggered_stop_limit_takes_the_touch_or_rests(action, limit, expected):
+    order = _trigger(action, "SL", price=limit)
 
     assert (order.order_status, order.average_price) == expected
 
@@ -197,11 +237,17 @@ def test_a_released_stop_limit_takes_the_touch():
 
 
 @pytest.mark.parametrize("action,sides", [("BUY", {"bid": 99.0, "ask": 0}), ("SELL", {"bid": 0, "ask": 101.0})])
-@pytest.mark.parametrize("price_type,prices", [("MARKET", {}), ("LIMIT", {"price": 100}), ("SL-M", {"trigger_price": 100})])
+@pytest.mark.parametrize("price_type,prices", [("MARKET", {}), ("LIMIT", {"price": 100})])
 def test_nothing_fills_when_nobody_is_on_the_other_side(action, sides, price_type, prices):
     order = _place(action, price_type, {**QUOTE, **sides}, **prices)
 
     assert order.order_status != "complete"
+    assert SandboxTrades.query.filter_by(user_id=USER).count() == 0
+
+
+@pytest.mark.parametrize("action,sides", [("BUY", {"ask": 0}), ("SELL", {"bid": 0})])
+def test_a_triggered_stop_does_not_fill_when_nobody_is_on_the_other_side(action, sides):
+    assert _trigger(action, "SL-M", sides).order_status != "complete"
     assert SandboxTrades.query.filter_by(user_id=USER).count() == 0
 
 
