@@ -7,6 +7,8 @@
 #               collected by pytest.
 #   script      has no pytest tests: a script run by hand, some of which change
 #               data when imported.
+#   trade       needs a Trade checkout beside this one (imports trade_integrations), which
+#               this repository's CI does not have. Run it from Trade.
 #   unreviewed  a pytest file that no CI job has named yet. It may pass or fail.
 #
 # A new test file goes into a pytest command in .github/workflows/ci.yml, not
@@ -412,3 +414,22 @@ test/test_zerodha_pledged_holdings.py                # unreviewed
 test/test_zerodha_quote_depth_qty.py                 # unreviewed
 test/test_zerodha_series_symbols.py                  # unreviewed
 test/test_zerodha_tick_time_2143.py                  # unreviewed
+test/sandbox/test_expiry_settlement_intrinsic.py     # trade
+test/sandbox/test_fill_pnl_exercise_stt.py           # trade
+test/sandbox/test_replay_pass.py                     # trade
+test/test_config_sim_env_layering.py                 # trade
+test/test_marketcontext_service.py                   # trade
+test/test_mcp_custom_tool_errors_and_contracts.py    # trade
+test/test_mcp_historify_replay.py                    # trade
+test/test_review_r2_seams.py                         # trade
+test/test_stock_simulator_book_on_tick.py            # trade
+test/test_stock_simulator_expiry_override_live.py    # trade
+test/test_stock_simulator_history_and_stream_edges.py # trade
+test/test_stock_simulator_listed.py                  # trade
+test/test_stock_simulator_master_contract_rebuild.py # trade
+test/test_stock_simulator_mc_freshness.py            # trade
+test/test_stock_simulator_replay_history_range.py    # trade
+test/test_trade_api_key_sync.py                      # trade
+test/test_trade_charges_market.py                    # trade
+test/test_wealth_ledger_service.py                   # trade
+test/test_scheduler_verification_e2e.py              # script

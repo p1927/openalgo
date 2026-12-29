@@ -25,6 +25,7 @@ from services.agent import bots, view_connectors, view_reads, views
 from services.agent.mcp import client as mcp_client
 from services.agent.mcp.registry import Connector, McpServerSpec
 from services.agent.tools import SURFACE_CHAT, ToolContext, agno_available
+from services.agent.tools.mcp import MAX_ARGUMENT_CHARS
 
 requires_agno = pytest.mark.skipif(not agno_available(), reason="the agno package is not installed")
 
@@ -354,6 +355,14 @@ LISTED = [
 
 
 @pytest.fixture
+def agent_tables(monkeypatch, tmp_path):
+    """The agent database ``bots.builtin()`` reads its row from."""
+    _session, cleanup = scratch_agent_db(monkeypatch, tmp_path)
+    yield
+    cleanup()
+
+
+@pytest.fixture
 def screener(monkeypatch):
     _platform_is_live(monkeypatch)
     holder = SimpleNamespace(connector=_connector(), client=None, switch=True)
@@ -460,13 +469,13 @@ class TestAConnectorRead:
         assert refused.value.status == 502
         assert refused.value.state == "failed"
 
-    @pytest.mark.parametrize("args", ["not json", [1, 2], {"deep": "x" * 20000}])
+    @pytest.mark.parametrize("args", ["not json", [1, 2], {"deep": "x" * MAX_ARGUMENT_CHARS}])
     def test_arguments_go_through_the_agents_own_check(self, args):
         with pytest.raises(views.ViewRefused) as refused:
             view_connectors.checked_arguments(args)
         assert refused.value.status == 422
 
-    def test_a_tool_set_to_ask_first_stops_a_kept_answer_too(self, screener):
+    def test_a_tool_set_to_ask_first_stops_a_kept_answer_too(self, screener, agent_tables):
         bot = bots.builtin()
         view_reads.read(_context(user_id=ALICE), bot, "mcp:screener/top_gainers", {})
         screener.connector = _connector(default_permission="ask")
@@ -478,7 +487,7 @@ class TestAConnectorRead:
         assert len(screener.client.calls) == 1
         view_reads.clear_cache()
 
-    def test_a_connector_read_is_cached_per_user_and_bot(self, screener):
+    def test_a_connector_read_is_cached_per_user_and_bot(self, screener, agent_tables):
         bot = bots.builtin()
         first = view_reads.read(_context(user_id=ALICE), bot, "mcp:screener/top_gainers", {})
         second = view_reads.read(_context(user_id=ALICE), bot, "mcp:screener/top_gainers", None)
