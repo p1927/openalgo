@@ -465,3 +465,81 @@ def test_a_basket_the_broker_took_nothing_of_is_told_apart_from_a_failed_send(
     )
     assert (ok, status) == (False, 502)
     assert updates == [(5, None, "no_orders")]
+
+
+# --- a filled exit is not counted twice ----------------------------------------------------------
+
+
+def _done(orderid, quantity=75, **extra):
+    return _open_order(quantity, status="complete", orderid=orderid, pricetype="MARKET", **extra)
+
+
+def test_a_second_stop_after_the_first_has_filled_is_sent(venue):
+    venue.positions = [_position(quantity=150)]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.positions, venue.orders = [_position()], [_done("o10")]
+
+    ok, response, _ = _send(_exit(), stop_loss_exit=True)
+
+    assert ok, response
+    assert len(venue.sent) == 2
+
+
+def test_a_third_exit_counts_only_the_fill_the_position_does_not_show(venue):
+    venue.positions = [_position(quantity=225)]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.positions, venue.orders = [_position(quantity=150)], [_done("o10")]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.orders = [_done("o10"), _done("o20")]  # the second is not in the positions yet
+
+    assert not _send(_exit(quantity=150), stop_loss_exit=True)[0]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+
+
+@pytest.mark.parametrize(
+    "status, extra",
+    [("complete", {}), ("cancelled", {}), ("cancelled", {"filled_quantity": 75})],
+)
+def test_somebody_elses_exit_does_not_prove_ours_has_landed(venue, status, extra):
+    venue.positions = [_position(quantity=225)]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.positions = [_position(quantity=150)]  # only the other exit has landed
+    venue.orders = [_done("o10"), _open_order(status=status, pricetype="MARKET", **extra)]
+
+    assert "already exiting" in _send(_exit(quantity=150), stop_loss_exit=True)[1]["message"]
+
+
+def test_a_resting_exit_filling_later_does_not_prove_ours_has_landed(venue):
+    venue.positions = [_position(quantity=225)]
+    venue.orders = [_open_order(pricetype="LIMIT")]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.positions = [_position(quantity=150)]
+    venue.orders = [_done("9"), _done("o10")]
+
+    assert not _send(_exit(quantity=150), stop_loss_exit=True)[0]
+
+
+def test_a_resting_exit_is_not_subtracted_twice(venue):
+    resting = _open_order(pricetype="LIMIT")
+    venue.positions, venue.orders = [_position(quantity=225)], [resting]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.positions = [_position(quantity=150)]
+    venue.orders = [resting, _done("o10")]
+
+    ok, response, _ = _send(_exit(), stop_loss_exit=True)
+
+    assert ok, response
+
+
+def test_an_exit_landing_between_the_two_reads_does_not_prove_ours_has(venue, monkeypatch):
+    venue.positions = [_position(quantity=225)]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.positions, venue.orders = [_position(quantity=150)], [_done("o10")]
+
+    def positions(key, data):
+        venue.orders = [_done("o10"), _done("9")]  # somebody else's, after the first book read
+        return True, {"data": venue.positions}, 200
+
+    monkeypatch.setattr(sandbox_service, "sandbox_get_positions", positions)
+
+    assert not _send(_exit(quantity=150), stop_loss_exit=True)[0]
