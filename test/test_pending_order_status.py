@@ -8,6 +8,7 @@ from flask_restx import Api
 
 import database.action_center_db as db
 import services.pending_order_status_service as service
+from limiter import limiter
 from restx_api.pending_order_status import api as namespace
 from restx_api.pending_order_status import withdraw_api
 
@@ -23,7 +24,13 @@ def client():
     api = Api(app, doc=False)
     api.add_namespace(namespace, path="/api/v1/pendingorderstatus")
     api.add_namespace(withdraw_api, path="/api/v1/withdrawpendingorder")
-    with patch.object(service, "verify_api_key", USERS.get), patch.object(service, "socketio"):
+    # The limiter is process-global: any earlier test that attached it to an app leaves it on, and this
+    # file asks more than 10 times a second.
+    with (
+        patch.object(service, "verify_api_key", USERS.get),
+        patch.object(service, "socketio"),
+        patch.object(limiter, "enabled", False),
+    ):
         yield app.test_client()
 
 
