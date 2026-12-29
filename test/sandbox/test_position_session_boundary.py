@@ -13,6 +13,7 @@ import os
 import sys
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -177,3 +178,42 @@ def test_marking_a_position_keeps_its_last_fill_time(positions_around_boundary, 
     stale = {row.symbol: row for row in rows if row.symbol in ("SBTEST2", "SBTEST3")}
     assert {float(row.ltp) for row in stale.values()} == {105.0}
     assert {row.updated_at for row in stale.values()} == {boundary - timedelta(minutes=30)}
+
+
+def _scheduled_daily_reset():
+    """The job `_schedule_square_off_jobs` registers for SESSION_EXPIRY_TIME."""
+    from sandbox.squareoff_thread import _schedule_square_off_jobs
+
+    jobs = {}
+
+    class Scheduler:
+        def add_job(self, func, *args, **kwargs):
+            jobs[kwargs["id"]] = func
+            return SimpleNamespace(id=kwargs["id"])
+
+    _schedule_square_off_jobs(Scheduler())
+    jobs["daily_pnl_reset"]()
+
+
+def _catch_up_daily_reset():
+    from sandbox.catch_up_processor import catch_up_daily_pnl_reset
+
+    catch_up_daily_pnl_reset()
+
+
+@pytest.mark.parametrize("reset", [_scheduled_daily_reset, _catch_up_daily_reset])
+def test_the_daily_pnl_reset_keeps_the_last_fill_time(positions_around_boundary, reset):
+    """A reset is not a fill: a left-over MIS stamped "now" is never squared off by the catch-up."""
+    from database.sandbox_db import SandboxPositions, db_session
+
+    boundary = positions_around_boundary
+    SandboxPositions.query.filter_by(user_id=TEST_USER, symbol="SBTEST2").update(
+        {"today_realized_pnl": Decimal("5"), "updated_at": boundary - timedelta(minutes=30)}
+    )
+    db_session.commit()
+
+    reset()
+
+    row = SandboxPositions.query.filter_by(user_id=TEST_USER, symbol="SBTEST2").populate_existing().one()
+    assert row.today_realized_pnl == 0
+    assert row.updated_at == boundary - timedelta(minutes=30)

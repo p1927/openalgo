@@ -300,18 +300,10 @@ def _schedule_square_off_jobs(scheduler):
         def reset_daily_pnl():
             """Reset today_realized_pnl for all users at session boundary"""
             try:
-                from database.sandbox_db import SandboxFunds, SandboxPositions, db_session
+                from database.sandbox_db import db_session
+                from sandbox.catch_up_processor import stage_daily_pnl_reset
 
-                # Reset funds - today_realized_pnl, and today's charges with
-                # it: the two are one day's figures and are read together.
-                funds_count = SandboxFunds.query.update(
-                    {"today_realized_pnl": Decimal("0.00"), "today_charges": Decimal("0.00")}
-                )
-
-                # Reset positions - today_realized_pnl
-                positions_count = SandboxPositions.query.update(
-                    {"today_realized_pnl": Decimal("0.00")}
-                )
+                funds_count, positions_count = stage_daily_pnl_reset()
 
                 db_session.commit()
                 logger.info(

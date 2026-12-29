@@ -357,9 +357,10 @@ def test_catch_up_square_off_fills_at_the_missed_sessions_price_and_charges(
     _clear_test_user(user_id)
 
 
-def test_catch_up_leaves_a_position_whose_exit_is_still_resting():
+@pytest.mark.parametrize("resting, left, status", [(100, 100, "open"), (40, 0, "cancelled")])
+def test_catch_up_leaves_a_position_whose_exit_is_still_resting(resting, left, status):
     """Trade D701: an exit sent after the close rests into this session. Closing the position here too
-    would leave that exit to open a new one the other way."""
+    would leave that exit to open a new one the other way. An exit covering only part is cancelled by the close."""
     from database.sandbox_db import SandboxOrders, db_session, init_db
     from sandbox.catch_up_processor import catch_up_mis_squareoff
 
@@ -371,8 +372,8 @@ def test_catch_up_leaves_a_position_whose_exit_is_still_resting():
     position = _create_position(user, "SBIN", "NSE", "MIS", 100, 500, stale, stale)
     now = datetime.now(IST)  # placed now, so its session has not closed
     db_session.add(SandboxOrders(
-        orderid="catch-up-exit", user_id=user, symbol="SBIN", exchange="NSE", action="SELL", quantity=100,
-        price_type="MARKET", product="MIS", order_status="open", filled_quantity=0, pending_quantity=100,
+        orderid="catch-up-exit", user_id=user, symbol="SBIN", exchange="NSE", action="SELL", quantity=resting,
+        price_type="MARKET", product="MIS", order_status="open", filled_quantity=0, pending_quantity=resting,
         strategy="AUTO_SQUARE_OFF", order_timestamp=now, update_timestamp=now, broker_timestamp=now,
     ))
     db_session.commit()
@@ -380,7 +381,8 @@ def test_catch_up_leaves_a_position_whose_exit_is_still_resting():
     catch_up_mis_squareoff()
 
     db_session.refresh(position)
-    assert position.quantity == 100
+    assert position.quantity == left
+    assert SandboxOrders.query.filter_by(orderid="catch-up-exit").populate_existing().one().order_status == status
     SandboxOrders.query.filter_by(user_id=user).delete()
     db_session.commit()
     _clear_test_user(user)

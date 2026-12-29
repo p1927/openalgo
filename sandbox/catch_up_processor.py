@@ -355,6 +355,26 @@ def catch_up_t1_settlement():
         logger.exception(f"Error in catch-up T+1 settlement: {e}")
 
 
+def stage_daily_pnl_reset(before=None):
+    """Zero the day's figures on funds and positions last changed `before` (None: every row).
+
+    The one reset, for the 03:00 job and its catch-up; the caller commits. A position's updated_at is
+    its last fill, which a reset must not move. Returns (funds rows, position rows).
+    """
+    from database.sandbox_db import SandboxFunds, SandboxPositions
+
+    funds, positions = SandboxFunds.query, SandboxPositions.query
+    if before is not None:
+        funds = funds.filter(SandboxFunds.updated_at < before)
+        positions = positions.filter(SandboxPositions.updated_at < before)
+    return (
+        funds.update({"today_realized_pnl": Decimal("0.00"), "today_charges": Decimal("0.00")}),
+        positions.update(
+            {"today_realized_pnl": Decimal("0.00"), "updated_at": SandboxPositions.updated_at}
+        ),
+    )
+
+
 def catch_up_daily_pnl_reset():
     """
     Check and reset daily PnL if needed
@@ -402,14 +422,7 @@ def catch_up_daily_pnl_reset():
             )
 
             # Reset all today_realized_pnl that are from before session boundary
-            SandboxPositions.query.filter(SandboxPositions.updated_at < last_session_expiry).update(
-                {"today_realized_pnl": Decimal("0.00")}
-            )
-
-            SandboxFunds.query.filter(SandboxFunds.updated_at < last_session_expiry).update(
-                {"today_realized_pnl": Decimal("0.00"), "today_charges": Decimal("0.00")}
-            )
-
+            stage_daily_pnl_reset(last_session_expiry)
             db_session.commit()
             logger.info("Catch-up: Daily PnL reset completed")
         else:
