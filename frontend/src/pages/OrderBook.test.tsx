@@ -210,3 +210,17 @@ describe('OrderBook stop-loss orders', () => {
     ).toBeInTheDocument()
   })
 })
+
+describe('OrderBook reasons', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.getQuotes.mockResolvedValue({ status: 'error' })
+  })
+
+  it('says why an order was cancelled, so a stop that is gone does not go unnoticed', async () => {
+    const reason = 'Its session closed before it filled. A stop that must last needs a GTT'
+    await renderOrderBook([{ ...SL_M, order_status: 'cancelled', rejection_reason: reason }])
+
+    expect(rowOf(SL_M.symbol).getByText(reason)).toBeInTheDocument()
+  })
+})

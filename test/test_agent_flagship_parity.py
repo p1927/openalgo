@@ -1040,6 +1040,8 @@ def near_months(chat: int, monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(market, "is_listed", lambda symbol, exchange: (symbol, exchange) in LISTED)
     monkeypatch.setattr(option_symbol_service, "upcoming_futures", upcoming)
+    # A day before either contract's expiry, or the cards say "(expires today)" on 30-Dec.
+    monkeypatch.setattr(option_symbol_service, "ist_now", lambda: SESSION)
     monkeypatch.setattr(near_month, "instruments_loaded", lambda _exchange: True)
     monkeypatch.setattr(
         search_service,

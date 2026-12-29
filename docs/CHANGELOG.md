@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### A refused order is said once
+
+- **The order ticket no longer shows the same refusal twice**: the reply and the
+  order event now share one notice.
+
 ### Multi-leg orders never leave a short ahead of its hedge
 
 - **A basket or options multi-order sends its SELL legs only once every
