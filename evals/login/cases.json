@@ -302,17 +302,9 @@
     }
   },
   {
-    "id": "xts-login-for-another-account-refused",
+    "id": "removed-broker-post-back-signs-no-one-in",
     "group": "broker-login",
-    "why": "An XTS session for another account than the market data keys is refused and the post-back gets no sign-in.",
-    "given": {
-      "market_data_account": "XT0002"
-    }
-  },
-  {
-    "id": "xts-post-without-cookie-needs-its-state",
-    "group": "broker-login",
-    "why": "The XTS post-back arrives without the cookie: it completes a login only with the state of one started here, once."
+    "why": "CompositEdge's cross-site post-back was the one login that arrived without a sign-in; the broker is removed, so it answers 404 and stores nothing, with or without a state."
   },
   {
     "id": "device-code-is-single-use",

@@ -15,11 +15,13 @@ from __future__ import annotations
 
 from utils.broker_env_sync import get_configured_broker
 from utils.logging import get_logger
+from utils.real_threading import Lock
 
 logger = get_logger(__name__)
 
 BROKER = "stock_simulator"
 _env_cache: dict = {}
+_env_lock = Lock()
 
 
 def reconnect_if_configured(username: str | None = None) -> bool:
@@ -71,9 +73,11 @@ def _env_file_broker() -> str | None:
         mtime = path.stat().st_mtime_ns
     except OSError:
         return None
-    if _env_cache.get("key") != (path, mtime):
-        from dotenv import dotenv_values
+    with _env_lock:
+        if _env_cache.get("key") != (path, mtime):
+            from dotenv import dotenv_values
 
-        url = dotenv_values(path).get("REDIRECT_URL")
-        _env_cache.update(key=(path, mtime), broker=broker_from_redirect_url(url))
-    return _env_cache["broker"]
+            _env_cache.clear()  # the file changed, whichever process wrote it
+            url = dotenv_values(path).get("REDIRECT_URL")
+            _env_cache.update(key=(path, mtime), broker=broker_from_redirect_url(url))
+        return _env_cache["broker"]

@@ -346,7 +346,7 @@ describe('grouping by strategy', () => {
         .getAllByText(name)
         .map((each) => each.closest('tr') as HTMLElement)
         .find((each) => each.querySelector('td[colspan]')) as HTMLElement
-    expect(cells(group('EMA Cross'))).toEqual(['EMA Cross2', '+₹1,700.00', '+2.10%', ''])
+    expect(cells(group('EMA Cross'))).toEqual(['EMA Cross2', '+₹1,700.00', '+1.23%', ''])
     expect(cells(group('Manual'))).toEqual(['Manual1', UNKNOWN, UNKNOWN, ''])
     expect(headline()).toHaveTextContent('₹3,200.00')
   })

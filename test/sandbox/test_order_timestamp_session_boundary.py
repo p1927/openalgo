@@ -91,7 +91,7 @@ def orders_around_boundary():
             price=None,
             price_type="MARKET",
             product="MIS",
-            order_status="open",
+            order_status="complete",  # a resting one is listed whatever its age
             filled_quantity=0,
             pending_quantity=1,
             margin_blocked=0,

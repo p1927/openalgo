@@ -13,6 +13,7 @@ import os
 import sys
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -86,7 +87,7 @@ def positions_around_boundary():
             average_price=Decimal("100"),
             updated_at=boundary + timedelta(minutes=30),
         ),
-        # Open MIS updated before the UTC boundary -> previous session, hidden.
+        # Open MIS the square-off could not fill: it still holds margin, shown.
         SandboxPositions(
             user_id=TEST_USER,
             symbol="SBTEST2",
@@ -131,4 +132,88 @@ def test_position_book_filters_on_the_utc_boundary(positions_around_boundary):
     success, response, status = PositionManager(TEST_USER).get_open_positions(update_mtm=False)
     assert success is True and status == 200
     shown = {row["symbol"] for row in response["data"]}
-    assert shown == {"SBTEST1", "SBTEST3"}
+    assert shown == {"SBTEST1", "SBTEST2", "SBTEST3"}
+
+
+def test_order_book_keeps_a_resting_order_from_an_earlier_session():
+    from database.sandbox_db import SandboxOrders, db_session
+    from sandbox.order_manager import OrderManager
+
+    SandboxOrders.query.filter_by(user_id=TEST_USER).delete()
+    old = datetime.now() - timedelta(days=3)
+    for orderid, status in (("sb-old-open", "open"), ("sb-old-done", "complete")):
+        db_session.add(SandboxOrders(
+            orderid=orderid, user_id=TEST_USER, symbol="SBTEST2", exchange="NSE", action="SELL", quantity=10,
+            price_type="MARKET", product="MIS", order_status=status, filled_quantity=0, pending_quantity=10,
+            order_timestamp=old, update_timestamp=old,
+        ))
+    db_session.commit()
+    try:
+        _ok, response, _status = OrderManager(TEST_USER).get_orderbook()
+        assert [row["orderid"] for row in response["data"]["orders"]] == ["sb-old-open"]
+    finally:
+        SandboxOrders.query.filter_by(user_id=TEST_USER).delete()
+        db_session.commit()
+
+
+def test_marking_a_position_keeps_its_last_fill_time(positions_around_boundary, monkeypatch):
+    """The catch-up square-off finds a left-over MIS by updated_at: showing its price must not move it."""
+    from database.sandbox_db import SandboxPositions
+    from sandbox.position_manager import PositionManager
+
+    boundary = positions_around_boundary
+    quote = {"ltp": 105}
+    monkeypatch.setattr(PositionManager, "_fetch_quote", lambda *a: quote)
+    monkeypatch.setattr(PositionManager, "_fetch_quotes_from_websocket", lambda *a: {})
+    monkeypatch.setattr(
+        PositionManager,
+        "_fetch_quotes_batch",
+        lambda self, symbols: {s: quote for s in symbols},
+    )
+    manager = PositionManager(TEST_USER)
+    assert manager.get_open_positions(update_mtm=True)[0]
+    manager.get_position_for_symbol("SBTEST3", "NSE", "NRML")
+
+    rows = SandboxPositions.query.filter_by(user_id=TEST_USER).populate_existing().all()
+    stale = {row.symbol: row for row in rows if row.symbol in ("SBTEST2", "SBTEST3")}
+    assert {float(row.ltp) for row in stale.values()} == {105.0}
+    assert {row.updated_at for row in stale.values()} == {boundary - timedelta(minutes=30)}
+
+
+def _scheduled_daily_reset():
+    """The job `_schedule_square_off_jobs` registers for SESSION_EXPIRY_TIME."""
+    from sandbox.squareoff_thread import _schedule_square_off_jobs
+
+    jobs = {}
+
+    class Scheduler:
+        def add_job(self, func, *args, **kwargs):
+            jobs[kwargs["id"]] = func
+            return SimpleNamespace(id=kwargs["id"])
+
+    _schedule_square_off_jobs(Scheduler())
+    jobs["daily_pnl_reset"]()
+
+
+def _catch_up_daily_reset():
+    from sandbox.catch_up_processor import catch_up_daily_pnl_reset
+
+    catch_up_daily_pnl_reset()
+
+
+@pytest.mark.parametrize("reset", [_scheduled_daily_reset, _catch_up_daily_reset])
+def test_the_daily_pnl_reset_keeps_the_last_fill_time(positions_around_boundary, reset):
+    """A reset is not a fill: a left-over MIS stamped "now" is never squared off by the catch-up."""
+    from database.sandbox_db import SandboxPositions, db_session
+
+    boundary = positions_around_boundary
+    SandboxPositions.query.filter_by(user_id=TEST_USER, symbol="SBTEST2").update(
+        {"today_realized_pnl": Decimal("5"), "updated_at": boundary - timedelta(minutes=30)}
+    )
+    db_session.commit()
+
+    reset()
+
+    row = SandboxPositions.query.filter_by(user_id=TEST_USER, symbol="SBTEST2").populate_existing().one()
+    assert row.today_realized_pnl == 0
+    assert row.updated_at == boundary - timedelta(minutes=30)

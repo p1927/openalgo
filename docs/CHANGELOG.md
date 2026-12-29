@@ -16,8 +16,19 @@ fix, live in [docs/releases](releases/).
   shorts back first on a stop, and keeps the longs until they are flat.
 - **A strategy order whose reply was lost is not re-sent**; it stays pending and
   is reported.
+- **A second Approve All keeps sells pending** while a buy approved earlier
+  today on the same underlying and expiry is not shown filled.
+- **Approve All sends a sell-only derivative row only once the buys before it
+  show filled.**
 - **Approve All sends buys first**, and leaves sell-only derivative orders
   pending after a buy that did not go through.
+- **Approve All also keeps sells pending when it could not approve the buy
+  itself** (another screen took or rejected it).
+- **A strategy stop that keeps a hedge says so once**, also when the short's
+  entry reply was lost, and a restart no longer holds a hedge for a short that
+  was never sent.
+- **A sell a basket withheld is not counted as an exit on its way**, so the next
+  stop on that position is not refused for it.
 
 ### A replay stops at the close unless asked to start again
 

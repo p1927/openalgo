@@ -432,6 +432,22 @@ def close_position_row(position, price, reason) -> Decimal:
     return price
 
 
+def tell_strategy_book(position, quantity, price, still_held=0) -> None:
+    """A committed close with no order: the per-strategy book hears of it only here."""
+    from database.strategy_book_db import SANDBOX, end_position
+
+    end_position(
+        position.user_id,
+        position.symbol,
+        position.exchange,
+        position.product,
+        quantity,
+        float(price),
+        mode=SANDBOX,
+        still_held=still_held,
+    )
+
+
 def settle_expired_position(position) -> bool:
     """Settle one expired position: book its P&L, release its margin, close it. The flat row is listed with that
     P&L until the next session's reset.
@@ -467,6 +483,7 @@ def settle_expired_position(position) -> bool:
         logger.exception(f"Could not settle expired {symbol}; it is settled on the next pass")
         return False
     db_session.commit()
+    tell_strategy_book(position, quantity, price)
 
     logger.info(f"Expired position {symbol} settled for user {position.user_id}")
     _notify_position_feed_closed(position.user_id, symbol, position.exchange)
@@ -585,8 +602,8 @@ class PositionManager:
     def get_open_positions(self, update_mtm=True):
         """
         Get all open positions for the user
-        - After session expiry, only NRML positions carry forward
-        - MIS and CNC positions are settled at session expiry
+        - After session expiry, open NRML and MIS positions stay listed
+        - CNC positions are settled into holdings
 
         Args:
             update_mtm: bool - Whether to update MTM with live prices
@@ -678,9 +695,11 @@ class PositionManager:
                     # Skip old closed positions with corrupted updated_at
                 # If position was updated before last session expiry, only include NRML with non-zero quantity
                 # (and a replay's CNC position, which never settles into holdings)
-                elif (position.product == "NRML" or is_explicit(position.replay_run_id)) and position.quantity:
+                # An MIS row still open is one the square-off could not fill (D701): it holds margin, so it
+                # is listed however old it is.
+                elif (position.product in ("NRML", "MIS") or is_explicit(position.replay_run_id)) and position.quantity:
                     positions.append(position)
-                # Skip MIS and CNC positions from previous session
+                # Skip CNC positions from previous session
 
             # Check for and auto-close expired F&O contracts
             # This handles NRML positions where the contract has expired
@@ -902,6 +921,8 @@ class PositionManager:
                         position.pnl_percent = self._calculate_pnl_percent(
                             position.average_price, ltp, position.quantity
                         )
+                        # A price is not a fill: the catch-up and the session filter read updated_at
+                        position.updated_at = SandboxPositions.updated_at
 
             db_session.commit()
 
@@ -945,6 +966,7 @@ class PositionManager:
                     position.pnl_percent = self._calculate_pnl_percent(
                         position.average_price, ltp, position.quantity
                     )
+                    position.updated_at = SandboxPositions.updated_at  # a price is not a fill
                     db_session.commit()
 
         except Exception as e:

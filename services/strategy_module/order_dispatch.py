@@ -457,6 +457,29 @@ def cancel_exit_order(
     )
 
 
+def fetch_positions(
+    mode: str, api_key: str, binding: BrokerBinding | None = None
+) -> tuple[bool, Any]:
+    """The position book of the run's own pipe, as ``(ok, response)``. A ``binding`` holds a live read to the
+    run's broker; without one the session's broker answers."""
+    if mode == "sandbox":
+        from services.sandbox_service import sandbox_get_positions
+
+        ok, response, _status = sandbox_get_positions(api_key, {"apikey": api_key})
+        return ok, response
+
+    auth_token, broker, error = (
+        resolve_bound_auth(api_key, binding) if binding else resolve_live_auth(api_key)
+    )
+    if error:
+        return False, {"status": "error", "message": error}
+
+    from services.positionbook_service import get_positionbook_with_auth
+
+    ok, response, _status = get_positionbook_with_auth(auth_token, broker, None)
+    return ok, response
+
+
 def fetch_order_status(
     *,
     mode: str,

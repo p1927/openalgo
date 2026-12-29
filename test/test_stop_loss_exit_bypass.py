@@ -918,3 +918,21 @@ def test_leftover_stops_stays_short_enough_to_send(venue, monkeypatch):
     venue.orders = [_open_order(orderid=str(n), pricetype="LIMIT") for n in range(200)]
     text = reduce_only.leftover_stops("k", "token", "zerodha", True, "", "", "")
     assert len(text) < 4096 and "and 180 more" in text
+
+
+# --- a direct close that must prove it closes (the app's manual close, Trade D717) -----------------
+
+
+def test_a_direct_close_that_asks_for_proof_is_refused_the_second_time(venue):
+    """Auto mode: the fake book still shows 75 after the first close filled, so a repeat would open a short."""
+    venue.mode = "auto"
+    assert _send(_exit(reduce_only=True), require_reduce_only=True)[0]
+    ok, response, status = _send(_exit(reduce_only=True), require_reduce_only=True)
+    assert (ok, status, response["error_code"]) == (False, 409, "close_not_verified")
+    assert len(venue.sent) == 1
+
+
+def test_a_direct_order_that_does_not_ask_for_proof_is_sent_as_before(venue):
+    venue.mode, venue.positions = "auto", []
+    assert _send(_exit(reduce_only=True))[0]
+    assert BasketOrderSchema().load({"apikey": "k", "strategy": "s", "orders": [_exit()], "require_reduce_only": True})

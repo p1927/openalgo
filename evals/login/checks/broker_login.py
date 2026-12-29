@@ -162,42 +162,14 @@ def _xts_post(world: LoginWorld, state: str | None, address: str) -> tuple[Brows
     return poster, answer
 
 
-@check("xts-login-for-another-account-refused")
-def xts_other_account(world: LoginWorld, case: Mapping[str, Any], seen: Seen) -> None:
+@check("removed-broker-post-back-signs-no-one-in")
+def removed_broker_post_back(world: LoginWorld, case: Mapping[str, Any], seen: Seen) -> None:
     browser = _password_only(world, "198.51.100.107")
     _, state = world.start_broker_login(browser, "compositedge")
-    world.fakes.xts_feed_account = str(case["given"]["market_data_account"])
-    poster, answer = _xts_post(world, state, "198.51.100.107")
-    seen.note(f"another account: {answer.status_code} {answer.headers.get('Location', '')}")
-    seen.expect(
-        refused_as(answer, "account_mismatch"),
-        f"a session for another account answered {answer.status_code}",
-    )
-    seen.expect(
-        not _stored_token(), "a session for another account than the market data keys was stored"
-    )
-    seen.expect("user" not in poster.cookie(), "the refused post-back was given a sign-in")
-
-
-@check("xts-post-without-cookie-needs-its-state")
-def xts_post_without_cookie(world: LoginWorld, case: Mapping[str, Any], seen: Seen) -> None:
-    browser = _password_only(world, "198.51.100.108")
-    _, state = world.start_broker_login(browser, "compositedge")
-    poster, answer = _xts_post(world, None, "198.51.100.108")
-    seen.expect(
-        not _stored_token(), f"a post-back with no state stored a session ({answer.status_code})"
-    )
-    seen.expect("user" not in poster.cookie(), "a post-back with no state was given a sign-in")
-    poster, answer = _xts_post(world, state, "198.51.100.108")
-    seen.expect(
-        _stored_token(),
-        f"the post-back with its state did not complete the login ({answer.status_code})",
-    )
-    seen.expect(
-        bool(poster.cookie().get("logged_in")), "the post-back with its state was not signed in"
-    )
-    replay, answer = _xts_post(world, state, "198.51.100.109")
-    seen.expect(
-        not replay.cookie().get("logged_in"),
-        f"a replayed post-back was signed in ({answer.status_code})",
-    )
+    for sent_state, address in ((None, "198.51.100.108"), (state, "198.51.100.109")):
+        poster, answer = _xts_post(world, sent_state, address)
+        how = "with its state" if sent_state else "with no state"
+        seen.note(f"post-back {how}: {answer.status_code}")
+        seen.expect(answer.status_code == 404, f"the post-back {how} answered {answer.status_code}")
+        seen.expect(not _stored_token(), f"the post-back {how} stored a broker session")
+        seen.expect(not poster.cookie().get("logged_in"), f"the post-back {how} was signed in")

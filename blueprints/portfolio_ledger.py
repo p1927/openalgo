@@ -12,7 +12,6 @@ this is the first one, and the eventual UI dashboard's read path.
 import os
 
 from flask import Blueprint, jsonify, request, session
-from flask_cors import cross_origin
 
 from database.auth_db import get_api_key_for_tradingview
 from limiter import limiter
@@ -45,7 +44,6 @@ def _resolve_user_id():
 
 
 @portfolio_ledger_bp.route("/portfolio-ledger/api/capital-account", methods=["GET"])
-@cross_origin()
 @check_session_validity
 @limiter.limit(PORTFOLIO_LEDGER_LIMIT)
 def capital_account():
@@ -67,7 +65,6 @@ def capital_account():
 
 
 @portfolio_ledger_bp.route("/portfolio-ledger/api/rollup", methods=["GET"])
-@cross_origin()
 @check_session_validity
 @limiter.limit(PORTFOLIO_LEDGER_LIMIT)
 def rollup():
@@ -86,7 +83,6 @@ def rollup():
 
 
 @portfolio_ledger_bp.route("/portfolio-ledger/api/performance", methods=["GET"])
-@cross_origin()
 @check_session_validity
 @limiter.limit(PORTFOLIO_LEDGER_LIMIT)
 def performance():

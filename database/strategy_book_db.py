@@ -58,6 +58,7 @@ import threading
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, Literal, TypedDict
 
 from sqlalchemy import (
@@ -879,13 +880,14 @@ def copy_figures(source: Any, target: Any) -> None:
 
 
 def _book(
-    leg: Any, figures: Any, signed: float, price: float, known: float = 1.0
+    leg: Any, figures: Any, signed: float, price: float, known: float = 1.0, priced: bool = False
 ) -> dict | None:
     """Net ``signed`` more at ``price`` into a leg, whose figures may be a carried row's.
 
     ``known`` is the share of it that traded at that price. The P&L of the rest is
     not known, so none is booked. Returns what this closed at a known P&L, for the
-    closed-trade log, or None.
+    closed-trade log, or None. A price of 0 means not known, unless ``priced``
+    says it is the price (a worthless expiry).
     """
     quantity, average = _held(leg, figures)
     if not _traded_today(figures):
@@ -899,7 +901,7 @@ def _book(
     figures.realized_pnl = float(figures.realized_pnl or 0) + realized * known
     figures.today_realized_pnl = float(figures.today_realized_pnl or 0) + realized * known
     closing = min(abs(signed), abs(quantity))
-    if not price or quantity * signed >= 0 or not closing * known:
+    if not (price or priced) or quantity * signed >= 0 or not closing * known:
         return None
     return {
         "user_id": leg.user_id,
@@ -1066,6 +1068,52 @@ def _end_legs(
             f"Strategy book: {close.symbol} {close.product} closed at "
             f"{fill_price or 'an unknown price'}, which ends what {names} held in the position"
         )
+
+
+def end_position(
+    user_id: str,
+    symbol: str,
+    exchange: str,
+    product: str,
+    closed_quantity: float,
+    price: float,
+    *,
+    mode: BookMode,
+    still_held: float = 0,
+) -> None:
+    """End every leg in a contract that was closed with no order, at ``price``.
+
+    Expiry settlement and the end of a replay pass zero a sandbox position
+    themselves, so no fill ever reaches the book. ``closed_quantity`` is the
+    signed quantity that was closed. ``still_held`` is what the position keeps open
+    after a part close; the legs keep that much. Never raises: the position is already closed.
+    """
+    where = SimpleNamespace(user_id=user_id, symbol=symbol, exchange=exchange, product=product)
+    with _fill_lock:
+        db_session.expire_all()
+        try:
+            ending = [
+                (leg, figures, part)
+                for leg, figures in _legs_closed_by(where, mode)
+                if (part := _in_position(leg, figures)) and part * closed_quantity > 0
+            ]
+            net = abs(sum(part for _leg, _figures, part in ending))
+            ended = max(net - abs(still_held), 0)
+            share = ended / net if net else 0
+            # As for a close order: legs holding more than the position had closed the
+            # rest before at a price not known, so P&L is booked for the share held.
+            undecided = any(leg.mode == UNDECIDED for leg, *_rest in ending)
+            known = min(1.0, abs(closed_quantity) / ended) if ended and not undecided else 1.0
+            for leg, figures, part in ending:
+                closed = _book(leg, figures, -part * share, price, known, priced=True)
+                if closed:
+                    record_closed_trade(**closed, mode=mode)
+            db_session.commit()
+        except Exception:
+            db_session.rollback()
+            logger.exception(f"Could not end the strategy legs of {symbol} closed with no order")
+        finally:
+            db_session.remove()
 
 
 def net_fill(

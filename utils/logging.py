@@ -116,7 +116,7 @@ SENSITIVE_PATTERNS = [
     # Value class is a negated set so passwords with symbols (@!#$ ...) are
     # fully consumed; we stop at whitespace, quotes, and dict/JSON structure.
     (
-        r"(['\"]?(?:api[_-]?key[_-]?pepper|api[_-]?key|app[_-]?key|password|access[_-]?token|enctoken|feed[_-]?token|session[_-]?token|auth[_-]?token|api[_-]?session|token[_-]?id|request[_-]?token|auth[_-]?code|authorization|cookie|secret|pepper|token)['\"]?\s*[:=]\s*['\"]?)[^\s'\",;}\]]+",
+        r"(['\"]?(?:api[_-]?key[_-]?pepper|apca[_-]api[_-](?:key[_-]id|secret[_-]key)|api[_-]?key|app[_-]?key|password|access[_-]?token|enctoken|feed[_-]?token|session[_-]?token|auth[_-]?token|api[_-]?session|token[_-]?id|request[_-]?token|auth[_-]?code|authorization|cookie|secret|pepper|token)['\"]?\s*[:=]\s*['\"]?)[^\s'\",;}\]]+",
         r"\1[REDACTED]",
     ),
 ]
@@ -741,14 +741,14 @@ def get_logger(name: str) -> logging.Logger:
 # never sends that DELETE; this keeps the noise out should the SDK client ever be loaded.
 logging.getLogger("mcp.client.streamable_http").setLevel(logging.ERROR)
 
-# Initialize logging on import — but never under pytest. setup_logging() reconfigures the
-# process-wide root logger (level + a full `root_logger.handlers = []` wipe), which is
-# correct for openalgo running as the real Flask app but is destructive when this module is
-# merely imported as a dependency during a test run: it silently discards pytest's own
-# LogCaptureHandler and raises the root logger to INFO, letting normally-filtered INFO-level
-# logging (e.g. httpx2's request-logging line inside starlette's TestClient) actually execute
-# deep inside an unrelated test. PYTEST_VERSION is set by pytest's own entry point for the
-# full duration of the run (see _pytest/config/__init__.py), so this reliably detects "running
-# under pytest" without needing every test file to opt out individually.
-if "PYTEST_VERSION" not in os.environ:
+# Initialize logging on import — but never in a process running pytest. setup_logging()
+# reconfigures the process-wide root logger (level + a full `root_logger.handlers = []` wipe),
+# which is correct for openalgo running as the real Flask app but is destructive when this
+# module is merely imported as a dependency during a test run: it silently discards pytest's
+# own LogCaptureHandler and raises the root logger to INFO, letting normally-filtered
+# INFO-level logging (e.g. httpx2's request-logging line inside starlette's TestClient)
+# actually execute deep inside an unrelated test. Asked of sys.modules, not PYTEST_VERSION:
+# a process a test starts (an eval run, its workers) inherits the variable but is not pytest,
+# and without the handlers it has no redacting console and no errors.jsonl.
+if "pytest" not in sys.modules:
     setup_logging()
