@@ -243,7 +243,7 @@ def place_smart_order_with_auth(
             ))
             return True, order_response_data, 200
 
-        # Fork (Trade D671): a broker can answer HTTP 200 and still refuse the order.
+        # Fork (Trade D675): a broker can answer HTTP 200 and still refuse the order.
         refused = (
             not order_id
             and isinstance(response_data, dict)
