@@ -194,6 +194,7 @@ export function ResearchContextPanel({
               <ul className="space-y-1.5">
                 {rankedStrategies.slice(0, 4).map((s, i) => (
                   <li
+                    // react-doctor-disable-next-line react-doctor/no-array-index-as-key -- a plan's ranked list is replaced whole, rows hold no state, and two can share a name
                     key={`${s.name}-${i}`}
                     className={cn(
                       'rounded-lg border px-3 py-2',
@@ -244,6 +245,7 @@ export function ResearchContextPanel({
               <ul className="space-y-1.5">
                 {scenarios.slice(0, 4).map((sc, i) => (
                   <li
+                    // react-doctor-disable-next-line react-doctor/no-array-index-as-key -- a plan's scenarios are replaced whole, rows hold no state, and a name is optional
                     key={`${sc.name}-${i}`}
                     className="rounded-lg border bg-background/40 px-3 py-2"
                   >

@@ -1366,7 +1366,9 @@ export default function StrategyBuilder() {
     })
   }, [legs, spotPrice, selectedExchange])
   const spotRef = useRef(0)
-  spotRef.current = spotPrice ?? 0
+  useEffect(() => {
+    spotRef.current = spotPrice ?? 0
+  }, [spotPrice])
   const hasNoLegs = legs.length === 0
 
   // Live per-leg charges from the server only (no client calculator); a loading state shows until it answers.
