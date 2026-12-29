@@ -139,6 +139,7 @@ def init_db():
             if not Holiday.query.filter(Holiday.year == year).first():
                 logger.debug(f"Market Calendar DB: Seeding {year} holiday data")
                 seed()
+        seed_mcx_2027()
     except Exception as e:
         db_session.rollback()
         logger.debug(f"Market Calendar DB: Holiday seeding may have race condition: {e}")
@@ -499,8 +500,8 @@ def seed_holidays_2026():
 def seed_holidays_2027():
     """
     Seed 2027 weekday holidays of the equity and equity-derivative segments (NSE/CMTR/78111, NSE/FAOP/78112;
-    BSE keeps the same days). CDS, BCD and MCX publish their own calendars, not shipped yet, so they are not
-    listed here (an unlisted exchange keeps its default timings).
+    BSE keeps the same days). MCX is added by seed_mcx_2027. CDS and BCD publish their own calendar, not
+    shipped yet, so they are not listed here.
     """
     holidays_2027 = [
         ("2027-01-26", "Republic Day"),
@@ -521,6 +522,28 @@ def seed_holidays_2027():
         ],
         2027,
     )
+
+
+def seed_mcx_2027():
+    """
+    MCX's 2027 weekday holidays (MCX/TRD/719/2026, read through secondary copies), attached to the equity
+    holiday rows of the same dates; dates that already carry an MCX entry are left alone. All of them are
+    equity holidays: MCX's own 1 January evening closure is not seeded, a holiday row for that date would
+    also need every other exchange's timings.
+    """
+    closed_all_day = {"2027-01-26", "2027-03-26", "2027-10-29"}
+    ist = pytz.timezone("Asia/Kolkata")
+    for holiday in Holiday.query.filter(Holiday.year == 2027).all():
+        if HolidayExchange.query.filter_by(holiday_id=holiday.id, exchange_code="MCX").first():
+            continue
+        day = holiday.holiday_date
+        entry = HolidayExchange(holiday_id=holiday.id, exchange_code="MCX", is_open=False)
+        if day.isoformat() not in closed_all_day:  # morning closed, evening session 17:00-23:55
+            entry.is_open = True
+            entry.start_time = int(ist.localize(datetime(day.year, day.month, day.day, 17, 0)).timestamp() * 1000)
+            entry.end_time = int(ist.localize(datetime(day.year, day.month, day.day, 23, 55)).timestamp() * 1000)
+        db_session.add(entry)
+    db_session.commit()
 
 
 def _seed_holidays(holidays_data: list[dict], year: int):
@@ -1034,6 +1057,7 @@ def reset_holiday_data():
         seed_holidays_2025()
         seed_holidays_2026()
         seed_holidays_2027()
+        seed_mcx_2027()
 
         logger.info("Market Calendar DB: Holiday data reset and re-seeded successfully")
         return True
