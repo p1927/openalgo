@@ -2546,27 +2546,6 @@ export class TradingTerminal {
     const product = (held || this.product) as 'CNC' | 'NRML' | 'MIS'
     const { symbol, exchange } = this.sym
     try {
-      // The first close may have filled with the line still showing the old position, and
-      // sending that size again would reverse it: read the position first, or send nothing.
-      if (resend) {
-        let now: Record<string, unknown> | undefined
-        try {
-          now = await this.readPosition()
-        } catch {
-          this.toast(
-            'The position could not be read, so no close was sent. Close it from the Positions page.',
-            'err'
-          )
-          return
-        }
-        if (this.sym.symbol !== symbol || this.sym.exchange !== exchange) return
-        this.renderPosition(now)
-        if (!now || `${now.product ?? ''}:${Number(now.quantity)}` !== shown) {
-          this.toast('The position has changed, so no close was sent.', 'err')
-          return
-        }
-      }
-      this.resendAsked = ''
       // A MARKET close still waiting to fill has spoken for that much of the position.
       let qty = Math.abs(net)
       try {
@@ -2591,6 +2570,26 @@ export class TradingTerminal {
         }
         /* an unreadable order book must not block an exit */
       }
+      // The line may be stale (closed elsewhere, or an earlier close filled), and sending the
+      // shown size then would open a reverse position: read the position, or send nothing. Read
+      // after the order book, so a close that fills between the two reads shows as a change.
+      let now: Record<string, unknown> | undefined
+      try {
+        now = await this.readPosition()
+      } catch {
+        this.toast(
+          'The position could not be read, so no close was sent. Close it from the Positions page.',
+          'err'
+        )
+        return
+      }
+      if (this.sym.symbol !== symbol || this.sym.exchange !== exchange) return
+      this.renderPosition(now)
+      if (!now || `${now.product ?? ''}:${Number(now.quantity)}` !== shown) {
+        this.toast('The position has changed, so no close was sent.', 'err')
+        return
+      }
+      this.resendAsked = ''
       if (qty <= 0) {
         this.toast('A close order is already waiting to fill. Check the order book.', 'err')
         return
