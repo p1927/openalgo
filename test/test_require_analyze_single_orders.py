@@ -74,3 +74,19 @@ def test_analyzer_status_says_whether_a_live_strategy_run_is_open():
         ):
             ok, response, _ = analyzer_service.get_analyzer_status_with_auth({}, "token", "zerodha", {})
         assert ok and response["data"]["live_strategy_running"] is answer
+
+
+def test_cancelorder_api_passes_require_analyze_to_the_service():
+    from flask import Flask
+
+    from restx_api import cancel_order as resource
+
+    app = Flask(__name__)
+    body = {"apikey": "k", "strategy": "s", "orderid": "1", "require_analyze": True}
+    with (
+        app.test_request_context(json=body, method="POST"),
+        patch.object(resource, "cancel_order", return_value=(True, {"status": "success"}, 200)) as service,
+    ):
+        resource.CancelOrder.post.__wrapped__(resource.CancelOrder())
+
+    assert service.call_args.kwargs["require_analyze"] is True
