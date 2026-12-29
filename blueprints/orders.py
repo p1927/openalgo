@@ -8,13 +8,13 @@ from importlib import import_module
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, session, url_for
 from marshmallow import ValidationError
 
-from database.auth_db import get_api_key_for_tradingview, get_auth_token
+from database.auth_db import get_api_key_for_tradingview, get_auth_token, get_auth_token_broker
 from database.settings_db import get_analyze_mode, paper_trading
 from database.strategy_book_db import LIVE, SANDBOX, BookMode, StrategyBookUnavailable
 from database.strategy_book_undecided import settle_undecided
 from limiter import limiter
 from restx_api.schemas import ModifyGTTOrderSchema
-from services.basket_order_service import _DERIVATIVE_EXCHANGES
+from services.basket_order_service import _DERIVATIVE_EXCHANGES, hedge_filled
 from services.holdings_service import get_holdings
 from services.orderbook_service import get_orderbook
 from services.place_smart_order_service import place_smart_order
@@ -1268,8 +1268,8 @@ def action_center_count():
 
 
 _LEFT_PENDING_MESSAGE = (
-    "Left pending: a buy approved with it did not go through, so selling could leave an "
-    "uncovered short. Approve it by itself if you still want it."
+    "Left pending: a buy approved with it is not confirmed filled, so selling could leave an "
+    "uncovered short. Check the buy, then approve it by itself if you still want it."
 )
 
 
@@ -1286,6 +1286,38 @@ def _derivative_sides(order) -> set[str]:
         }
     except (TypeError, ValueError, AttributeError):
         return set()
+
+
+def _buy_order_ids(order, response_data) -> list:
+    """The broker order ids of a sent row's derivative BUYs; empty when any of them has none."""
+    data = json.loads(order.order_data)
+    rows = response_data.get("results")
+    if not isinstance(rows, list):
+        order_id = response_data.get("orderid") or response_data.get("broker_order_id")
+        return [order_id] if order_id else []
+    if order.api_type == "basketorder":
+        wanted = {
+            leg.get("symbol")
+            for leg in data.get("orders") or []
+            if str(leg.get("action") or "").upper() == "BUY"
+            and leg.get("exchange") in _DERIVATIVE_EXCHANGES
+        }
+        rows = [row for row in rows if row.get("symbol") in wanted]
+        if wanted - {row.get("symbol") for row in rows}:
+            return []
+    elif order.api_type == "optionsmultiorder":
+        rows = [row for row in rows if str(row.get("action") or "").upper() == "BUY"]
+    rows = [leaf for row in rows for leaf in row.get("split_results") or [row]]
+    if not all(row.get("status") == "success" and row.get("orderid") for row in rows):
+        return []
+    return [order_id for row in rows for order_id in row.get("orderids") or [row["orderid"]]]
+
+
+def _buys_filled(order_ids: list, user_id: str) -> bool:
+    """The basket's fill check, on this user's session. Unreadable is not filled."""
+    api_key = get_api_key_for_tradingview(user_id)
+    auth_token, broker = get_auth_token_broker(api_key) if api_key else (None, None)
+    return bool(auth_token) and hedge_filled(order_ids, api_key, auth_token, broker)
 
 
 def _approval_key(order) -> tuple:
@@ -1325,12 +1357,16 @@ def approve_all_pending_orders():
     already_handled = []
 
     # Fork (Trade D714): buys first, then oldest first, so a hedge goes before its short;
-    # after a buy that did not go through, the sell-only derivative orders stay pending.
+    # the sell-only derivative orders stay pending unless every buy before them is shown filled.
     buy_failed = False
+    buy_ids: list = []
 
     # Approve and execute each order
     for order in sorted(pending_orders, key=_approval_key):
         sides = _derivative_sides(order)
+        if sides == {"SELL"} and buy_ids and not buy_failed:
+            buy_failed = not _buys_filled(buy_ids, login_username)
+            buy_ids = []
         if buy_failed and sides == {"SELL"}:
             failed_executions.append({"order_id": order.id, "error": _LEFT_PENDING_MESSAGE})
             continue
@@ -1341,6 +1377,7 @@ def approve_all_pending_orders():
         if not success:
             if gthread and _pending_order_already_handled(order.id, login_username):
                 already_handled.append(order.id)
+                buy_failed = buy_failed or "BUY" in sides  # its fill is not known here
             continue
 
         approved_count += 1
@@ -1350,6 +1387,10 @@ def approve_all_pending_orders():
 
         if exec_success:
             executed_count += 1
+            if "BUY" in sides:
+                ids = _buy_order_ids(order, response_data)
+                buy_failed = buy_failed or not ids
+                buy_ids += ids
         elif gthread and response_data.get("message") == ALREADY_SUBMITTING_MESSAGE:
             already_handled.append(order.id)
         else:
