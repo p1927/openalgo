@@ -19,6 +19,7 @@ from utils.position_read import (
     refuse_smart_order_on_read_failure,
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -276,7 +277,12 @@ def close_all_positions(current_api_key, auth):
     if not positions_response or not positions_response.get("data"):
         return {"message": "No Open Positions Found"}, 200
 
-    for position in positions_response["data"]:
+    book = SquareOff(
+        positions_response["data"],
+        lambda p: p.get("qty"),
+        lambda p: p.get("exchange"),
+    )
+    for position in book:
         qty = int(position.get("qty", 0))
         if qty == 0:
             continue
@@ -296,8 +302,11 @@ def close_all_positions(current_api_key, auth):
             "quantity": str(quantity),
         }
         logger.debug(f"Close position payload: {place_order_payload}")
-        _, api_response, _ = place_order_api(place_order_payload, auth)
+        _, api_response, orderid = place_order_api(place_order_payload, auth)
+        book.sent(orderid)
         logger.debug(f"Close position response: {api_response}")
+    if book.held:
+        return {"status": "error", "message": book.problem()}, 500
 
     return {"status": "success", "message": "All Open Positions SquaredOff"}, 200
 

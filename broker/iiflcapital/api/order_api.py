@@ -28,6 +28,7 @@ from utils.position_read import (
     read_position_book,
     refuse_smart_order_on_read_failure,
 )
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -529,7 +530,12 @@ def close_all_positions(current_api_key, auth):
     failures = 0
     advice = []
 
-    for row in held:
+    book = SquareOff(
+        held,
+        lambda p: p.get("netQuantity"),
+        lambda p: p.get("exchange"),
+    )
+    for row in book:
         net_qty = int(float(row["netQuantity"]))
         attempted += 1
 
@@ -547,6 +553,7 @@ def close_all_positions(current_api_key, auth):
         }
 
         response, response_data, orderid = place_order_api(order_payload, auth)
+        book.sent(orderid)
         if response.status != 200 or not orderid:
             failures += 1
             is_unconfirmed = response_data.get("message") == _UNCONFIRMED_WRITE_MESSAGE
@@ -561,6 +568,8 @@ def close_all_positions(current_api_key, auth):
                     stopped += f", and did not try {left} more, so {left} may still be open"
                 advice.append(f"{stopped}. Check your open positions.")
                 break
+    if book.held:
+        return {"status": "error", "message": book.problem()}, 500
 
     if attempted == 0:
         return {"message": "No Open Positions Found"}, 200

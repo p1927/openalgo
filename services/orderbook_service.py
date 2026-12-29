@@ -149,12 +149,14 @@ def get_orderbook_with_auth(
         # Get orderbook data using broker's implementation
         order_data = broker_funcs["get_order_book"](auth_token)
 
-        if "status" in order_data and order_data["status"] == "error":
+        if "status" in order_data and order_data["status"] in ("error", "failure"):
             return (
                 False,
                 {
                     "status": "error",
-                    "message": order_data.get("message", "Error fetching order data"),
+                    "message": order_data.get("message")
+                    or (order_data.get("error") or {}).get("msg")
+                    or "Error fetching order data",
                 },
                 500,
             )

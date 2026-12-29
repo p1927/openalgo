@@ -148,7 +148,7 @@ export default defineConfig(({ command }) => ({
         changeOrigin: true,
       },
       '/updates': {
-        target: 'http://localhost:5000',
+        target: BACKEND_URL,
         changeOrigin: true,
       },
       // User indicator modules are served by Flask from strategies/indicators,
