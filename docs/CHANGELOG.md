@@ -8,6 +8,17 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Multi-leg orders never leave a short ahead of its hedge
+
+- **A basket or options multi-order sends its SELL legs only once every
+  derivative BUY is shown filled**, not merely accepted.
+- **A strategy run sends a short entry only once its longs have filled**, buys
+  shorts back first on a stop, and keeps the longs until they are flat.
+- **A strategy order whose reply was lost is not re-sent**; it stays pending and
+  is reported.
+- **Approve All sends buys first**, and leaves sell-only derivative orders
+  pending after a buy that did not go through.
+
 ### An approval never changes between Sandbox and Live
 
 - **An order queued in the Action Center goes only to the mode it was queued
