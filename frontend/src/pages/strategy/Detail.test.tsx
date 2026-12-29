@@ -1348,6 +1348,26 @@ describe('strategy exit action toasts describe proven state only', () => {
     expect(toast.success).toHaveBeenCalledWith(contract.expected)
   })
 
+  it('offers to resolve a lost reply and sends nothing but the answer', async () => {
+    mockRunningDetailReads([localOrder({ status: 'pending', broker_order_id: null })])
+    rest.post.mockResolvedValue({ data: { order_status: 'rejected' } })
+    const user = userEvent.setup()
+
+    renderDetail()
+    await user.click(await screen.findByRole('tab', { name: /orders/i }))
+    await user.click(await screen.findByRole('button', { name: 'Resolve' }))
+    await user.click(screen.getByRole('button', { name: 'Not sent' }))
+
+    await waitFor(() =>
+      expect(rest.post).toHaveBeenCalledWith('/strategy/api/strategies/7/orders/1/resolve', {
+        outcome: 'not_sent',
+        broker_order_id: undefined,
+        average_price: undefined,
+        confirm_earlier_day: false,
+      })
+    )
+  })
+
   it('keeps an accepted close-leg dispatch pending until run_stopped is true', async () => {
     mockRunningDetailReads([
       localOrder({ status: 'complete', filled_qty: 50, avg_fill_price: 100 }),

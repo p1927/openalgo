@@ -507,6 +507,7 @@ jobs:
             test/test_stop_loss_exit_bypass.py \
             test/test_strategy_book_subscriber.py \
             test/test_strategy_module_scheduler_boot_read.py \
+            test/test_strategy_module_lost_reply.py \
             test/test_strategy_synthesis.py \
             test/test_strategy_synthesis_real_chain.py \
             test/test_strategy_synthesis_shapes_real_chain.py \

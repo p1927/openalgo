@@ -152,7 +152,7 @@ FILL_WAITS_S = (0.0, 0.5, 1.0, 2.0)
 
 
 def all_filled(order_ids: Sequence[Any], read_status: Callable[[str], Any]) -> bool:
-    """Fork (Trade D704): whether every order is shown filled, after a short wait.
+    """Fork (Trade D713): whether every order is shown filled, after a short wait.
 
     Acceptance is not a fill: a hedge that rests, is part filled, is rejected or
     cannot be read covers nothing yet.
