@@ -736,6 +736,13 @@ def reconcile_pending_stops() -> dict[str, int]:
         except Exception:
             logger.exception("Periodic open-run acknowledgement repair failed")
 
+        try:
+            from services.strategy_module import engine
+
+            engine.report_blind_stops()
+        except Exception:
+            logger.exception("Could not check for stops with no price")
+
         pending_runs = [
             run.id
             for run in store.list_open_runs()

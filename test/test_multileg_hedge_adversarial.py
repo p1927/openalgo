@@ -181,7 +181,9 @@ def test_a_withheld_sell_is_not_counted_as_an_exit_on_its_way(monkeypatch):
     assert refused is None
     assert LONG not in result[1].get("warning", "")
     try:
-        assert reduce_only.refusal([orders[1]], USER, "k", "t", "zerodha", False) is None
+        # Refused only for leaving the unbought short uncovered (D703), never as an exit on its way.
+        why = reduce_only.refusal([orders[1]], USER, "k", "t", "zerodha", False)
+        assert "uncovered" in why and "already exiting" not in why
         assert "already exiting" in reduce_only.refusal(
             [orders[0]], USER, "k", "t", "zerodha", False
         )  # the buy did go out
