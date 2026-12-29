@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+import pytz
 
 from database.sandbox_db import (
     SandboxFunds,
@@ -128,6 +129,9 @@ def test_an_explicit_replay_closes_its_own_position_when_the_pass_wraps(market):
     assert ok and [(p["quantity"], p["today_realized_pnl"]) for p in response["data"]] == [(0, 100)]
     assert _funds().used_margin == 0
     assert _funds().available_balance == capital + Decimal("100")
+    # the close is a trade, so the Trade Book nets to the flat position; no charges are taken
+    close = SandboxTrades.query.filter(SandboxTrades.tradeid.startswith("REPLAYEND-")).one()
+    assert (close.action, close.quantity, close.price, close.total_charges) == ("SELL", 10, 110, 0)
 
 
 def test_a_replay_position_closed_at_no_profit_is_still_listed_and_reopens_as_the_users(market):
@@ -791,3 +795,24 @@ def test_a_part_close_with_no_order_leaves_the_strategys_leg_what_is_still_held(
     legs = book.get_strategy_legs(book.SANDBOX, USER, "part")
     assert [(leg["quantity"], leg["realized_pnl"]) for leg in legs] == [(4, 60)]
     book.reset_strategy(USER, "part")
+
+
+def test_the_books_state_the_replay_instant_each_order_and_trade_was_made_at(market, monkeypatch):
+    """`timestamp` stays the wall clock (sessions, ageing and sorting read it); `broker_timestamp`
+    is the broker's clock, the simulator's own while a replay runs."""
+    from broker.stock_simulator.api import expiry_reference
+
+    replayed = pytz.timezone("Asia/Kolkata").localize(datetime(2026, 6, 29, 10, 0, 30))
+    monkeypatch.setattr(expiry_reference, "expiry_reference_now", lambda api_key=None: replayed)
+    market.run = RUN
+    assert market.buy(product="MIS")[0]
+    market.run = NEXT  # the pass ends: its close is a trade with no order
+    PositionManager(USER).get_open_positions(update_mtm=False)
+
+    orders = OrderManager(USER).get_orderbook()[1]["data"]["orders"]
+    status = OrderManager(USER).get_order_status(orders[0]["orderid"])[1]["data"]
+    trades = PositionManager(USER).get_tradebook()[1]["data"]
+    stamp = "2026-06-29 10:00:30"
+    assert [o["broker_timestamp"] for o in orders] == [stamp] == [status["broker_timestamp"]]
+    assert [t["broker_timestamp"] for t in trades] == [stamp, stamp]  # the fill and the close
+    assert orders[0]["timestamp"] != stamp

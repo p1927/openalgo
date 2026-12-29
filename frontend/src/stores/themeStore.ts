@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { API_BASE_URL } from '@/api/basePath'
 import { checkModeToggle } from '@/lib/liveModeGuard'
+import { showToast } from '@/utils/toast'
 
 export type ThemeMode = 'light' | 'dark'
 export type AppMode = 'live' | 'analyzer'
@@ -179,6 +180,10 @@ export const useThemeStore = create<ThemeStore>()(
           if (response.ok && data.status === 'success') {
             const newMode: AppMode = data.data.analyze_mode ? 'analyzer' : 'live'
             get().setAppMode(newMode)
+            // Live positions left open in Analyze: stays until closed.
+            if (data.data.warning) {
+              showToast.warning(data.data.warning, undefined, { duration: Infinity })
+            }
             return { success: true, message: data.data.message }
           } else {
             return { success: false, message: data.message || 'Failed to toggle mode' }

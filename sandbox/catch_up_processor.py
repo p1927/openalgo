@@ -118,6 +118,7 @@ def _stage_square_off_fill(position, quantity, price, when):
         replay_run_id=position.replay_run_id,
         order_timestamp=when,
         update_timestamp=when,
+        broker_timestamp=when,
         **fill,
     )
     db_session.add(order)
@@ -128,6 +129,7 @@ def _stage_square_off_fill(position, quantity, price, when):
             orderid=orderid,
             price=price,
             trade_timestamp=when,
+            broker_timestamp=when,
             **fill,
             **charges.as_columns(),
         )
