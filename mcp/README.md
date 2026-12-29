@@ -265,6 +265,7 @@ The MCP server provides the following categories of tools:
 - `get_market_depth` - Get order book depth
 - `get_historical_data` - Retrieve historical price data
 - `get_option_chain` - Get option chain with real-time quotes for all strikes
+- `get_hub_news`, `get_hub_fii_dii`, `get_hub_fpi`, `get_hub_participant_oi`, `get_hub_index_history` - Trade hub data (news, FII/DII and FPI flows, participant open interest, index history)
 
 ### Instrument Search
 - `search_instruments` - Search for trading instruments
