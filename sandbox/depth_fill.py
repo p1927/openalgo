@@ -16,10 +16,10 @@ logger = get_logger(__name__)
 # The websocket engine can look on every tick; one broker depth call a second per contract
 _books = LockedTTLCache(maxsize=512, ttl=1)
 
-# (symbol, exchange, action) -> (levels, quantity already taken from them)
+# (symbol, exchange, action, replay pass) -> (levels, quantity already taken from them)
 # ponytail: any change in the side's levels frees all of it; an unchanged book is not taken twice.
 # Lost on restart. Written only under the execution engine's position lock.
-_taken: dict[tuple[str, str, str], tuple[tuple, int]] = {}
+_taken: dict[tuple, tuple[tuple, int]] = {}
 
 
 def _fetch_depth(symbol: str, exchange: str) -> dict | None:
@@ -76,7 +76,7 @@ def opposite_side(symbol: str, exchange: str, action: str) -> tuple | None:
 
 
 def take(
-    key: tuple[str, str, str], levels: tuple, action: str, limit: Decimal | None, wanted: int
+    key: tuple, levels: tuple, action: str, limit: Decimal | None, wanted: int
 ) -> tuple[int, Decimal | None]:
     """(quantity, average price) ``wanted`` can get from ``levels`` within ``limit`` (None: market)."""
     seen, used = _taken.get(key, (None, 0))
@@ -95,7 +95,7 @@ def take(
     return got, (value / got).quantize(Decimal("0.01")) if got else None
 
 
-def mark_taken(key: tuple[str, str, str], levels: tuple, quantity: int) -> None:
+def mark_taken(key: tuple, levels: tuple, quantity: int) -> None:
     """Record a committed fill against the levels it took."""
     seen, used = _taken.get(key, (None, 0))
     _taken[key] = (levels, quantity + (used if seen == levels else 0))

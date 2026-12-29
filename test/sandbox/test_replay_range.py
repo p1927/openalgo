@@ -319,3 +319,30 @@ def test_a_refused_gtt_fire_is_not_retried_from_the_same_bar(market, monkeypatch
     market.look()  # the quote is 100 and nothing has touched 90 since the refusal
 
     assert _fired(gtt_id) == []
+
+
+@pytest.mark.parametrize(
+    "price_type, levels, filled_at",
+    [
+        ("LIMIT", {"price": 90}, 90),
+        ("SL-M", {"trigger_price": 110}, "110.5"),
+    ],
+)
+def test_a_bar_fill_is_not_sized_or_priced_against_the_book_of_now(
+    market, monkeypatch, price_type, levels, filled_at
+):
+    """The recorded book is the one at the replay clock, after the bar that reached the level."""
+    from sandbox import depth_fill
+
+    depth_fill.reset()
+    book = {"bids": [{"price": 99, "quantity": 3}], "asks": [{"price": 101, "quantity": 3}]}
+    monkeypatch.setattr(depth_fill, "_fetch_depth", lambda *a: book)
+    orderid = market.place("BUY", price_type, **levels)
+    market.bars = [market.bar(PLACED + 60, high=120, low=80)]
+
+    market.look()
+
+    order = _order(orderid)
+    assert (order.order_status, order.filled_quantity) == ("complete", 10)
+    assert order.average_price == Decimal(str(filled_at))
+    depth_fill.reset()

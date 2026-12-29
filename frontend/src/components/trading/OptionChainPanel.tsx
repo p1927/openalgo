@@ -158,7 +158,8 @@ function compact(value: number | undefined): string {
 function metricOf(leg: OptionData | null, metric: Metric): string {
   if (!leg) return '--'
 
-  if (metric === 'ltp') return leg.ltp > 0 ? leg.ltp.toFixed(2) : '--'
+  // `*`: a replayed leg with no print today shows an earlier session's close (footnote below the rows).
+  if (metric === 'ltp') return leg.ltp > 0 ? `${leg.ltp.toFixed(2)}${leg.stale ? '*' : ''}` : '--'
   if (metric === 'oi') return compact(leg.oi)
   if (metric === 'volume') return compact(leg.volume)
 
@@ -801,6 +802,11 @@ export function OptionChainPanel({ apiKey, onPick, activeSymbol }: Props) {
               </div>
             )
           })
+        )}
+        {metric === 'ltp' && rows.some((r) => r.ce?.stale || r.pe?.stale) && (
+          <p className="px-2 py-1 text-xs text-text-2">
+            * Earlier session's close: not traded on this day.
+          </p>
         )}
       </div>
 

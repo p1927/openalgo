@@ -5,6 +5,7 @@ from typing import Any, Dict, Optional, Tuple
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, OrderModifiedEvent, OrderModifyFailedEvent
+from restx_api.schemas import order_quantity_refusal
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.logging import get_logger
@@ -83,6 +84,21 @@ def modify_order_with_auth(
     order_request_data = copy.deepcopy(original_data)
     if "apikey" in order_request_data:
         order_request_data.pop("apikey", None)
+
+    # The UI and Flow arrive with no schema loaded, so the quantity is checked here for every caller.
+    refusal = "quantity" in order_data and order_quantity_refusal(
+        order_data["quantity"], order_data.get("exchange")
+    )
+    if refusal:
+        error_response = {"status": "error", "message": refusal}
+        bus.publish(OrderModifyFailedEvent(
+            mode="analyze" if get_analyze_mode() else "live", api_type=API_TYPE,
+            symbol=order_data.get("symbol", ""), orderid=order_data.get("orderid", ""),
+            error_message=refusal,
+            request_data=order_request_data, response_data=error_response,
+            api_key=original_data.get("apikey", ""),
+        ))
+        return False, error_response, 400
 
     # If in analyze mode, route to sandbox for sandbox trading
     if get_analyze_mode():
