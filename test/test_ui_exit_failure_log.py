@@ -16,9 +16,11 @@ def _lost(data, auth):
     raise TimeoutError("read timed out")
 
 
-@pytest.mark.parametrize("broker_exit,status,words", [(_refused, 400, "1755 of 3900"), (_lost, 500, "read timed out")])
+@pytest.mark.parametrize(
+    "broker_exit,status,words", [(_refused, 400, "1755 of 3900"), (_lost, 500, "read timed out")]
+)
 def test_a_failed_live_exit_is_logged(monkeypatch, broker_exit, status, words):
-    events = []
+    events: list = []
     monkeypatch.setattr(bus, "publish", events.append)
     monkeypatch.setattr(session_utils, "is_session_valid", lambda: True)
     monkeypatch.setattr(orders, "get_analyze_mode", lambda: False)
@@ -34,7 +36,8 @@ def test_a_failed_live_exit_is_logged(monkeypatch, broker_exit, status, words):
         sess["broker"] = "dhan"
 
     response = client.post(
-        "/close_position", json={"symbol": "NIFTY30DEC2624000CE", "exchange": "NFO", "product": "NRML"}
+        "/close_position",
+        json={"symbol": "NIFTY30DEC2624000CE", "exchange": "NFO", "product": "NRML"},
     )
 
     assert response.status_code == status

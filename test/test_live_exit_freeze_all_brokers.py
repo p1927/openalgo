@@ -12,12 +12,23 @@ from services import close_position_service
 from utils import freeze_slices
 
 SYMBOL = "NIFTY30DEC2624000CE"
-EXIT = {"symbol": SYMBOL, "exchange": "NFO", "product": "NRML", "action": "BUY", "quantity": "0",
-        "position_size": "0", "pricetype": "MARKET", "strategy": "t", "apikey": "key"}
+EXIT = {
+    "symbol": SYMBOL,
+    "exchange": "NFO",
+    "product": "NRML",
+    "action": "BUY",
+    "quantity": "0",
+    "position_size": "0",
+    "pricetype": "MARKET",
+    "strategy": "t",
+    "apikey": "key",
+}
 # Crypto venues have no freeze quantity (and fractional sizes), and Alpaca is US.
 NO_FREEZE = {"alpaca", "coindcx", "deltaexchange", "stock_simulator"}
 ROOT = pathlib.Path(__file__).resolve().parents[1] / "broker"
-BROKERS = sorted(p.parts[-3] for p in ROOT.glob("*/api/order_api.py") if p.parts[-3] not in NO_FREEZE)
+BROKERS = sorted(
+    p.parts[-3] for p in ROOT.glob("*/api/order_api.py") if p.parts[-3] not in NO_FREEZE
+)
 
 
 @pytest.fixture
@@ -32,7 +43,11 @@ def _fake_place(sent, answers=()):
     def place(data, auth):
         sent.append((data["action"], int(data["quantity"])))
         if answers and answers.pop(0) == "refused":
-            return types.SimpleNamespace(status=400), {"status": "error", "message": "no margin"}, None
+            return (
+                types.SimpleNamespace(status=400),
+                {"status": "error", "message": "no margin"},
+                None,
+            )
         orderid = f"o{len(sent)}"
         return types.SimpleNamespace(status=200), {"status": "success", "orderid": orderid}, orderid
 
@@ -54,7 +69,13 @@ def test_a_smart_exit_above_the_freeze_is_sliced(monkeypatch, freeze, broker):
 @pytest.mark.parametrize("broker", BROKERS)
 def test_no_exit_path_calls_the_broker_around_the_slicing(broker):
     tree = ast.parse((ROOT / broker / "api" / "order_api.py").read_text())
-    exits = ("close_all_positions", "_square_off", "_place_and_forget", "place_smartorder", "_place_smartorder")
+    exits = (
+        "close_all_positions",
+        "_square_off",
+        "_place_and_forget",
+        "place_smartorder",
+        "_place_smartorder",
+    )
     direct = [
         f"{fn.name}:{node.lineno}"
         for fn in tree.body
@@ -72,16 +93,21 @@ def test_close_all_never_reports_success_over_a_refused_exit(monkeypatch, freeze
     place = _fake_place(sent, answers)
 
     def close_all(api_key, auth):
-        freeze_slices.place_exit(place, {"symbol": SYMBOL, "action": "SELL", "quantity": "3900"}, auth)
+        freeze_slices.place_exit(
+            place, {"symbol": SYMBOL, "action": "SELL", "quantity": "3900"}, auth
+        )
         return {"status": "success"}, 200
 
     monkeypatch.setattr(close_position_service, "get_analyze_mode", lambda: False)
     monkeypatch.setattr(
-        close_position_service, "import_broker_module",
+        close_position_service,
+        "import_broker_module",
         lambda broker: types.SimpleNamespace(close_all_positions=close_all),
     )
 
-    success, response, status = close_position_service.close_position_with_auth({}, "auth", "dhan", {})
+    success, response, status = close_position_service.close_position_with_auth(
+        {}, "auth", "dhan", {}
+    )
 
     if left is None:
         assert (success, status) == (True, 200)
@@ -110,7 +136,9 @@ def test_a_close_all_order_is_one_the_slicer_can_read(broker):
                 assert keys is None or {"symbol", "exchange", "action", "quantity"} <= keys
 
 
-@pytest.mark.parametrize("broker", ["compositedge", "fivepaisaxts", "ibulls", "iifl", "jainamxts", "rmoney", "wisdom"])
+@pytest.mark.parametrize(
+    "broker", ["compositedge", "fivepaisaxts", "ibulls", "iifl", "jainamxts", "rmoney", "wisdom"]
+)
 def test_an_xts_close_all_above_the_freeze_is_sliced(monkeypatch, freeze, broker):
     api = importlib.import_module(f"broker.{broker}.api.order_api")
     sent = []
@@ -119,9 +147,16 @@ def test_an_xts_close_all_above_the_freeze_is_sliced(monkeypatch, freeze, broker
         sent.append((data["orderSide"], int(data["orderQuantity"])))
         return types.SimpleNamespace(status=200), {"status": "success"}, f"o{len(sent)}"
 
-    row = {"Quantity": "3900", "ExchangeSegment": "NSEFO", "ExchangeInstrumentId": 1, "ProductType": "NRML"}
+    row = {
+        "Quantity": "3900",
+        "ExchangeSegment": "NSEFO",
+        "ExchangeInstrumentId": 1,
+        "ProductType": "NRML",
+    }
     monkeypatch.setattr(api, "place_order_api", place)
-    monkeypatch.setattr(api, "get_positions", lambda auth: {"type": "success", "result": {"positionList": [row]}})
+    monkeypatch.setattr(
+        api, "get_positions", lambda auth: {"type": "success", "result": {"positionList": [row]}}
+    )
     monkeypatch.setattr(freeze_slices, "get_symbol", lambda token, exchange: SYMBOL)
     if hasattr(api, "protected_order_type"):
         monkeypatch.setattr(api, "protected_order_type", lambda order, auth: ("MARKET", "0"))

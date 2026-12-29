@@ -198,7 +198,9 @@ def place_smartorder_api(data, auth):
                 order_data = data.copy()
                 order_data["action"] = action
                 order_data["quantity"] = str(quantity)
-                res, response, orderid = place_exit(place_order_api, order_data, auth, current_position)
+                res, response, orderid = place_exit(
+                    place_order_api, order_data, auth, current_position
+                )
                 _POSITION_BOOK.invalidate(auth)
                 return res, response, orderid
 
