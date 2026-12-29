@@ -431,6 +431,7 @@ jobs:
             test/test_indmoney_funds_failed_read.py \
             test/test_live_exit_freeze_all_brokers.py \
             test/test_leftover_stops_other_closes.py \
+            test/test_partly_sent_exit_stops.py \
             test/test_live_exit_freeze_slices.py \
             test/test_ui_exit_failure_log.py \
             test/test_live_freeze_slicing.py \

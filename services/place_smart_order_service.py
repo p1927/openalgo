@@ -132,6 +132,12 @@ def _name_leftovers(response, order_data, api_key, auth_token, broker, analyze) 
     )
 
 
+def _name_after_partial(response, order_data, api_key, auth_token, broker, analyze) -> None:
+    from services.reduce_only_service import name_stops_after_partial
+
+    name_stops_after_partial(response, api_key, auth_token, broker, analyze, order_data)
+
+
 def place_smart_order_with_auth(
     order_data: dict[str, Any],
     auth_token: str,
@@ -223,6 +229,7 @@ def place_smart_order_with_auth(
             ))
             if success and _closes_position(order_data):
                 _name_leftovers(response_data, order_data, api_key, auth_token, broker, analyze)
+        _name_after_partial(response_data, order_data, api_key, auth_token, broker, analyze)
 
         return success, response_data, status_code
 
@@ -341,6 +348,8 @@ def place_smart_order_with_auth(
         if unanswered and not partial:
             message = UNANSWERED_ORDER_MESSAGE
         error_response = {"status": "error", "message": message, **partial}
+        _name_after_partial(error_response, order_data, api_key, auth_token, broker, analyze)
+        message = error_response["message"]
         bus.publish(OrderFailedEvent(
             mode="live", api_type="placesmartorder",
             request_data=order_request_data, response_data=error_response,

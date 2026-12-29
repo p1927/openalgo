@@ -35,7 +35,7 @@ from typing import Any
 
 from database.settings_db import analyze_mode_pinned, get_analyze_mode
 from utils.constants import CRYPTO_EXCHANGES
-from utils.freeze_slices import exit_slices, send_exit_slices
+from utils.freeze_slices import exit_slices, partly_sent, send_exit_slices
 from utils.logging import get_logger
 from utils.order_outcome import send_order
 from utils.sandbox_routing import has_own_paper_venue
@@ -356,8 +356,9 @@ def leftover_stops(
     exchange: str,
     product: str,
     legs: list[tuple[str, str, str]] | None = None,
+    partial: bool = False,
 ) -> str:
-    """What still rests on a position that was just closed in full, or "": unfinished LIMIT/SL
+    """What still rests on a position that was just closed in full (``partial``: in part), or "": unfinished LIMIT/SL
     orders and active GTTs, which would open a new position when they fill. Nothing is
     cancelled, and a book that cannot be read is said so, never passed as clean.
     An empty ``symbol`` means every position was closed: everything resting is named.
@@ -423,14 +424,38 @@ def leftover_stops(
         if len(named) > MAX_NAMED_STOPS:
             more = len(named) - MAX_NAMED_STOPS
             named[MAX_NAMED_STOPS:] = [f"and {more} more in the Order Book and GTT tab"]
+        advice = (
+            "Part of this position may be closed, so it can be for more than is left and open "
+            "the opposite position: change it to what is left."
+            if partial
+            else "it can open a new position when it fills: cancel it if it belonged "
+            f"to {'this position' if one else 'a closed position'}."
+        )
         text = (
             f" Still resting{f' on {one}' if one else ''}: {', '.join(named)}. Nothing was "
-            "cancelled, and it can open a new position when it fills: cancel it if it belonged "
-            f"to {'this position' if one else 'a closed position'}."
+            f"cancelled{'. ' if partial else ', and '}{advice}"
         )
     if unread:
         text += f" The {' and '.join(unread)} could not be read: check for a resting stop."
     return text
+
+
+def name_stops_after_partial(
+    response: Any, api_key: str | None, auth_token: str, broker: str, analyze: bool,
+    order: dict[str, Any],
+) -> None:
+    """A sliced exit of which only some may have gone leaves stops sized for the whole position.
+
+    Added to ``message``: it is what every caller shows for a failure (D696)."""
+    if not partly_sent(response):
+        return
+    warning = leftover_stops(
+        api_key, auth_token, broker, analyze,
+        order.get("symbol", ""), order.get("exchange", ""), order.get("product", ""),
+        partial=True,
+    )
+    if warning:
+        response["message"] = f"{str(response.get('message')).rstrip('.')}.{warning}"
 
 
 def add_leftover_stops(
@@ -748,9 +773,11 @@ def send_freeze_safe(
             return send_order(broker_module, order_data, auth_token)
         attempted, accepted, send = _send_slices(broker_module, order_data, auth_token, sizes)
         try:
-            return send()
+            answer = send()
         finally:
             proof.sliced.append((order_data, attempted, accepted))
+        name_stops_after_partial(answer[1], api_key, auth_token, broker, False, order_data)
+        return answer
 
     from database.auth_db import get_username_by_apikey
 
@@ -765,9 +792,11 @@ def send_freeze_safe(
         if not reason:
             attempted, accepted, send = _send_slices(broker_module, order_data, auth_token, sizes)
             try:
-                return send()
+                answer = send()
             finally:
                 note_sent(user_id, attempted, {"results": accepted}, measured, False)
+            name_stops_after_partial(answer[1], api_key, auth_token, broker, False, order_data)
+            return answer
     logger.info(f"{order_data.get('symbol')}: above the freeze quantity, not sliced: {reason}")
     return send_order(broker_module, order_data, auth_token)
 
