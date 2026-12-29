@@ -426,7 +426,9 @@ jobs:
             test/test_indmoney_book_reads.py \
             test/test_indmoney_broker_fixes.py \
             test/test_indmoney_funds_failed_read.py \
+            test/test_live_exit_freeze_all_brokers.py \
             test/test_live_exit_freeze_slices.py \
+            test/test_ui_exit_failure_log.py \
             test/test_live_freeze_slicing.py \
             test/test_max_pain_keeps_simulated_label.py \
             test/test_notify_needs_you.py \

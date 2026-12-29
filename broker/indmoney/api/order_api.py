@@ -21,7 +21,7 @@ from broker.indmoney.mapping.transform_data import (
 from database.token_db import get_br_symbol, get_symbol, get_token
 from utils.broker_backpressure import BrokerBusyError, BusyResponse, busy_response
 from utils.constants import FNO_EXCHANGES
-from utils.freeze_slices import exit_slices, send_exit_slices
+from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
@@ -838,7 +838,7 @@ def place_smartorder_api(data, auth):
         if position_size == 0 and current_position == 0 and int(data["quantity"]) != 0:
             action = data["action"]
             quantity = data["quantity"]
-            res, response, orderid = place_order_api(data, AUTH_TOKEN)
+            res, response, orderid = place_exit(place_order_api, data, AUTH_TOKEN, current_position)
             _invalidate_position_cache(AUTH_TOKEN)
 
             return res, response, orderid
@@ -880,14 +880,9 @@ def place_smartorder_api(data, auth):
             order_data["action"] = action
             order_data["quantity"] = str(quantity)
 
-            # Fork (Trade D676): an exit above the freeze quantity goes in slices; an entry or a reversal
-            # stays one order, so the exchange's limit still applies to it.
-            reducing = quantity <= abs(current_position) and (action == "SELL") == (current_position > 0)
-            sizes = exit_slices(symbol, exchange, quantity) if reducing else [quantity]
-
             # Place the order
             try:
-                res, response, orderid = send_exit_slices(place_order_api, order_data, AUTH_TOKEN, sizes)
+                res, response, orderid = place_exit(place_order_api, order_data, AUTH_TOKEN, current_position)
             finally:
                 _invalidate_position_cache(AUTH_TOKEN)
 
@@ -994,10 +989,7 @@ def close_all_positions(current_api_key, auth):
             # Place the order to close the position. One failure must not stop the others.
             attempted += 1
             try:
-                res, api_response, orderid = send_exit_slices(
-                    place_order_api, place_order_payload, AUTH_TOKEN,
-                    exit_slices(symbol, exchange, quantity),
-                )
+                res, api_response, orderid = place_exit(place_order_api, place_order_payload, AUTH_TOKEN)
             except Exception as exc:
                 logger.exception(f"Close position order for {symbol} got no answer")
                 failed.append(f"{symbol}: no answer ({exc}), the order may have been placed.")
