@@ -25,6 +25,7 @@ from broker.nuvama.mapping.transform_data import (
     transform_modify_order_data,
 )
 from database.token_db import get_token
+from utils.freeze_slices import place_exit
 from utils.logging import get_logger
 from utils.position_read import (
     position_read_failed_message,
@@ -197,7 +198,7 @@ def place_smartorder_api(data, auth):
                 order_data = data.copy()
                 order_data["action"] = action
                 order_data["quantity"] = str(quantity)
-                res, response, orderid = place_order_api(order_data, auth)
+                res, response, orderid = place_exit(place_order_api, order_data, auth, current_position)
                 _POSITION_BOOK.invalidate(auth)
                 return res, response, orderid
 
@@ -329,7 +330,7 @@ def close_all_positions(current_api_key, auth):
             "product": product,
             "quantity": str(abs(net)),
         }
-        res, api_response, order_id = place_order_api(order, auth)
+        res, api_response, order_id = place_exit(place_order_api, order, auth)
         book.sent(order_id)
         if getattr(res, "status", None) != 200 or not order_id:
             reason = (
