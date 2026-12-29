@@ -184,19 +184,21 @@ def approve_pending_order(order_id, approved_by, user_id):
         bool: True if successful, False otherwise
     """
     try:
-        pending_order = PendingOrder.query.filter_by(
-            id=order_id, user_id=user_id, status="pending"
-        ).first()
+        now_ist = get_ist_timestamp()
+        # One conditional UPDATE: of an approve and a reject racing, exactly one wins.
+        won = PendingOrder.query.filter_by(id=order_id, user_id=user_id, status="pending").update(
+            {
+                "status": "approved",
+                "approved_by": approved_by,
+                "approved_at": datetime.utcnow(),
+                "approved_at_ist": now_ist,
+            }
+        )
+        db_session.commit()
 
-        if pending_order:
-            pending_order.status = "approved"
-            pending_order.approved_by = approved_by
-            pending_order.approved_at = datetime.utcnow()
-            pending_order.approved_at_ist = get_ist_timestamp()
-            db_session.commit()
-
+        if won:
             logger.info(
-                f"Order approved: ID={order_id}, by={approved_by}, time={pending_order.approved_at_ist}"
+                f"Order approved: ID={order_id}, by={approved_by}, time={now_ist}"
             )
             return True
         else:
@@ -223,20 +225,21 @@ def reject_pending_order(order_id, reason, rejected_by, user_id):
         bool: True if successful, False otherwise
     """
     try:
-        pending_order = PendingOrder.query.filter_by(
-            id=order_id, user_id=user_id, status="pending"
-        ).first()
+        now_ist = get_ist_timestamp()
+        won = PendingOrder.query.filter_by(id=order_id, user_id=user_id, status="pending").update(
+            {
+                "status": "rejected",
+                "rejected_reason": reason,
+                "rejected_by": rejected_by,
+                "rejected_at": datetime.utcnow(),
+                "rejected_at_ist": now_ist,
+            }
+        )
+        db_session.commit()
 
-        if pending_order:
-            pending_order.status = "rejected"
-            pending_order.rejected_reason = reason
-            pending_order.rejected_by = rejected_by
-            pending_order.rejected_at = datetime.utcnow()
-            pending_order.rejected_at_ist = get_ist_timestamp()
-            db_session.commit()
-
+        if won:
             logger.info(
-                f"Order rejected: ID={order_id}, by={rejected_by}, time={pending_order.rejected_at_ist}, reason={reason}"
+                f"Order rejected: ID={order_id}, by={rejected_by}, time={now_ist}, reason={reason}"
             )
             return True
         else:
