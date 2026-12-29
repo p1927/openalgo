@@ -137,6 +137,8 @@ def close_position_with_auth(
                 close_data["exchange"],
                 close_data["product"],
             )
+        elif "failed_closures" in response:  # a close all that closed some and not others
+            _name_stops_after_failure(response, api_key, auth_token, broker, True)
 
         position_request_data["api_type"] = API_TYPE
         bus.publish(PositionClosedEvent(
