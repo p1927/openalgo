@@ -8,6 +8,13 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### A queued entry no longer waits for approval forever
+
+- **An order queued with `expires_at` is withdrawn, unsent, once that time
+  passes**; approving it afterwards says so. Orders without it wait as before.
+- Exits, reduce-only and stop orders, and buys that close or hedge something,
+  never expire.
+
 ### GTT from the order ticket
 
 - **The order ticket offers Day or GTT** (one trigger, Market or Limit, CNC or
