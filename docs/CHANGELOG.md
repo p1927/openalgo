@@ -8,6 +8,13 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Late WhatsApp close-all, and replayed contracts with no price
+
+- **A WhatsApp /closeall that arrives more than five minutes after it was sent is
+  now refused** with a reply, for example after the device was offline.
+- **Quotes and depth for a replayed contract with no price answer "not found"**
+  instead of a server error, and the order ticket says why it shows no price.
+
 ### A broker reply that is not a position book, on the Positions page
 
 - **The Positions page and the positions export now refuse it,** and so does a

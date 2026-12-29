@@ -32,6 +32,8 @@ vi.mock('@/stores/authStore', () => ({
   useAuthStore: () => ({ apiKey: storedApiKey }),
 }))
 
+let quoteError: string | null = null
+
 vi.mock('@/hooks/useLiveQuote', () => ({
   useLiveQuote: () => ({
     data: {
@@ -52,6 +54,7 @@ vi.mock('@/hooks/useLiveQuote', () => ({
     isFallbackMode: false,
     dataSource: 'none',
     refresh: async () => {},
+    error: quoteError,
   }),
 }))
 
@@ -88,6 +91,13 @@ describe('PlaceOrderDialog', () => {
   beforeEach(() => {
     placeOrder.mockReset()
     storedApiKey = 'test-api-key'
+    quoteError = null
+  })
+
+  it('says why a contract has no price', () => {
+    quoteError = 'No replay bar for NIFTY28MAR2420800CE/NFO'
+    render(<PlaceOrderDialog {...nifty} />)
+    expect(screen.getByText(/No price for this contract: No replay bar/)).toBeInTheDocument()
   })
 
   it('lets the chart route place without a key in the auth store', async () => {
