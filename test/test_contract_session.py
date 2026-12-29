@@ -393,7 +393,7 @@ def test_square_off_cancels_only_orders_on_contracts_that_stopped_trading(
         def __init__(self, user_id):
             self.user_id = user_id
 
-        def cancel_order(self, orderid):
+        def cancel_order(self, orderid, reason=None):
             cancelled.append(orderid)
             return True, {"status": "success"}, 200
 

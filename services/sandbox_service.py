@@ -19,7 +19,7 @@ from sandbox.holdings_manager import HoldingsManager
 from sandbox.order_manager import OrderManager
 from sandbox.position_locks import position_busy_response, position_lock
 from sandbox.position_manager import PositionManager, resting_market_orders, signed_quantity
-from utils.freeze_slices import exit_slices
+from utils.freeze_slices import exit_slices, place_paper_slices
 from utils.keyed_locks import LockBusy
 from utils.logging import get_logger
 
@@ -573,35 +573,26 @@ def _place_smart_order_locked(
             return refusal
 
     # Place the order to reach target position
-    orderids: list[Any] = []
-    closed = 0
-    for size in slices:
-        sandbox_order_data = {
+    success, response, status_code = place_paper_slices(
+        order_manager.place_order,
+        {
             "symbol": symbol,
             "exchange": exchange,
             "action": action,
-            "quantity": size,
             "price": order_data.get("price", 0),
             "trigger_price": order_data.get("trigger_price", 0),
             "price_type": order_data.get("price_type", "MARKET"),
             "product": product,
             "strategy": order_data.get("strategy", ""),
-        }
-        success, response, status_code = order_manager.place_order(sandbox_order_data)
-        if not success:
-            if closed:
-                response = {**response, "closed_quantity": closed, "orderids": orderids}
-            return success, response, status_code
-        closed += size
-        orderids.append(response.get("orderid"))
+        },
+        slices,
+    )
+    if not success:
+        return success, response, status_code
 
     # The side and size come from the position, not from the request: say what was sent, so the
     # order alert does not repeat the request's placeholder ("BUY, Qty: 0" for an exit).
-    response = {**response, "action": action, "quantity": quantity}
-    if len(slices) > 1:
-        response["orderids"] = orderids
-
-    return success, response, status_code
+    return success, {**response, "action": action, "quantity": quantity}, status_code
 
 
 def sandbox_cancel_all_orders(
