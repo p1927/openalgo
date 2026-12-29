@@ -23,8 +23,9 @@ fix, live in [docs/releases](releases/).
 - **A fraction or `true`/`false` in a quantity, split size, disclosed quantity
   or smart-order position size is now refused** outside crypto. Options orders
   used to round a fraction down and send it.
-- **Modifying an order from the app or a Flow now refuses** a zero, negative,
-  fractional or unreadable quantity instead of sending it on.
+- **Modifying an order from the app or a Flow, or a GTT from the app, now
+  refuses** a zero, negative, fractional or unreadable quantity instead of
+  sending it on. A fractional crypto order can still be re-priced from a Flow.
 
 ### A broker reply that is not a position book, on the Positions page
 

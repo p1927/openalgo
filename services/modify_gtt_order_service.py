@@ -5,6 +5,7 @@ from typing import Any, Dict, Optional, Tuple
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, GTTModifiedEvent, GTTModifyFailedEvent
+from restx_api.schemas import order_quantity_refusal
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.logging import get_logger
@@ -48,6 +49,20 @@ def modify_gtt_order_with_auth(
     order_request_data.pop("apikey", None)
     api_key = original_data.get("apikey", "")
     trigger_id = order_data.get("trigger_id", "")
+
+    # The app's route arrives with no schema loaded, so the quantity is checked here for every caller.
+    refusal = "quantity" in order_data and order_quantity_refusal(
+        order_data["quantity"], order_data.get("exchange")
+    )
+    if refusal:
+        error_response = {"status": "error", "message": refusal}
+        bus.publish(GTTModifyFailedEvent(
+            mode="analyze" if get_analyze_mode() else "live", api_type=API_TYPE,
+            symbol=order_data.get("symbol", ""), trigger_id=trigger_id,
+            error_message=refusal,
+            request_data=order_request_data, response_data=error_response, api_key=api_key,
+        ))
+        return False, error_response, 400
 
     if get_analyze_mode():
         from services.place_gtt_order_service import _fetch_last_price_for_sandbox

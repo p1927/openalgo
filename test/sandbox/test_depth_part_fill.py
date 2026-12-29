@@ -414,3 +414,21 @@ def test_a_square_off_with_no_usable_quote_rests_once_instead_of_being_replaced_
     assert _tick(_order(exits[0].orderid)).order_status == "complete"
     assert _position().quantity == 0
     _assert_margin_consistent()
+
+
+def test_a_triggered_stop_market_that_finds_nothing_to_take_still_goes_out(market):
+    """Another order took the bids: the stop is a market order now, whatever the price does next."""
+    market["set"](None)
+    _place(quantity=10)
+    stop = _place("SELL", price_type="SL-M", quantity=10, trigger_price=95)
+    market["set"](_book(asks=[(96, 50)]))  # nobody bidding
+
+    stop = _tick(stop, ltp=94.0, bid=94.0)
+    assert (stop.order_status, stop.filled_quantity) == ("open", 0)
+
+    market["set"](_book(bids=[(97, 50)]))
+    stop = _tick(stop, ltp=97.0, bid=97.0)  # back above the trigger
+
+    assert stop.order_status == "complete"
+    assert _position().quantity == 0
+    _assert_margin_consistent()
