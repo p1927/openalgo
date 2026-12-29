@@ -27,7 +27,7 @@ import math
 from datetime import datetime
 from typing import Any
 
-from services.option_chain_service import get_option_chain
+from services.option_chain_service import get_option_chain, priced_ltp
 from services.option_greeks_service import (
     DEFAULT_INTEREST_RATES,
     _resolve_forward_price,
@@ -224,8 +224,8 @@ def calculate_gamma_density(
             pe = item.get("pe") or {}
             ce_oi = ce.get("oi", 0) or 0
             pe_oi = pe.get("oi", 0) or 0
-            ce_ltp = ce.get("ltp", 0) or 0
-            pe_ltp = pe.get("ltp", 0) or 0
+            ce_ltp = priced_ltp(ce)
+            pe_ltp = priced_ltp(pe)
 
             ce_iv = _safe_iv(black76, ce_ltp, F, K, r, t_years, "c")
             pe_iv = _safe_iv(black76, pe_ltp, F, K, r, t_years, "p")

@@ -237,6 +237,14 @@ def get_option_symbols_for_chain(
     return chain_symbols
 
 
+def priced_ltp(leg: dict[str, Any] | None) -> float:
+    """The leg's price to compute from: 0 when it has none, or it is `stale` (an earlier session's close,
+    shown but not a price of this session)."""
+    if not leg or leg.get("stale"):
+        return 0
+    return leg.get("ltp") or 0
+
+
 def _forward_from_chain(
     chain: list[dict[str, Any]], atm_strike: float, underlying_ltp: float
 ) -> float:
@@ -261,10 +269,8 @@ def _forward_from_chain(
     for row in chain:
         if row.get("strike") != atm_strike:
             continue
-        ce = row.get("ce") or {}
-        pe = row.get("pe") or {}
-        ce_ltp = 0 if ce.get("stale") else ce.get("ltp") or 0
-        pe_ltp = 0 if pe.get("stale") else pe.get("ltp") or 0
+        ce_ltp = priced_ltp(row.get("ce"))
+        pe_ltp = priced_ltp(row.get("pe"))
         if ce_ltp > 0 and pe_ltp > 0:
             return round(atm_strike + ce_ltp - pe_ltp, 4)
         break
@@ -303,10 +309,7 @@ def _attach_chain_greeks(
 
     strikes = [row["strike"] for row in chain]
     # A stale leg gets no Greeks: its price belongs to another session's spot.
-    ce_prices, pe_prices = (
-        [0 if (row.get(k) or {}).get("stale") else (row.get(k) or {}).get("ltp", 0) for row in chain]
-        for k in ("ce", "pe")
-    )
+    ce_prices, pe_prices = ([priced_ltp(row.get(k)) for row in chain] for k in ("ce", "pe"))
 
     ce_greeks, pe_greeks = calculate_chain_greeks(
         strikes, ce_prices, pe_prices, forward_price, time_to_expiry_years, interest_rate

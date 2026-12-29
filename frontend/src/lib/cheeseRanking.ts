@@ -86,7 +86,7 @@ interface CheeseLegQuote {
 }
 
 function quote(leg: OptionData | null): CheeseLegQuote | null {
-  if (!leg || !(leg.ltp > 0)) return null
+  if (!leg || leg.stale || !(leg.ltp > 0)) return null
   return {
     ltp: leg.ltp,
     iv: leg.implied_volatility ?? null,

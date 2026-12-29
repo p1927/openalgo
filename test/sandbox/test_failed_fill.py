@@ -57,3 +57,30 @@ def test_failed_position_update_rolls_the_whole_fill_back(monkeypatch):
         assert (row.used_margin, row.realized_pnl) == (Decimal("500"), Decimal("0"))
     finally:
         _wipe()
+
+
+def test_an_error_after_the_fill_committed_leaves_it_complete(monkeypatch):
+    _wipe()
+    try:
+        funds = FundManager(USER)
+        funds.initialize_funds()
+        assert funds.block_margin(Decimal("500"), "order")[0]
+        order = SandboxOrders(
+            orderid="failed-fill-2", user_id=USER, symbol="ZEEL", exchange="NSE", action="BUY",
+            quantity=5, price=Decimal("100"), price_type="LIMIT", product="MIS",
+            order_status="open", filled_quantity=0, pending_quantity=5, margin_blocked=Decimal("500"),
+        )
+        db_session.add(order)
+        db_session.commit()
+
+        def fail(self, *args, **kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(ee.ExecutionEngine, "_publish_fill_event", fail)
+        ee.ExecutionEngine()._fill_order(order, Decimal("100"))
+
+        db_session.remove()
+        assert SandboxOrders.query.filter_by(orderid="failed-fill-2").one().order_status == "complete"
+        assert SandboxFunds.query.filter_by(user_id=USER).one().used_margin == Decimal("500")
+    finally:
+        _wipe()
