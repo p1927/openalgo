@@ -136,7 +136,7 @@ def toggle_analyzer_mode_with_auth(
         logger.exception(f"Error toggling analyzer mode: {e}")
         error_response = {"status": "error", "message": str(e)}
         log_executor.submit(async_log_order, "analyzer_toggle", original_data, error_response)
-        return False, error_response, 500
+        return False, error_response, getattr(e, "status_code", 500)
 
 
 def get_analyzer_status(

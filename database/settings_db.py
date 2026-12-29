@@ -105,6 +105,9 @@ def get_analyze_mode():
 
 def set_analyze_mode(mode: bool):
     """Set analyze mode setting"""
+    from utils.paper_lock import refuse_live_toggle
+
+    refuse_live_toggle(mode)  # Trade fork: raises while the paper lock forbids LIVE
     settings = Settings.query.first()
     if not settings:
         settings = Settings(analyze_mode=mode)

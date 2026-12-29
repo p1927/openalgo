@@ -24,6 +24,8 @@ import tempfile
 
 os.environ.setdefault("API_KEY_PEPPER", "0" * 64)
 os.environ.setdefault("APP_KEY", "test-only-app-key")
+# The paper lock (utils/paper_lock.py) is off for tests of live order paths; its own tests turn it on.
+os.environ["OPENALGO_PAPER_MODE"] = "false"
 
 # Neutralise dotenv before anything can call it.
 #

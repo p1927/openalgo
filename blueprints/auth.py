@@ -1195,7 +1195,7 @@ def toggle_analyzer_mode_session():
 
     except Exception as e:
         logger.exception(f"Error toggling analyzer mode: {e}")
-        return jsonify({"status": "error", "message": str(e)}), 500
+        return jsonify({"status": "error", "message": str(e)}), getattr(e, "status_code", 500)
 
 
 @auth_bp.route("/dashboard-data", methods=["GET"])
