@@ -428,7 +428,7 @@ def init_db():
 
     _migrate_add_gtt_trigger_direction()
     _migrate_add_order_gtt_leg_id()
-    _migrate_add_replay_run_id()
+    migrate_add_replay_run_id()
 
     # Initialize default configuration
     init_default_config()
@@ -459,21 +459,34 @@ def _migrate_add_order_gtt_leg_id():
         logger.exception(f"Could not add sandbox_orders.gtt_leg_id: {e}")
 
 
-def _migrate_add_replay_run_id():
-    """Add replay_run_id to databases created without it. Existing rows stay NULL: live, the user's."""
+def tables_missing_replay_run_id() -> list[str]:
+    """Existing sandbox tables without replay_run_id (a fresh install creates them with it)."""
+    from sqlalchemy import text
+
+    with engine.connect() as conn:
+        columns = {
+            table: {row[1] for row in conn.execute(text(f"PRAGMA table_info({table})"))}
+            for table in ("sandbox_orders", "sandbox_positions", "sandbox_gtt", "sandbox_holdings")
+        }
+    return [table for table, names in columns.items() if names and "replay_run_id" not in names]
+
+
+def migrate_add_replay_run_id() -> bool:
+    """Add replay_run_id to databases created without it. Existing rows stay NULL: live, the user's.
+    Run at startup and by upgrade/migrate_replay_run_id.py."""
     from sqlalchemy import text
 
     try:
+        missing = tables_missing_replay_run_id()
         with engine.connect() as conn:
-            for table in ("sandbox_orders", "sandbox_positions", "sandbox_gtt", "sandbox_holdings"):
-                existing = {row[1] for row in conn.execute(text(f"PRAGMA table_info({table})"))}
-                if not existing or "replay_run_id" in existing:
-                    continue
+            for table in missing:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN replay_run_id VARCHAR(50)"))
                 logger.info(f"Added {table}.replay_run_id")
             conn.commit()
+        return True
     except Exception as e:
         logger.exception(f"Could not add replay_run_id: {e}")
+        return False
 
 
 def _migrate_add_gtt_trigger_direction():

@@ -343,8 +343,8 @@ def test_an_existing_database_gains_the_column_and_keeps_its_rows(monkeypatch, t
             conn.execute(text(f"INSERT INTO {table} (id) VALUES (1)"))
     monkeypatch.setattr(sandbox_db, "engine", old)
 
-    sandbox_db._migrate_add_replay_run_id()
-    sandbox_db._migrate_add_replay_run_id()  # idempotent
+    assert sandbox_db.migrate_add_replay_run_id()
+    assert sandbox_db.migrate_add_replay_run_id()  # idempotent
 
     with old.connect() as conn:
         for table in tables:
@@ -548,3 +548,98 @@ def test_closing_a_position_of_an_ended_pass_does_not_open_a_reverse_one(market)
     ok, response, status = PositionManager(USER).close_position("ZEEL", "NSE", "CNC")
     assert not ok and status == 404
     assert _position().quantity == 0
+
+
+# -- a fallback-made GTT in live time ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("evaluator", ["claim", "boot_catch_up"])
+@pytest.mark.parametrize("kind", ["SINGLE", "OCO"])
+def test_a_gtt_made_in_the_fallback_fires_in_live_time(market, kind, evaluator):
+    from sandbox.catch_up_processor import catch_up_gtts
+    from sandbox.gtt_manager import fire_leg
+
+    market.run = FALLBACK
+    data = _gtt()
+    if kind == "OCO":
+        data = {**data, "trigger_type": "OCO", "triggerprice_tg": 130, "target": 130}
+    placed = GTTManager(USER).place_gtt(data, 100)
+    assert placed[0], placed[1]
+    market.run = None
+    assert market.buy()[0]  # held from live time: the fallback would be refused, live time is not
+
+    market.ltp = 89
+    leg = _leg(placed)
+    if evaluator == "boot_catch_up":
+        catch_up_gtts()
+    else:
+        assert try_claim_trigger(leg) and fire_leg(leg, execution_price=89)
+    db_session.expire_all()
+    child = SandboxOrders.query.filter_by(user_id=USER, gtt_leg_id=leg).one()
+    assert child.replay_run_id is None  # placed in live market time
+    assert SandboxGTT.query.filter_by(gtt_id=placed[1]["trigger_id"]).one().gtt_status == "triggered"
+
+
+def test_a_failed_live_square_off_is_retried_after_a_fallback_check(market, clock, monkeypatch):
+    _mis()
+    failing = []
+
+    def fail(self, rows):
+        failing.append([p.id for p in rows])
+        return {p.id for p in rows}
+
+    monkeypatch.setattr(SquareOffManager, "_square_off_positions", fail)
+    clock.check("2026-03-02T15:20")
+    market.run = FALLBACK
+    clock.check("2026-03-02T09:00")
+    market.run = None
+    clock.check("2026-03-03T09:00")  # before today's square-off time: due only as a retry
+    assert failing == [[_position().id]] * 2
+
+
+# -- the upgrade script ------------------------------------------------------------------------
+
+
+def test_the_upgrade_script_adds_the_columns_and_is_registered(tmp_path):
+    import os
+    import sqlite3
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    old = tmp_path / "old.db"
+    tables = ("sandbox_orders", "sandbox_positions", "sandbox_gtt", "sandbox_holdings")
+    with sqlite3.connect(old) as conn:
+        for table in tables:
+            conn.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
+
+    def run(*args):
+        return subprocess.run(
+            [sys.executable, str(root / "upgrade" / "migrate_replay_run_id.py"), *args],
+            env={**os.environ, "SANDBOX_DATABASE_URL": f"sqlite:///{old}"},
+            cwd=tmp_path, capture_output=True, text=True,
+        )
+
+    def has_column():
+        with sqlite3.connect(old) as conn:
+            return [
+                any(row[1] == "replay_run_id" for row in conn.execute(f"PRAGMA table_info({t})"))
+                for t in tables
+            ]
+
+    status = run("--status")
+    assert status.returncode == 0 and "Migration needed" in status.stdout, status.stderr
+    assert not any(has_column())
+    for _ in range(2):  # idempotent
+        done = run()
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert all(has_column())
+
+    sys.path.insert(0, str(root / "upgrade"))
+    try:
+        import migrate_all
+    finally:
+        sys.path.pop(0)
+    assert [s for s, _ in migrate_all.MIGRATIONS].count("migrate_replay_run_id.py") == 1
+    assert "migrate_replay_run_id.py" in migrate_all.REQUIRED_MIGRATIONS
