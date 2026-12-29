@@ -16,6 +16,7 @@ from utils.position_read import read_position_book, refuse_smart_order_on_read_f
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 import threading
 import time
+from utils.square_off import SquareOff
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -417,7 +418,12 @@ def close_all_positions(current_api_key, auth):
         positions = [positions]
 
     # Loop through each position to close
-    for position in positions:
+    book = SquareOff(
+        positions,
+        lambda p: p.get("netQuantity"),
+        lambda p: p.get("exchange"),
+    )
+    for position in book:
         try:
             net_qty = position.get("netQuantity", "0")
             if not net_qty or int(net_qty) == 0:
@@ -432,6 +438,7 @@ def close_all_positions(current_api_key, auth):
             if not symbol:
                 positions_failed += 1
                 error_messages.append(f"Failed to get symbol for token {position.get('token')}")
+                book.sent(False)
                 continue
 
             # Prepare the order payload
@@ -451,6 +458,7 @@ def close_all_positions(current_api_key, auth):
 
             # Place the order to close the position
             res, response, orderid = place_order_api(place_order_payload, auth)
+            book.sent(orderid)
 
             if response and response.get("status") == "success":
                 positions_closed += 1
@@ -462,8 +470,11 @@ def close_all_positions(current_api_key, auth):
                 error_messages.append(f"Failed to close position for {symbol}: {error_msg}")
 
         except Exception as e:
+            book.sent(False)
             positions_failed += 1
             error_messages.append(f"Error processing position: {str(e)}")
+    if book.held:
+        return {"status": "error", "message": book.problem()}, 500
 
     # Prepare response message
     response = {

@@ -20,6 +20,7 @@ from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -594,7 +595,12 @@ def close_all_positions(current_api_key, auth):
 
     if positions_response.get("status") == "SUCCESS":
         # Loop through each position to close
-        for position in positions_response["data"]:
+        book = SquareOff(
+            positions_response["data"],
+            lambda p: int(p.get("buyquantity", 0)) - int(p.get("sellquantity", 0)),
+            lambda p: p.get("exchange"),
+        )
+        for position in book:
             # Calculate net quantity from buy and sell quantities
             buyqty = int(position.get("buyquantity", 0))
             sellqty = int(position.get("sellquantity", 0))
@@ -621,6 +627,7 @@ def close_all_positions(current_api_key, auth):
                 logger.error(
                     f"Symbol not found for token {position['symboltoken']} and exchange {openalgo_exchange}"
                 )
+                book.sent(False)
                 continue
 
             # Prepare the order payload - Motilal uses 'productname' instead of 'producttype'
@@ -641,6 +648,9 @@ def close_all_positions(current_api_key, auth):
 
             # Place the order to close the position
             res, response, orderid = place_order_api(place_order_payload, auth)
+            book.sent(orderid)
+        if book.held:
+            return {"status": "error", "message": book.problem()}, 500
 
             # logger.debug(f"{res}")
             # logger.debug(f"{response}")

@@ -16,6 +16,7 @@ from utils.position_read import (
     refuse_smart_order_on_read_failure,
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 from ..mapping.order_data import (
     map_trade_data,
@@ -1343,7 +1344,12 @@ def close_all_positions(current_api_key, auth):
         success_count = 0
         failed_count = 0
 
-        for position in positions:
+        book = SquareOff(
+            positions,
+            lambda p: p.get("netqty", p.get("quantity", 0)),
+            lambda p: p.get("exchange"),
+        )
+        for position in book:
             try:
                 net_quantity = int(position.get("netqty", position.get("quantity", 0)))
 
@@ -1373,6 +1379,7 @@ def close_all_positions(current_api_key, auth):
                         f"close_all_positions - Cannot determine symbol for position: {position}"
                     )
                     failed_count += 1
+                    book.sent(False)
                     continue
 
                 logger.debug(
@@ -1395,6 +1402,7 @@ def close_all_positions(current_api_key, auth):
 
                 logger.debug(f"close_all_positions - Placing order: {order_data}")
                 res, response, orderid = place_order_api(order_data, auth)
+                book.sent(orderid)
 
                 if response.get("status") == "success" and orderid:
                     logger.debug(
@@ -1409,11 +1417,14 @@ def close_all_positions(current_api_key, auth):
                     failed_count += 1
 
             except Exception as e:
+                book.sent(False)
                 error_msg = str(e)
                 logger.error(
                     f"close_all_positions - Error processing position {position}: {error_msg}"
                 )
                 failed_count += 1
+        if book.held:
+            return {"status": "error", "message": book.problem()}, 500
 
         # Prepare final response in OpenAlgo format
         if success_count > 0 or failed_count == 0:

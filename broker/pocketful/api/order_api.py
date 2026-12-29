@@ -57,6 +57,7 @@ from utils.position_read import (
     refuse_smart_order_on_read_failure,
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -492,13 +493,21 @@ def close_all_positions(current_api_key, auth):
         return {"message": "No Open Positions Found"}, 200
 
     closed, failed = [], []
-    for position in open_positions:
+    book = SquareOff(
+        open_positions,
+        _net,
+        lambda p: p.get("exchange"),
+    )
+    for position in book:
         orderid, reason = _square_off(position, current_api_key, auth)
+        book.sent(reason is None)
         label = position.get("trading_symbol") or position.get("symbol") or "a position"
         if reason is None:
             closed.append({"symbol": label, "orderid": orderid})
         else:
             failed.append({"symbol": label, "message": reason})
+    if book.held:
+        failed.append({"symbol": "longs", "message": book.held_message()})
     _invalidate_position_cache(auth)
 
     if failed:

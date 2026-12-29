@@ -40,6 +40,7 @@ from utils.position_read import (
     refuse_smart_order_on_read_failure,
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -332,7 +333,12 @@ def close_all_positions(current_api_key, auth):
         return {"message": "No Open Positions Found"}, 200
 
     failures = []
-    for position in open_positions:
+    book = SquareOff(
+        open_positions,
+        lambda p: p.get("net_qty"),
+        lambda p: p.get("exchange_segment"),
+    )
+    for position in book:
         net_qty = int(position["net_qty"])
         segment = position.get("exchange_segment")
         symbol = get_oa_symbol(position.get("symbol"), segment) or position.get("symbol")
@@ -341,6 +347,7 @@ def close_all_positions(current_api_key, auth):
             failures.append(
                 f"{symbol} ({segment}): {product} positions must be closed in the Sahi app"
             )
+            book.sent(False)
             continue
 
         order = {
@@ -354,6 +361,7 @@ def close_all_positions(current_api_key, auth):
             "quantity": str(abs(net_qty)),
         }
         res, api_response, order_id = place_order_api(order, auth)
+        book.sent(order_id)
         if getattr(res, "status", None) != 200 or not order_id:
             reason = (
                 api_response.get("message", "order was refused")
@@ -362,6 +370,8 @@ def close_all_positions(current_api_key, auth):
             )
             failures.append(f"{symbol} ({segment}): {reason}")
             logger.error(f"Square-off failed for {symbol}: {reason}")
+    if book.held:
+        failures.append(book.held_message())
 
     _POSITION_BOOK.invalidate(auth)
     if failures:

@@ -21,6 +21,7 @@ from utils.logging import get_logger
 from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.thread_safe_cache import LockedTTLCache
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -562,7 +563,15 @@ def close_all_positions(current_api_key, auth_token):
 
     if positions_response["data"]:
         # Loop through each position to close
-        for position in positions_response["data"]:
+        book = SquareOff(
+            positions_response["data"],
+            lambda p: int(p.get("flBuyQty", 0))
+            - int(p.get("flSellQty", 0))
+            + int(p.get("cfBuyQty", 0))
+            - int(p.get("cfSellQty", 0)),
+            lambda p: p["exSeg"],
+        )
+        for position in book:
             # Skip if net quantity is zero
             net_qty = (int(position.get("flBuyQty", 0)) - int(position.get("flSellQty", 0))) + (
                 int(position.get("cfBuyQty", 0)) - int(position.get("cfSellQty", 0))
@@ -602,12 +611,16 @@ def close_all_positions(current_api_key, auth_token):
             # place_order_api); keep squaring off the other positions.
             try:
                 res, response, orderid = place_order_api(place_order_payload, auth_token)
+                book.sent(orderid)
             except httpx.TransportError as e:
+                book.sent(False)
                 logger.error(f"Square-off reply for {symbol} was lost, it may have been placed: {e}")
                 continue
 
             # logger.debug(f"{res}")
             logger.debug(f"{response}")
+        if book.held:
+            return {"status": "error", "message": book.problem()}, 500
             # logger.debug(f"{orderid}")
 
             # Note: Ensure place_order_api handles any errors and logs accordingly

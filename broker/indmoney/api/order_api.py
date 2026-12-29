@@ -31,6 +31,7 @@ from utils.position_read import (
     says_no_positions,
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -878,17 +879,13 @@ def close_all_positions(current_api_key, auth):
     refused = 0
     attempted = 0
     failed = []  # positions still open (or unknown), with why
-    uncovered = False  # a derivative buy-back was not accepted: its hedge must stay
+    book = SquareOff(
+        all_positions,
+        lambda p: p.get("net_qty", p.get("net_quantity", 0)),
+        _position_exchange,
+    )
     if all_positions:
-        # Derivative buy-backs (short positions) first: selling a hedge first can leave a naked short.
-        for position in sorted(
-            all_positions,
-            key=lambda p: not (
-                isinstance(p, dict)
-                and int(p.get("net_qty", p.get("net_quantity", 0)) or 0) < 0
-                and _position_exchange(p) in FNO_EXCHANGES
-            ),
-        ):
+        for position in book:
             if not isinstance(position, dict):
                 continue
 
@@ -902,8 +899,6 @@ def close_all_positions(current_api_key, auth):
             quantity = abs(int(net_qty))
 
             exchange = _position_exchange(position)
-            buy_back = action == "BUY" and exchange in FNO_EXCHANGES
-
             # get openalgo symbol to send to placeorder function
             symbol = get_symbol(position["security_id"], exchange)
             if not symbol:
@@ -912,13 +907,13 @@ def close_all_positions(current_api_key, auth):
                     "symbol not found in the master contract; skipping"
                 )
                 failed.append(f"{position.get('security_id')} on {exchange}: unknown symbol.")
-                uncovered = uncovered or buy_back
+                book.sent(False)
                 continue
             logger.debug(f"The Symbol is {symbol}")
             if (
                 action == "SELL"
                 and exchange in FNO_EXCHANGES
-                and (uncovered or _SEGMENT_BY_EXCHANGE.get(exchange) in unread)
+                and _SEGMENT_BY_EXCHANGE.get(exchange) in unread
             ):
                 failed.append(
                     f"{symbol}: not sold, a short it may cover was not bought back."
@@ -956,14 +951,13 @@ def close_all_positions(current_api_key, auth):
             except Exception as exc:
                 logger.exception(f"Close position order for {symbol} got no answer")
                 failed.append(f"{symbol}: no answer ({exc}), the order may have been placed.")
-                uncovered = uncovered or buy_back
+                book.sent(False)
                 continue
-            if buy_back and not (
+            book.sent(
                 orderid
                 and isinstance(api_response, dict)
                 and api_response.get("status") == "success"
-            ):
-                uncovered = True
+            )
             if isinstance(res, BusyResponse):
                 refused += 1
             elif not (isinstance(api_response, dict) and api_response.get("status") == "success"):
@@ -976,6 +970,10 @@ def close_all_positions(current_api_key, auth):
                 failed.append(f"{symbol}: {reason}.")
 
             logger.debug(f"Close position response: {api_response}")
+
+    for position in book.held:
+        symbol = get_symbol(position["security_id"], _position_exchange(position))
+        failed.append(f"{symbol}: not sold, a short it may cover was not bought back.")
 
     if attempted:
         _invalidate_position_cache(AUTH_TOKEN)

@@ -27,6 +27,7 @@ from utils.position_read import (
     refuse_smart_order_on_read_failure,
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
+from utils.square_off import SquareOff
 
 logger = get_logger(__name__)
 
@@ -531,7 +532,12 @@ def close_all_positions(current_api_key, auth):
         logger.debug(f"Found {total_positions} positions")
 
         # Loop through each position to close
-        for position in positions_response["data"]:
+        book = SquareOff(
+            positions_response["data"],
+            lambda p: p.get("net_qty", p.get("netQty", "0")),
+            lambda p: "NFO" if "OPT" in p.get("instrument", "") or "FUT" in p.get("instrument", "") else p.get("exchange"),
+        )
+        for position in book:
             # Get quantity - handle different field names
             net_qty = position.get("net_qty", position.get("netQty", "0"))
             # Skip if net quantity is zero
@@ -561,6 +567,7 @@ def close_all_positions(current_api_key, auth):
             if not pos_security_id:
                 logger.debug(f"Skipping position due to missing security_id: {position}")
                 failed_closes += 1
+                book.sent(False)
                 continue
 
             # Create order payload directly in Paytm's format
@@ -603,6 +610,7 @@ def close_all_positions(current_api_key, auth):
                 method="POST",
                 payload=json.dumps(order_payload),
             )
+            book.sent(response.get("status") == "success")
 
             logger.debug(f"Payload for closing order: {json.dumps(order_payload)}")
             logger.debug(f"Response from closing order: {response}")
@@ -619,6 +627,8 @@ def close_all_positions(current_api_key, auth):
                 failed_closes += 1
                 if response.get("message") == _UNCONFIRMED_WRITE_MESSAGE:
                     advice = f". {_UNCONFIRMED_WRITE_MESSAGE}"
+        if book.held:
+            return {"status": "error", "message": book.problem()}, 500
 
     # Report on success/failures
     if successful_closes > 0 and failed_closes == 0:
