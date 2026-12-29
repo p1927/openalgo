@@ -393,6 +393,7 @@ jobs:
         if: matrix.part == '1/2'
         run: |
           uv run pytest \
+            test/sandbox/test_expiry_reference_cache.py \
             test/sandbox/test_expiry_settled_once.py \
             test/sandbox/test_failed_fill.py \
             test/sandbox/test_fill_margin.py \
