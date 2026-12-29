@@ -43,11 +43,16 @@ SWEEP_WAIT_SECONDS = 120.0
 _sweep_lock = threading.Lock()
 
 
-def _exit_waiting(position) -> bool:
-    """Do resting market orders already cover this position's close?"""
+def _resting_exits(position) -> list:
+    """The resting market orders that will close (part of) this position."""
     action = "SELL" if position.quantity > 0 else "BUY"
     orders = resting_market_orders(position.user_id, position.symbol, position.exchange, position.product)
-    return sum(o.pending_quantity for o in orders if o.action == action) >= abs(position.quantity)
+    return [o for o in orders if o.action == action]
+
+
+def _exit_waiting(position) -> bool:
+    """Do resting market orders already cover this position's close?"""
+    return sum(o.pending_quantity for o in _resting_exits(position)) >= abs(position.quantity)
 
 
 class SquareOffManager:

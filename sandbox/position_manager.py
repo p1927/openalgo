@@ -432,7 +432,7 @@ def close_position_row(position, price, reason) -> Decimal:
     return price
 
 
-def tell_strategy_book(position, quantity, price) -> None:
+def tell_strategy_book(position, quantity, price, still_held=0) -> None:
     """A committed close with no order: the per-strategy book hears of it only here."""
     from database.strategy_book_db import SANDBOX, end_position
 
@@ -444,6 +444,7 @@ def tell_strategy_book(position, quantity, price) -> None:
         quantity,
         float(price),
         mode=SANDBOX,
+        still_held=still_held,
     )
 
 

@@ -1079,12 +1079,14 @@ def end_position(
     price: float,
     *,
     mode: BookMode,
+    still_held: float = 0,
 ) -> None:
     """End every leg in a contract that was closed with no order, at ``price``.
 
     Expiry settlement and the end of a replay pass zero a sandbox position
     themselves, so no fill ever reaches the book. ``closed_quantity`` is the
-    signed quantity that was held. Never raises: the position is already closed.
+    signed quantity that was closed. ``still_held`` is what the position keeps open
+    after a part close; the legs keep that much. Never raises: the position is already closed.
     """
     where = SimpleNamespace(user_id=user_id, symbol=symbol, exchange=exchange, product=product)
     with _fill_lock:
@@ -1096,12 +1098,14 @@ def end_position(
                 if (part := _in_position(leg, figures)) and part * closed_quantity > 0
             ]
             net = abs(sum(part for _leg, _figures, part in ending))
+            ended = max(net - abs(still_held), 0)
+            share = ended / net if net else 0
             # As for a close order: legs holding more than the position had closed the
             # rest before at a price not known, so P&L is booked for the share held.
             undecided = any(leg.mode == UNDECIDED for leg, *_rest in ending)
-            known = min(1.0, abs(closed_quantity) / net) if net and not undecided else 1.0
+            known = min(1.0, abs(closed_quantity) / ended) if ended and not undecided else 1.0
             for leg, figures, part in ending:
-                closed = _book(leg, figures, -part, price, known, priced=True)
+                closed = _book(leg, figures, -part * share, price, known, priced=True)
                 if closed:
                     record_closed_trade(**closed, mode=mode)
             db_session.commit()

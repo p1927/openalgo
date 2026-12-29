@@ -140,8 +140,11 @@ def _stage_square_off_fill(position, quantity, price, when):
             raise RuntimeError(f"charges not debited: {reason}")
 
 
-def _cancel_resting_closes(position, action):
-    """A close still waiting for the exchange to open would open the opposite position now."""
+def _cancel_resting_closes(position, action, keep=()):
+    """A close still waiting for the exchange to open would open the opposite position now.
+
+    `keep` names the exits the catch-up left the rest of the position to.
+    """
     from database.sandbox_db import SandboxOrders
     from sandbox.order_manager import OrderManager
 
@@ -154,7 +157,8 @@ def _cancel_resting_closes(position, action):
         SandboxOrders.order_status.in_(("open", "trigger pending")),
     ).all()
     for order in resting:
-        OrderManager(position.user_id).cancel_order(order.orderid)
+        if order.orderid not in keep:
+            OrderManager(position.user_id).cancel_order(order.orderid)
 
 
 def catch_up_mis_squareoff():
@@ -186,7 +190,7 @@ def catch_up_mis_squareoff():
             )
             return
 
-        from sandbox.squareoff_manager import SquareOffManager, _exit_waiting
+        from sandbox.squareoff_manager import SquareOffManager, _resting_exits
 
         squareoff_manager = SquareOffManager()
         configured_exchanges = set(squareoff_manager.square_off_times)
@@ -220,8 +224,12 @@ def catch_up_mis_squareoff():
                     "(no square-off time configured)"
                 )
                 continue
-            if _exit_waiting(position):
-                continue  # its exit still rests (D701); closing here too would let it open a new position
+            # What a resting exit covers is left to it (D701): closing that here too would let it open
+            # a new position the other way.
+            exits = _resting_exits(position)
+            covered = sum(o.pending_quantity for o in exits)
+            if covered >= abs(position.quantity):
+                continue
 
             try:
                 # Read before the claim: no broker call while the write lock is held.
@@ -246,9 +254,14 @@ def catch_up_mis_squareoff():
 
                 user_id = position.user_id
                 symbol = position.symbol
-                quantity = position.quantity
+                sign = 1 if position.quantity > 0 else -1
+                held = sign * covered  # stays open, for the resting exit to close
+                quantity = position.quantity - held  # what this catch-up closes
                 avg_price = Decimal(str(position.average_price))
-                margin_blocked = Decimal(str(position.margin_blocked or 0))
+                blocked = Decimal(str(position.margin_blocked or 0))
+                margin_blocked = (blocked * abs(quantity) / abs(position.quantity)).quantize(
+                    Decimal("0.01")
+                )
 
                 if missed_price:
                     settlement_price = missed_price
@@ -298,9 +311,12 @@ def catch_up_mis_squareoff():
 
                 # Update position to closed state
                 position.ltp = settlement_price
-                position.quantity = 0
-                position.margin_blocked = Decimal("0.00")
-                position.pnl = realized_pnl
+                position.quantity = held
+                position.margin_blocked = blocked - margin_blocked
+                # A flat row shows what it realized; an open one, what is still unrealized.
+                position.pnl = (
+                    (settlement_price - avg_price) * held * _cv if held else realized_pnl
+                )
                 position.accumulated_realized_pnl = (
                     position.accumulated_realized_pnl or Decimal("0.00")
                 ) + realized_pnl
@@ -309,9 +325,11 @@ def catch_up_mis_squareoff():
                 FundManager(user_id).stage_unrealized_pnl()  # or funds count it realized and unrealized
 
                 db_session.commit()
-                tell_strategy_book(position, quantity, settlement_price)  # no order event says so
+                tell_strategy_book(position, quantity, settlement_price, held)  # no order event says so
                 logger.info(f"Catch-up: Settled stale MIS position {symbol} for {user_id}")
-                _cancel_resting_closes(position, "SELL" if quantity > 0 else "BUY")
+                _cancel_resting_closes(
+                    position, "SELL" if quantity > 0 else "BUY", {o.orderid for o in exits}
+                )
 
             except Exception as e:
                 db_session.rollback()

@@ -195,7 +195,7 @@ def test_overnight_mis_position_is_settled_on_catch_up(monkeypatch):
     told = []  # no order event: the strategy book hears of this close only if told
     monkeypatch.setattr(
         "sandbox.position_manager.tell_strategy_book",
-        lambda p, quantity, price: told.append((p.symbol, quantity, price)),
+        lambda p, quantity, price, still_held=0: told.append((p.symbol, quantity, price)),
     )
 
     catch_up_mis_squareoff()
@@ -364,32 +364,83 @@ def test_catch_up_square_off_fills_at_the_missed_sessions_price_and_charges(
     _clear_test_user(user_id)
 
 
-@pytest.mark.parametrize("resting, left, status", [(100, 100, "open"), (40, 0, "cancelled")])
-def test_catch_up_leaves_a_position_whose_exit_is_still_resting(resting, left, status):
-    """Trade D701: an exit sent after the close rests into this session. Closing the position here too
-    would leave that exit to open a new one the other way. An exit covering only part is cancelled by the close."""
-    from database.sandbox_db import SandboxOrders, db_session, init_db
+@pytest.mark.parametrize("held, resting", [(100, 100), (100, 40), (-100, 40)])
+def test_catch_up_closes_only_what_no_resting_exit_covers(monkeypatch, held, resting):
+    """Trade D701: an exit sent after the close rests into this session. The catch-up leaves that much to
+    it (closing it here too would open a new position the other way) and closes the rest."""
+    from database.sandbox_db import (
+        SandboxFunds,
+        SandboxOrders,
+        SandboxPositions,
+        SandboxTrades,
+        db_session,
+        init_db,
+    )
     from sandbox.catch_up_processor import catch_up_mis_squareoff
+    from sandbox.fund_manager import FundManager
 
     init_db()
     user = "catch-up-waiting-exit"
     _clear_test_user(user)
-    SandboxOrders.query.filter_by(user_id=user).delete()
+    for model in (SandboxOrders, SandboxTrades):
+        model.query.filter_by(user_id=user).delete()
+    FundManager(user).initialize_funds()
+    SandboxFunds.query.filter_by(user_id=user).update({"used_margin": Decimal("1000")})
     stale = _last_session_expiry() - timedelta(days=1)
-    position = _create_position(user, "SBIN", "NSE", "MIS", 100, 500, stale, stale)
+    position = _create_position(user, "SBIN", "NSE", "MIS", held, 500, stale, stale)
+    SandboxPositions.query.filter_by(id=position.id).update(
+        {"margin_blocked": Decimal("1000"), "updated_at": stale}
+    )
+    exit_side = "SELL" if held > 0 else "BUY"
+    exit_id = f"catch-up-exit-{held}-{resting}"  # trades are kept by order id
     now = datetime.now(IST)  # placed now, so its session has not closed
+    common = {
+        "user_id": user, "symbol": "SBIN", "exchange": "NSE", "action": exit_side, "product": "MIS",
+        "filled_quantity": 0, "order_timestamp": now, "update_timestamp": now, "broker_timestamp": now,
+    }
     db_session.add(SandboxOrders(
-        orderid="catch-up-exit", user_id=user, symbol="SBIN", exchange="NSE", action="SELL", quantity=resting,
-        price_type="MARKET", product="MIS", order_status="open", filled_quantity=0, pending_quantity=resting,
-        strategy="AUTO_SQUARE_OFF", order_timestamp=now, update_timestamp=now, broker_timestamp=now,
+        orderid=exit_id, quantity=resting, pending_quantity=resting, price_type="MARKET",
+        order_status="open", **common,
     ))
+    if resting < abs(held):  # a stop for the whole position would now open the other side
+        db_session.add(SandboxOrders(
+            orderid="catch-up-stop", quantity=100, pending_quantity=100, price_type="SL-M", trigger_price=1,
+            order_status="trigger pending", **common,
+        ))
     db_session.commit()
+    told = []
+    monkeypatch.setattr(
+        "sandbox.position_manager.tell_strategy_book",
+        lambda p, quantity, price, still_held=0: told.append((quantity, still_held)),
+    )
 
     catch_up_mis_squareoff()
 
+    sign = 1 if held > 0 else -1
+    closed = abs(held) - resting
     db_session.refresh(position)
-    assert position.quantity == left
-    assert SandboxOrders.query.filter_by(orderid="catch-up-exit").populate_existing().one().order_status == status
-    SandboxOrders.query.filter_by(user_id=user).delete()
+    assert position.quantity == sign * resting
+    assert position.margin_blocked == Decimal(10 * resting)
+    assert told == ([(sign * closed, sign * resting)] if closed else [])
+    status = {
+        o.orderid: o.order_status
+        for o in SandboxOrders.query.filter_by(user_id=user).filter(
+            SandboxOrders.strategy.is_(None) | (SandboxOrders.strategy != "AUTO_SQUARE_OFF")
+        ).populate_existing()
+    }
+    assert status[exit_id] == "open"
+    assert status.get("catch-up-stop", "cancelled") == "cancelled"
+    filled = SandboxOrders.query.filter_by(user_id=user, strategy="AUTO_SQUARE_OFF").all()
+    assert [o.filled_quantity for o in filled] == ([closed] if closed else [])
+
+    # The resting exit fills: flat, not reversed, and the margin is all back.
+    from sandbox.execution_engine import ExecutionEngine
+
+    order = SandboxOrders.query.filter_by(orderid=exit_id).one()
+    ExecutionEngine()._process_order(order, {"ltp": 500, "bid": 500, "ask": 500})
+    db_session.refresh(position)
+    assert (position.quantity, position.margin_blocked) == (0, 0)
+    for model in (SandboxOrders, SandboxTrades):
+        model.query.filter_by(user_id=user).delete()
     db_session.commit()
     _clear_test_user(user)
