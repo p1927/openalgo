@@ -43,7 +43,7 @@ from sandbox.replay_pass import (
     is_explicit,
     of_this_pass,
 )
-from sandbox.session_boundary import day_order_lapsed
+from sandbox.session_boundary import LAPSED_REASON, day_order_lapsed
 from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.logging import get_logger
@@ -809,7 +809,7 @@ class ExecutionEngine:
             if day_order_lapsed(order, now):
                 from sandbox.order_manager import OrderManager
 
-                OrderManager(order.user_id).cancel_order(order.orderid)
+                OrderManager(order.user_id).cancel_order(order.orderid, LAPSED_REASON)
                 return
             if session_boundary.market_closed(order.symbol, order.exchange, now):
                 return  # it rests until the exchange opens

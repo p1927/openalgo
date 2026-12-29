@@ -8,6 +8,19 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Typed quantities stay as typed, and failures say why
+
+- **A number box no longer rewrites what you are typing**: an emptied box plus
+  "5" could become 15 (1005 in a Flow order), and typing units in the order
+  ticket could multiply them. The lot rounding now happens when you leave the box.
+- **The Order Book's Modify button is off while the price, trigger or quantity
+  is empty**: a price of 0 was ignored while the change was reported as made.
+- **A paper order cancelled at the close says why** in the Order Book.
+- **Approve All gives the reason for each order that failed.**
+- **A part close names a resting stop or limit order larger than what is left**
+  (approved or stop-loss closes, smart orders to a smaller size), and the
+  scalping row's Close names what rests on the position. Nothing is cancelled.
+
 ### A queued entry no longer waits for approval forever
 
 - **An order queued with `expires_at` is withdrawn, unsent, once that time

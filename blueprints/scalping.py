@@ -870,7 +870,15 @@ def close_leg():
         auth = (api_key, auth_token, broker)
         answer = monitor.close_by_hand(leg, mode, action, quantity, auth)
     _ok, response, status_code = answer.for_trader(symbol)
-    return jsonify({**response, "is_shown": answer.is_shown_in_analyze}), status_code
+    body = {**response, "is_shown": answer.is_shown_in_analyze}
+    if _ok and answer.has_sent and not answer.queued:
+        from services.reduce_only_service import add_leftover_stops
+
+        # The row's Close sends the whole position, so what rests on it is left over (D696).
+        add_leftover_stops(
+            body, api_key, auth_token, broker, mode == "analyze", symbol, exchange, product
+        )
+    return jsonify(body), status_code
 
 
 @scalping_bp.route("/scalping/api/close_all", methods=["POST"])
@@ -905,6 +913,7 @@ def close_all():
     monitor = get_scalping_risk_monitor()
     legs = [Leg(t["symbol"], t["exchange"], t["product"]) for t in tracked]
     results = []
+    closed_legs = []
     closed = 0
     is_shown = True
     with monitor.closing(legs, mode) as closes:
@@ -947,6 +956,8 @@ def close_all():
             }
         )
         closed += ok2 and answer.has_sent
+        if ok2 and answer.has_sent:
+            closed_legs.append((leg.symbol, leg.exchange, leg.product))
         is_shown = is_shown and (ok2 or answer.is_shown_in_analyze)
 
     failed = [r for r in results if r["status"] == "error"]
@@ -970,6 +981,12 @@ def close_all():
         )
     is_shown = is_shown and not problem and not left_out
     body = {"status": status, "message": message, "results": results, "left_out": left_out}
+    if closed_legs:
+        from services.reduce_only_service import add_leftover_stops
+
+        add_leftover_stops(
+            body, api_key, auth_token, broker, mode == "analyze", legs=closed_legs
+        )
     return jsonify({**body, "is_shown": is_shown}), code
 
 

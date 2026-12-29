@@ -92,7 +92,7 @@ def held(monkeypatch):
         reduce_only, "_positions",
         lambda *a: [{"symbol": "NIFTYX", "exchange": "NFO", "product": "MIS", "quantity": 4000}],
     )
-    monkeypatch.setattr(reduce_only, "leftover_stops", lambda *a: "")
+    monkeypatch.setattr(reduce_only, "leftover_stops", lambda *a, **k: "")
     yield
     reduce_only.reset_recent()
 

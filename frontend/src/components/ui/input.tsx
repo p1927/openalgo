@@ -55,4 +55,15 @@ function Input({
   )
 }
 
-export { Input }
+/** An unstyled number box with the same typed-text behaviour, for a figure that sits inside its own frame. */
+function BareNumberInput({
+  value,
+  onChange,
+  onBlur,
+  ...props
+}: Omit<React.ComponentProps<'input'>, 'type'>) {
+  const field = useTypedNumber({ type: 'number', value, onChange, onBlur })
+  return <input {...props} type="number" {...field} />
+}
+
+export { BareNumberInput, Input }

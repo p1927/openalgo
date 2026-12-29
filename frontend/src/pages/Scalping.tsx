@@ -35,6 +35,7 @@ import { Switch } from '@/components/ui/switch'
 import { useMarketData } from '@/hooks/useMarketData'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useOrderEventRefresh } from '@/hooks/useOrderEventRefresh'
+import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { findLegSL, type SLState, slKey, useTrailingSL } from '@/hooks/useTrailingSL'
 import { useUnderWay } from '@/hooks/useUnderWay'
 import { PHONE_QUERY, XL_UP_QUERY } from '@/lib/breakpoints'
@@ -336,9 +337,10 @@ export default function Scalping() {
     return list.slice(0, 200)
   }, [allUnderlyings, underlyingQuery])
 
-  // Options expiry for the derivative underlying.
+  // Options expiry for the derivative underlying; another replay day has another list.
+  const replayDayChanges = useReplayDayChanges()
   const { data: expiryResp } = useQuery({
-    queryKey: ['scalping', 'expiry', exchange, underlying],
+    queryKey: ['scalping', 'expiry', exchange, underlying, replayDayChanges],
     queryFn: () => scalpingApi.getExpiry(underlying, exchange, 'options'),
     enabled: optionsMode && !!underlying,
   })
@@ -346,7 +348,8 @@ export default function Scalping() {
   // Default to the nearest expiry once the list arrives. Chosen while
   // rendering, so the panel never shows an empty expiry for a frame; it settles
   // at once, because the expiry is then set.
-  if (optionsMode && underlying && !expiry && expiries[0]) {
+  // An expiry the new list no longer has (the replay moved on) is replaced too.
+  if (optionsMode && underlying && expiries[0] && !expiries.includes(expiry)) {
     setExpiry(expiries[0]) // nearest expiry
   }
 
@@ -364,7 +367,7 @@ export default function Scalping() {
 
   // Futures contracts (per expiry) for the derivative underlying.
   const { data: futResp } = useQuery({
-    queryKey: ['scalping', 'futures', exchange, underlying],
+    queryKey: ['scalping', 'futures', exchange, underlying, replayDayChanges],
     queryFn: () => scalpingApi.futures(underlying, exchange),
     enabled: !isEquityExch && segment === 'FUTURES' && !!underlying,
   })
@@ -855,6 +858,7 @@ export default function Scalping() {
     try {
       await trackClose(CLOSE_ALL, async () => {
         const res = await scalpingApi.closeAll()
+        if (res.warning) showToast.warning(res.warning, 'orders')
         if (res.status !== 'success' && !res.is_shown) {
           showToast.error(res.message ?? 'Close all failed', 'orders')
         } else if (res.message && res.left_out?.length) {
@@ -894,6 +898,7 @@ export default function Scalping() {
             quantity: Math.abs(row.netQty),
             product: row.product,
           })
+          if (res.warning) showToast.warning(res.warning, 'orders')
           if (res.status !== 'success' && !res.is_shown) {
             showToast.error(res.message ?? 'Close failed', 'orders')
           }

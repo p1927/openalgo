@@ -181,13 +181,14 @@ def _cancel_resting(orders, gtts) -> None:
     from sandbox.order_manager import OrderManager
 
     logger.info(f"Replay pass ended: cancelling {len(orders)} resting orders and {len(gtts)} GTTs")
-    cancels = [(OrderManager(o.user_id).cancel_order, o.orderid) for o in orders]
-    cancels += [(GTTManager(g.user_id).cancel_gtt, g.gtt_id) for g in gtts]
-    for cancel, item_id in cancels:
-        ok, response, _status = cancel(item_id)
+    why = "Cancelled: its replay ended (another day, a new pass or a stop)"
+    cancels = [(OrderManager(o.user_id).cancel_order, (o.orderid, why)) for o in orders]
+    cancels += [(GTTManager(g.user_id).cancel_gtt, (g.gtt_id,)) for g in gtts]
+    for cancel, args in cancels:
+        ok, response, _status = cancel(*args)
         if not ok:
             # The row stays stale: the next call retries, and nothing fills meanwhile.
-            raise RuntimeError(f"could not cancel {item_id} of the ended pass: {response}")
+            raise RuntimeError(f"could not cancel {args[0]} of the ended pass: {response}")
 
 
 def _close(position) -> None:
