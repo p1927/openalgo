@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog'
 import { hasInvalidLimitPrice, rowFromLeg, useBasketSubmit } from '@/lib/basketExecution'
 import { isLegClosed, isLegExecutable, type StrategyLeg } from '@/lib/strategyMath'
+import { chargeCurrencySymbol } from '@/lib/tradeCharges'
 import { cn } from '@/lib/utils'
 import { showToast } from '@/utils/toast'
 
@@ -48,6 +49,7 @@ export interface ExecutePlanWizardProps {
     total?: { total_charges?: number }
     net_debit_credit?: number
     round_trip_charges?: number
+    currency?: string
   } | null
   netPnl?: {
     net_max_profit?: number | null
@@ -320,7 +322,10 @@ export function ExecutePlanWizard({
               </div>
               {charges && (
                 <div className="grid grid-cols-2 gap-2 text-xs">
-                  <span>Entry charges: ₹{charges.total?.total_charges ?? '—'}</span>
+                  <span>
+                    Entry charges: {chargeCurrencySymbol(charges.currency)}
+                    {charges.total?.total_charges ?? '—'}
+                  </span>
                 </div>
               )}
             </>
@@ -352,9 +357,18 @@ export function ExecutePlanWizard({
               )}
               {charges && (
                 <div className="grid grid-cols-2 gap-2 text-xs">
-                  <span>Entry charges: ₹{charges.total?.total_charges ?? '—'}</span>
-                  <span>Net debit/credit: ₹{charges.net_debit_credit ?? '—'}</span>
-                  <span>Round-trip: ₹{charges.round_trip_charges ?? '—'}</span>
+                  <span>
+                    Entry charges: {chargeCurrencySymbol(charges.currency)}
+                    {charges.total?.total_charges ?? '—'}
+                  </span>
+                  <span>
+                    Net debit/credit: {chargeCurrencySymbol(charges.currency)}
+                    {charges.net_debit_credit ?? '—'}
+                  </span>
+                  <span>
+                    Round-trip: {chargeCurrencySymbol(charges.currency)}
+                    {charges.round_trip_charges ?? '—'}
+                  </span>
                   {netPnl && (
                     <>
                       <span>Net max profit: ₹{netPnl.net_max_profit ?? '—'}</span>

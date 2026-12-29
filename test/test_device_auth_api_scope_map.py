@@ -58,7 +58,7 @@ def test_every_registered_pair_is_in_exactly_one_list(api_app):
     refused = set(scope_map.NOT_FOR_DEVICES)
     assert not mapped & refused
     # Fork endpoints (Trade's own apikey callers) stay unmapped, which refuses devices.
-    fork = ("/api/v1/brokerinfo", "/api/v1/marketcontext", "/api/v1/scheduler/", "/api/v1/strategyperformance")
+    fork = ("/api/v1/brokerinfo", "/api/v1/marketcontext", "/api/v1/scheduler/", "/api/v1/strategyperformance", "/api/v1/pendingorderstatus")
     missing = {pair for pair in pairs - mapped - refused if not pair[0].startswith(fork)}
     assert not missing, f"endpoints with no scope and not refused: {sorted(missing)}"
     stale = (mapped | refused) - pairs

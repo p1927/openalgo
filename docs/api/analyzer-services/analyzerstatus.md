@@ -74,6 +74,7 @@ curl -X POST http://127.0.0.1:5000/api/v1/analyzer \
 | analyze_mode | boolean | true if analyzer mode is active |
 | mode | string | "analyze" or "live" |
 | total_logs | number | Number of orders logged in analyzer mode |
+| live_strategy_running | boolean or null | A live strategy-module run is open and sends real orders whatever the toggle says. null = unreadable |
 
 ## What is Analyzer Mode?
 

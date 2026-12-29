@@ -112,6 +112,9 @@ class _RecordingGuard:
         self.orders: list[dict[str, Any]] = []
         self.modifies: list[dict[str, Any]] = []
 
+    def limits(self) -> SimpleNamespace:
+        return SimpleNamespace(require_analyzer_mode=False)
+
     def check_order(self, **kwargs: Any) -> Verdict:
         self.orders.append(kwargs)
         return Verdict(allowed=True, reason="ok")

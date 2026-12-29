@@ -170,16 +170,20 @@ class BrokerData:
         # the query range from it instead of trusting the caller's dates,
         # so real-today data in the same catalog can never masquerade as
         # the requested replay window.
-        if is_option or self._mode()["mode"] != "live":
+        if self._mode()["mode"] != "live":
             fallback_start, fallback_end = self._active_replay_window()
             if fallback_start:
                 start, end = fallback_start, fallback_end
 
         if is_option:
-            rows = self._history_options(symbol, exchange, start, end, interval)
+            # Option candles come from the recorded bars in every mode; in a replay they stop at the sim clock.
+            until = None
+            if self._mode()["mode"] == "replay":
+                until = datetime.fromisoformat(self._client.status()["clock"]["sim_now"])
+            rows = self._history_options(symbol, exchange, start, end, interval, until=until)
         elif interval in _INTRADAY_MINUTES:
             rows = self._history_intraday(
-                catalog, symbol, exchange, start, end, bar_minutes=_INTRADAY_MINUTES[interval]
+                catalog, symbol, exchange, start, end, until=until, bar_minutes=_INTRADAY_MINUTES[interval]
             )
         elif interval in {"D", "1d", "1day"}:
             rows = self._history_daily(catalog, symbol, exchange, start, end)
@@ -213,6 +217,8 @@ class BrokerData:
         start: str,
         end: str,
         interval: str,
+        *,
+        until: datetime | None,
     ) -> list[dict[str, Any]]:
         from trade_integrations.stock_simulator.config import load_sim_config
         from trade_integrations.stock_simulator.options.replay_store import OptionsReplayStore
@@ -220,14 +226,14 @@ class BrokerData:
         if interval in _INTRADAY_MINUTES:
             store = OptionsReplayStore(load_sim_config().data_root)
             return store.history_bars(
-                symbol, exchange, start, end, bar_minutes=_INTRADAY_MINUTES[interval]
+                symbol, exchange, start, end, until=until, bar_minutes=_INTRADAY_MINUTES[interval]
             )
 
         if interval not in {"D", "1d", "1day"}:
             return []
 
         store = OptionsReplayStore(load_sim_config().data_root)
-        return store.history_bars(symbol, exchange, start, end, bar_minutes=1440)
+        return store.history_bars(symbol, exchange, start, end, until=until, bar_minutes=1440)
 
     def _history_daily(
         self,

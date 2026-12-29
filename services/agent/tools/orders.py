@@ -550,6 +550,7 @@ class OrdersToolkit(OpenAlgoToolkit):
                 price=price,
                 trigger_price=trigger_price,
             )
+            self._hold_to_paper(order)
             verdict = self._guard().check_order(
                 symbol=order["symbol"],
                 exchange=order["exchange"],
@@ -663,6 +664,7 @@ class OrdersToolkit(OpenAlgoToolkit):
                 allow_zero_quantity=True,
             )
             order["position_size"] = target
+            self._hold_to_paper(order)
 
             if target == 0 and order["quantity"] <= 0:
                 self.invalid_argument(
@@ -803,6 +805,7 @@ class OrdersToolkit(OpenAlgoToolkit):
                 trigger_price=trigger_price,
             )
             order["orderid"] = identifier
+            self._hold_to_paper(order)
             verdict = self._guard().check_modify(
                 orderid=identifier,
                 symbol=order["symbol"],
@@ -863,9 +866,11 @@ class OrdersToolkit(OpenAlgoToolkit):
                 analyzer_mode=self._analyzer_mode(),
                 orderid=identifier,
             )
+            held: dict[str, Any] = {}
+            self._hold_to_paper(held)
             return _Plan(
                 verdict=verdict,
-                dispatch=lambda: cancel_order_service(orderid=identifier, api_key=self.api_key),
+                dispatch=lambda: cancel_order_service(orderid=identifier, api_key=self.api_key, **held),
                 label="cancel_order_service.cancel_order",
                 extra={"order_id": identifier},
             )
@@ -898,11 +903,11 @@ class OrdersToolkit(OpenAlgoToolkit):
             verdict = self._guard().check_destructive(
                 "cancel_all_orders", analyzer_mode=self._analyzer_mode()
             )
+            data = {"strategy": self.strategy}
+            self._hold_to_paper(data)
             return _Plan(
                 verdict=verdict,
-                dispatch=lambda: cancel_all_orders_service(
-                    order_data={"strategy": self.strategy}, api_key=self.api_key
-                ),
+                dispatch=lambda: cancel_all_orders_service(order_data=dict(data), api_key=self.api_key),
                 label="cancel_all_order_service.cancel_all_orders",
             )
 
@@ -993,11 +998,11 @@ class OrdersToolkit(OpenAlgoToolkit):
             verdict = self._guard().check_destructive(
                 "close_all_positions", analyzer_mode=self._analyzer_mode()
             )
+            data = {"strategy": self.strategy}
+            self._hold_to_paper(data)
             return _Plan(
                 verdict=verdict,
-                dispatch=lambda: close_position_service(
-                    position_data={"strategy": self.strategy}, api_key=self.api_key
-                ),
+                dispatch=lambda: close_position_service(position_data=dict(data), api_key=self.api_key),
                 label="close_position_service.close_position",
             )
 
@@ -1308,6 +1313,15 @@ class OrdersToolkit(OpenAlgoToolkit):
             The shared guard for this run's session.
         """
         return get_guard(str(self.session_id or self.conversation_id or "default"))
+
+    def _hold_to_paper(self, order: dict[str, Any]) -> None:
+        """Make the order service refuse, not send live, when analyzer mode is required.
+
+        The guard's mode read is older than the service's routing read, so a toggle
+        between the two would otherwise send this order to the broker (D582).
+        """
+        if self._guard().limits().require_analyzer_mode:
+            order["require_analyze"] = True
 
     # -- validation ----------------------------------------------------------
 
@@ -1723,6 +1737,7 @@ class OrdersToolkit(OpenAlgoToolkit):
             "trigger_price": 0.0,
             "disclosed_quantity": 0,
         }
+        self._hold_to_paper(order)
         return place_smart_order_service(order_data=order, api_key=self.api_key)
 
 

@@ -199,6 +199,8 @@ TOOL_SCOPES: dict[str, str] = {
     "get_stock_browse": SCOPE_READ_MARKET,
     "get_hub_fii_dii": SCOPE_READ_MARKET,
     "get_hub_index_history": SCOPE_READ_MARKET,
+    "get_hub_fpi": SCOPE_READ_MARKET,
+    "get_hub_participant_oi": SCOPE_READ_MARKET,
     # ---- Research / hub reads. These read the trade-stack hub and may
     # refresh or persist its cached artifacts (parquet, widget JSON,
     # scenario drafts). Local cache writes only -- no broker state, no

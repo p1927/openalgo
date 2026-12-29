@@ -327,6 +327,9 @@ def test_a_global_index_order_says_there_is_no_contract():
 
 
 class _Guard:
+    def limits(self):
+        return SimpleNamespace(require_analyzer_mode=False)
+
     def __init__(self):
         self.released = 0
         self.committed = 0

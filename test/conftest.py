@@ -334,6 +334,11 @@ collect_ignore = [
     "test_telegram_charts.py",
     "test_websocket.py",
     "test_websocket_service.py",
+    # Upstream scripts that need a running server, a logged-in broker or a live Telegram bot.
+    "test_mstock.py",
+    "test_rate_limits_mock.py",
+    "test_telegram_bot.py",
+    "test_telegram_charts.py",
 ]
 
 

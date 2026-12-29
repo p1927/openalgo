@@ -73,7 +73,8 @@ def positions_around_boundary():
     SandboxPositions.query.filter_by(user_id=TEST_USER).delete()
     db_session.commit()
 
-    boundary = last_session_expiry_utc("03:00", datetime.now().astimezone())
+    # The position manager resolves 03:00 in IST (the trading session's zone), whatever the host's is.
+    boundary = last_session_expiry_utc("03:00", datetime.now(IST))
     rows = [
         # Open MIS updated after the UTC boundary -> current session, shown.
         SandboxPositions(

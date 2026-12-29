@@ -75,6 +75,7 @@ curl -X POST http://127.0.0.1:5000/api/v1/placesmartorder \
 | price | Price | Optional | 0 |
 | trigger_price | Trigger price | Optional | 0 |
 | disclosed_quantity | Disclosed quantity | Optional | 0 |
+| require_analyze | true = this is a paper order: refuse (409) instead of sending live | Optional | false |
 
 ## How PlaceSmartOrder API Works?
 

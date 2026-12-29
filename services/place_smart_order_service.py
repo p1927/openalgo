@@ -198,6 +198,11 @@ def place_smart_order_with_auth(
 
         return success, response_data, status_code
 
+    # On the branch that picks the live pipe, so a toggle after the caller's check cannot turn a
+    # paper order into a real one.
+    if order_data.get("require_analyze"):
+        return False, {"status": "error", "message": "Order mode is now LIVE; this order was sent as paper. Nothing was sent."}, 409
+
     # Live Mode - Proceed with actual order placement
     broker_module = import_broker_module(broker)
     if broker_module is None:

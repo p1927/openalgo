@@ -126,7 +126,7 @@ envelope on.
 
 | Variable | Default | Description |
 |---|---|---|
-| `OPENALGO_MCP_READ_ONLY` | `0` | `1` drops every tool that can change broker state or send anything outward. The server then advertises 37 read-only tools and refuses the rest, even if a client asks for them by name. |
+| `OPENALGO_MCP_READ_ONLY` | `0` | `1` drops every tool that can change broker state or send anything outward. The server then advertises only the read-only tools and refuses the rest, even if a client asks for them by name. |
 | `OPENALGO_MCP_TOOLSETS` | all | Comma-separated subset of `orders`, `account`, `marketdata`, `research`, `utility`. Unknown names are ignored and logged. |
 | `OPENALGO_MCP_TRUST_ENVELOPE` | `1` | `0` returns bare tool payloads instead of the trust-boundary envelope described below. |
 
@@ -265,6 +265,7 @@ The MCP server provides the following categories of tools:
 - `get_market_depth` - Get order book depth
 - `get_historical_data` - Retrieve historical price data
 - `get_option_chain` - Get option chain with real-time quotes for all strikes
+- `get_hub_news`, `get_hub_fii_dii`, `get_hub_fpi`, `get_hub_participant_oi`, `get_hub_index_history` - Trade hub data (news, FII/DII and FPI flows, participant open interest, index history)
 
 ### Instrument Search
 - `search_instruments` - Search for trading instruments

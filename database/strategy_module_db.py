@@ -1927,6 +1927,18 @@ def list_open_runs() -> list[SmStrategyRun]:
         return []
 
 
+def has_open_live_run() -> bool | None:
+    """True when a live-mode run has not stopped; None when it cannot be read."""
+    try:
+        query = db_session.query(SmStrategyRun.id).filter(
+            SmStrategyRun.stopped_at.is_(None), SmStrategyRun.mode == "live"
+        )
+        return query.first() is not None
+    except Exception:
+        logger.exception("Could not check for an open live run")
+        return None
+
+
 def list_open_run_ids_after(after_id: int, limit: int) -> list[int]:
     """A bounded ascending page of open run ids for background safety sweeps."""
     try:

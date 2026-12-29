@@ -13,6 +13,7 @@ import { useMarketData } from '@/hooks/useMarketData'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { PHONE_QUERY } from '@/lib/breakpoints'
 import { isLegClosed, type StrategyLeg } from '@/lib/strategyMath'
+import { chargeCurrencySymbol } from '@/lib/tradeCharges'
 import { cn } from '@/lib/utils'
 import { FEED_TAG, MICRO_LABEL, RULE, sideChipClass } from './tags'
 
@@ -120,6 +121,8 @@ interface ChargeLine {
   label: string
   value: number
   isCharge?: boolean
+  /** Currency sign of a charge, as the server answered it. */
+  symbol?: string
   testId?: string
 }
 
@@ -133,7 +136,8 @@ function ChargeValue({
   if (!line.isCharge) return <PnlCell value={line.value} formatCurrency={formatCurrency} />
   return (
     <span className="font-mono text-warning tabular-nums">
-      −₹{line.value.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+      −{line.symbol}
+      {line.value.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
     </span>
   )
 }
@@ -322,6 +326,7 @@ export function PnLTab({
   const totalPerLegCharges = useMemo(() => rows.reduce((acc, r) => acc + r.legCharge, 0), [rows])
   const totalAfterPerLegCharges = total - totalPerLegCharges
   const entryCharges = planCharges?.total?.total_charges ?? 0
+  const chargeCur = chargeCurrencySymbol(planCharges?.currency)
   const netAfterCharges = total - entryCharges
   const chargeLines: ChargeLine[] = []
   if (totalPerLegCharges > 0) {
@@ -330,6 +335,7 @@ export function PnLTab({
         label: 'Less: per-leg charges',
         value: totalPerLegCharges,
         isCharge: true,
+        symbol: chargeCur,
         testId: 'pnl-net-footer-charges',
       },
       {
@@ -341,7 +347,7 @@ export function PnLTab({
   }
   if (entryCharges > 0) {
     chargeLines.push(
-      { label: 'Entry charges', value: entryCharges, isCharge: true },
+      { label: 'Entry charges', value: entryCharges, isCharge: true, symbol: chargeCur },
       { label: 'Net P&L (after entry chg.)', value: netAfterCharges }
     )
   }

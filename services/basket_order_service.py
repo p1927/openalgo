@@ -325,6 +325,11 @@ def process_basket_order_with_auth(
 
         return True, response_data, 200
 
+    # Checked on the same branch that picks the live pipe, so a mode toggle after the caller's own
+    # check cannot turn a confirmed paper basket into real orders.
+    if basket_data.get("require_analyze"):
+        return False, {"status": "error", "message": "Order mode is now LIVE; this basket was confirmed as paper. Nothing was sent."}, 409
+
     # Live mode - process actual orders
     broker_module = import_broker_module(broker)
     if broker_module is None:
@@ -431,11 +436,21 @@ def place_basket_order(
     # Case 1: API-based authentication
     if api_key and not (auth_token and broker):
         # Check if order should be routed to Action Center (semi-auto mode)
-        from services.order_router_service import hold_for_approval
+        from services.order_router_service import (
+            OrderMode,
+            hold_for_approval,
+            order_mode_for_api_key,
+        )
 
-        held = hold_for_approval(api_key, original_data, "basketorder")
-        if held is not None:
-            return held
+        # Semi-auto queues everything except a stop-loss exit that is proven reduce-only below.
+        stop_loss = (
+            basket_data.get("stop_loss_exit") is True
+            and order_mode_for_api_key(api_key) is OrderMode.SEMI_AUTO
+        )
+        if not stop_loss:
+            held = hold_for_approval(api_key, original_data, "basketorder")
+            if held is not None:
+                return held
 
         AUTH_TOKEN, broker_name = get_auth_token_broker(api_key)
         if AUTH_TOKEN is None:
@@ -443,7 +458,37 @@ def place_basket_order(
             # Skip logging for invalid API keys to prevent database flooding
             return False, error_response, 403
 
-        return process_basket_order_with_auth(basket_data, AUTH_TOKEN, broker_name, original_data)
+        def send(paper_only: bool = False):
+            data = {**basket_data, "require_analyze": True} if paper_only else basket_data
+            return process_basket_order_with_auth(data, AUTH_TOKEN, broker_name, original_data)
+
+        if not stop_loss:
+            return send()
+
+        from database.auth_db import verify_api_key
+        from services.reduce_only_service import send_reduce_only
+
+        refused, result = send_reduce_only(
+            basket_data.get("orders") or [],
+            verify_api_key(api_key),
+            api_key,
+            AUTH_TOKEN,
+            broker_name,
+            send,
+        )
+        if refused:
+            logger.warning("Stop-loss exit refused without approval: %s", refused)
+            # A 4xx on purpose: the caller must know that nothing was sent.
+            return (
+                False,
+                {
+                    "status": "error",
+                    "error_code": "stop_loss_not_verified",
+                    "message": f"Stop-loss exit not sent without approval: {refused}",
+                },
+                409,
+            )
+        return result
 
     # Case 2: Direct internal call with auth_token and broker
     elif auth_token and broker:

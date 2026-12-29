@@ -56,6 +56,8 @@ class OrderSchema(IdempotencyKeyMixin, Schema):
     underlying_ltp = fields.Float(
         missing=None, allow_none=True
     )  # Optional: passed from options order for execution reference
+    # Sent by a caller that means paper: refuse rather than send live if the mode changed since.
+    require_analyze = fields.Bool()
 
     @post_load
     def coerce_quantity(self, data, **kwargs):
@@ -88,6 +90,8 @@ class SmartOrderSchema(Schema):
         missing=0,
         validate=validate.Range(min=0, error="Disclosed quantity must be a non-negative integer."),
     )
+    # Sent by a caller that means paper: refuse rather than send live if the mode changed since.
+    require_analyze = fields.Bool()
 
     @post_load
     def coerce_quantity(self, data, **kwargs):
@@ -184,6 +188,13 @@ class BasketOrderSchema(IdempotencyKeyMixin, Schema):
         required=True,
         validate=validate.Length(min=1, error="Orders must contain at least 1 item."),
     )  # List of order details
+    # The caller confirmed a paper order: refuse rather than send live if the mode changed since.
+    require_analyze = fields.Bool(load_default=False)
+    # Fork (both absent by default). stop_loss_exit asks semi-auto to send without approval;
+    # reduce_only asks that a queued order still only close something when it is approved.
+    # Neither is trusted: services/reduce_only_service.py proves it against the live position.
+    stop_loss_exit = fields.Bool()
+    reduce_only = fields.Bool()
 
 
 class SplitOrderSchema(Schema):

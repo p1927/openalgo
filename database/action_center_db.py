@@ -166,6 +166,11 @@ def get_pending_order_by_id(order_id):
         return None
 
 
+def get_user_pending_order(order_id, user_id):
+    """One user's pending order by id, or None. A database error raises: it is not "no such order"."""
+    return PendingOrder.query.filter_by(id=order_id, user_id=user_id).first()
+
+
 # Status transitions are compare-and-set.
 #
 # Reading a row, checking its status and then writing the new one is two steps,

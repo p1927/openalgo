@@ -42,7 +42,7 @@ interface MasterContractStatus {
 // Format number in Indian format with Cr/L suffixes
 function formatIndianNumber(value: string | number): string {
   const num = typeof value === 'string' ? parseFloat(value) : value
-  if (Number.isNaN(num)) return '0.00'
+  if (Number.isNaN(num)) return '—'
 
   const isNegative = num < 0
   const absNum = Math.abs(num)
@@ -212,7 +212,8 @@ export default function Dashboard() {
   // Listen for mode changes and refresh data
   useEffect(() => {
     const unsubscribe = onModeChange(() => {
-      // Refresh funds data when mode changes
+      // Refresh funds data when mode changes; drop the other mode's figures first
+      setMarginData(null)
       fetchFundsData()
     })
     return () => unsubscribe()

@@ -44,26 +44,15 @@ curl -X POST http://127.0.0.1:5000/api/v1/analyzer/toggle \
 }
 ```
 
-## Sample API Request (Disable Analyzer Mode)
+## Switching to live is refused over the API
+
+`"mode": false` returns HTTP 403 and changes nothing. An API key may only make the platform
+safer; going live needs the confirmed switch in the OpenAlgo UI.
 
 ```json
 {
-  "apikey": "<your_app_apikey>",
-  "mode": false
-}
-```
-
-## Sample API Response (Disable)
-
-```json
-{
-  "status": "success",
-  "data": {
-    "analyze_mode": false,
-    "message": "Analyzer mode switched to live",
-    "mode": "live",
-    "total_logs": 0
-  }
+  "status": "error",
+  "message": "Switching to live is not allowed over the API. Confirm it in the OpenAlgo UI."
 }
 ```
 
@@ -72,7 +61,7 @@ curl -X POST http://127.0.0.1:5000/api/v1/analyzer/toggle \
 | Parameter | Description | Mandatory/Optional | Default Value |
 |-----------|-------------|-------------------|---------------|
 | apikey | Your OpenAlgo API key | Mandatory | - |
-| mode | true to enable analyzer, false to disable | Mandatory | - |
+| mode | true to enable analyzer. false is refused (HTTP 403) | Mandatory | - |
 
 ## Response Fields
 
@@ -103,7 +92,7 @@ When analyzer mode is **enabled**:
 
 ## Notes
 
-- **WARNING**: Disabling analyzer mode means orders will be placed with real money
+- **WARNING**: Disabling analyzer mode (UI only) means orders will be placed with real money
 - Always verify the mode before running automated strategies
 - Analyzer mode is an application-wide setting for this single-user deployment. The API key authenticates the request; it does not create a separate per-key mode.
 - Use [AnalyzerStatus](./analyzerstatus.md) to check current mode

@@ -169,7 +169,8 @@ def place_order_with_auth(
     # (see orderbook_service). This is the same idea made explicit, because a
     # write path should not infer intent from whether a logging argument
     # happens to be None.
-    if get_analyze_mode() and not has_own_paper_venue(broker) and not force_live:
+    analyze = get_analyze_mode()
+    if analyze and not has_own_paper_venue(broker) and not force_live:
         from services.sandbox_service import sandbox_place_order
 
         if not api_key:
@@ -205,6 +206,11 @@ def place_order_with_auth(
             )
 
         return success, response, status_code
+
+    # The same read that routed the order: a paper order never takes the live pipe, whatever
+    # toggled since the caller checked.
+    if order_data.get("require_analyze") and (force_live or not analyze):
+        return False, {"status": "error", "message": "Order mode is now LIVE; this order was sent as paper. Nothing was sent."}, 409
 
     # If not in analyze mode, proceed with actual order placement
     broker_module = import_broker_module(broker)

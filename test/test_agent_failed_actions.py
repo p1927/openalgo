@@ -31,6 +31,9 @@ BROKER_SAID = "RMS:Margin Exceeds, Required:1200.00, Available:300.00"
 
 
 class _AllowingGuard:
+    def limits(self):
+        return SimpleNamespace(require_analyzer_mode=False)
+
     def check_order(self, **_kwargs: Any) -> Verdict:
         return Verdict(allowed=True, reason="ok")
 
