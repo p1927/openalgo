@@ -14,7 +14,17 @@ transaction scope the position book itself uses.
 
 from datetime import datetime
 
-from sqlalchemy import Column, DateTime, Float, Integer, String, UniqueConstraint, or_
+from sqlalchemy import (
+    Column,
+    DateTime,
+    Float,
+    Integer,
+    String,
+    UniqueConstraint,
+    and_,
+    exists,
+    or_,
+)
 
 from database.strategy_book_db import Base, db_session, logger
 
@@ -126,12 +136,29 @@ def get_closed_trades(
     limit: int | None = None,
     mode: str | None = None,
 ) -> list[dict]:
-    """Realized-trade log, newest first. Feeds win-rate/expectancy stats. ``mode`` keeps one book's trades."""
+    """Realized-trade log, newest first. Feeds win-rate/expectancy stats. ``mode`` keeps one book's trades.
+
+    A row written before ``mode`` existed is left as stored and placed by the legs:
+    it is left out of this book only when its leg is in the other book and not this one.
+    """
     query = db_session.query(StrategyClosedTrade)
     if mode:
-        query = query.filter(
-            or_(StrategyClosedTrade.mode == mode, StrategyClosedTrade.mode.is_(None))
-        )
+        from database.strategy_book_db import LIVE, SANDBOX, StrategyPosition
+
+        def leg_in(book):
+            trade, leg = StrategyClosedTrade, StrategyPosition
+            return exists().where(
+                leg.user_id == trade.user_id,
+                leg.strategy == trade.strategy,
+                leg.symbol == trade.symbol,
+                leg.exchange == trade.exchange,
+                leg.product == trade.product,
+                leg.mode == book,
+            )
+
+        other = LIVE if mode == SANDBOX else SANDBOX
+        unmarked = and_(StrategyClosedTrade.mode.is_(None), or_(leg_in(mode), ~leg_in(other)))
+        query = query.filter(or_(StrategyClosedTrade.mode == mode, unmarked))
     if user_id:
         query = query.filter(StrategyClosedTrade.user_id == user_id)
     if strategy:
