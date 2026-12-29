@@ -1,5 +1,5 @@
 """A short never goes out ahead of its hedge, and a hedge is never sold ahead of the buy-back
-(Trade D704): acceptance is not a fill, and a lost reply is not a refusal."""
+(Trade D713): acceptance is not a fill, and a lost reply is not a refusal."""
 
 from types import SimpleNamespace
 
@@ -119,4 +119,52 @@ def test_a_stopping_run_keeps_the_hedge_while_the_short_is_held(monkeypatch):
     assert sent == ["SHORT"]
     assert [o.get("held_back", False) for o in exits] == [False, True]
     assert state.get_run_state(run_id)["legs"]["1"].get("exit_claim_token") is None
+    state.clear_run_state(run_id)
+
+
+def _spread(monkeypatch, run_id, legs):
+    state.init_run_state(run_id, 1, legs)
+    with state.run_state(run_id) as run:
+        for leg in run["legs"].values():
+            leg.update(status="open", entry_status="complete")
+    sent, events = [], []
+
+    def send(**kwargs):
+        sent.append(kwargs["order"]["symbol"])
+        return order_dispatch.DispatchResult(ok=False, error="margin")
+
+    monkeypatch.setattr(order_dispatch, "dispatch_order", send)
+    monkeypatch.setattr(engine, "_binding_for", lambda *a: None)
+    monkeypatch.setattr(engine, "_reconcile_working_exits", lambda *a: None)
+    monkeypatch.setattr(engine, "_emit", lambda *a, **k: events.append(a))
+    monkeypatch.setattr(engine, "_record_acknowledgement", lambda *a: True)
+    monkeypatch.setattr(engine.store, "record_order", lambda *a: None)
+    return sent, events
+
+
+def _leg(leg_id, position, symbol, quantity=65):
+    return {"leg_id": leg_id, "position": position, "symbol": symbol, "exchange": "NFO", "quantity": quantity}
+
+
+def test_a_long_legs_own_stop_does_not_leave_its_short_uncovered(monkeypatch):
+    run_id = 987655
+    sent, events = _spread(monkeypatch, run_id, [
+        _leg(1, "B", "NIFTY30DEC3024500CE"), _leg(2, "S", "NIFTY30DEC3024000CE")])
+    for _ in range(3):  # the stop fires again on every tick
+        [out] = engine._exit_legs(run_id, {"id": 1}, [1], "exit_sl", "live", "k", "u")
+    assert sent == [] and out["held_back"] is True and len(events) == 1
+    assert state.get_run_state(run_id)["legs"]["1"].get("exit_claim_token") is None
+    state.clear_run_state(run_id)
+
+
+@pytest.mark.parametrize("others", [
+    [_leg(2, "S", "NIFTY30DEC3024000PE")],                                   # the other side of a condor
+    [_leg(2, "S", "BANKNIFTY30DEC3052000CE")],                               # another underlying
+    [_leg(2, "S", "NIFTY30DEC3024000CE"), _leg(3, "B", "NIFTY30DEC3024600CE")],  # still covered without it
+])
+def test_a_long_that_covers_nothing_still_exits_on_its_stop(monkeypatch, others):
+    run_id = 987656
+    sent, _ = _spread(monkeypatch, run_id, [_leg(1, "B", "NIFTY30DEC3024500CE"), *others])
+    engine._exit_legs(run_id, {"id": 1}, [1], "exit_sl", "live", "k", "u")
+    assert sent == ["NIFTY30DEC3024500CE"]
     state.clear_run_state(run_id)

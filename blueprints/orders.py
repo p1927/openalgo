@@ -1324,7 +1324,7 @@ def approve_all_pending_orders():
     # nothing was sent for them by this request, which is what must happen.
     already_handled = []
 
-    # Fork (Trade D704): buys first, then oldest first, so a hedge goes before its short;
+    # Fork (Trade D713): buys first, then oldest first, so a hedge goes before its short;
     # after a buy that did not go through, the sell-only derivative orders stay pending.
     buy_failed = False
 
