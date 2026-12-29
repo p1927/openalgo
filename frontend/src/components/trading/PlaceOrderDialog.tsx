@@ -517,7 +517,7 @@ export function PlaceOrderDialog({
     }
 
     const report = (message: string) => {
-      showToast.error(message, 'orders')
+      showToast.refusal(symbol, message, 'orders')
       onError?.(message)
     }
     const response = await sendOnce<{

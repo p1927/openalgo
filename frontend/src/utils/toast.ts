@@ -98,6 +98,20 @@ const leftover = (message?: string) => {
 }
 
 /**
+ * Say why an order was refused. The reply to the press and the socket event
+ * both carry the sentence, so symbol and sentence are the id and it is shown
+ * once, whichever arrives last wording it.
+ */
+const refusal = (
+  symbol: string,
+  sentence: string,
+  category: keyof AlertCategories,
+  text: string = sentence
+) => {
+  show('error', text, category, { id: `refusal:${symbol}:${sentence}` })
+}
+
+/**
  * Show a dynamic toast based on type
  */
 const dynamic = (
@@ -114,6 +128,7 @@ export const showToast = {
   error,
   warning,
   leftover,
+  refusal,
   info,
   dismissAll,
   dynamic,
