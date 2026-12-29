@@ -1,4 +1,4 @@
-"""Fork (Trade D667, D675): an order that only reduces a position is never held back by the exchange's freeze
+"""Fork (Trade D667, D676): an order that only reduces a position is never held back by the exchange's freeze
 quantity; it goes in whole-lot slices, each within it. Shared by paper (services/sandbox_service.py) and the
 live broker plugin. Entries are not sliced: the freeze quantity still limits them.
 """

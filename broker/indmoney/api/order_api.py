@@ -828,7 +828,7 @@ def place_smartorder_api(data, auth):
             order_data["action"] = action
             order_data["quantity"] = str(quantity)
 
-            # Fork (Trade D675): an exit above the freeze quantity goes in slices; an entry or a reversal
+            # Fork (Trade D676): an exit above the freeze quantity goes in slices; an entry or a reversal
             # stays one order, so the exchange's limit still applies to it.
             reducing = quantity <= abs(current_position) and (action == "SELL") == (current_position > 0)
             sizes = exit_slices(symbol, exchange, quantity) if reducing else [quantity]

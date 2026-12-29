@@ -1,4 +1,4 @@
-"""A live exit above the exchange freeze quantity goes in slices; nothing is ever sent twice (Trade D675)."""
+"""A live exit above the exchange freeze quantity goes in slices; nothing is ever sent twice (Trade D676)."""
 
 import types
 
