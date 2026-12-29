@@ -55,9 +55,11 @@ def end_previous_pass() -> None:
         return
 
     from sandbox.execution_engine import ExecutionEngine
+    from sandbox.fund_manager import FundManager
 
-    # Position lock first: a fill already holds it when it calls here.
-    with ExecutionEngine._position_lock, _lock:
+    # Position lock first: a fill already holds it when it calls here. The funds lock, as at expiry
+    # settlement, is held until each closed row is committed with the margin it releases.
+    with ExecutionEngine._position_lock, FundManager._lock, _lock:
         last = get_config(CONFIG_KEY)
         if last == run_id:
             return

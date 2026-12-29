@@ -1,5 +1,6 @@
 """A resting order of an earlier replay pass is cancelled, not filled, in the next one."""
 
+import threading
 from datetime import date
 from decimal import Decimal
 
@@ -116,3 +117,34 @@ def test_holdings_and_unsettled_cnc_of_an_earlier_pass_are_sold(run_id):
     # 4 x 120 sold in the pass, the other 6 at the last price 130
     assert _funds().available_balance == capital - Decimal("1000") + Decimal("480") + Decimal("780")
     assert _funds().realized_pnl == Decimal("180")
+
+
+def test_the_closed_book_is_committed_under_the_funds_lock(run_id, monkeypatch):
+    """Released margin and the closed row land together, as at expiry settlement: no other funds
+    writer may read the row between the release and the commit."""
+    FundManager(USER).initialize_funds()
+    assert FundManager(USER).block_margin(Decimal("2000"), "test")[0]
+    _position("NRML", 10, "200", "210", "2000")
+
+    free = []
+    real_commit = db_session.commit
+
+    def commit():
+        if any(isinstance(row, SandboxPositions) for row in db_session.deleted):
+
+            def probe():
+                got = FundManager._lock.acquire(blocking=False)
+                free.append(got)
+                if got:
+                    FundManager._lock.release()
+
+            thread = threading.Thread(target=probe)
+            thread.start()
+            thread.join()
+        real_commit()
+
+    monkeypatch.setattr(db_session, "commit", commit)
+    run_id[0] = "sim_a_e2"
+    replay_pass.end_previous_pass()
+
+    assert free == [False]

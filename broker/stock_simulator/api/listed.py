@@ -17,12 +17,12 @@ def unlisted_symbols(symbols: list[str]) -> set[str]:
     from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
 
     ensure_trade_integrations_path()
-    from trade_integrations.stock_simulator.client import StockSimulatorClient
     from trade_integrations.stock_simulator.config import load_sim_config
+    from trade_integrations.stock_simulator.integration import simulator_status
     from trade_integrations.stock_simulator.master_contract import unlisted_option_symbols
 
-    status = StockSimulatorClient().status()
-    if status.get("mode") == "live":
+    status = simulator_status()  # the one mode call (D248); raises when the service cannot say
+    if status["mode"] != "replay":
         return set()
     sim_now = datetime.fromisoformat(status["clock"]["sim_now"])
     return unlisted_option_symbols(load_sim_config().data_root, symbols, sim_now)
