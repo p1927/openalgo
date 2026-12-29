@@ -305,6 +305,41 @@ def _not_landed(
     return max(total - landed, 0.0)
 
 
+def _cancel_advice(
+    rows: list[dict[str, Any]], key: tuple[str, str, str, str], quantity: float, free: float
+) -> str:
+    """Which resting stop or limit orders stand in the way of a close that would otherwise fit
+    (``free``: open less our sends not yet in the position), or "" when cancelling would not help.
+
+    Nothing is cancelled here: that would strip the stop from a position whose close may then
+    fail, and a broker's cancel reply does not prove the stop did not fill first."""
+    named = []
+    for row in rows:
+        if _text(row.get("order_status")).lower() in _DONE or not _on_leg(row, key):
+            continue
+        pending = _pending(row)
+        if not pending:
+            continue
+        pricetype = _text(row.get("pricetype"))
+        orderid = _order_id(row)
+        if pricetype == "MARKET" or not orderid:  # a close on its way, or nothing to name
+            free -= pending
+            continue
+        at = "".join(
+            f", {label} {row.get(field)}"
+            for field, label in (("trigger_price", "trigger"), ("price", "price"))
+            if str(row.get(field) or "") not in ("", "0", "0.0")
+        )
+        named.append(f"order {orderid} ({key[3]} {pending:g} {pricetype}{at})".replace("  ", " "))
+    if not named or quantity > free + 1e-9:
+        return ""
+    return (
+        f". Nothing was cancelled or sent: {' and '.join(named)} is still resting. To close now, "
+        "cancel it in the Order Book, then send the close again. From that cancel until the new "
+        "close fills, the position has no stop or target"
+    )
+
+
 def refusal(
     orders: list[dict[str, Any]],
     user_id: str,
@@ -360,6 +395,7 @@ def refusal(
                 return (
                     f"{symbol}: {action} {quantity:g} is more than the {open_quantity:g} open "
                     f"less {in_flight:g} already exiting"
+                    + _cancel_advice(book, key, quantity, open_quantity - sent)
                 )
         return None
     except _Unreadable as exc:

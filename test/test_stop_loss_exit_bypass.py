@@ -394,6 +394,23 @@ def test_two_queued_single_closes_cannot_reverse_the_position(venue, monkeypatch
     assert placed == [] and updates == [(5, None, "blocked")]
 
 
+def test_a_close_refused_while_a_stop_rests_says_which_order_to_cancel(venue, monkeypatch):
+    stop = _open_order(status="trigger pending", pricetype="SL-M", trigger_price=90, price=0)
+    venue.orders = [stop]
+    close = {**_exit(), "strategy": "chart", "reduce_only": True}
+    (ok, response, status), _, placed = _approve(monkeypatch, close, api_type="placeorder")
+    assert (ok, status, placed) == (False, 409, [])
+    assert "order 9 (SELL 75 SL-M, trigger 90)" in response["message"]
+    assert "Nothing was cancelled or sent" in response["message"]
+    assert "the position has no stop or target" in response["message"]
+    # A MARKET close already on its way is not something to cancel, and neither is a stop
+    # whose cancelling would still not make the close fit.
+    for orders, held in (([{**stop, "pricetype": "MARKET"}], 75), ([stop], 50)):
+        venue.orders, venue.positions = orders, [_position(quantity=held)]
+        message = _approve(monkeypatch, close, api_type="placeorder")[0][1]["message"]
+        assert "already exiting" in message and "cancel" not in message
+
+
 def test_a_queued_single_order_without_the_flag_is_not_checked(venue, monkeypatch):
     venue.positions = []
     reply = (True, {"status": "success", "orderid": "77"}, 200)
