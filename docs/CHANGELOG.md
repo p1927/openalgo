@@ -22,6 +22,13 @@ fix, live in [docs/releases](releases/).
   show filled.**
 - **Approve All sends buys first**, and leaves sell-only derivative orders
   pending after a buy that did not go through.
+- **Approve All also keeps sells pending when it could not approve the buy
+  itself** (another screen took or rejected it).
+- **A strategy stop that keeps a hedge says so once**, also when the short's
+  entry reply was lost, and a restart no longer holds a hedge for a short that
+  was never sent.
+- **A sell a basket withheld is not counted as an exit on its way**, so the next
+  stop on that position is not refused for it.
 
 ### A replay stops at the close unless asked to start again
 

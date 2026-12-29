@@ -465,3 +465,28 @@ def test_a_later_approve_all_holds_the_sell_while_an_earlier_buy_is_unfilled(
     )
     assert action_center_db.get_pending_order_by_id(other).status == "approved"
     assert ("approved earlier today" in body["message"]) is held
+
+
+@pytest.mark.parametrize("threaded", [False, True])
+def test_approve_all_holds_the_short_when_it_could_not_approve_the_hedge_itself(
+    client, broker, monkeypatch, threaded
+):
+    """Trade D714: another screen took (or rejected) the hedge buy, or its approval failed, so its
+    fill is not known to this click."""
+    from utils import runtime
+
+    monkeypatch.setattr(runtime, "gthread_active", lambda: threaded)
+    buy = _pending(symbol="NIFTY30DEC3024500CE", exchange="NFO", action="BUY")
+    sell = _pending(symbol="NIFTY30DEC3024000CE", exchange="NFO", action="SELL")
+    approve = action_center_db.approve_pending_order
+    monkeypatch.setattr(
+        action_center_db,
+        "approve_pending_order",
+        lambda order_id, *a: False if order_id == buy else approve(order_id, *a),
+    )
+
+    body = client.post("/action-center/approve-all").get_json()
+
+    assert broker == []
+    assert action_center_db.get_pending_order_by_id(sell).status == "pending"
+    assert "Left pending" in body["message"]

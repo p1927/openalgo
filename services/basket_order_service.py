@@ -185,6 +185,7 @@ def _hedge_unconfirmed(
 
 def _withheld_row(order: dict[str, Any]) -> dict[str, Any]:
     return {"symbol": order.get("symbol", "Unknown"), "exchange": order.get("exchange", ""),
+            "quantity": order.get("quantity"), "not_sent": True,  # never an exit on its way
             "status": "error", "message": _WITHHELD}
 
 

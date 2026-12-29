@@ -1467,7 +1467,8 @@ def approve_all_pending_orders():
         if not success:
             if gthread and _pending_order_already_handled(order.id, login_username):
                 already_handled.append(order.id)
-                buy_failed = buy_failed or "BUY" in sides  # its fill is not known here
+            # Taken or rejected elsewhere, or not approved: its fill is not known here.
+            buy_failed = buy_failed or "BUY" in sides
             continue
 
         approved_count += 1
