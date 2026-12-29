@@ -252,6 +252,18 @@ class SquareOffManager:
                         f"Error cancelling expired-contract order {order.orderid}: {e}"
                     )
 
+            from database.sandbox_db import SandboxGTT
+            from sandbox.gtt_manager import GTTManager
+
+            for gtt in SandboxGTT.query.filter(SandboxGTT.gtt_status == "active").all():
+                expiry_date = get_contract_expiry(gtt.symbol, gtt.exchange)
+                if is_contract_expired_now(gtt.symbol, gtt.exchange, expiry_date) and of_this_pass(gtt, self._run_id):
+                    success, response, _ = GTTManager(gtt.user_id).cancel_gtt(gtt.gtt_id)
+                    if success:
+                        cancelled_count += 1
+                    else:
+                        logger.error(f"Failed to cancel expired-contract GTT {gtt.gtt_id}: {response.get('message')}")
+
             if cancelled_count > 0:
                 logger.info(f"Auto-cancelled {cancelled_count} open orders on expired contracts")
         except Exception as e:

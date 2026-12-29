@@ -249,6 +249,15 @@ def _notify_position_feed_closed(user_id, symbol, exchange):
         logger.debug("Position feed release failed (non-fatal)", exc_info=True)
 
 
+def expired_contract_refusal(symbol, exchange) -> str | None:
+    """Why a new order on ``symbol`` is refused: its contract no longer trades. Filled, it would settle at
+    intrinsic value off a stale quote, which is free paper profit."""
+    expiry_date = get_contract_expiry(symbol, exchange)
+    if is_contract_expired_now(symbol, exchange, expiry_date):
+        return f"{symbol} expired on {expiry_date}: it no longer trades"
+    return None
+
+
 def is_contract_expired_now(symbol, exchange, expiry_date, now=None):
     """Return True when an F&O contract should be treated as expired right now.
 
@@ -297,6 +306,10 @@ def is_contract_expired_now(symbol, exchange, expiry_date, now=None):
     return now.time() >= close_time
 
 
+#: how long an unsettled expiry waits for its own day's close before the last LTP is used
+SETTLEMENT_CLOSE_WAIT_DAYS = 5
+
+
 def _simulator_index_intrinsic(symbol):
     """An index option's final settlement under stock_simulator, as the exchange does it: intrinsic value on
     the underlying's close of the expiry day. None for another broker, a non-index contract, or an expiry
@@ -317,8 +330,10 @@ def _simulator_index_intrinsic(symbol):
     if parsed is None or parsed["base"] not in LOT_UNDERLYINGS:
         return None
     try:
-        close = close_on(parsed["base"], parsed["expiry"])
+        close = close_on(parsed["base"], parsed["expiry"], exact_day=True)
     except LookupError as exc:
+        if (expiry_reference_now().date() - parsed["expiry"]).days <= SETTLEMENT_CLOSE_WAIT_DAYS:
+            raise  # settlement is permanent: leave the position open and retry until the day's close is in
         logger.warning(f"No settlement close for {symbol}: {exc}")
         return None
     sign = 1 if parsed["option_type"] == "CE" else -1
@@ -398,12 +413,15 @@ def close_position_row(position, price, reason) -> Decimal:
     position.ltp = price
     position.pnl = total_realized_pnl
     position.accumulated_realized_pnl = total_realized_pnl
+    # Funds count this as realized today, so the book must too: a flat row lists only that figure.
+    position.today_realized_pnl = Decimal(str(position.today_realized_pnl or 0)) + close_pnl
     position.margin_blocked = Decimal("0")
     return price
 
 
 def settle_expired_position(position) -> bool:
-    """Settle one expired position: book its P&L, release its margin, close it, hide it.
+    """Settle one expired position: book its P&L, release its margin, close it. The flat row is listed with that
+    P&L until the next session's reset.
 
     The one settlement body, for the positionbook read and the square-off sweep. The row is
     claimed first (see claim_position_for_settlement); returns False when another settler or a
@@ -419,6 +437,7 @@ def settle_expired_position(position) -> bool:
     from sandbox.replay_pass import of_current_pass
 
     if not of_current_pass(position):
+        db_session.rollback()  # release the claim's write lock
         return False  # a replay's clock does not expire what it did not make
 
     symbol = position.symbol
@@ -431,16 +450,6 @@ def settle_expired_position(position) -> bool:
         logger.exception(f"Could not settle expired {symbol}; it is settled on the next pass")
         return False
     db_session.commit()
-
-    # Set updated_at to the expiry date AFTER the commit, to bypass the onupdate trigger:
-    # this hides the expired contract from the current session
-    expiry_date = get_contract_expiry(symbol, position.exchange)
-    if expiry_date:
-        db_session.execute(
-            text("UPDATE sandbox_positions SET updated_at = :hide_date WHERE id = :pos_id"),
-            {"hide_date": datetime.combine(expiry_date, datetime.min.time()), "pos_id": position.id},
-        )
-        db_session.commit()
 
     logger.info(f"Expired position {symbol} settled for user {position.user_id}")
     _notify_position_feed_closed(position.user_id, symbol, position.exchange)
