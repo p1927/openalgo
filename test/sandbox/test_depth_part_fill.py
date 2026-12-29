@@ -377,3 +377,15 @@ def test_an_engine_holding_the_order_from_before_the_part_fill_does_not_complete
     assert (order.order_status, order.filled_quantity, order.pending_quantity) == ("open", 7, 3)
     assert _trades() == [(7, 101.0)]
     _assert_margin_consistent()
+
+
+def test_a_new_replay_pass_can_take_the_same_recorded_book_again(market, monkeypatch):
+    from sandbox import execution_engine
+
+    market["set"](_book(asks=[(101, 7)]))
+    for run_id in ("pass-1", "pass-2"):
+        monkeypatch.setattr(execution_engine, "end_previous_pass", lambda run_id=run_id: run_id)
+        monkeypatch.setattr(execution_engine, "of_this_pass", lambda *a: True)
+        monkeypatch.setattr(execution_engine, "held_contract_refusal", lambda *a: None)
+
+        assert _place(quantity=7).filled_quantity == 7

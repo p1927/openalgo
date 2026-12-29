@@ -824,7 +824,8 @@ class ExecutionEngine:
         locked = False
         try:
             book = self._depth_book(order, now)
-            key = (order.symbol, order.exchange, order.action)
+            # per replay pass: a new pass meets the same recorded book again, untouched
+            key = (order.symbol, order.exchange, order.action, run_id)
 
             # Generate trade ID
             tradeid = self._generate_trade_id()
@@ -998,9 +999,12 @@ class ExecutionEngine:
     def _depth_book(order, now):
         """The real depth this fill must take from, or None to fill the order whole.
 
+        A fill reached by a replayed bar has no book: the one served is the replay clock's.
         An MIS exit filling once its square-off time has passed fills whole: the session has no
         later chance for a remainder, and an exit is never stranded.
         """
+        if replay_range.filling_from_bars():
+            return None
         if order.product == "MIS":
             from sandbox.squareoff_manager import SquareOffManager
 
