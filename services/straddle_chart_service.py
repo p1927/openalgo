@@ -372,7 +372,9 @@ def _calculate_days_to_expiry(expiry_date_str, options_exchange, base_symbol):
     """
     try:
         expiry_dt = get_expiry_datetime(expiry_date_str, options_exchange, base_symbol=base_symbol)
-        delta = expiry_dt - datetime.now(pytz.timezone("Asia/Kolkata"))
+        from broker.stock_simulator.api.expiry_reference import replay_now
+
+        delta = expiry_dt - (replay_now() or datetime.now(pytz.timezone("Asia/Kolkata")))
         return max(0, delta.days)
     except Exception:
         return 0

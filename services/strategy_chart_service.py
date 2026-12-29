@@ -41,6 +41,13 @@ from utils.logging import get_logger
 logger = get_logger(__name__)
 
 
+def _today(ist_tz: pytz.BaseTzInfo) -> date:
+    """Today on the clock the data lives on: the simulator's day under stock_simulator."""
+    from broker.stock_simulator.api.expiry_reference import replay_now
+
+    return (replay_now() or datetime.now(ist_tz)).astimezone(ist_tz).date()
+
+
 def _resolve_trading_window(days: int, ist_tz: pytz.BaseTzInfo) -> tuple[str, str]:
     """
     Resolve (start_date_str, end_date_str) as a GENEROUS calendar window
@@ -56,7 +63,7 @@ def _resolve_trading_window(days: int, ist_tz: pytz.BaseTzInfo) -> tuple[str, st
     weekend-closed markets while staying small for typical UI options
     (1/3/5/10 days → 5/11/17/32 calendar days fetched).
     """
-    today = datetime.now(ist_tz).date()
+    today = _today(ist_tz)
     buffer_calendar_days = max(2, days * 3 + 2)
     start = today - timedelta(days=buffer_calendar_days)
     return start.strftime("%Y-%m-%d"), today.strftime("%Y-%m-%d")
@@ -110,7 +117,7 @@ def _resolve_explicit_window(
     if not start_date:
         return None
 
-    today = datetime.now(ist_tz).date()
+    today = _today(ist_tz)
     start = _parse_ymd(start_date, "start_date")
     end = _parse_ymd(end_date, "end_date") if end_date else today
 
