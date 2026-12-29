@@ -40,7 +40,7 @@ vi.mock('@/api/trading', () => ({
 }))
 
 vi.mock('@/utils/toast', () => ({
-  showToast: { success: vi.fn(), error: mocks.toastError },
+  showToast: { success: vi.fn(), error: mocks.toastError, leftover: vi.fn() },
 }))
 
 vi.mock('@/stores/authStore', () => ({

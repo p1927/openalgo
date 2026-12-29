@@ -13,9 +13,14 @@ from database.telegram_db import (
     update_bot_config,
     update_user_preferences,
 )
+from events.agent_events import NeedsYouEvent
 from limiter import limiter
+from services.alerts.categories import NEEDS_YOU
+from services.alerts.registry import CHANNELS
+from services.alerts.router import receivers
 from services.telegram_alert_service import TelegramAlertService, alert_executor
 from services.telegram_bot_service import telegram_bot_service
+from utils.event_bus import bus
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -69,8 +74,25 @@ notification_model = api.model(
             description="Wait for delivery confirmation (default: false, returns immediately)",
             default=False,
         ),
+        "needs_you": fields.Boolean(
+            description="Raise a Needs you alert for the API key's user on every channel ticked "
+            "for it; username is not needed (default: false)",
+            default=False,
+        ),
     },
 )
+
+
+def _needs_you(username: str, message: str):
+    """Fork (Trade D700): an outside alert goes the way the Inbox's own pings do."""
+    if not any(c.status().ready for c in receivers(NEEDS_YOU, CHANNELS)):
+        return make_response(
+            jsonify({"status": "error", "message": "No alert channel is ready for Needs you"}), 409
+        )
+    bus.publish(
+        NeedsYouEvent(username=username, bot="Trade", kind="trade", origin="trade", text=message)
+    )
+    return make_response(jsonify({"status": "success", "message": "Alert raised"}), 200)
 
 preferences_model = api.model(
     "UserPreferences",
@@ -477,6 +499,14 @@ class SendNotification(Resource):
                 return make_response(
                     jsonify({"status": "error", "message": "Invalid or missing API key"}), 401
                 )
+
+            if data.get("needs_you"):
+                message = data.get("message")
+                if not message:
+                    return make_response(
+                        jsonify({"status": "error", "message": "Message is required"}), 400
+                    )
+                return _needs_you(verify_api_key(api_key), str(message))
 
             # Stopping the bot must stop automated messages too (GitHub issue
             # #1577). /notify is the programmatic surface strategies call, so it

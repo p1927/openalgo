@@ -381,4 +381,5 @@ def test_a_refused_exit_is_a_failure_not_another_screens_order(
     assert body["failed_executions"] == [{"order_id": queued, "error": "Exit not sent: gone"}]
     assert body["already_handled"] == []
     assert body["status"] == "error"
+    assert f"Order {queued}: Exit not sent: gone" in body["message"]
     assert broker == []

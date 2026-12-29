@@ -86,7 +86,7 @@ class SandboxOrders(Base):
         String(20), nullable=False, default="open", index=True
     )  # open, trigger pending, complete, cancelled, rejected
     average_price = Column(DECIMAL(10, 2), nullable=True)  # Filled price
-    filled_quantity = Column(Integer, default=0)  # Always 0 or quantity (no partial fills)
+    filled_quantity = Column(Integer, default=0)  # Part-fills: D679
     pending_quantity = Column(Integer, nullable=False)  # Remaining quantity
     rejection_reason = Column(Text, nullable=True)
     margin_blocked = Column(

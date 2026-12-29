@@ -537,41 +537,23 @@ def export_positions():
             logger.warning(f"No auth token found for user {login_username}")
             return redirect(url_for("auth.logout"))
 
-        # Check if in analyze mode and route accordingly
+        # One read path for Live and Sandbox: the position book service
         if get_analyze_mode():
-            # Get API key for sandbox mode
             api_key = get_api_key_for_tradingview(login_username)
-            if api_key:
-                success, response, status_code = get_positionbook(api_key=api_key)
-                if not success:
-                    logger.error("Failed to get positions data in analyze mode")
-                    return "Error getting positions data", 500
-                positions_data = response.get("data", [])
-            else:
+            if not api_key:
                 logger.error("No API key found for analyze mode")
                 return "API key required for analyze mode", 400
+            success, response, status_code = get_positionbook(api_key=api_key)
         else:
-            # Use live broker
             if not broker:
                 logger.error("Broker not set in session")
                 return "Broker not set in session", 400
+            success, response, status_code = get_positionbook(auth_token=auth_token, broker=broker)
 
-            api_funcs = dynamic_import(broker, "api.order_api", ["get_positions"])
-            mapping_funcs = dynamic_import(
-                broker, "mapping.order_data", ["map_position_data", "transform_positions_data"]
-            )
-
-            if not api_funcs or not mapping_funcs:
-                logger.error(f"Error loading broker-specific modules for {broker}")
-                return "Error loading broker-specific modules", 500
-
-            positions_data = api_funcs["get_positions"](auth_token)
-            if "status" in positions_data and positions_data["status"] == "error":
-                logger.error("Error in positions data response")
-                return redirect(url_for("auth.logout"))
-
-            positions_data = mapping_funcs["map_position_data"](positions_data)
-            positions_data = mapping_funcs["transform_positions_data"](positions_data)
+        if not success:
+            logger.error(f"Failed to export positions: {response.get('message')}")
+            return response.get("message", "Error getting positions data"), 500
+        positions_data = response.get("data", [])
 
         csv_data = generate_positions_csv(positions_data)
         return Response(
@@ -648,6 +630,14 @@ def close_position():
                 success, response_data, status_code = place_smart_order(
                     order_data=order_data, api_key=api_key
                 )
+            if success:
+                from services.reduce_only_service import leftover_stops
+
+                warning = leftover_stops(
+                    api_key, auth_token, broker_name, True, symbol, exchange, product
+                )
+                if warning:
+                    response_data["warning"] = warning.strip()
             return jsonify(response_data), status_code
 
         # Live mode - continue with existing logic
@@ -697,6 +687,13 @@ def close_position():
 
             # Publish event for logging, socketio, and telegram (fixes missing API log)
             api_key = get_api_key_for_tradingview(login_username)
+            from services.reduce_only_service import leftover_stops
+
+            warning = leftover_stops(
+                api_key, auth_token, broker_name, False, symbol, exchange, product
+            )
+            if warning:
+                response_data["warning"] = warning.strip()
             if api_key:
                 from events import PositionClosedEvent
                 from utils.event_bus import bus
@@ -774,12 +771,13 @@ def close_all_positions():
 
         # Format the response for UI
         if success and status_code == 200:
-            return jsonify(
-                {
-                    "status": "success",
-                    "message": response_data.get("message", "All Open Positions Squared Off"),
-                }
-            ), 200
+            done = {
+                "status": "success",
+                "message": response_data.get("message", "All Open Positions Squared Off"),
+            }
+            if response_data.get("warning"):
+                done["warning"] = response_data["warning"]
+            return jsonify(done), 200
         else:
             return jsonify(response_data), status_code
 
@@ -1173,7 +1171,8 @@ def approve_pending_order_route(order_id):
             return jsonify(
                 {
                     "status": "success",
-                    "message": "Order approved and executed successfully",
+                    "message": "Order approved and executed successfully"
+                    + (f". {response_data['warning']}" if response_data.get("warning") else ""),
                     "broker_order_id": response_data.get("broker_order_id")
                     or response_data.get("orderid")
                     or response_data.get("trigger_id"),
@@ -1345,6 +1344,11 @@ def approve_all_pending_orders():
             f". {count} {'order was' if count == 1 else 'orders were'} already handled "
             "from another screen and not sent again"
         )
+
+    # The page shows only ``message``: a refused close says why, and what to cancel, only here.
+    for failed in failed_executions:
+        if str(failed["error"]).startswith("Exit not sent:"):
+            message += f". Order {failed['order_id']}: {failed['error']}"
 
     result = {
         "status": status,

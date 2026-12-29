@@ -82,6 +82,7 @@ export async function closeDockPosition(
     if (!ok && ctx.appMode === 'live') {
       showToast.error(res.message || 'Close failed', 'orders')
     }
+    if (ok) showToast.leftover(res.warning)
   } catch (e) {
     if (!handledGlobally(ctx, e)) showToast.error(apiErrorMessage(e), 'orders')
   }
@@ -106,6 +107,7 @@ export async function closeAllDockPositions(ctx: OrderActionContext): Promise<vo
   if (ctx.refuse()) return
   try {
     const res = await tradingApi.closeAllPositions()
+    showToast.leftover(res.warning)
     if (res.status !== 'success' && ctx.appMode === 'live') {
       showToast.error(res.message || 'Close all failed', 'orders')
     }

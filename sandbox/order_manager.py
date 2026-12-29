@@ -19,7 +19,7 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytz
-from sqlalchemy import null, update
+from sqlalchemy import func, null, update
 
 # Add parent directory to path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -27,6 +27,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from database.sandbox_db import SandboxOrders, SandboxPositions, SandboxTrades, db_session
 from database.symbol import SymToken
 from database.token_db import get_symbol_info
+from sandbox import price_bands
 from sandbox.fund_manager import FundManager
 from sandbox.position_locks import holds_position_lock
 from sandbox.position_manager import expired_contract_refusal
@@ -198,6 +199,10 @@ class OrderManager:
                 price = None
             if price_type in ("MARKET", "LIMIT"):
                 trigger_price = None
+
+            refusal = price_bands.refusal(symbol, exchange, price, trigger_price)
+            if refusal:
+                return False, {"status": "error", "message": refusal, "mode": "analyze"}, 400
 
             refusal = expired_contract_refusal(symbol, exchange)
             if refusal:
@@ -694,7 +699,7 @@ class OrderManager:
         from sandbox.position_manager import resting_market_orders
 
         return sum(
-            o.quantity
+            o.pending_quantity
             for o in resting_market_orders(self.user_id, symbol, exchange, product)
             if o.action == action and o.orderid != exclude_orderid
         )
@@ -820,6 +825,7 @@ class OrderManager:
             # Work out the new parameters. Nothing is written until all of them
             # are valid, and then only while the order is still pending.
             changes = {}
+            filled = order.filled_quantity or 0
             if "quantity" in new_data:
                 new_quantity = int(new_data["quantity"])
                 if new_quantity <= 0:
@@ -850,8 +856,14 @@ class OrderManager:
                             },
                             400,
                         )
+                if filled and new_quantity <= filled:
+                    message = (
+                        f"{filled} of this order has already filled. Enter a quantity above that, "
+                        "or cancel the order to stop the rest."
+                    )
+                    return False, {"status": "error", "message": message, "mode": "analyze"}, 400
                 changes["quantity"] = new_quantity
-                changes["pending_quantity"] = new_quantity
+                changes["pending_quantity"] = new_quantity - filled
 
             # Only accept the fields that apply to this order's price_type:
             #   MARKET -> none, LIMIT -> price, SL -> price+trigger, SL-M -> trigger
@@ -887,6 +899,8 @@ class OrderManager:
             # Only what this modify sends: a row that predates the rule can still be resized
             refusal = exchange_rule_refusal(
                 order.symbol, order.exchange, changes.get("price"), changes.get("trigger_price")
+            ) or price_bands.refusal(
+                order.symbol, order.exchange, changes.get("price"), changes.get("trigger_price")
             )
             if not refusal and order.order_status == "trigger pending" and ("price" in changes or "trigger_price" in changes):
                 trigger = changes.get("trigger_price", order.trigger_price)
@@ -905,8 +919,9 @@ class OrderManager:
             values = {
                 name: value for name, value in changes.items() if value != getattr(order, name)
             }
-            quantity = values.get("quantity", order.quantity)
-            if order.action == "SELL" and order.product == "CNC" and quantity > order.quantity:
+            # Only what is still pending is sold or margined again
+            quantity = values.get("quantity", order.quantity) - filled
+            if order.action == "SELL" and order.product == "CNC" and quantity > order.quantity - filled:
                 reason = self._cnc_sell_rejection(
                     order.symbol, order.exchange, order.product, quantity, order.orderid
                 )
@@ -920,6 +935,8 @@ class OrderManager:
             unchanged = [
                 SandboxOrders.id == order.id,
                 SandboxOrders.order_status.in_(_PENDING_STATUSES),
+                # A part-fill since the read moved the pending quantity and its margin
+                func.coalesce(SandboxOrders.filled_quantity, 0) == filled,
             ]
             held = order.margin_blocked
             if (held is None or held != 0) and values:
@@ -1039,6 +1056,8 @@ class OrderManager:
                     400,
                 )
 
+            filled = order.filled_quantity or 0
+
             # What to release is worked out before the status changes: the
             # fallback below can fetch a quote, and the cancel itself holds the
             # database's write lock until it commits.
@@ -1148,6 +1167,7 @@ class OrderManager:
                 .where(
                     SandboxOrders.id == order.id,
                     SandboxOrders.order_status.in_(_PENDING_STATUSES),
+                    func.coalesce(SandboxOrders.filled_quantity, 0) == filled,
                 )
                 .values(
                     order_status="cancelled",
@@ -1158,6 +1178,8 @@ class OrderManager:
             if cancelled.rowcount != 1:
                 db_session.rollback()
                 db_session.refresh(order)
+                if order.order_status in _PENDING_STATUSES and (order.filled_quantity or 0) != filled:
+                    return self.cancel_order(orderid)  # part-filled meanwhile: cancel what is left
                 return (
                     False,
                     {
@@ -1250,6 +1272,9 @@ class OrderManager:
                     trigger_price=float(order.trigger_price or 0),
                     product=order.product,
                     order_status=order_status,
+                    filled_quantity=int(order.filled_quantity or 0),
+                    pending_quantity=int(order.pending_quantity or 0),
+                    average_price=float(order.average_price or 0),
                     rejection_reason=rejection_reason,
                 )
             )

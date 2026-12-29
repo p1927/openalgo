@@ -26,7 +26,11 @@ from broker.nuvama.mapping.transform_data import (
 )
 from database.token_db import get_token
 from utils.logging import get_logger
-from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import (
+    position_read_failed_message,
+    read_position_book,
+    refuse_smart_order_on_read_failure,
+)
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 
@@ -287,8 +291,12 @@ def cancel_all_orders_api(data, auth):
 
 def close_all_positions(current_api_key, auth):
     book = get_positions(auth)
-    if book.get("status") == "error":
-        return {"status": "error", "message": book.get("message")}, 500
+    if not _position_book_ok(book):
+        message = book.get("message") if isinstance(book, dict) else None
+        return {
+            "status": "error",
+            "message": message or position_read_failed_message("nuvama"),
+        }, 500
 
     open_positions = [
         p for p in (book.get("data") or {}).get("pos") or [] if int(float(p.get("ntQty") or 0))

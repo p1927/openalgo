@@ -383,6 +383,9 @@ class BrokerData:
                         ),
                         "bid": 0,  # Will try to get from market depth if available
                         "ask": 0,  # Will try to get from market depth if available
+                        # Today's price band; 0 where the vendor sends none
+                        "upper_circuit": self._clean_number(full_data.get("upper_circuit")),
+                        "lower_circuit": self._clean_number(full_data.get("lower_circuit")),
                     }
 
                     # Try to extract bid/ask from market depth if available in full response
@@ -665,6 +668,8 @@ class BrokerData:
                             ),
                             "volume": self._clean_number(quote.get("volume", 0)),
                             "oi": self._clean_number(quote.get("oi", quote.get("open_interest", 0))),
+                            "upper_circuit": self._clean_number(quote.get("upper_circuit")),
+                            "lower_circuit": self._clean_number(quote.get("lower_circuit")),
                         },
                     }
                 )

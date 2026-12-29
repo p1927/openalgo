@@ -129,3 +129,16 @@ describe('Option chain with no listed expiry', () => {
     expect(await screen.findByText(/No option expiry is listed for NIFTY on/)).toBeInTheDocument()
   })
 })
+
+describe('a leg priced from an earlier session (replay)', () => {
+  it('is marked and explained, not shown as a current price', async () => {
+    const row = strike(100, 1, 1)
+    row.ce = { ...(row.ce as OptionData), ltp: 143, stale: true }
+    serve([row])
+    render(<OptionChain />)
+    expect(
+      (await screen.findAllByTitle("Earlier session's close: not traded on this day"))[0]
+    ).toHaveTextContent('143')
+    expect(screen.getByText(/that contract has not traded on this day/i)).toBeInTheDocument()
+  })
+})

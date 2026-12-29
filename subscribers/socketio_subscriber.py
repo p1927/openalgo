@@ -124,6 +124,9 @@ def on_position_closed(event):
                 "status": "success",
                 "message": event.message or "All Open Positions Squared Off",
                 "mode": "live",
+                # A close sent by REST, Flow or the agent has no other way to
+                # tell the open page what it left resting (D696).
+                "warning": (event.response_data or {}).get("warning", ""),
             },
         )
 

@@ -8,6 +8,24 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### A broker reply that is not a position book, on the Positions page
+
+- **The Positions page and the positions export now refuse it,** and so does a
+  success answer that carries no positions field, which Close All also refuses.
+  A reply such as an empty object or a maintenance notice showed a flat account.
+- **Some failed reads that used to show as empty are now errors.** This covers
+  AliceBlue's "Failed to retrieve the position book", a failed cash segment on
+  Groww, and a failed wallet or derivatives read on Delta Exchange.
+
+### Sandbox orders part-fill against real market depth
+
+- **Where the broker's depth carries quantities, a sandbox order takes what each
+  level offers within its limit and the rest stays open.** The order book shows
+  the filled and pending quantity, each part is its own trade, brokerage is
+  charged once per order, and modify and cancel act on the pending part. With no
+  depth, including under the stock simulator, an order still fills whole, as
+  does an MIS exit after the square-off time.
+
 ### Charges and books on the money screens
 
 - **Banked profit and Safe to Withdraw are net of charges.** They showed gross

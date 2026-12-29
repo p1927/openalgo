@@ -28,6 +28,8 @@ type ToastType = 'success' | 'error' | 'warning' | 'info'
 interface ToastOptions {
   duration?: number
   description?: string
+  /** A toast with the id of one already shown replaces it. */
+  id?: string
 }
 
 /**
@@ -88,6 +90,14 @@ const dismissAll = () => {
 }
 
 /**
+ * Say what a close left resting (D696). The reply to the press and the socket
+ * event both carry it, so the text is the id and it is shown once.
+ */
+const leftover = (message?: string) => {
+  if (message) show('warning', message, 'positions', { id: message })
+}
+
+/**
  * Show a dynamic toast based on type
  */
 const dynamic = (
@@ -103,6 +113,7 @@ export const showToast = {
   success,
   error,
   warning,
+  leftover,
   info,
   dismissAll,
   dynamic,

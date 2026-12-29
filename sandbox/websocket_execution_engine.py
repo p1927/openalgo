@@ -22,6 +22,7 @@ from decimal import Decimal
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from database.sandbox_db import SandboxOrders, db_session
+from sandbox import price_bands
 from services.market_data_service import get_market_data_service
 from services.websocket_service import subscribe_to_symbols, unsubscribe_from_symbols
 from utils import real_threading as _real_threading
@@ -631,6 +632,7 @@ class WebSocketExecutionEngine:
                 "ltp": float(ltp),
                 "bid": float(bid or 0),  # 0, 0 where the tick carries no book (taker_price)
                 "ask": float(ask or 0),
+                **price_bands.of(order.symbol, order.exchange),  # an LTP tick carries no band
             }
 
             # Use the existing execution engine's order processing logic
