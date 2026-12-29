@@ -158,3 +158,59 @@ def test_a_repeated_smart_order_counts_its_resting_market_order(monkeypatch, hel
     if not held:  # no position row yet: the first fill makes it
         assert SandboxOrders.query.filter_by(user_id=USER, order_status="open").count() == 1
     assert _fill_resting() == final
+
+
+@pytest.mark.parametrize("action,limit,price", [("BUY", 105, 101), ("SELL", 95, 99)])
+def test_a_marketable_limit_fills_at_the_touch_not_the_ltp(action, limit, price):
+    order = _place(action, "LIMIT", QUOTE, price=limit)
+
+    assert (order.order_status, order.average_price) == ("complete", Decimal(price))
+
+
+@pytest.mark.parametrize("action", ["BUY", "SELL"])
+def test_a_limit_at_the_ltp_inside_the_spread_rests(action):
+    assert _place(action, "LIMIT", QUOTE, price=100).order_status == "open"
+
+
+@pytest.mark.parametrize("action,limit,expected", [
+    ("BUY", 105, ("complete", Decimal("101"))),
+    ("BUY", 100.5, ("open", None)),
+    ("SELL", 95, ("complete", Decimal("99"))),
+    ("SELL", 99.5, ("open", None)),
+])
+def test_a_stop_limit_met_at_placement_takes_the_touch_or_rests(action, limit, expected):
+    order = _place(action, "SL", QUOTE, price=limit, trigger_price=100)
+
+    assert (order.order_status, order.average_price) == expected
+
+
+def test_a_released_stop_limit_takes_the_touch():
+    from sandbox.execution_engine import ExecutionEngine
+
+    order = _place("BUY", "SL", QUOTE, price=105, trigger_price=101)
+    assert order.order_status == "trigger pending"
+
+    ExecutionEngine()._process_order(order, {**QUOTE, "ltp": 101.0, "bid": 100.0, "ask": 102.0})
+
+    db_session.expire_all()
+    assert SandboxOrders.query.filter_by(id=order.id).one().average_price == Decimal("102")
+
+
+@pytest.mark.parametrize("action,sides", [("BUY", {"bid": 99.0, "ask": 0}), ("SELL", {"bid": 0, "ask": 101.0})])
+@pytest.mark.parametrize("price_type,prices", [("MARKET", {}), ("LIMIT", {"price": 100}), ("SL-M", {"trigger_price": 100})])
+def test_nothing_fills_when_nobody_is_on_the_other_side(action, sides, price_type, prices):
+    order = _place(action, price_type, {**QUOTE, **sides}, **prices)
+
+    assert order.order_status != "complete"
+    assert SandboxTrades.query.filter_by(user_id=USER).count() == 0
+
+
+@pytest.mark.parametrize("action,sides", [("BUY", {"bid": 99.0, "ask": 0}), ("SELL", {"bid": 0, "ask": 101.0})])
+def test_a_tick_with_one_side_missing_does_not_fill_the_other(action, sides):
+    from sandbox.websocket_execution_engine import WebSocketExecutionEngine
+
+    order = _place(action, "MARKET", {**QUOTE, **sides})
+    WebSocketExecutionEngine()._check_and_execute_order(order.orderid, Decimal("100"), sides["bid"], sides["ask"])
+
+    db_session.expire_all()
+    assert SandboxOrders.query.filter_by(id=order.id).one().order_status == "open"

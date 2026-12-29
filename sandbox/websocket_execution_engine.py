@@ -629,8 +629,8 @@ class WebSocketExecutionEngine:
             # Create a mock quote for the execution engine's _process_order method
             quote = {
                 "ltp": float(ltp),
-                "bid": float(bid or ltp),  # LTP where the tick carries no book
-                "ask": float(ask or ltp),
+                "bid": float(bid or 0),  # 0, 0 where the tick carries no book (taker_price)
+                "ask": float(ask or 0),
             }
 
             # Use the existing execution engine's order processing logic
