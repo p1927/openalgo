@@ -403,6 +403,9 @@ def test_a_close_refused_while_a_stop_rests_says_which_order_to_cancel(venue, mo
     assert "order 9 (SELL 75 SL-M, trigger 90)" in response["message"]
     assert "Nothing was cancelled or sent" in response["message"]
     assert "the position has no stop or target" in response["message"]
+    # A stop that filled must not be closed over, and a part close leaves the rest bare.
+    assert "filled or part filled, check the position" in response["message"]
+    assert "stays without one until you place it again" in response["message"]
     # A MARKET close already on its way is not something to cancel, and neither is a stop
     # whose cancelling would still not make the close fit.
     for orders, held in (([{**stop, "pricetype": "MARKET"}], 75), ([stop], 50)):
@@ -794,3 +797,37 @@ def test_a_basket_result_says_which_size_its_order_id_is(monkeypatch, analyze):
     )
 
     assert response["results"][0]["quantity"] == 600
+
+
+def test_a_full_close_names_the_gtt_stop_it_leaves_resting(venue, monkeypatch):
+    """A GTT is not in the order book, so the reduce-only check does not count it."""
+    gtt = {
+        "trigger_id": "g1",
+        "status": "active",
+        "symbol": CE,
+        "exchange": "NFO",
+        "legs": [{"action": "SELL", "quantity": 75, "product": "NRML"}],
+    }
+    monkeypatch.setattr(
+        "services.gtt_orderbook_service.get_gtt_orderbook_with_auth",
+        lambda *a, **k: (True, {"data": [gtt]}, 200),
+    )
+    close = {**_exit(), "strategy": "chart", "reduce_only": True}
+    (ok, response, _), _, _ = _approve(monkeypatch, close, api_type="placeorder")
+    assert ok and "GTT g1 (SELL 75)" in response["warning"]
+    assert "Nothing was cancelled" in response["warning"]
+
+    venue.positions = [_position(quantity=150)]  # a part close: the stop still protects the rest
+    reduce_only.reset_recent()
+    (ok, response, _), _, _ = _approve(monkeypatch, close, api_type="placeorder")
+    assert ok and "warning" not in response
+
+
+def test_leftover_stops_names_resting_orders_and_says_when_a_book_is_unread(venue, monkeypatch):
+    monkeypatch.setattr(
+        "services.gtt_orderbook_service.get_gtt_orderbook_with_auth",
+        lambda *a, **k: (False, {"message": "down"}, 500),
+    )
+    venue.orders = [_open_order(status="trigger pending", pricetype="SL-M")]
+    text = reduce_only.leftover_stops("k", "token", "zerodha", True, CE, "NFO", "NRML")
+    assert "order 9 (SELL 75 SL-M)" in text and "GTT book could not be read" in text

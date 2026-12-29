@@ -187,5 +187,7 @@ export interface PlaceOrderRequest {
 export interface ApiResponse<T> {
   status: 'success' | 'error' | 'info'
   message?: string
+  /** Something the trader must still act on after a success. */
+  warning?: string
   data?: T
 }

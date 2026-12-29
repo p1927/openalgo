@@ -648,6 +648,14 @@ def close_position():
                 success, response_data, status_code = place_smart_order(
                     order_data=order_data, api_key=api_key
                 )
+            if success:
+                from services.reduce_only_service import leftover_stops
+
+                warning = leftover_stops(
+                    api_key, auth_token, broker_name, True, symbol, exchange, product
+                )
+                if warning:
+                    response_data["warning"] = warning.strip()
             return jsonify(response_data), status_code
 
         # Live mode - continue with existing logic
@@ -697,6 +705,13 @@ def close_position():
 
             # Publish event for logging, socketio, and telegram (fixes missing API log)
             api_key = get_api_key_for_tradingview(login_username)
+            from services.reduce_only_service import leftover_stops
+
+            warning = leftover_stops(
+                api_key, auth_token, broker_name, False, symbol, exchange, product
+            )
+            if warning:
+                response_data["warning"] = warning.strip()
             if api_key:
                 from events import PositionClosedEvent
                 from utils.event_bus import bus
@@ -1173,7 +1188,8 @@ def approve_pending_order_route(order_id):
             return jsonify(
                 {
                     "status": "success",
-                    "message": "Order approved and executed successfully",
+                    "message": "Order approved and executed successfully"
+                    + (f". {response_data['warning']}" if response_data.get("warning") else ""),
                     "broker_order_id": response_data.get("broker_order_id")
                     or response_data.get("orderid")
                     or response_data.get("trigger_id"),
@@ -1345,6 +1361,11 @@ def approve_all_pending_orders():
             f". {count} {'order was' if count == 1 else 'orders were'} already handled "
             "from another screen and not sent again"
         )
+
+    # The page shows only ``message``: a refused close says why, and what to cancel, only here.
+    for failed in failed_executions:
+        if str(failed["error"]).startswith("Exit not sent:"):
+            message += f". Order {failed['order_id']}: {failed['error']}"
 
     result = {
         "status": status,

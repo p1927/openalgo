@@ -390,6 +390,7 @@ export default function Positions() {
       )
       if (response.status === 'success') {
         showToast.success(response.message || `Position closed for ${position.symbol}`, 'positions')
+        if (response.warning) showToast.warning(response.warning, 'positions')
         fetchPositions(true)
       } else {
         showToast.error(response.message || 'Failed to close position', 'positions')
