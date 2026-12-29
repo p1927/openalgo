@@ -109,15 +109,22 @@ def validate_smart_order(order_data: dict[str, Any]) -> tuple[bool, str | None]:
     return True, None
 
 
-def _closes_position(order_data: dict[str, Any]) -> bool:
-    """A smart order to size 0 is a full close."""
-    try:
-        return float(order_data.get("position_size")) == 0
-    except (TypeError, ValueError):
-        return False
-
-
 def _name_leftovers(response, order_data, api_key, auth_token, broker, analyze) -> None:
+    """Name what rests on a position this smart order closed or made smaller (D696)."""
+    try:
+        target = float(order_data.get("position_size"))
+    except (TypeError, ValueError):
+        return
+    action = str(response.get("action") or order_data.get("action") or "").upper()
+    partial = {}
+    if target:
+        side = "SELL" if target > 0 else "BUY"
+        # ponytail: a live reply does not say which way it traded, so the request's action
+        # stands for it: an order that grew the position reads no books.
+        if action != side:
+            return
+        partial = {"side": side, "remaining": abs(target)}
+
     from services.reduce_only_service import add_leftover_stops
 
     add_leftover_stops(
@@ -129,6 +136,7 @@ def _name_leftovers(response, order_data, api_key, auth_token, broker, analyze) 
         order_data.get("symbol", ""),
         order_data.get("exchange", ""),
         order_data.get("product", ""),
+        **partial,
     )
 
 
@@ -221,7 +229,7 @@ def place_smart_order_with_auth(
                 request_data=analyzer_request, response_data=response_data,
                 api_key=api_key,
             ))
-            if success and _closes_position(order_data):
+            if success:
                 _name_leftovers(response_data, order_data, api_key, auth_token, broker, analyze)
 
         return success, response_data, status_code
@@ -323,8 +331,7 @@ def place_smart_order_with_auth(
         return False, error_response, 502 if unanswered else 500
 
     if res and res.status == 200 and not refused:
-        if _closes_position(order_data):
-            _name_leftovers(order_response_data, order_data, api_key, auth_token, broker, analyze)
+        _name_leftovers(order_response_data, order_data, api_key, auth_token, broker, analyze)
         return True, order_response_data, 200
     else:
         message = (

@@ -824,6 +824,12 @@ def test_a_full_close_names_the_gtt_stop_it_leaves_resting(venue, monkeypatch):
     (ok, response, _), _, _ = _approve(monkeypatch, close, api_type="placeorder")
     assert ok and "warning" not in response
 
+    venue.positions = [_position(quantity=100)]  # 25 left: the stop for 75 is now too large
+    reduce_only.reset_recent()
+    (ok, response, _), _, _ = _approve(monkeypatch, close, api_type="placeorder")
+    assert ok and "GTT g1 (SELL 75)" in response["warning"]
+    assert "more than the 25 left open" in response["warning"]
+
 
 def test_leftover_stops_names_resting_orders_and_says_when_a_book_is_unread(venue, monkeypatch):
     monkeypatch.setattr(

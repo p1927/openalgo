@@ -898,6 +898,7 @@ export default function Scalping() {
             quantity: Math.abs(row.netQty),
             product: row.product,
           })
+          if (res.warning) showToast.warning(res.warning, 'orders')
           if (res.status !== 'success' && !res.is_shown) {
             showToast.error(res.message ?? 'Close failed', 'orders')
           }
