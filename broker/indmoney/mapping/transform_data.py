@@ -107,22 +107,26 @@ def transform_data(data, token):
 
             # Adjust price based on action (BUY or SELL) using LTP
             ltp = float(quote_data.get("ltp", 0))
-            if ltp <= 0:
+            info = get_symbol_info(data["symbol"], data["exchange"]) if ltp > 0 else None
+            tick_size = getattr(info, "tick_size", None)
+            if ltp <= 0 or not tick_size:
                 logger.warning(
-                    "LTP unavailable for market-order adjustment; sending a native MARKET order."
+                    "LTP or tick size unavailable for market-order adjustment; "
+                    "sending a native MARKET order."
                 )
-            elif action == "BUY":
-                # Add 0.1% to LTP for BUY orders
-                adjusted_price = ltp * 1.001
-                price = str(round(adjusted_price, 2))
-                logger.info(f"Adjusted BUY price: LTP {ltp} + 0.1% = {price}")
-                # Change order type to LIMIT (uppercase required by API)
-                order_type = "LIMIT"
-            elif action == "SELL":
-                # Subtract 0.1% from LTP for SELL orders
-                adjusted_price = ltp * 0.999
-                price = str(round(adjusted_price, 2))
-                logger.info(f"Adjusted SELL price: LTP {ltp} - 0.1% = {price}")
+            elif action in ("BUY", "SELL"):
+                # LTP +/- 0.1%, on the instrument's tick: an off-tick price is rejected.
+                price = str(
+                    calculate_protected_price(
+                        price=ltp,
+                        action=action,
+                        symbol=data["symbol"],
+                        instrument_type=get_instrument_type_from_symbol(data["symbol"]),
+                        tick_size=tick_size,
+                        custom_percentage=0.1,
+                    )
+                )
+                logger.info(f"Adjusted {action} price: LTP {ltp} -> {price}")
                 # Change order type to LIMIT (uppercase required by API)
                 order_type = "LIMIT"
 

@@ -21,12 +21,12 @@ from utils.event_bus import bus
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
 from utils.sandbox_routing import has_own_paper_venue
+from services.reduce_only_service import send_freeze_safe
 from utils.order_outcome import (
     last_order_is_unclear,
     note_sandbox_order,
     refusal_reason,
     refused_reply,
-    send_order,
 )
 
 # Initialize logger
@@ -103,6 +103,7 @@ def place_single_order(
     auth_token: str,
     order_num: int,
     total_orders: int,
+    broker: str | None = None,
 ) -> dict[str, Any]:
     """
     Place a single order (no per-order event emission - summary event emitted at end)
@@ -121,7 +122,9 @@ def place_single_order(
     try:
         # Place the order using place_order_api
         with watch_for_unanswered_writes() as unanswered:
-            res, response_data, order_id = send_order(broker_module, order_data, auth_token)
+            res, response_data, order_id = send_freeze_safe(
+                broker_module, order_data, auth_token, broker, order_data.get("apikey")
+            )
 
         refused = refused_reply(response_data, order_id)
         if res.status == 200 and not refused:
@@ -430,7 +433,7 @@ def split_order_with_auth(
             break
         order_data = copy.deepcopy(split_data)
         order_data["quantity"] = str(split_size)
-        result = place_single_order(order_data, broker_module, auth_token, i + 1, total_orders)
+        result = place_single_order(order_data, broker_module, auth_token, i + 1, total_orders, broker)
         results.append(_marked(result))
 
     # Place remaining quantity order if any
@@ -442,7 +445,7 @@ def split_order_with_auth(
             order_data = copy.deepcopy(split_data)
             order_data["quantity"] = str(remaining_qty)
             result = place_single_order(
-                order_data, broker_module, auth_token, total_orders, total_orders
+                order_data, broker_module, auth_token, total_orders, total_orders, broker
             )
             results.append(_marked(result))
 

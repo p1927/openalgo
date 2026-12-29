@@ -74,9 +74,12 @@ def delete_symtoken_table():
     db_session.commit()
 
 
-def delete_matching_symtoken_rows(keys):
-    """Delete only the ``(symbol, exchange)`` rows this download is about to
-    reinsert, not the whole table.
+def delete_matching_symtoken_rows(keys, token_keys=()):
+    """Delete only the rows this download is about to reinsert, not the whole
+    table: those on one of its ``(symbol, exchange)`` ``keys``, and those on one
+    of its ``(token, exchange)`` ``token_keys`` (IndMoney reuses the token of an
+    expired contract; the stale row would block the new one). The simulator's
+    rows carry synthetic tokens, which no numeric IndMoney token matches.
 
     ``symtoken`` has no ``broker`` column, and this fork runs indmoney's
     master contract alongside ``stock_simulator``'s own scoped rebuild in the
@@ -121,6 +124,13 @@ def delete_matching_symtoken_rows(keys):
     for i in range(0, len(to_delete_ids), _CHUNK):
         batch_ids = to_delete_ids[i : i + _CHUNK]
         SymToken.query.filter(SymToken.id.in_(batch_ids)).delete(synchronize_session=False)
+    stale = set(token_keys)
+    tokens = list({token for token, _ in stale})
+    for i in range(0, len(tokens), _CHUNK):
+        rows = SymToken.query.filter(SymToken.token.in_(tokens[i : i + _CHUNK])).all()
+        ids = [row.id for row in rows if (row.token, row.exchange) in stale]
+        if ids:
+            SymToken.query.filter(SymToken.id.in_(ids)).delete(synchronize_session=False)
     db_session.commit()
 
 
@@ -131,11 +141,10 @@ def copy_from_dataframe(df, broker="indmoney"):
     # Convert DataFrame to a list of dictionaries
     data_dict = df.to_dict(orient="records")
 
-    # Retrieve existing tokens to filter them out from the insert
-    existing_tokens = {result.token for result in db_session.query(SymToken.token).all()}
-
-    # Filter out data_dict entries with tokens that already exist
-    filtered_data_dict = [row for row in data_dict if row["token"] not in existing_tokens]
+    # A token is unique only within its exchange: skip a row only when that
+    # exchange already holds it.
+    existing = {(t, e) for t, e in db_session.query(SymToken.token, SymToken.exchange).all()}
+    filtered_data_dict = [r for r in data_dict if (r["token"], r["exchange"]) not in existing]
     total_to_insert = len(filtered_data_dict)
 
     # Insert in smaller chunks to minimize database lock time
@@ -682,8 +691,8 @@ def process_indmoney_csv(path):
     # Combine all dataframes
     if all_dfs:
         combined_df = pd.concat(all_dfs, ignore_index=True)
-        # Remove duplicates based on token
-        combined_df = combined_df.drop_duplicates(subset=["token"], keep="first")
+        # A token is unique only within its exchange
+        combined_df = combined_df.drop_duplicates(subset=["token", "exchange"], keep="first")
         return combined_df
     else:
         logger.error("No data files were processed successfully")
@@ -723,7 +732,8 @@ def master_contract_download():
 
         if not token_df.empty:
             keys = list(zip(token_df["symbol"].astype(str), token_df["exchange"].astype(str)))
-            delete_matching_symtoken_rows(keys)
+            token_keys = zip(token_df["token"].astype(str), token_df["exchange"].astype(str))
+            delete_matching_symtoken_rows(keys, token_keys)
             copy_from_dataframe(token_df, broker="indmoney")
             delete_indmoney_temp_data(output_path)
             success_msg = "Successfully Downloaded Indmoney Instruments"
