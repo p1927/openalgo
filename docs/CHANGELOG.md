@@ -8,6 +8,16 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### An approval never changes between Sandbox and Live
+
+- **An order queued in the Action Center goes only to the mode it was queued
+  in.** If the mode was switched since, approving it sends nothing and says so.
+- A reduce-only exit sends nothing when the mode is switched while its position
+  is being checked, and only the quantity that was checked goes out in freeze
+  slices.
+- A sandbox MIS order after the square-off time may be no bigger than the
+  position it closes.
+
 ### Sandbox orders part-fill against real market depth
 
 - **Where the broker's depth carries quantities, a sandbox order takes what each
