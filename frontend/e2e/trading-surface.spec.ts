@@ -101,7 +101,7 @@ test.describe('Trading surface (live sandbox backend)', () => {
     // Real broker/mode chrome from the actual sandbox session — proves this
     // rendered from a genuinely authenticated, broker-connected backend call
     // rather than a static/error shell.
-    await expect(page.getByText('stock_simulator')).toBeVisible()
+    await expect(page.getByTestId('navbar-row').getByText('stock_simulator')).toBeVisible()
 
     // No client-side crash / unhandled rejection surfaced as a visible error
     // boundary.
@@ -230,7 +230,7 @@ test.describe('Trading surface (live sandbox backend)', () => {
     // Load a symbol the scratch master contract has (the SELL/qty/BUY panel only exists for a
     // tradable symbol): Search symbol -> type -> Enter loads the highlighted row.
     await page.getByRole('button', { name: 'Search symbol' }).click()
-    await page.getByPlaceholder('Search symbol…').fill('RELIANCE')
+    await page.getByRole('textbox', { name: 'Search symbol' }).fill('RELIANCE')
     await page.locator('button[data-idx="0"]').click()
 
     // The panel is drawn on the chart's canvas, not the DOM, so click by coordinates relative to
