@@ -147,6 +147,32 @@ describe('PlaceOrderDialog', () => {
     expect(placeOrder).not.toHaveBeenCalled()
   })
 
+  it('says a queued order is queued and will not send it again', async () => {
+    placeOrder.mockResolvedValue({
+      status: 'success',
+      mode: 'semi_auto',
+      message: 'Order queued for approval in Action Center',
+    } as never)
+    vi.mocked(showToast.error).mockClear()
+    const onError = vi.fn()
+    render(<PlaceOrderDialog {...nifty} onError={onError} />)
+    const button = screen.getByRole('button', { name: 'Place BUY Order' })
+    await userEvent.click(button)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Queued for approval')
+    expect(button).toBeDisabled()
+    expect(showToast.error).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('locks the ticket when the reply is lost', async () => {
+    placeOrder.mockRejectedValue(new Error('Network Error'))
+    render(<PlaceOrderDialog {...nifty} />)
+    const button = screen.getByRole('button', { name: 'Place BUY Order' })
+    await userEvent.click(button)
+    expect(await screen.findByRole('alert')).toHaveTextContent('may have been placed')
+    expect(button).toBeDisabled()
+  })
+
   it('posts through the API with the key and strategy when no route is given', async () => {
     placeOrder.mockResolvedValue({ status: 'success', orderid: 'ORD-2' } as never)
     const onSuccess = vi.fn()

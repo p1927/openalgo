@@ -827,7 +827,10 @@ export default function Scalping() {
           ltp: legLtp != null && legLtp > 0 ? legLtp : undefined,
         })
         setLastLatencyMs(Math.round(performance.now() - t0))
-        if (res.status === 'success') {
+        if (res.mode === 'semi_auto') {
+          // Held in Action Center: nothing is at the broker, so there is no leg to protect yet.
+          showToast.warning(res.message ?? 'Order queued for approval in Action Center', 'orders')
+        } else if (res.status === 'success') {
           attachPredefinedSL(leg, action, quantity, s.product)
           // Books refresh from this order's SocketIO event (order_event / analyzer_update)
           // via useOrderEventRefresh — no manual refetch here, to avoid a double refresh.

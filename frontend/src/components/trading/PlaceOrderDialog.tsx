@@ -24,6 +24,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { useLiveQuote } from '@/hooks/useLiveQuote'
+import { useBasketSubmit } from '@/lib/basketExecution'
 import { MICRO, RULE_LINE as RULE } from '@/lib/classes'
 import { ChromeIcon } from '@/lib/trading/glyphs'
 import { currencySign } from '@/lib/trading/quoteCurrency'
@@ -348,7 +349,8 @@ export function PlaceOrderDialog({
   const [formProduct, setFormProduct] = useState(initialProduct)
   const [formPrice, setFormPrice] = useState(0)
   const [formTriggerPrice, setFormTriggerPrice] = useState(0)
-  const [isSubmitting, setIsSubmitting] = useState(false)
+  // The one send path (D306): no second send after a queued or unanswered order.
+  const { submitting: isSubmitting, sent, notice, sendOnce, reset } = useBasketSubmit()
   const [isDepthExpanded, setIsDepthExpanded] = useState(false)
   const [quantityMode, setQuantityMode] = useState<'lots' | 'shares'>('lots')
   const [lotMultiplier, setLotMultiplier] = useState(1)
@@ -404,6 +406,7 @@ export function PlaceOrderDialog({
     )
   ) {
     setSeenInputs(formInputs)
+    if (open && !seenInputs?.open) reset()
     if (open) {
       setFormAction(initialAction)
       setFormQuantity(initialQuantity ?? lotSize)
@@ -497,62 +500,62 @@ export function PlaceOrderDialog({
       return
     }
 
-    setIsSubmitting(true)
-    try {
-      // Price types are now directly mapped to API values
-      // Backend accepts: MARKET, LIMIT, SL (Stop Loss Limit), SL-M (Stop Loss Market)
-      const apiPriceType = formPriceType as 'MARKET' | 'LIMIT' | 'SL' | 'SL-M'
+    // Price types are now directly mapped to API values
+    // Backend accepts: MARKET, LIMIT, SL (Stop Loss Limit), SL-M (Stop Loss Market)
+    const apiPriceType = formPriceType as 'MARKET' | 'LIMIT' | 'SL' | 'SL-M'
 
-      const order: TicketOrder = {
-        exchange: exchange_,
-        symbol,
-        action: formAction,
-        quantity: formQuantity,
-        pricetype: apiPriceType,
-        product: formProduct,
-        ...(needsPrice && { price: formPrice }),
-        ...(needsTrigger && { trigger_price: formTriggerPrice }),
-      }
+    const order: TicketOrder = {
+      exchange: exchange_,
+      symbol,
+      action: formAction,
+      quantity: formQuantity,
+      pricetype: apiPriceType,
+      product: formProduct,
+      ...(needsPrice && { price: formPrice }),
+      ...(needsTrigger && { trigger_price: formTriggerPrice }),
+    }
 
-      // A caller's own route (the chart's trade feed, which checks the mode
-      // before it posts) takes the order whole and reports by throwing.
-      if (place) {
-        const placed = await place(order)
-        onSuccess?.(placed.orderId)
-        onOpenChange(false)
-        return
-      }
-
-      if (!apiKey) throw new Error('API key not found. Please set up your API key.')
-      const response = await tradingApi.placeOrder({ apikey: apiKey, strategy, ...order })
-
-      // Response structure: { status: "success", orderid: "..." } or { status: "error", message: "..." }
-      // Note: orderid is at root level, not in data field
-      const orderid = (response as unknown as { orderid?: string }).orderid
-      if (response.status === 'success' && orderid) {
-        // Toast is shown by useSocket when WebSocket receives order update
-        onSuccess?.(orderid)
-        onOpenChange(false)
-      } else {
-        const errorMsg = response.message || 'Order placement failed'
-        showToast.error(errorMsg, 'orders')
-        onError?.(errorMsg)
-      }
-    } catch (err: unknown) {
-      // Extract error message from axios error response or fallback to error message
-      let errorMsg = 'Order placement failed'
-      if (err && typeof err === 'object') {
-        const axiosError = err as { response?: { data?: { message?: string } }; message?: string }
-        if (axiosError.response?.data?.message) {
-          errorMsg = axiosError.response.data.message
-        } else if (axiosError.message) {
-          errorMsg = axiosError.message
+    const report = (message: string) => {
+      showToast.error(message, 'orders')
+      onError?.(message)
+    }
+    const response = await sendOnce<{
+      status: string
+      mode?: string
+      message?: string
+      orderid?: string
+    }>(
+      async () => {
+        // A caller's own route (the chart's trade feed, which checks the mode
+        // before it posts) takes the order whole and reports by throwing. A
+        // throw it has not marked unknown means nothing was sent.
+        if (place) {
+          try {
+            const placed = await place(order)
+            return { status: 'success', orderid: placed.orderId }
+          } catch (e) {
+            throw Object.assign(e as Error, {
+              outcomeUnknown: (e as { outcomeUnknown?: boolean }).outcomeUnknown ?? false,
+            })
+          }
         }
-      }
-      showToast.error(errorMsg, 'orders')
-      onError?.(errorMsg)
-    } finally {
-      setIsSubmitting(false)
+        // Note: orderid is at root level, not in data field
+        return (await tradingApi.placeOrder({
+          apikey: apiKey as string,
+          strategy,
+          ...order,
+        })) as { status: string; mode?: string; message?: string; orderid?: string }
+      },
+      'Order placement failed',
+      report
+    )
+    if (!response) return
+    if (response.status === 'success' && response.orderid) {
+      // Toast is shown by useSocket when WebSocket receives order update
+      onSuccess?.(response.orderid)
+      onOpenChange(false)
+    } else {
+      report(response.message || 'Order placement failed')
     }
   }
 
@@ -900,6 +903,12 @@ export function PlaceOrderDialog({
           ) : null}
         </div>
 
+        {notice && (
+          <div role="alert" className="shrink-0 px-5 py-2 text-xs text-rose-600 max-md:px-4">
+            {notice}
+          </div>
+        )}
+
         {/* On a phone the row stands clear of the home indicator. */}
         <DialogFooter
           className={cn(
@@ -920,7 +929,7 @@ export function PlaceOrderDialog({
             variant={isBuy ? 'buy' : 'sell'}
             size="lg"
             onClick={handleSubmit}
-            disabled={!isValid() || isSubmitting}
+            disabled={!isValid() || isSubmitting || sent}
             className={cn(CONTROL_HEIGHT, 'flex-1')}
           >
             {isSubmitting ? 'Placing...' : `Place ${formAction} Order`}
