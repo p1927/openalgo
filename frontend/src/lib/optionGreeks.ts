@@ -276,6 +276,10 @@ export function legGreeks(
  * every Greek derived from it jump around. Falls back to LTP when the book is
  * missing or crossed.
  */
+export function pricedLtp(leg: { ltp: number; stale?: boolean }): number {
+  return leg.stale ? 0 : leg.ltp
+}
+
 export function priceForGreeks(
   ltp: number | undefined,
   bid: number | undefined,

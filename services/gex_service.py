@@ -9,7 +9,7 @@ Net GEX = Call GEX - Put GEX
 from typing import Any
 
 from services.oi_tracker_service import _get_nearest_futures_price
-from services.option_chain_service import get_option_chain
+from services.option_chain_service import get_option_chain, priced_ltp
 from services.option_greeks_service import calculate_greeks
 from utils.logging import get_logger
 
@@ -82,7 +82,7 @@ def get_gex_data(
             # Process CE
             if ce and ce.get("symbol"):
                 ce_oi = ce.get("oi", 0) or 0
-                ce_ltp = ce.get("ltp", 0) or 0
+                ce_ltp = priced_ltp(ce)
                 current_lotsize = ce.get("lotsize", 1) or 1
                 if lot_size is None:
                     lot_size = current_lotsize
@@ -105,7 +105,7 @@ def get_gex_data(
             # Process PE
             if pe and pe.get("symbol"):
                 pe_oi = pe.get("oi", 0) or 0
-                pe_ltp = pe.get("ltp", 0) or 0
+                pe_ltp = priced_ltp(pe)
                 current_lotsize = pe.get("lotsize", 1) or 1
                 if lot_size is None:
                     lot_size = current_lotsize

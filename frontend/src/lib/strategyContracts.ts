@@ -1,3 +1,4 @@
+import { pricedLtp } from './optionGreeks'
 import type { OptionType } from './strategyMath'
 import type { OptionChainResponse, OptionData, OptionStrike } from '@/types/option-chain'
 
@@ -92,7 +93,7 @@ export function resolveOptionContract(
     lotSize: contract.lotsize,
     tickSize: contract.tick_size,
     contractValid: true,
-    marketPrice: contract.ltp,
+    marketPrice: pricedLtp(contract),
     iv: contract.implied_volatility ?? 0,
     forwardPrice: response.forward_price ?? null,
     referenceUnderlying: response.underlying_ltp,

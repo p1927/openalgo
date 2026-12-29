@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { SymbolData } from '@/lib/MarketDataManager'
-import { chainGreeks, forwardFromParity, priceForGreeks, yearsToExpiry } from '@/lib/optionGreeks'
+import { chainGreeks, forwardFromParity, pricedLtp, priceForGreeks, yearsToExpiry } from '@/lib/optionGreeks'
 import type { OptionChainResponse, OptionStrike } from '@/types/option-chain'
 import { useMarketData } from './useMarketData'
 import { useOptionChainPolling } from './useOptionChainPolling'
@@ -53,8 +53,8 @@ function withGreeks(
   const atmRow = chain.find((row) => row.strike === polledData.atm_strike)
   const forward = forwardFromParity(
     polledData.atm_strike,
-    atmRow?.ce ? priceForGreeks(atmRow.ce.ltp, atmRow.ce.bid, atmRow.ce.ask) : 0,
-    atmRow?.pe ? priceForGreeks(atmRow.pe.ltp, atmRow.pe.bid, atmRow.pe.ask) : 0,
+    atmRow?.ce ? priceForGreeks(pricedLtp(atmRow.ce), atmRow.ce.bid, atmRow.ce.ask) : 0,
+    atmRow?.pe ? priceForGreeks(pricedLtp(atmRow.pe), atmRow.pe.bid, atmRow.pe.ask) : 0,
     underlyingLtp
   )
 
@@ -65,8 +65,8 @@ function withGreeks(
   const greeks = chainGreeks(
     chain.map((row) => ({
       strike: row.strike,
-      cePrice: row.ce ? priceForGreeks(row.ce.ltp, row.ce.bid, row.ce.ask) : 0,
-      pePrice: row.pe ? priceForGreeks(row.pe.ltp, row.pe.bid, row.pe.ask) : 0,
+      cePrice: row.ce ? priceForGreeks(pricedLtp(row.ce), row.ce.bid, row.ce.ask) : 0,
+      pePrice: row.pe ? priceForGreeks(pricedLtp(row.pe), row.pe.bid, row.pe.ask) : 0,
     })),
     forward,
     timeToExpiry,

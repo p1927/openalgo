@@ -33,6 +33,8 @@ export interface OptionStrike {
 }
 
 export interface OptionData {
+  /** Replay only: `ltp` is an earlier session's close, shown but not a price to compute from. */
+  stale?: boolean
   symbol: string
   label: string
   ltp: number
