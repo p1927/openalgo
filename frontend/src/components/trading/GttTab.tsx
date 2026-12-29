@@ -49,6 +49,8 @@ interface ModifyForm {
   // Target leg trigger + limit (OCO uses both; SINGLE may use triggerprice_tg alone).
   triggerprice_tg: number
   target: number
+  // SINGLE: the field that carries the trigger. It says which side the trigger sits on.
+  singleTrigger: 'triggerprice_sl' | 'triggerprice_tg'
 }
 
 /**
@@ -237,6 +239,12 @@ export default function GttTab({ refuse, onRows }: GttTabProps = {}) {
     // OCO legs come in ascending trigger order: [stoploss_leg, target_leg].
     const targetLeg = gtt.legs[1] ?? firstLeg
 
+    const trigger = Number(gtt.trigger_prices[0] ?? 0)
+    // Brokers report no direction: a trigger over the last price is an 'above' one.
+    const isAbove = firstLeg.direction
+      ? firstLeg.direction === 'above'
+      : gtt.last_price > 0 && trigger > gtt.last_price
+
     setModifyForm({
       trigger_type: isOco ? 'OCO' : 'SINGLE',
       action: String(firstLeg.action || '').toUpperCase(),
@@ -245,12 +253,10 @@ export default function GttTab({ refuse, onRows }: GttTabProps = {}) {
       quantity: Number(firstLeg.quantity) || 0,
       price: Number(firstLeg.price) || 0,
       // OCO legs come in ascending trigger order: [stoploss_leg, target_leg].
-      // SINGLE: only one of triggerprice_sl/triggerprice_tg is used (heuristic: index 0).
-      triggerprice_sl: isOco
-        ? Number(gtt.trigger_prices[0] ?? 0)
-        : Number(gtt.trigger_prices[0] ?? 0),
+      singleTrigger: isAbove ? 'triggerprice_tg' : 'triggerprice_sl',
+      triggerprice_sl: !isOco && isAbove ? 0 : trigger,
       stoploss: isOco ? Number(firstLeg.price) || 0 : 0,
-      triggerprice_tg: isOco ? Number(gtt.trigger_prices[1] ?? 0) : 0,
+      triggerprice_tg: isOco ? Number(gtt.trigger_prices[1] ?? 0) : isAbove ? trigger : 0,
       target: isOco ? Number(targetLeg.price) || 0 : 0,
     })
     setModifyOpen(true)
@@ -664,11 +670,11 @@ export default function GttTab({ refuse, onRows }: GttTabProps = {}) {
                           type="number"
                           step="0.05"
                           className={FIELD_INPUT}
-                          value={modifyForm.triggerprice_sl}
+                          value={modifyForm[modifyForm.singleTrigger]}
                           onChange={(e) =>
                             setModifyForm({
                               ...modifyForm,
-                              triggerprice_sl: parseFloat(e.target.value) || 0,
+                              [modifyForm.singleTrigger]: parseFloat(e.target.value) || 0,
                             })
                           }
                         />

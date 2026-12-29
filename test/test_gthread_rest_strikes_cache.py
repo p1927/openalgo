@@ -44,6 +44,7 @@ REPO = Path(__file__).resolve().parents[1]
 class _Row:
     def __init__(self, strike):
         self.strike = strike
+        self.symbol = self.token = str(strike)  # the query also reads the contract
 
 
 class _FakeQuery:
@@ -307,6 +308,7 @@ def test_greenlets_and_a_real_thread_share_the_cache_under_eventlet(tmp_path):
         class Row:
             def __init__(self, strike):
                 self.strike = strike
+                self.symbol = self.token = str(strike)  # the query also reads the contract
 
         class Q:
             def filter(self, *a, **k): return self

@@ -744,6 +744,8 @@ class TestOrderbookContract:
 
         assert isinstance(entry["trigger_prices"], list)
         assert entry["trigger_prices"] == [95.0, 110.0]
+        # The GTT tab keeps each trigger on the side the book says it is on.
+        assert [leg["direction"] for leg in entry["legs"]] == ["below", "above"]
 
     def test_cancelled_gtts_are_hidden_by_default(self, clean_gtt_user):
         mgr = GTTManager(GTT_TEST_USER)
@@ -919,6 +921,25 @@ class TestModifyImmutability:
         mgr, trigger_id = self._placed()
         payload = _single_gtt(trigger=90.0, price=90.0)
         assert mgr.modify_gtt(trigger_id, payload)[0] is True
+
+
+class TestModifyAcrossTheMarket:
+    @pytest.mark.parametrize(
+        "trigger,ltp,direction",
+        [(110.0, 100, "above"), (95.0, 90, "below")],  # moved across; then unmoved
+    )
+    def test_a_moved_trigger_takes_the_side_of_the_price(
+        self, clean_gtt_user, trigger, ltp, direction
+    ):
+        from database.sandbox_db import SandboxGTTLeg
+
+        mgr = GTTManager(GTT_TEST_USER)
+        ok, response, _ = mgr.place_gtt(_single_gtt(trigger=95.0), last_price=100)
+        assert ok, response
+        trigger_id = response["trigger_id"]
+        assert mgr.modify_gtt(trigger_id, _single_gtt(trigger=trigger), last_price=ltp)[0]
+        leg = SandboxGTTLeg.query.filter_by(gtt_id=trigger_id).one()
+        assert leg.trigger_direction == direction
 
 
 class TestTimezoneAwareExpiry:
