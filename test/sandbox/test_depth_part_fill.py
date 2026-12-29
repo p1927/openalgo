@@ -1,5 +1,7 @@
 """Paper takes what real depth holds, level by level, and leaves the rest pending (Trade D679)."""
 
+import sys
+import types
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -196,6 +198,13 @@ def test_nothing_fills_when_nobody_is_on_the_other_side(market):
 
 def test_the_simulator_depth_is_marked_as_made_up(monkeypatch):
     from broker.stock_simulator.api.data import BrokerData
+
+    # The made-up book takes its spread from Trade, which this repository's CI has no checkout of.
+    quotes = types.ModuleType("trade_integrations.stock_simulator.quotes")
+    quotes.tick_bid_ask = lambda ltp: (ltp - 0.05, ltp + 0.05)
+    for name in ("trade_integrations", "trade_integrations.stock_simulator"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, quotes.__name__, quotes)
 
     broker = BrokerData.__new__(BrokerData)
     monkeypatch.setattr(

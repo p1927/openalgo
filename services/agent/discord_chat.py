@@ -44,7 +44,7 @@ from services.agent import (
     media_store,
 )
 from services.agent.chat_app_commands import Command, Pressed, Reply, list_at, object_at
-from utils.logging import get_logger
+from utils.logging import get_logger, redact_outbound
 
 logger = get_logger(__name__)
 
@@ -210,6 +210,8 @@ class DiscordMessenger:
         if not self._may_send(what):
             return None
         url = f"{API_BASE}{path}"
+        if "json" in request:
+            request["json"] = redact_outbound(request["json"])
         try:
             response = self._client.post(url, headers=_headers(token), **request)
             if response.status_code == 429:
@@ -259,7 +261,7 @@ class DiscordMessenger:
         sent = self._send(
             f"/channels/{self.channel}/messages",
             "media",
-            data={"payload_json": json.dumps(body)},
+            data={"payload_json": json.dumps(redact_outbound(body))},
             files={"files[0]": (media.path.name, data, media.mime)},
             timeout=UPLOAD_TIMEOUT_S,
         )
@@ -383,7 +385,7 @@ def _answer(url: str, method: str, body: Mapping[str, Any]) -> bool:
             method,
             url,
             json={
-                **body,
+                **redact_outbound(dict(body)),
                 "allowed_mentions": NO_MENTIONS,
                 "flags": int(body.get("flags", 0)) | SUPPRESS_EMBEDS,
             },

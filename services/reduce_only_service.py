@@ -480,7 +480,8 @@ def name_stops_after_partial(
     """A sliced exit of which only some may have gone leaves stops sized for the whole position.
 
     Added to ``message``: it is what every caller shows for a failure (D696)."""
-    if not partly_sent(response):
+    # A LIMIT or stop order sent in slices closed nothing yet: its slices are what rests.
+    if not partly_sent(response) or _text(order.get("pricetype") or "MARKET") != "MARKET":
         return
     warning = leftover_stops(
         api_key, auth_token, broker, analyze,
@@ -739,9 +740,16 @@ def send_reduce_only(
             need[_leg_key(order)] = need.get(_leg_key(order), 0.0) + float(order["quantity"])
         sent = _sent_ids(response)
         warning = ""
+        rows = response.get("results") or []
         for key, quantity in need.items():
+            of_leg = [r for r in rows if isinstance(r, dict) and _text(r.get("symbol")) == key[0]]
+            failed = [r for r in of_leg if r.get("status") == "error" and not r.get("not_sent")]
             left = measured[key][0] - quantity
-            partial = {"side": key[3], "remaining": left} if left > 1e-9 else {}
+            partial: dict[str, Any] = {"side": key[3], "remaining": left} if left > 1e-9 else {}
+            if failed:  # a refused leg sold nothing; with any other doubt, never say "cancel it"
+                if len(failed) == len(of_leg) and not any(r.get("outcome_unknown") for r in failed):
+                    continue
+                partial = {"partial": True}
             warning += leftover_stops(
                 api_key, auth_token, broker, analyze, *key[:3], sent=sent, **partial
             )

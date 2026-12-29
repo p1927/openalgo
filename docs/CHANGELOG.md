@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Paper: order faults
+
+- **Two resting delivery (CNC) sells of the same shares no longer both fill**:
+  the second is rejected when its price comes, instead of leaving a delivery
+  short with no margin.
+
 ### Typed quantities stay as typed, and failures say why
 
 - **A number box no longer rewrites what you are typing**: an emptied box plus
