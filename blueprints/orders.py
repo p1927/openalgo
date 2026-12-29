@@ -6,12 +6,14 @@ from contextlib import nullcontext
 from importlib import import_module
 
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, session, url_for
+from marshmallow import ValidationError
 
 from database.auth_db import get_api_key_for_tradingview, get_auth_token
 from database.settings_db import get_analyze_mode, paper_trading
 from database.strategy_book_db import LIVE, SANDBOX, BookMode, StrategyBookUnavailable
 from database.strategy_book_undecided import settle_undecided
 from limiter import limiter
+from restx_api.schemas import ModifyGTTOrderSchema
 from services.basket_order_service import _DERIVATIVE_EXCHANGES
 from services.holdings_service import get_holdings
 from services.orderbook_service import get_orderbook
@@ -931,6 +933,13 @@ def modify_gtt_order_ui():
             "stoploss": data.get("stoploss"),
             "target": data.get("target"),
         }
+
+        # One validation for both doors (REST loads the same schema); the session stands in for the key.
+        try:
+            order_data = ModifyGTTOrderSchema().load({**order_data, "apikey": "session"})
+        except ValidationError as err:
+            return jsonify({"status": "error", "message": str(err.messages)}), 400
+        order_data.pop("apikey")
 
         success, response_data, status_code = modify_gtt_order(
             order_data=order_data,

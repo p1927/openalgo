@@ -373,6 +373,7 @@ export function PlaceOrderDialog({
     data: liveData,
     isLoading: isLoadingQuotes,
     isConnected,
+    error: quoteError,
   } = useLiveQuote(symbol, exchange_, {
     enabled: open && !!symbol && !!exchange_,
     mode: 'Depth',
@@ -750,6 +751,11 @@ export function PlaceOrderDialog({
               isLoading={isLoading}
               currency={currency}
             />
+            {quoteError && (
+              <output className="text-xs text-muted-foreground">
+                No price for this contract: {quoteError}
+              </output>
+            )}
 
             {/* Market Depth Panel - only from WebSocket */}
             <MarketDepthPanel

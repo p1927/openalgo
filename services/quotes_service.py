@@ -159,6 +159,8 @@ def get_quotes_with_auth(
     except BrokerBusyError as e:
         return broker_busy_result(e, f"Quote request for {exchange}:{symbol}")
     except Exception as e:
+        if getattr(e, "status_code", None) == 404:  # the simulator has no bar for this contract
+            return False, {"status": "error", "message": str(e)}, 404
         # Check if this is a permission error
         error_msg = str(e)
         if "permission" in error_msg.lower() or "insufficient" in error_msg.lower():

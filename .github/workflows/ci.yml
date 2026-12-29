@@ -111,6 +111,8 @@ jobs:
             test/test_gthread_historify_writes.py \
             test/test_gthread_hosts_historify_jobs.py \
             test/test_rate_limits_simple.py \
+            test/test_whatsapp_late_closeall.py \
+            test/test_replay_missing_bar.py \
             test/test_logout_csrf.py test/test_auth_logout.py \
             test/test_auth_resume.py test/test_auth_upsert_multisession.py test/test_auth_broker_post.py \
             test/sandbox/test_execution_backlog.py test/test_event_bus_bounded.py \
@@ -473,11 +475,13 @@ jobs:
             test/test_removed_session_less_callbacks.py \
             test/test_replay_clock_oi_window.py \
             test/test_replay_expiry_wall_clock.py \
+            test/test_gtt_modify_ui_validation.py \
             test/test_order_quantity_validation.py \
             test/test_require_analyze_single_orders.py \
             test/test_requirements_cover_pyproject.py \
             test/test_sandbox_freeze_quantity.py \
             test/test_sandbox_routing_and_book_user.py \
+            test/test_sandbox_reserved_strategy_name.py \
             test/test_scalping_order_require_analyze.py \
             test/test_scheduler_registry_restx.py \
             test/test_scheduler_registry_service.py \

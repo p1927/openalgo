@@ -37,7 +37,12 @@ from database.token_db import get_symbol_info
 from sandbox import depth_fill, replay_range, session_boundary
 from sandbox.price_bands import circuit_locked
 from sandbox.charges import CHARGE_COLUMNS, NO_CHARGES, Charges
-from sandbox.replay_pass import end_previous_pass, held_contract_refusal, of_this_pass
+from sandbox.replay_pass import (
+    end_previous_pass,
+    held_contract_refusal,
+    is_explicit,
+    of_this_pass,
+)
 from sandbox.session_boundary import day_order_lapsed
 from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
 from services.quotes_service import get_multiquotes, get_quotes
@@ -1186,6 +1191,13 @@ class ExecutionEngine:
                 # Reopened from flat: whoever opens it owns it. A fill of the user's own into a
                 # replay's row makes the whole position theirs.
                 stamp = getattr(order, "replay_run_id", None)
+                # An ended replay pass's profit is not the reopened position's (funds keep it)
+                if (
+                    old_quantity == 0
+                    and is_explicit(position.replay_run_id)
+                    and position.replay_run_id != stamp
+                ):
+                    position.today_realized_pnl = Decimal("0.00")
                 if old_quantity == 0 or (stamp is None and final_quantity != 0):
                     position.replay_run_id = stamp
 
@@ -1198,7 +1210,7 @@ class ExecutionEngine:
                     position.pnl = Decimal("0.00")  # Reset current P&L (will be updated by MTM)
                     position.pnl_percent = Decimal("0.00")
                     # accumulated_realized_pnl stays as is from previous closed trades
-                    # today_realized_pnl: Keep current value (already reset at session boundary)
+                    # today_realized_pnl: kept (reset at session boundary, or above for an ended pass)
                     # Store the exact margin that was blocked at order placement time
                     order_margin = margin or Decimal("0.00")
                     position.margin_blocked = order_margin

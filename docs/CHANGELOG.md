@@ -19,6 +19,19 @@ fix, live in [docs/releases](releases/).
 - **Approve All sends buys first**, and leaves sell-only derivative orders
   pending after a buy that did not go through.
 
+### A replay stops at the close unless asked to start again
+
+- **The Sandbox replay panel no longer starts a replayed day over at 15:30.** It
+  stops on the close, so options expiring that day settle. Tick "Start again when
+  it ends" for the old behaviour.
+
+### Late WhatsApp close-all, and replayed contracts with no price
+
+- **A WhatsApp /closeall that arrives more than five minutes after it was sent is
+  now refused** with a reply, for example after the device was offline.
+- **Quotes and depth for a replayed contract with no price answer "not found"**
+  instead of a server error, and the order ticket says why it shows no price.
+
 ### An approval never changes between Sandbox and Live
 
 - **An order queued in the Action Center goes only to the mode it was queued

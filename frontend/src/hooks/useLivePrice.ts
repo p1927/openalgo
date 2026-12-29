@@ -288,9 +288,9 @@ export function useLivePrice<T extends PriceableItem>(
         // Total P&L = today's realized (from partial closes) + current unrealized
         calculatedPnl = todayRealizedPnl + unrealizedPnl
 
-        // P&L% based on total P&L and investment
-        const investment = Math.abs(avgPrice * qty)
-        calculatedPnlPercent = investment > 0 ? (calculatedPnl / investment) * 100 : 0
+        // P&L% is the open position's own: realized from earlier rounds is not in it
+        const investment = Math.abs(avgPrice * qty * lotSize)
+        calculatedPnlPercent = investment > 0 ? (unrealizedPnl / investment) * 100 : 0
       }
 
       return {
