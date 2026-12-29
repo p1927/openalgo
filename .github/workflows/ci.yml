@@ -403,6 +403,7 @@ jobs:
           uv run pytest \
             test/sandbox/test_expiry_reference_cache.py \
             test/sandbox/test_carried_expiry_day_margin.py \
+            test/test_eval_gate_fork_fixes.py \
             test/sandbox/test_price_bands.py \
             test/test_basket_hedge_first.py \
             test/test_close_all_square_off.py \
