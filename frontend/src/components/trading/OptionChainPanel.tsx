@@ -46,6 +46,7 @@ import {
 } from '@/components/ui/select'
 import { useMarketStatus } from '@/hooks/useMarketStatus'
 import { useOptionChainLive } from '@/hooks/useOptionChainLive'
+import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { MICRO, RULE_LINE as RULE } from '@/lib/classes'
 import { putCallRatio } from '@/lib/putCallRatio'
 import { formatRatio } from '@/lib/trading/format'
@@ -301,8 +302,10 @@ export function OptionChainPanel({ apiKey, onPick, activeSymbol }: Props) {
     }
   }, [prefs.exchange, attempt])
 
+  const replayDayChanges = useReplayDayChanges()
+
   /* ── expiries for the chosen underlying ───────────────────────────────── */
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is a deliberate re-run trigger, not a value this effect reads; Retry bumps it to refetch without changing the contract
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` and `replayDayChanges` are deliberate re-run triggers, not values this effect reads
   useEffect(() => {
     if (!prefs.underlying) return
     let alive = true
@@ -325,7 +328,7 @@ export function OptionChainPanel({ apiKey, onPick, activeSymbol }: Props) {
     return () => {
       alive = false
     }
-  }, [prefs.underlying, prefs.exchange, attempt])
+  }, [prefs.underlying, prefs.exchange, attempt, replayDayChanges])
 
   /* ── the chain itself ─────────────────────────────────────────────────── */
   /**

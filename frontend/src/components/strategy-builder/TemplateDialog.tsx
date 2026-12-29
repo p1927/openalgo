@@ -10,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { BareNumberInput } from '@/components/ui/input'
 import {
   Select,
   SelectContent,
@@ -308,8 +309,7 @@ export function TemplateDialog({
                 >
                   <Minus className="mx-auto size-3.5" />
                 </button>
-                <input
-                  type="number"
+                <BareNumberInput
                   aria-label="Strategy lot quantity"
                   min={1}
                   value={lots}

@@ -3,6 +3,7 @@ import os
 import threading
 import time
 import urllib.parse
+from types import SimpleNamespace
 
 import httpx
 
@@ -18,7 +19,8 @@ from broker.paytm.mapping.transform_data import (
     transform_modify_order_data,
 )
 from database.auth_db import get_auth_token
-from database.token_db import get_br_symbol, get_oa_symbol, get_token
+from database.token_db import get_br_symbol, get_oa_symbol, get_symbol, get_token
+from utils.freeze_slices import place_exit, place_native_exit
 from utils.httpx_client import get_httpx_client, request_may_have_been_sent
 from utils.logging import get_logger
 from utils.position_read import (
@@ -453,7 +455,7 @@ def place_smartorder_api(data, auth):
             action = data["action"]
             quantity = data["quantity"]
             logger.debug(f"Action: {action}, Quantity: {quantity}")
-            res, response, orderid = place_order_api(data, AUTH_TOKEN)
+            res, response, orderid = place_exit(place_order_api, data, AUTH_TOKEN, current_position)
             _invalidate_position_cache(AUTH_TOKEN)
             logger.debug(f"Response: {response}")
 
@@ -500,7 +502,7 @@ def place_smartorder_api(data, auth):
 
             logger.debug(f"Placing smart order: {order_data}")
             # Place the order
-            res, response, orderid = place_order_api(order_data, auth)
+            res, response, orderid = place_exit(place_order_api, order_data, auth, current_position)
             _invalidate_position_cache(AUTH_TOKEN)
             logger.debug(f"Smart order response: {response}")
             logger.debug(f"Smart order ID: {orderid}")
@@ -604,12 +606,26 @@ def close_all_positions(current_api_key, auth):
 
             logger.debug(f"Placing Order: {order_payload}")
 
-            # Place the order directly without transform
-            response = get_api_response(
-                endpoint="/orders/v1/place/regular",
-                auth=AUTH_TOKEN,
-                method="POST",
-                payload=json.dumps(order_payload),
+            # Place the order directly without transform; place_exit slices it above the freeze
+            # quantity, which is looked up by the OpenAlgo symbol.
+            oa_exchange = {"NSE": "NFO", "BSE": "BFO"}.get(pos_exchange, pos_exchange) if is_derivative else pos_exchange
+
+            def place(payload, auth):
+                answer = get_api_response(
+                    endpoint="/orders/v1/place/regular",
+                    auth=auth,
+                    method="POST",
+                    payload=json.dumps(payload),
+                )
+                placed = answer.get("status") == "success"
+                order_no = (answer.get("data") or [{}])[0].get("order_no", "unknown") if placed else None
+                return SimpleNamespace(status=200 if placed else 500), answer, order_no
+
+            _, response, _ = place_native_exit(
+                place, order_payload, AUTH_TOKEN, "quantity",
+                symbol=get_symbol(token=pos_security_id, exchange=oa_exchange),
+                exchange=oa_exchange,
+                action=action,
             )
             book.sent(response.get("status") == "success")
 

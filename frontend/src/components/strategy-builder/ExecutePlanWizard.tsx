@@ -143,17 +143,26 @@ export function ExecutePlanWizard({
     return px > 0 ? px * stockOrder.quantity : null
   }, [planKind, stockOrder])
 
+  // A fresh open (or another plan) starts over. The wizard's own state is reset while rendering, so
+  // no frame shows the last run; the basket's send lock holds refs, so it is reset in an effect.
+  const openFor = open ? `${planKind}:${planName}` : null
+  const [shownFor, setShownFor] = useState(openFor)
+  if (openFor !== shownFor) {
+    setShownFor(openFor)
+    if (openFor !== null) {
+      setIdx(0)
+      setMarginRequired(null)
+      setMarginChecked(false)
+      setAvailableCash(null)
+      setFundsChecked(false)
+      setConfirmedIn(null)
+      setStockResults(null)
+    }
+  }
+
   useEffect(() => {
-    if (!open) return
-    setIdx(0)
-    setMarginRequired(null)
-    setMarginChecked(false)
-    setAvailableCash(null)
-    setFundsChecked(false)
-    setConfirmedIn(null)
-    setStockResults(null)
-    resetBasket()
-  }, [open, planName, planKind, resetBasket])
+    if (openFor !== null) resetBasket()
+  }, [openFor, resetBasket])
 
   // The margin question is contracts and quantities only. Held as one string, so a live price tick (which
   // hands the wizard a new legs array several times a second) does not ask the broker again.
@@ -497,6 +506,7 @@ export function ExecutePlanWizard({
               )}
               {results.map((r, i) => (
                 <div
+                  // react-doctor-disable-next-line react-doctor/no-array-index-as-key -- one send's replies are set once in send order, rows hold no state, and two legs can share a symbol
                   key={i}
                   className={cn(
                     'flex items-center gap-2 rounded border px-3 py-2 text-xs',

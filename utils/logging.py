@@ -11,6 +11,8 @@ from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 from typing import Optional
 
+from werkzeug.wsgi import ClosingIterator
+
 from utils import real_threading as _real_threading
 from utils.url_redaction import redact_url_credentials
 
@@ -238,7 +240,11 @@ def redact_text(text: str) -> str:
     return text
 
 
-_ERROR_PROSE_KEYS = frozenset({"message", "detail", "reason"})
+_ERROR_PROSE_KEYS = frozenset({"message", "detail", "reason", "text"})
+#: An object whose ``status``/``type``/``level``... says it failed: event payloads are shaped this way.
+_FAILED_KEYS = ("status", "type", "level", "severity")
+_FAILED_VALUES = ("error", "failed")
+_MAYBE_ERROR = re.compile(r"err|fail", re.IGNORECASE)  # cheap skip for the frames that carry no error
 
 
 def _redact_error_strings(node, tainted: bool):
@@ -250,7 +256,7 @@ def _redact_error_strings(node, tainted: bool):
         return [_redact_error_strings(item, tainted) for item in node]
     if not isinstance(node, dict):
         return node
-    failed = node.get("status") == "error"
+    failed = any(node.get(k) in _FAILED_VALUES for k in _FAILED_KEYS)
     out = {}
     for key, value in node.items():
         mine = (
@@ -268,12 +274,78 @@ def _redact_error_strings(node, tainted: bool):
     return out
 
 
-def redact_error_response(response):
-    """Flask ``after_request``: the one place error responses are redacted, so no route has to.
+def _is_error_name(name: str) -> bool:
+    return "error" in name or name.endswith("failed")
 
-    Covers error statuses and JSON error fields of 2xx answers. Not covered: streams and SocketIO events.
+
+def redact_event(event: str, payload):
+    """A Socket.IO payload with its error text redacted, by the rule for a 2xx body; an error-named
+    event is redacted whole."""
+    return _redact_error_strings(payload, _is_error_name(event.lower()))
+
+
+def redact_frame(text: str, *, tainted: bool = False) -> str:
+    """One websocket text frame or SSE data payload with its error text redacted. The same object when
+    nothing changes."""
+    if not tainted and not _MAYBE_ERROR.search(text):
+        return text
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return redact_text(text) if tainted else text
+    cleaned = _redact_error_strings(data, tainted)
+    return text if cleaned == data else json.dumps(cleaned)
+
+
+_SSE_BOUNDARY = re.compile(r"(\r\n\r\n|\n\n|\r\r)")
+
+
+def _redact_sse_event(block: str) -> str:
+    lines = block.splitlines()
+    name, data, at = "", [], None
+    for i, line in enumerate(lines):
+        field, _, value = line.partition(":")
+        value = value.removeprefix(" ")
+        if field == "event":
+            name = value.lower()
+        elif field == "data":
+            at = i if at is None else at
+            data.append(value)
+    if at is None:
+        return block
+    payload = "\n".join(data)
+    masked = redact_frame(payload, tainted=_is_error_name(name))
+    if masked == payload:
+        return block
+    rest = [line for line in lines[at:] if line.partition(":")[0] != "data"]
+    return "\n".join([*lines[:at], *(f"data: {part}" for part in masked.split("\n")), *rest])
+
+
+def _redact_event_stream(chunks):
+    """The stream event by event, holding back only the unfinished one (a client cannot act on it
+    before its blank line anyway)."""
+    held = ""
+    for chunk in chunks:
+        parts = _SSE_BOUNDARY.split(held + (chunk.decode("utf-8", "replace") if isinstance(chunk, bytes) else chunk))
+        held = parts.pop()
+        if parts:
+            yield "".join(part if i % 2 else _redact_sse_event(part) for i, part in enumerate(parts))
+    if held:
+        yield _redact_sse_event(held)
+
+
+def redact_error_response(response):
+    """Flask ``after_request``: the one place error text in responses is redacted, so no route has to.
+
+    Covers error statuses, JSON error fields of 2xx answers and event streams. Socket.IO events pass
+    :func:`redact_event` (``extensions.py``) and the websocket proxy's frames :func:`redact_frame`.
     """
     failed = response.status_code >= 400
+    if response.mimetype == "text/event-stream" and response.is_streamed:
+        source = response.response
+        close = getattr(source, "close", None)  # the follower's ticket and cleanup
+        response.response = ClosingIterator(_redact_event_stream(source), [close] if close else [])
+        return response
     if response.direct_passthrough or response.is_streamed or not (failed or response.is_json):
         return response
     body = response.get_data()

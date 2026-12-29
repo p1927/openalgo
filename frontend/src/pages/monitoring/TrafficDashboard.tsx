@@ -142,7 +142,7 @@ export default function TrafficDashboard() {
 
   const handleExport = () => {
     // Open export URL in new tab
-    window.open(`${API_BASE_URL}/traffic/export`, '_blank')
+    window.open(`${API_BASE_URL}/traffic/export`, '_blank', 'noopener,noreferrer')
   }
 
   const filteredLogs = logs.filter((log) => {

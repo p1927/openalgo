@@ -677,8 +677,31 @@ def close_position():
             "position_size": "0",  # Setting to 0 to close the position
         }
 
+        def log_failed_exit(message, response_data):
+            """A refused, partly sent or unanswered Exit belongs in the API log, as placesmartorder's does."""
+            api_key = get_api_key_for_tradingview(login_username)
+            if not api_key:
+                return
+            from events import OrderFailedEvent
+            from utils.event_bus import bus
+
+            bus.publish(OrderFailedEvent(
+                mode="live",
+                api_type="closeposition",
+                symbol=symbol,
+                exchange=exchange,
+                request_data={**order_data, "api_type": "closeposition"},
+                response_data=response_data,
+                api_key=api_key,
+                error_message=message,
+            ))
+
         # Call the broker API directly
-        res, response, orderid = place_smartorder_api(order_data, auth_token)
+        try:
+            res, response, orderid = place_smartorder_api(order_data, auth_token)
+        except Exception as e:
+            log_failed_exit(str(e), {"status": "error", "message": str(e)})
+            raise
 
         # Format the response based on presence of orderid and broker's response
         if orderid:
@@ -731,6 +754,9 @@ def close_position():
                 status_code = res.status  # Use broker's HTTP error code if available
             else:
                 status_code = 400  # Default to Bad Request
+            # "success" without an order id is "nothing to close", not a failure.
+            if not (response and response.get("status") == "success"):
+                log_failed_exit(response_data["message"], response_data)
 
         return jsonify(response_data), status_code
 
@@ -1533,12 +1559,11 @@ def approve_all_pending_orders():
             "from another screen and not sent again"
         )
 
-    # The page shows only ``message``: a refused close says why, and what to cancel, only here.
-    for failed in failed_executions:
-        if str(failed["error"]).startswith(
-            ("Exit not sent:", "Left pending:", "Expired:", "Not sent:")
-        ):
-            message += f". Order {failed['order_id']}: {failed['error']}"
+    # The page shows only ``message``, so every failure says why here; a long batch is capped.
+    for failed in failed_executions[:5]:
+        message += f". Order {failed['order_id']}: {str(failed['error']).rstrip('.')}"
+    if len(failed_executions) > 5:
+        message += f". {len(failed_executions) - 5} more failed: see each order in the Action Center"
 
     result = {
         "status": status,
