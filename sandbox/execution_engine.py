@@ -727,13 +727,21 @@ class ExecutionEngine:
         fill opens now (and give back what it no longer needs). Staged: it commits with the fill.
         Returns why it cannot, else None.
         """
+        from sandbox.order_manager import OrderManager
+
+        manager = OrderManager(order.user_id)
+        # A resting LIMIT or stop does not set its shares aside: an earlier sell may have taken them.
+        if order.action == "SELL" and order.product == "CNC":
+            short = manager._cnc_sell_rejection(
+                order.symbol, order.exchange, order.product,
+                order.quantity if pending is None else pending, order.orderid,
+            )
+            if short:
+                return short
         # NULL is an explicit zero reservation; 0.00 marks a migrated legacy row, left as it is.
         held = order.margin_blocked
         if held is not None and held == 0:
             return None
-        from sandbox.order_manager import OrderManager
-
-        manager = OrderManager(order.user_id)
         basis = order.trigger_price if order.price_type in ("SL", "SL-M") else order.price
         needed, message = manager._margin_to_block(
             order.symbol, order.exchange, order.action, order.product,

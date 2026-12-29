@@ -49,7 +49,7 @@ from events.alert_events import AlertRaisedEvent
 from services.alerts.channels.base import TEST_MESSAGE, AlertChannel, ChannelStatus, DeliveryResult
 from services.alerts.formatting import AlertMessage, build_message
 from services.alerts.settings import settings_for
-from utils.logging import get_logger
+from utils.logging import get_logger, redact_outbound
 
 logger = get_logger(__name__)
 
@@ -249,7 +249,7 @@ class WebhookChannel(AlertChannel):
         try:
             response = get_httpx_client().post(
                 url,
-                json=self.payload(text),
+                json=self.payload(redact_outbound(text)),
                 timeout=TIMEOUT_SECONDS,
                 follow_redirects=False,
             )

@@ -32,7 +32,7 @@ from services.alerts.formatting import (
     order_title,
     split_outcome,
 )
-from utils.logging import get_logger
+from utils.logging import get_logger, redact_outbound
 
 logger = get_logger(__name__)
 
@@ -338,7 +338,7 @@ class TelegramAlertService:
                 "parse_mode": "Markdown",
             }
 
-            resp = _http_client.post(url, json=payload)
+            resp = _http_client.post(url, json=redact_outbound(payload))
 
             if resp.status_code == 200:
                 logger.info(f"Telegram notification sent to {telegram_id}")
@@ -351,7 +351,7 @@ class TelegramAlertService:
                     f"Telegram Markdown parse error, retrying as plain text: {resp.text}"
                 )
                 payload.pop("parse_mode")
-                resp = _http_client.post(url, json=payload)
+                resp = _http_client.post(url, json=redact_outbound(payload))
                 if resp.status_code == 200:
                     logger.info(f"Telegram notification sent (plain text) to {telegram_id}")
                     return True
@@ -385,7 +385,7 @@ class TelegramAlertService:
                     mark_notification_sent(queued["id"], False, "expired")
                     continue
                 payload = {"chat_id": telegram_id, "text": queued["message"]}
-                if _http_client.post(url, json=payload).status_code != 200:
+                if _http_client.post(url, json=redact_outbound(payload)).status_code != 200:
                     return
                 mark_notification_sent(queued["id"], True)
         except Exception:
