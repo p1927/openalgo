@@ -601,8 +601,8 @@ class PositionManager:
     def get_open_positions(self, update_mtm=True):
         """
         Get all open positions for the user
-        - After session expiry, only NRML positions carry forward
-        - MIS and CNC positions are settled at session expiry
+        - After session expiry, open NRML and MIS positions stay listed
+        - CNC positions are settled into holdings
 
         Args:
             update_mtm: bool - Whether to update MTM with live prices
@@ -694,9 +694,11 @@ class PositionManager:
                     # Skip old closed positions with corrupted updated_at
                 # If position was updated before last session expiry, only include NRML with non-zero quantity
                 # (and a replay's CNC position, which never settles into holdings)
-                elif (position.product == "NRML" or is_explicit(position.replay_run_id)) and position.quantity:
+                # An MIS row still open is one the square-off could not fill (D701): it holds margin, so it
+                # is listed however old it is.
+                elif (position.product in ("NRML", "MIS") or is_explicit(position.replay_run_id)) and position.quantity:
                     positions.append(position)
-                # Skip MIS and CNC positions from previous session
+                # Skip CNC positions from previous session
 
             # Check for and auto-close expired F&O contracts
             # This handles NRML positions where the contract has expired
