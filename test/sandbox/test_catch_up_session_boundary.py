@@ -172,7 +172,7 @@ def test_reopened_mis_position_survives_catch_up():
     _clear_test_user(user_id)
 
 
-def test_overnight_mis_position_is_settled_on_catch_up():
+def test_overnight_mis_position_is_settled_on_catch_up(monkeypatch):
     """Genuine overnight MIS: non-zero qty and updated_at before session boundary."""
     from database.sandbox_db import SandboxPositions
     from sandbox.catch_up_processor import catch_up_mis_squareoff
@@ -192,12 +192,19 @@ def test_overnight_mis_position_is_settled_on_catch_up():
         updated_at=last_session_expiry - timedelta(hours=6),
     )
 
+    told = []  # no order event: the strategy book hears of this close only if told
+    monkeypatch.setattr(
+        "sandbox.position_manager.tell_strategy_book",
+        lambda p, quantity, price: told.append((p.symbol, quantity, price)),
+    )
+
     catch_up_mis_squareoff()
 
     refreshed = SandboxPositions.query.filter_by(id=position.id).first()
     assert refreshed is not None
     assert refreshed.quantity == 0
     assert refreshed.today_realized_pnl == Decimal("0.00")
+    assert ("RELIANCE", -25, Decimal("200")) in told
 
     _clear_test_user(user_id)
 
