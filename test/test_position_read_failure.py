@@ -1276,12 +1276,13 @@ class _Exploding(dict):
 
 def test_position_book_page_still_shows_an_empty_book_on_failure(harness):
     """The strict reads are for the smart order only: the plugins' own get_positions
-    keep answering the position book page exactly as before."""
+    keep answering the position book page exactly as before. IndMoney is the exception: a
+    failed read is an error there, never an empty book."""
     h = harness("fivepaisa", "exception")
     assert h.module.get_positions("token") == {"body": {"NetPositionDetail": []}}
 
     h = harness("indmoney", "error_status")
-    assert h.module.get_positions("token", include_ltp=False) == []
+    assert h.module.get_positions("token", include_ltp=False)["status"] == "error"
 
     h = harness("deltaexchange", "error_status")
     assert h.module.get_positions("token") == []

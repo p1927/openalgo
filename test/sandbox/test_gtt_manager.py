@@ -951,6 +951,24 @@ class TestModifyAcrossTheMarket:
         leg = SandboxGTTLeg.query.filter_by(gtt_id=trigger_id).one()
         assert leg.trigger_direction == direction
 
+    def test_the_modify_service_hands_the_quote_to_the_sandbox(self, monkeypatch):
+        from services import modify_gtt_order_service as service
+        from services import place_gtt_order_service, sandbox_service
+
+        seen = []
+        monkeypatch.setattr(service, "get_analyze_mode", lambda: True)
+        monkeypatch.setattr(service.bus, "publish", lambda event: None)
+        monkeypatch.setattr(
+            place_gtt_order_service, "_fetch_last_price_for_sandbox", lambda *a: 100.0
+        )
+        monkeypatch.setattr(
+            sandbox_service,
+            "sandbox_modify_gtt_order",
+            lambda *args: seen.append(args[-1]) or (True, {"status": "success"}, 200),
+        )
+        service.modify_gtt_order_with_auth({"trigger_id": "t"}, "", "", {"apikey": "k"})
+        assert seen == [100.0]
+
 
 class TestTimezoneAwareExpiry:
     def test_offset_is_converted_not_ignored(self):

@@ -26,6 +26,7 @@ from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
     PositionReadError,
+    position_read_failed_message,
     read_position_book,
     refuse_smart_order_on_read_failure,
     says_no_positions,
@@ -140,7 +141,7 @@ def get_order_book(auth):
         raise  # never sent: [] would read as "no orders" (cancel all would do nothing and say so)
     except Exception as e:
         logger.error(f"Exception in get_order_book: {e}")
-        return []
+        return {"status": "error", "message": f"Could not read the order book: {e}"}
 
 
 def get_trade_book(auth):
@@ -333,11 +334,11 @@ def get_positions(auth, include_ltp=True, strict=False):
         include_ltp: Attach live prices so the position book can show market
             value and MTM. Skipped on the smart-order path, which only needs
             net quantity and should not pay for an extra quote round trip.
-        strict: Report a query that failed instead of leaving its rows out.
-            The position book leaves them out; the smart order passes True,
-            because a missing row reads as flat. The rows come back as a
-            _PositionRows naming the segments that failed, and a read in which
-            no segment worked raises PositionReadError.
+        strict: A failed query never reads as flat. Without strict (the
+            position book) any failure answers {"status": "error"}. With it
+            (the smart order, close all) the rows come back as a _PositionRows
+            naming the segments that failed, and a read in which no segment
+            worked raises PositionReadError.
     """
     try:
         all_positions = []
@@ -361,7 +362,7 @@ def get_positions(auth, include_ltp=True, strict=False):
             # Debug: Log the actual API response to understand the structure
             logger.debug(f"Positions API response for {query}: {result}")
 
-            if strict and _position_query_failed(result):
+            if _position_query_failed(result):
                 failed_segments.add(query["segment"])
                 failures.append(f"{query}: {str(result)[:200]}")
                 continue
@@ -398,6 +399,9 @@ def get_positions(auth, include_ltp=True, strict=False):
 
         if failed_segments:
             detail = "; ".join(failures)
+            if not strict:
+                logger.error(f"IndMoney position book not read: {detail}")
+                return {"status": "error", "message": position_read_failed_message("indmoney")}
             if failed_segments >= set(_SEGMENT_BY_EXCHANGE.values()):
                 raise PositionReadError("indmoney", detail)
             logger.warning(
@@ -418,7 +422,7 @@ def get_positions(auth, include_ltp=True, strict=False):
         logger.error(f"Exception in get_positions: {e}")
         if strict:
             raise
-        return []
+        return {"status": "error", "message": position_read_failed_message("indmoney")}
 
 
 def _position_query_failed(result):
@@ -516,6 +520,7 @@ def get_open_position(tradingsymbol, exchange, product, auth):
     # Resolve the reliable security_id (token) for the requested symbol before
     # converting to broker symbol format for the fallback name match.
     target_token = str(get_token(tradingsymbol, exchange) or "")
+    target_product = map_product_type(product)  # IndMoney's word: MARGIN / INTRADAY / CNC
     tradingsymbol = get_br_symbol(tradingsymbol, exchange)
     positions_response = _get_cached_positions(auth)
     failed_segments = getattr(positions_response, "failed_segments", frozenset())
@@ -565,12 +570,19 @@ def get_open_position(tradingsymbol, exchange, product, auth):
             # but matched a BFO position against a BSE request and vice versa.
             position_exchange = _position_exchange(position)
 
+            # The same contract held under another product is another position: an MIS
+            # exit must never be sized from the NRML quantity.
+            position_product = position.get("query_product") or position.get("product", "")
+            if str(position_product).upper() != target_product:
+                continue
+
             # Prefer a reliable security_id match; fall back to symbol match
             token_match = target_token and position_token == target_token
             symbol_match = position_symbol == tradingsymbol
             if (token_match or symbol_match) and position_exchange == str(exchange).upper():
                 net_qty = str(position_qty)
-                break  # Return the first match
+                if str(net_qty).strip() not in ("0", "0.0"):
+                    break  # a closed (zero) row must not hide an open one
 
     return net_qty
 
