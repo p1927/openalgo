@@ -1,7 +1,8 @@
 """Fork (Trade, sidecar): a queued entry is withdrawn, unsent, once its ``expires_at`` has passed.
 
 Only a caller queuing an order that opens risk stamps ``expires_at``; an order without it waits
-forever, as before. A stamped row still stays pending, whole (never leg by leg), when it may close
+forever, as before. An approved stamped row is also not sent once its Trade agent is stopped,
+paused or halted (:func:`refuse_if_barred`). A stamped row still stays pending, whole (never leg by leg), when it may close
 or protect something, or when that cannot be ruled out because the account cannot be read:
 
 * a leg or the request says it only closes (``reduce_only`` and friends), or is a stop order;
@@ -79,6 +80,36 @@ def expire_if_due(order_id: int, user_id: str) -> str | None:
     return reason
 
 
+def refuse_if_barred(order_id: int, data: dict, user_id: str) -> str | None:
+    """Why an approved entry must not be sent: its Trade agent was stopped, paused or halted and the
+    approval beat Trade's withdraw request. Asked as the order is sent. Only a stamped (opening) order
+    is ever refused, never one that closes or hedges; a Trade state that cannot be read refuses
+    nothing."""
+    if not data.get("expires_at") or _says_it_closes(data):
+        return None
+    try:
+        reason = _agent_refusal(order_id, str(data.get("strategy") or ""))
+        if reason is None:
+            return None
+        if all(_side(leg) == "BUY" for leg in _legs(data)):
+            return None if _may_protect(data, user_id, order_id) else reason
+        # With a sell that opens it is no mere hedge: only a leg closing a held position lets it go.
+        return None if _closes_held(data, _positions_of(data, user_id)) else reason
+    except Exception:
+        logger.exception(f"Could not check whether pending order {order_id} may still open")
+        return None
+
+
+def _agent_refusal(order_id: int, strategy: str) -> str | None:
+    """Trade's own reading (``queued_orders.approval_refusal``) for the order it queued."""
+    from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
+
+    ensure_trade_integrations_path()
+    from nautilus_openalgo_bridge.queued_orders import approval_refusal
+
+    return approval_refusal(order_id, strategy)
+
+
 def _expired_at(data: dict) -> datetime | None:
     """The passed expiry of a stamped order; None when unstamped, still open, or unreadable."""
     stamp = data.get("expires_at")
@@ -139,20 +170,44 @@ def _positions_of(data: dict, user_id: str) -> list[tuple[str, str, float]]:
 
 
 def _working_sells(data: dict, user_id: str) -> list[dict]:
-    """SELL orders the position book does not show yet: unfinished at the broker, or filled with no
-    position row for the contract (the books are read apart). Raises when unread."""
+    """SELL orders the position book does not show yet: unfinished at the broker, or filled (in part
+    too) with no position row for the contract, or a flat one its filled buys do not account for.
+    The order book is read before the positions. Raises when unread."""
     from services.reduce_only_service import _DONE, _FAILED, _orders
 
-    listed = {(symbol, exchange) for symbol, exchange, _q in _positions_of(data, user_id)}
+    orders = _orders(*_venue(data, user_id))
+    positions = _positions_of(data, user_id)
+    listed = {(symbol, exchange) for symbol, exchange, _q in positions}
+    held = {(symbol, exchange) for symbol, exchange, q in positions if q}
+
+    def key(row: dict) -> tuple[str, str]:
+        return str(row.get("symbol") or "").upper(), str(row.get("exchange") or "").upper()
+
+    def status(row: dict) -> str:
+        return str(row.get("order_status") or row.get("status") or "").lower()
+
+    def filled(row: dict) -> float:
+        quantity = row.get("filled_quantity")
+        if quantity is None and status(row) in _DONE - _FAILED:
+            quantity = row.get("quantity")
+        return float(quantity or 0)
+
+    def total(contract: tuple[str, str], side: str) -> float:
+        return sum(filled(r) for r in orders if _side(r) == side and key(r) == contract)
 
     def unshown(row: dict) -> bool:
-        status = str(row.get("order_status") or row.get("status") or "").lower()
-        if status not in _DONE:
+        if status(row) not in _DONE:
             return True
-        key = (str(row.get("symbol") or "").upper(), str(row.get("exchange") or "").upper())
-        return status not in _FAILED and key not in listed
+        if status(row) in _FAILED and not filled(row):
+            return False
+        contract = key(row)
+        if contract not in listed:
+            return True
+        # A flat row may be from before this fill. ponytail: one bought back today and shorted again
+        # reads like a long bought and sold while the book lags; per-fill times would tell them apart.
+        return contract not in held and not total(contract, "BUY") >= total(contract, "SELL") > 0
 
-    return [r for r in _orders(*_venue(data, user_id)) if _side(r) == "SELL" and unshown(r)]
+    return [r for r in orders if _side(r) == "SELL" and unshown(r)]
 
 
 def _queued_sellers(user_id: str) -> list[PendingOrder]:
@@ -165,17 +220,8 @@ def _queued_sellers(user_id: str) -> list[PendingOrder]:
     ).all()
 
 
-def _may_protect(data: dict, user_id: str, order_id: int) -> bool:
-    """Whether withdrawing this order could take away an exit or a hedge. True on any doubt."""
-    if _says_it_closes(data):
-        return True
-    try:
-        positions = _positions_of(data, user_id)
-    except Exception:
-        logger.exception(
-            f"Pending order {order_id} is past its expiry and kept: positions not read"
-        )
-        return True
+def _closes_held(data: dict, positions: list[tuple[str, str, float]]) -> bool:
+    """Whether a leg buys back a short, or sells a long, that the account holds."""
     for leg in _legs(data):
         symbol, exchange = (
             str(leg.get("symbol") or "").upper(),
@@ -187,7 +233,27 @@ def _may_protect(data: dict, user_id: str, order_id: int) -> bool:
             _side(leg) == "SELL" and any(q > 0 for q in held)
         ):
             return True
+    return False
+
+
+def _may_protect(data: dict, user_id: str, order_id: int) -> bool:
+    """Whether withdrawing this order could take away an exit or a hedge. True on any doubt."""
+    if _says_it_closes(data):
+        return True
     bought = {underlying(leg, data) for leg in _legs(data) if _side(leg) == "BUY"}
+    try:
+        # Read in the order a sell moves (queued or sending, then working, then held): one that moves
+        # on while we read is seen by a later read.
+        sellers = _queued_sellers(user_id) if bought else []
+        working = _working_sells(data, user_id) if bought else []
+        positions = _positions_of(data, user_id)
+    except Exception:
+        logger.exception(
+            f"Pending order {order_id} is past its expiry and kept: queue or books not read"
+        )
+        return True
+    if _closes_held(data, positions):
+        return True
     if not bought:
         return False
 
@@ -197,13 +263,9 @@ def _may_protect(data: dict, user_id: str, order_id: int) -> bool:
     if any(q < 0 and hedged(underlying({"symbol": s}, {})) for s, _e, q in positions):
         return True
     try:
-        if any(hedged(underlying(row, {})) for row in _working_sells(data, user_id)):
+        if any(hedged(underlying(row, {})) for row in working):
             return True
-        return any(
-            _still_sells(row, user_id, hedged)
-            for row in _queued_sellers(user_id)
-            if row.id != order_id
-        )
+        return any(_still_sells(row, user_id, hedged) for row in sellers if row.id != order_id)
     except Exception:
         logger.exception(f"Pending order {order_id} is past its expiry and kept: sells not read")
         return True
