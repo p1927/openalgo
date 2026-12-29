@@ -486,6 +486,12 @@ class WebSocketExecutionEngine:
                 order_ids = self._pending_orders_index.get(symbol_key, []).copy()
                 leg_ids = self._pending_gtt_index.get(symbol_key, []).copy()
 
+            # Under replay, what an earlier bar reached fills before this later price.
+            if order_ids or leg_ids:
+                from sandbox import replay_range
+
+                replay_range.sweep_new_bar(self._execution_engine)
+
             for order_id in order_ids:
                 try:
                     self._check_and_execute_order(

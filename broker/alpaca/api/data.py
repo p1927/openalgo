@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from typing import Any
 
@@ -44,6 +45,12 @@ def _i(value, default=0) -> int:
         return default
 
 
+def _price(value) -> float | None:
+    """A finite price above zero, else None: Alpaca sends ``ap: 0`` for no ask, which is not a price."""
+    number = _f(value, None)
+    return number if number is not None and math.isfinite(number) and number > 0 else None
+
+
 class BrokerData:
     def __init__(self, auth_token: str, feed_token: str | None = None) -> None:
         self.auth_token = auth_token
@@ -64,17 +71,16 @@ class BrokerData:
 
         bid = quote.get("bp")
         ask = quote.get("ap")
-        ltp = trade.get("p")
-        if ltp is None and bid is not None and ask is not None:
-            ltp = (_f(bid) + _f(ask)) / 2.0
-        elif ltp is None:
-            ltp = bid if bid is not None else ask
+        ltp = _price(trade.get("p"))
+        if ltp is None:
+            sides = [side for side in (_price(bid), _price(ask)) if side is not None]
+            ltp = sum(sides) / len(sides) if sides else None
         if ltp is None:
             # No trade and no quote: a 0.0 "price" would read as a real quote downstream.
             raise Exception(f"Alpaca snapshot for {clean} carries no trade or quote price")
 
         return {
-            "ltp": _f(ltp),
+            "ltp": ltp,
             "bid": _f(bid),
             "ask": _f(ask),
             "open": _f(daily.get("o")),
@@ -140,13 +146,16 @@ class BrokerData:
         rows = []
         for bar in bars:
             ts = bar.get("t")
+            prices = [_price(bar.get(key)) for key in ("o", "h", "l", "c")]
+            if None in prices:  # a zero bar would be read as a crash to nothing by every indicator
+                raise Exception(f"Alpaca history for {clean}: bar {ts} has no usable price")
             rows.append(
                 {
                     "timestamp": ts,
-                    "open": _f(bar.get("o")),
-                    "high": _f(bar.get("h")),
-                    "low": _f(bar.get("l")),
-                    "close": _f(bar.get("c")),
+                    "open": prices[0],
+                    "high": prices[1],
+                    "low": prices[2],
+                    "close": prices[3],
                     "volume": _i(bar.get("v")),
                 }
             )
