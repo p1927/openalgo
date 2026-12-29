@@ -32,3 +32,22 @@ def test_no_bar_answers_404_with_the_reason(monkeypatch, service, call) -> None:
     ok, body, status = getattr(service, call)("auth", None, "stock_simulator", "X", "NFO")
 
     assert (ok, status, body["message"]) == (False, 404, "No replay bar for X/NFO")
+
+
+def test_multiquotes_answers_404_with_the_reason(monkeypatch) -> None:
+    class Stopped(Data):
+        def get_multiquotes(self, symbols):
+            raise NoBar("simulator is off (replay_stopped): start a replay")
+
+    monkeypatch.setattr(
+        quotes_service,
+        "validate_symbols_bulk",
+        lambda symbols, **_: (True, [{**s, "valid": True} for s in symbols], None),
+    )
+    monkeypatch.setattr(quotes_service, "import_broker_module", lambda b: SimpleNamespace(BrokerData=Stopped))
+
+    ok, body, status = quotes_service.get_multiquotes_with_auth(
+        "auth", None, "stock_simulator", [{"symbol": "X", "exchange": "NFO"}]
+    )
+
+    assert (ok, status, body["message"]) == (False, 404, "simulator is off (replay_stopped): start a replay")
