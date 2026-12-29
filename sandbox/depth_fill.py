@@ -64,7 +64,7 @@ def opposite_side(symbol: str, exchange: str, action: str) -> tuple | None:
         except Exception:
             logger.exception(f"Could not read depth for {symbol}; filling without it")
             return None
-        if depth is None:
+        if not isinstance(depth, dict):
             return None
         _books[key] = depth
     if depth.get("synthetic_book"):

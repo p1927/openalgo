@@ -990,14 +990,21 @@ class ExecutionEngine:
     def _depth_book(order, now):
         """The real depth this fill must take from, or None to fill the order whole.
 
-        An MIS order filling once its square-off time has passed can only be an exit (no new MIS
-        is taken then), and there is no later session for a remainder: it fills whole.
+        An MIS exit filling once its square-off time has passed fills whole: the session has no
+        later chance for a remainder, and an exit is never stranded.
         """
         if order.product == "MIS":
             from sandbox.squareoff_manager import SquareOffManager
 
             if SquareOffManager()._due(order.exchange, now):
-                return None
+                position = SandboxPositions.query.filter_by(
+                    user_id=order.user_id, symbol=order.symbol, exchange=order.exchange,
+                    product=order.product,
+                ).first()
+                held = position.quantity if position else 0
+                closing = -held if order.action == "BUY" else held
+                if closing >= order.quantity - (order.filled_quantity or 0):
+                    return None
         return depth_fill.opposite_side(order.symbol, order.exchange, order.action)
 
     @staticmethod

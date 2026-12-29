@@ -310,6 +310,15 @@ def test_after_square_off_time_an_mis_exit_fills_whole(market, monkeypatch):
     _assert_margin_consistent()
 
 
+def test_after_square_off_time_an_entry_still_takes_only_the_depth(market):
+    market["set"](_book(asks=[(101, 4)]))
+    order = _place(quantity=10)
+    market["now"] = datetime(2026, 9, 22, 15, 16, tzinfo=IST)
+    market["set"](_book(asks=[(102, 1)]))
+
+    assert _tick(order).filled_quantity == 5
+
+
 def test_square_off_and_end_of_day_end_the_remainder(market, monkeypatch):
     from database import market_calendar_db
     from sandbox.squareoff_manager import SquareOffManager
