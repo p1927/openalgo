@@ -111,3 +111,50 @@ def test_a_tick_carries_its_book_and_staleness_to_the_engine(monkeypatch):
     db_session.expire_all()
     order = SandboxOrders.query.filter_by(orderid=response["orderid"]).one()
     assert (order.order_status, order.average_price) == ("complete", Decimal("101"))
+
+
+def _fill_resting(quote=QUOTE):
+    from sandbox.execution_engine import ExecutionEngine
+
+    for order in SandboxOrders.query.filter_by(user_id=USER, order_status="open").order_by(SandboxOrders.id).all():
+        ExecutionEngine()._process_order(order, quote)
+    db_session.expire_all()
+    return SandboxPositions.query.filter_by(user_id=USER).one().quantity
+
+
+def _dead_tape(monkeypatch):
+    from sandbox.execution_engine import ExecutionEngine
+
+    monkeypatch.setattr(ExecutionEngine, "_fetch_quote", lambda *a: {**QUOTE, "stale": True})
+
+
+def test_a_second_close_of_a_resting_close_does_not_reverse_the_position(monkeypatch):
+    from sandbox.position_manager import PositionManager
+
+    _place("BUY", "MARKET", QUOTE)
+    _dead_tape(monkeypatch)
+    first = PositionManager(USER).close_position("ZEEL", "NSE", "MIS")
+    second = PositionManager(USER).close_position("ZEEL", "NSE", "MIS")
+
+    assert first[0] and second[0]
+    assert second[1]["orderid"] == first[1]["orderid"]
+    assert _fill_resting() == 0
+
+
+@pytest.mark.parametrize("held,target,final", [(1, 0, 0), (0, 2, 2)])
+def test_a_repeated_smart_order_counts_its_resting_market_order(monkeypatch, held, target, final):
+    from services import sandbox_service
+
+    monkeypatch.setattr(sandbox_service, "get_user_id_from_apikey", lambda key: USER)
+    if held:
+        _place("BUY", "MARKET", QUOTE)
+    _dead_tape(monkeypatch)
+    order = {"symbol": "ZEEL", "exchange": "NSE", "action": "SELL" if held else "BUY", "quantity": 1,
+             "position_size": target, "product": "MIS", "price_type": "MARKET"}
+    for _ in range(2):
+        ok, response, _status = sandbox_service.sandbox_place_smart_order(order, "key", order)
+        assert ok, response
+
+    if not held:  # no position row yet: the first fill makes it
+        assert SandboxOrders.query.filter_by(user_id=USER, order_status="open").count() == 1
+    assert _fill_resting() == final

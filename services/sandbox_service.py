@@ -19,7 +19,7 @@ from sandbox.holdings_manager import HoldingsManager
 # Import sandbox managers
 from sandbox.order_manager import OrderManager
 from sandbox.position_locks import position_busy_response, position_lock
-from sandbox.position_manager import PositionManager
+from sandbox.position_manager import PositionManager, resting_market_orders, signed_quantity
 from utils.keyed_locks import LockBusy
 from utils.logging import get_logger
 
@@ -486,6 +486,7 @@ def sandbox_place_smart_order(
                     product,
                     target_quantity,
                     original_quantity,
+                    user_id,
                 )
         except LockBusy:
             logger.warning(
@@ -516,6 +517,7 @@ def _place_smart_order_locked(
     product,
     target_quantity,
     original_quantity,
+    user_id: str = "",
 ):
     """The body of sandbox_place_smart_order, run holding the position's lock."""
     original_action = order_data.get("action")
@@ -537,8 +539,11 @@ def _place_smart_order_locked(
             current_quantity = pos.get("quantity", 0)
             break
 
+    resting = resting_market_orders(user_id, symbol, exchange, product)
+    current_quantity += sum(map(signed_quantity, resting))
+
     # Special case: position_size=0 with quantity!=0 means fresh trade
-    if target_quantity == 0 and current_quantity == 0 and original_quantity != 0:
+    if target_quantity == 0 and current_quantity == 0 and original_quantity != 0 and not resting:
         # Use the original action and quantity for fresh trade
         action = original_action
         quantity = original_quantity
