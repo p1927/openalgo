@@ -31,10 +31,12 @@ def _missed_square_off(position, square_off_time):
     """When the missed square-off was due (naive IST) and the last 1m close before it.
 
     The session is that of the position's last fill. The price is None when it cannot be read: an
-    explicit or fallback replay's row (history answers another pass's tape), or no candle served.
+    explicit or fallback replay's row (history answers another pass's tape), a replay running that
+    has not reached that square-off, or no candle served.
     """
     from database.auth_db import ApiKeys, decrypt_token
     from database.sandbox_db import SandboxTrades
+    from sandbox.replay_range import replay_now
     from services.history_service import get_history
 
     contract = {
@@ -57,6 +59,10 @@ def _missed_square_off(position, square_off_time):
     if position.replay_run_id is not None:
         return due, None
     try:
+        due_epoch = IST.localize(due).timestamp()
+        now = replay_now()
+        if now is not None and now < due_epoch:
+            return due, None  # history is cut at, or moved to, the replay's clock
         key = ApiKeys.query.first()
         if key is None:
             return due, None
@@ -72,7 +78,6 @@ def _missed_square_off(position, square_off_time):
         if not ok:
             logger.warning(f"Catch-up: no history for {position.symbol}: {response.get('message')}")
             return due, None
-        due_epoch = IST.localize(due).timestamp()
         before = [b for b in response["data"] if b["timestamp"] < due_epoch and b["close"] > 0]
         if not before:
             return due, None

@@ -1,0 +1,175 @@
+"""A level a replayed bar crossed fills the resting order, though no quote showed it."""
+
+from datetime import datetime
+from decimal import Decimal
+
+import pytest
+
+from database.sandbox_db import (
+    SandboxFunds,
+    SandboxOrders,
+    SandboxPositions,
+    SandboxTrades,
+    db_session,
+)
+from sandbox import replay_range
+from sandbox.execution_engine import ExecutionEngine
+from sandbox.fund_manager import FundManager
+from sandbox.order_manager import OrderManager
+
+USER = "replay-range-user"
+PLACED = 1000.0
+
+
+def _wipe():
+    replay_range._since.clear()
+    for model in (SandboxOrders, SandboxTrades, SandboxFunds, SandboxPositions):
+        model.query.filter_by(user_id=USER).delete()
+    db_session.commit()
+
+
+@pytest.fixture
+def market(monkeypatch):
+    """The LTP stays at 100; ``market.bars`` is what traded, ``market.now`` the replay clock."""
+
+    class Market:
+        now = PLACED
+        bars: list = []
+        ltp = 100
+
+        def quote(self, *args, **kwargs):
+            return {"ltp": self.ltp, "bid": 0, "ask": 0, "high": 101, "low": 80}
+
+        def bar(self, ts, open_=100, high=101, low=99):
+            return {"timestamp": ts, "open": open_, "high": high, "low": low, "close": 100}
+
+        def place(self, action, price_type, **levels):
+            data = {
+                "symbol": "ZEEL",
+                "exchange": "NSE",
+                "action": action,
+                "quantity": 10,
+                "price_type": price_type,
+                "product": "MIS",
+                **levels,
+            }
+            ok, response, _ = OrderManager(USER).place_order(data, prefetched_quote=self.quote())
+            assert ok, response
+            return response["orderid"]
+
+        def look(self):
+            self.now += 600
+            ExecutionEngine().check_and_execute_pending_orders()
+            db_session.expire_all()
+
+    m = Market()
+    m.bars = []
+    monkeypatch.setattr(  # inside market hours, whenever the suite runs
+        "broker.stock_simulator.api.expiry_reference.expiry_reference_now",
+        lambda: datetime(2026, 8, 18, 11, 0),
+    )
+    monkeypatch.setattr(replay_range, "replay_now", lambda: m.now)
+    monkeypatch.setattr(replay_range, "_bars", lambda *a: m.bars)
+    monkeypatch.setattr(replay_range, "_book", lambda p: (float(p) - 0.5, float(p) + 0.5))
+    monkeypatch.setattr(ExecutionEngine, "_fetch_quote", m.quote)
+    monkeypatch.setattr(
+        ExecutionEngine, "_fetch_quotes_batch", lambda self, s: {k: m.quote() for k in s}
+    )
+    _wipe()
+    FundManager(USER).initialize_funds()
+    yield m
+    _wipe()
+
+
+def _order(orderid):
+    return SandboxOrders.query.filter_by(orderid=orderid).one()
+
+
+@pytest.mark.parametrize(
+    "action, price_type, levels, bar, filled_at",
+    [
+        ("SELL", "SL-M", {"trigger_price": 90}, {"low": 80}, "89.5"),
+        ("SELL", "SL-M", {"trigger_price": 90}, {"open_": 85, "low": 80}, "84.5"),  # gapped past
+        ("BUY", "SL-M", {"trigger_price": 110}, {"high": 120}, "110.5"),
+        ("BUY", "LIMIT", {"price": 90}, {"low": 80}, 90),
+        ("SELL", "LIMIT", {"price": 110}, {"high": 120}, 110),
+    ],
+)
+def test_a_level_crossed_inside_a_bar_fills(market, action, price_type, levels, bar, filled_at):
+    orderid = market.place(action, price_type, **levels)
+    market.bars = [market.bar(PLACED + 60, **bar)]
+
+    market.look()
+
+    assert _order(orderid).order_status == "complete"
+    assert _order(orderid).average_price == Decimal(filled_at)
+
+
+def test_a_bar_that_started_before_the_order_does_not_fill_it(market):
+    orderid = market.place("SELL", "SL-M", trigger_price=90)
+    market.bars = [market.bar(PLACED - 30, low=80), market.bar(PLACED + 60)]
+
+    market.look()
+
+    assert _order(orderid).order_status == "trigger pending"
+
+
+def test_a_modified_order_is_not_filled_by_bars_from_before_the_change(market):
+    orderid = market.place("BUY", "LIMIT", price=70)
+    market.bars = [market.bar(PLACED + 60, low=80)]
+    order = _order(orderid)
+    order.price = Decimal("90")
+    db_session.commit()
+
+    market.look()
+
+    assert _order(orderid).order_status == "open"
+
+
+def test_a_triggered_stop_limit_waits_for_a_later_bar_to_reach_its_limit(market):
+    orderid = market.place("SELL", "SL", trigger_price=90, price=89)
+    market.bars = [
+        market.bar(PLACED + 60, open_=85, high=101, low=80),  # gapped under the limit
+    ]
+    market.ltp = 85  # still under the limit, so only a later bar can fill it
+
+    market.look()
+    assert _order(orderid).order_status == "open"
+
+    market.bars.append(market.bar(PLACED + 120, high=95))
+    market.look()
+    assert _order(orderid).average_price == Decimal("89")
+
+
+def test_a_stop_limit_released_by_a_quote_is_not_filled_by_bars_from_before(market):
+    orderid = market.place("BUY", "SL", trigger_price=105, price=106)
+    market.bars = [market.bar(PLACED + 60)]  # traded at the limit before the trigger
+    market.ltp = 110  # a quote releases it above the limit
+
+    ExecutionEngine()._process_order(_order(orderid), {"ltp": 110})
+    db_session.expire_all()
+    market.look()
+
+    assert _order(orderid).order_status == "open"
+
+
+def test_a_bar_later_than_the_replay_clock_does_not_fill(market):
+    orderid = market.place("BUY", "LIMIT", price=90)
+    market.bars = [market.bar(PLACED + 9000, low=80)]
+
+    market.look()
+
+    assert _order(orderid).order_status == "open"
+
+
+def test_an_open_stop_market_fills_on_its_trigger_not_as_a_limit(market):
+    orderid = market.place("SELL", "SL-M", trigger_price=90)
+    order = _order(orderid)
+    order.order_status = "open"  # trigger met at placement, the immediate fill failed
+    db_session.commit()
+    market.look()  # first sight of the new status
+    market.bars = [market.bar(PLACED + 660, low=80)]
+
+    market.look()
+
+    assert _order(orderid).average_price == Decimal("89.5")

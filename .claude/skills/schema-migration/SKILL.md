@@ -48,7 +48,7 @@ a new value reaches new installs and nobody else.
 - Ship a migration that updates the rows, guarded on every value OpenAlgo
   shipped or the exchange published before, and leave an empty table to the
   seed, because one inserted row stops the seed from running.
-  `upgrade/migrate_qty_freeze_nov_2026.py` is the pattern.
+  `upgrade/migrate_qty_freeze_dec_2026.py` is the pattern.
 - A later revision of the same values replaces the earlier migration. Because
   `migrate_all.py` runs every listed script on every upgrade, an older revision
   left in the list rewrites the rows before the newer one runs (an exchange can

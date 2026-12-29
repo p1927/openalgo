@@ -30,7 +30,7 @@ def test_an_order_above_the_freeze_quantity_is_refused(monkeypatch, quantity, fr
     assert refused == ("freeze" in response.get("message", ""))
 
 
-def test_smart_and_gtt_orders_are_held_to_the_freeze_too(monkeypatch):
+def test_smart_gtt_and_modified_orders_are_held_to_the_freeze_too(monkeypatch):
     class Manager:
         def __init__(self, user_id):
             pass
@@ -38,7 +38,7 @@ def test_smart_and_gtt_orders_are_held_to_the_freeze_too(monkeypatch):
         def place_order(self, order, prefetched_quote=None):
             raise AssertionError("an order above the freeze quantity reached the book")
 
-        place_gtt = modify_gtt = place_order
+        place_gtt = modify_gtt = modify_order = place_order
 
         def get_open_positions(self):
             return True, {"data": []}, 200
@@ -57,6 +57,7 @@ def test_smart_and_gtt_orders_are_held_to_the_freeze_too(monkeypatch):
         sandbox_service.sandbox_place_smart_order(order, "key", {}),
         sandbox_service.sandbox_place_gtt_order(order, "key", 100),
         sandbox_service.sandbox_modify_gtt_order("t1", order, "key"),
+        sandbox_service.sandbox_modify_order({**order, "orderid": "1"}, "key", {}),
     ):
         assert (success, status) == (False, 400), response
         assert "freeze" in response["message"]

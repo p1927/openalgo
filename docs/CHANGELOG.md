@@ -17,6 +17,20 @@ fix, live in [docs/releases](releases/).
   Upgrades add one column (`upgrade/migrate_broker_timestamp.py`, also run at
   startup).
 
+### Index freeze limits from 30 November 2026
+
+- **BANKNIFTY is 600 and FINNIFTY 1,200** (NSE's F&O contract file).
+  `upgrade/migrate_qty_freeze_dec_2026.py` replaces the November migration,
+  which put 900 and 1,800 back on every upgrade.
+
+### Stops and limits inside a replayed bar
+
+- **During a replay a resting stop or limit now fills when a one-minute bar's
+  high or low reached it**, not only when a quote showed that price. A stop
+  triggers at its trigger, or at the bar's open when the bar gapped past it. The bar
+  already forming when the order was placed or changed is not counted, and GTT
+  legs are still checked against quotes only.
+
 ### Sandbox MIS catch-up square-off
 
 - **A MIS position squared off after a restart is now a real fill.** It closes at

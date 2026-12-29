@@ -34,6 +34,7 @@ from database.sandbox_db import (
     db_session,
 )
 from database.token_db import get_symbol_info
+from sandbox import replay_range
 from sandbox.charges import CHARGE_COLUMNS, NO_CHARGES
 from sandbox.replay_pass import end_previous_pass, held_contract_refusal, of_this_pass
 from sandbox.session_boundary import day_order_lapsed
@@ -153,6 +154,12 @@ class ExecutionEngine:
         """
         try:
             end_previous_pass()
+
+            # First, so a level a replayed bar crossed fills before the later LTP is looked at.
+            try:
+                replay_range.sweep(self)
+            except Exception as e:
+                logger.exception(f"Error checking replayed bar ranges: {e}")
 
             # Get all pending orders - "open" (resting in the regular book) and
             # "trigger pending" (SL/SL-M resting in the exchange's Stop-Loss
@@ -741,6 +748,8 @@ class ExecutionEngine:
                 ):
                     return  # rested since before the user came to hold it: it waits
             # Its day closed before a sweep reached it (the app was down): it does not fill
+            # ponytail: judged at the clock's now, so a level a replayed bar crossed just before the
+            # close but swept after it is cancelled too; pass the bar's instant here to fill those.
             from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 
             if day_order_lapsed(order, expiry_reference_now()):

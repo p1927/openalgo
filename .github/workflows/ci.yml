@@ -133,7 +133,7 @@ jobs:
             test/test_fyers_index_hsm_mapping.py \
             test/test_fyers_option_chain_expiry.py \
             test/test_qty_freeze_unknown_default.py \
-            test/test_migrate_qty_freeze_nov_2026.py \
+            test/test_migrate_qty_freeze_dec_2026.py \
             test/test_migrate_muhurat_2026.py \
             test/test_fo_close_dec_2026.py \
             test/test_contract_session.py \
@@ -402,6 +402,7 @@ jobs:
             test/sandbox/test_margin_sibling_races.py \
             test/sandbox/test_modify_order_margin.py \
             test/sandbox/test_order_timestamp_session_boundary.py \
+            test/sandbox/test_replay_range.py \
             test/sandbox/test_session_expiry_timezone.py \
             test/sandbox/test_squareoff_replay_clock.py \
             test/sandbox/test_triggered_sl_limit.py \
