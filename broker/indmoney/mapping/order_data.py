@@ -520,9 +520,10 @@ def map_trade_data(trade_data):
 
         return trade_data
 
-    except Exception as e:
-        logger.error(f"Exception in map_trade_data: {e}")
-        return []
+    except Exception:
+        # An empty list or a zero here would read as a flat account.
+        logger.exception("Exception in map_trade_data")
+        raise
 
 
 def transform_tradebook_data(tradebook_data):
@@ -566,9 +567,10 @@ def transform_tradebook_data(tradebook_data):
             }
             transformed_data.append(transformed_trade)
         return transformed_data
-    except Exception as e:
-        logger.error(f"Exception in transform_tradebook_data: {e}")
-        return []
+    except Exception:
+        # An empty list or a zero here would read as a flat account.
+        logger.exception("Exception in transform_tradebook_data")
+        raise
 
 
 def map_position_data(position_data):
@@ -827,9 +829,10 @@ def transform_holdings_data(holdings_data):
             }
             transformed_data.append(transformed_holding)
         return transformed_data
-    except Exception as e:
-        logger.error(f"Exception in transform_holdings_data: {e}")
-        return []
+    except Exception:
+        # An empty list or a zero here would read as a flat account.
+        logger.exception("Exception in transform_holdings_data")
+        raise
 
 
 def map_portfolio_data(portfolio_data):
@@ -922,9 +925,10 @@ def map_portfolio_data(portfolio_data):
 
         return portfolio_data
 
-    except Exception as e:
-        logger.error(f"Exception in map_portfolio_data: {e}")
-        return []
+    except Exception:
+        # An empty list or a zero here would read as a flat account.
+        logger.exception("Exception in map_portfolio_data")
+        raise
 
 
 def calculate_portfolio_statistics(holdings_data):
@@ -976,11 +980,7 @@ def calculate_portfolio_statistics(holdings_data):
             "totalprofitandloss": round(totalprofitandloss, 2),
             "totalpnlpercentage": round(totalpnlpercentage, 2),
         }
-    except Exception as e:
-        logger.error(f"Exception in calculate_portfolio_statistics: {e}")
-        return {
-            "totalholdingvalue": 0.0,
-            "totalinvvalue": 0.0,
-            "totalprofitandloss": 0.0,
-            "totalpnlpercentage": 0.0,
-        }
+    except Exception:
+        # An empty list or a zero here would read as a flat account.
+        logger.exception("Exception in calculate_portfolio_statistics")
+        raise

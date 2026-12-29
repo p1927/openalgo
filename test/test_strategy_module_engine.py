@@ -1366,3 +1366,9 @@ def test_synchronous_signal_risk_exit_fill_does_not_end_the_session_run(api_key)
     live = state.get_run_state(run_id)
     assert live is not None
     assert live["legs"]["1"]["status"] == "closed"
+
+
+@pytest.fixture(autouse=True)
+def _longs_fill_at_once(monkeypatch):
+    """The fake broker fills the longs; the gate itself is tested in test_multileg_hedge_guard.py."""
+    monkeypatch.setattr("services.strategy_module.engine._longs_filled", lambda *args: True)

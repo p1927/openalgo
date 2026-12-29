@@ -358,3 +358,110 @@ def test_outside_gthread_an_already_handled_order_fails_as_before(client, broker
     assert response.status_code == 400
     assert response.get_json() == {"status": "error", "message": "Failed to approve order"}
     assert broker == []
+
+
+def test_a_refused_exit_is_a_failure_not_another_screens_order(
+    client, broker, emitted, monkeypatch, gthread
+):
+    """The reduce-only refusal also answers 409: it must not read as "already being sent"."""
+    import services.reduce_only_service as reduce_only
+
+    monkeypatch.setattr(reduce_only, "send_reduce_only", lambda *a, **k: ("gone", None))
+    single = _pending(reduce_only=True)
+
+    response = client.post(f"/action-center/approve/{single}")
+
+    assert response.status_code == 409
+    assert "Exit not sent: gone" in response.get_json()["message"]
+    assert [a[1]["order_id"] for a, _k in emitted if a[0] == "pending_order_updated"] == [single]
+
+    queued = _pending(reduce_only=True)
+    body = client.post("/action-center/approve-all").get_json()
+
+    assert body["failed_executions"] == [{"order_id": queued, "error": "Exit not sent: gone"}]
+    assert body["already_handled"] == []
+    assert body["status"] == "error"
+    assert f"Order {queued}: Exit not sent: gone" in body["message"]
+    assert broker == []
+
+
+def test_approve_all_sends_the_hedge_first_and_holds_the_short_when_it_fails(client, monkeypatch, broker):
+    """Trade D714: a queued SELL never goes ahead of, or without, the BUY approved with it."""
+    import services.place_order_service as place_order_service
+
+    sent = []
+
+    def place(order_data, api_key, auth_token, broker):
+        sent.append(order_data["action"])
+        return False, {"status": "error", "message": "margin"}, 400
+
+    monkeypatch.setattr(place_order_service, "place_order", place)
+    buy = _pending(symbol="NIFTY30DEC3024500CE", exchange="NFO", action="BUY")
+    sell = _pending(symbol="NIFTY30DEC3024000CE", exchange="NFO", action="SELL")
+
+    body = client.post("/action-center/approve-all").get_json()
+
+    assert sent == ["BUY"]
+    assert body["approved_count"] == 1
+    assert [f["order_id"] for f in body["failed_executions"]] == [buy, sell]
+    assert "Left pending" in body["message"]
+    assert action_center_db.get_pending_order_by_id(sell).status == "pending"
+
+
+@pytest.mark.parametrize("filled", [False, True])
+def test_approve_all_sends_the_short_only_once_the_hedge_row_has_filled(
+    client, broker, monkeypatch, filled
+):
+    """Trade D714: an accepted hedge that rests covers nothing."""
+    asked = []
+
+    def hedge_filled(order_ids, *args):
+        asked.append(order_ids)
+        return filled
+
+    monkeypatch.setattr("blueprints.orders.hedge_filled", hedge_filled)
+    monkeypatch.setattr("blueprints.orders.get_api_key_for_tradingview", lambda user: "k")
+    monkeypatch.setattr("blueprints.orders.get_auth_token_broker", lambda key: ("t", "b"))
+    _pending(symbol="NIFTY30DEC3024500CE", exchange="NFO", action="BUY")
+    sell = _pending(symbol="NIFTY30DEC3024000CE", exchange="NFO", action="SELL")
+
+    body = client.post("/action-center/approve-all").get_json()
+
+    assert asked == [["GT-1"]]
+    assert [o["action"] for o in broker] == (["BUY", "SELL"] if filled else ["BUY"])
+    assert action_center_db.get_pending_order_by_id(sell).status == (
+        "approved" if filled else "pending"
+    )
+    assert ("Left pending" in body["message"]) is not filled
+
+
+@pytest.mark.parametrize("status", ["open", "complete"])
+def test_a_later_approve_all_holds_the_sell_while_an_earlier_buy_is_unfilled(
+    client, broker, monkeypatch, status
+):
+    """Trade D714: the hedge approved earlier today still covers nothing if it rests."""
+    buy = _pending(symbol="NIFTY30DEC3024500CE", exchange="NFO", action="BUY")
+    assert client.post(f"/action-center/approve/{buy}").status_code == 200
+    entry = {
+        "orderid": "GT-1",
+        "symbol": "NIFTY30DEC3024500CE",
+        "action": "BUY",
+        "order_status": status,
+    }
+    monkeypatch.setattr("blueprints.orders.get_api_key_for_tradingview", lambda user: "k")
+    monkeypatch.setattr(
+        "blueprints.orders.get_orderbook",
+        lambda **kw: (True, {"data": {"orders": [entry]}}, 200),
+    )
+    sell = _pending(symbol="NIFTY30DEC3024000CE", exchange="NFO", action="SELL")
+    other = _pending(symbol="BANKNIFTY30DEC3050000CE", exchange="NFO", action="SELL")
+
+    body = client.post("/action-center/approve-all").get_json()
+
+    held = status != "complete"
+    assert len(broker) == (2 if held else 3)
+    assert action_center_db.get_pending_order_by_id(sell).status == (
+        "pending" if held else "approved"
+    )
+    assert action_center_db.get_pending_order_by_id(other).status == "approved"
+    assert ("approved earlier today" in body["message"]) is held

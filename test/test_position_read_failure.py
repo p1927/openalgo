@@ -820,6 +820,8 @@ def harness(monkeypatch):
         def handler(request):
             url = str(request.url)
             h.requests.append((request.method, url))
+            if isinstance(scenario, dict):  # one junk body for every request
+                return httpx.Response(200, json=scenario)
             if spec.path not in url:
                 return httpx.Response(404, json={"message": "not mocked"})
             fails_here = spec.fail_path is None or spec.fail_path in url
@@ -984,9 +986,7 @@ def test_aliceblue_failed_to_retrieve_refuses_an_exit(harness):
     assert data["message"] == position_read_failed_message("aliceblue")
 
 
-def test_aliceblue_positions_page_keeps_its_reading_of_the_prose(harness):
-    """Only the smart order reads the prose strictly; the Positions page and
-    close all keep showing it as an empty book, as they always have."""
+def test_aliceblue_prose_is_a_failed_read_for_every_reader(harness):
     h = harness("aliceblue", "held")
     h.serve(
         lambda url: httpx.Response(
@@ -994,8 +994,7 @@ def test_aliceblue_positions_page_keeps_its_reading_of_the_prose(harness):
         )
     )
 
-    assert h.module.get_positions("token") == []
-    assert h.module.get_positions("token", strict=True) == {
+    assert h.module.get_positions("token") == {
         "stat": "Not_Ok",
         "emsg": "Failed to retrieve the position book.",
     }
@@ -1285,7 +1284,41 @@ def test_position_book_page_still_shows_an_empty_book_on_failure(harness):
     assert h.module.get_positions("token", include_ltp=False)["status"] == "error"
 
     h = harness("deltaexchange", "error_status")
-    assert h.module.get_positions("token") == []
+    with pytest.raises(PositionReadError):
+        h.module.get_positions("token")
+
+
+# A 200 that is valid JSON and not a position book: a maintenance page, a
+# changed envelope. It must never be shown as flat or reported as squared off.
+JUNK = (
+    {},
+    {"maintenance": True},
+    {"status": "success"},
+    {"status": "SUCCESS"},
+)
+
+
+@pytest.mark.parametrize("junk", JUNK, ids=("empty", "maintenance", "bare_success", "bare_SUCCESS"))
+@pytest.mark.parametrize("broker", BROKERS)
+def test_junk_reply_is_never_a_flat_book_or_a_close(harness, monkeypatch, broker, junk):
+    import services.close_position_service as closing
+    import services.positionbook_service as positionbook
+
+    if broker == "pocketful" and junk == {"status": "success"}:
+        pytest.skip("Pocketful's empty book is a success with no data (see _list_of)")
+    h = harness(broker, junk)
+    import database.settings_db as settings_db
+
+    monkeypatch.setattr(settings_db, "get_analyze_mode", lambda: False)
+    monkeypatch.setattr(closing, "get_analyze_mode", lambda: False)
+    monkeypatch.setattr(closing.bus, "publish", lambda event: None)
+
+    ok, body, _ = positionbook.get_positionbook_with_auth(h.spec.auth, broker, None)
+    assert ok is False, f"Positions page shows {body}"
+
+    ok, body, _ = closing.close_position_with_auth({}, h.spec.auth, broker, {})
+    assert ok is False, f"Close All answers {body}"
+    assert h.orders == []
 
 
 def test_service_layer_reports_the_sentence(harness, monkeypatch):
@@ -1463,3 +1496,69 @@ def test_refusal_decorator_leaves_other_errors_alone():
 
     with pytest.raises(RuntimeError):
         smart({}, "t")
+
+
+# ---------------------------------------------------------------------------
+# Close all never reads a failed position read as a flat account
+# ---------------------------------------------------------------------------
+
+# alpaca and fyers close everything with one broker call, and stock_simulator
+# has no close all, so none of them reads a book first.
+
+
+def _close_all(h):
+    """Run close all, returning (body, status)."""
+    return h.module.close_all_positions("api-key", h.spec.auth)
+
+
+@pytest.mark.parametrize("failure", FAILURES)
+@pytest.mark.parametrize("broker", BROKERS)
+def test_close_all_with_a_failed_read_is_an_error(harness, broker, failure):
+    h = harness(broker, failure)
+
+    body, status = _close_all(h)
+
+    assert status != 200, body
+    assert body["status"] == "error", body
+    assert h.position_reads(), "close all never asked for the position book"
+    assert h.orders == []
+    assert h.other_requests() == []
+
+
+@pytest.mark.parametrize("broker", BROKERS)
+def test_close_all_on_an_empty_book_is_still_flat(harness, broker):
+    h = harness(broker, "empty")
+
+    body, status = _close_all(h)
+
+    assert status == 200, body
+    assert h.orders == []
+    assert h.other_requests() == []
+
+
+def test_groww_close_all_is_an_error_when_the_fno_book_was_not_read(harness):
+    """CASH can be flat while the FNO book is unknown, which is not a flat account."""
+    h = harness("groww", "empty")
+
+    def respond(url):
+        if "segment=FNO" in url:
+            return _groww_fno_fails("http_error")
+        return httpx.Response(200, json={"status": "SUCCESS", "payload": {"positions": []}})
+
+    h.serve(respond)
+
+    body, status = _close_all(h)
+
+    assert status != 200 and body["status"] == "error", body
+    assert h.orders == []
+
+
+def test_definedge_close_all_is_an_error_on_an_unreadable_quantity(harness):
+    h = harness("definedge", "empty")
+    row = {"tradingsymbol": "SBIN-EQ", "exchange": "NSE", "net_quantity": "n/a"}
+    h.serve(lambda url: httpx.Response(200, json={"status": "SUCCESS", "positions": [row]}))
+
+    body, status = _close_all(h)
+
+    assert status != 200 and body["status"] == "error", body
+    assert h.orders == []

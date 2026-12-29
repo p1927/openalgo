@@ -277,6 +277,25 @@ def apply_order_snapshot(broker_order_id: str, order: dict[str, Any]) -> None:
     _apply_update(order_id, event)
 
 
+def apply_not_sent(row: Any, reason: str) -> None:
+    """Retire a row no broker holds, exactly as a zero-fill rejection would."""
+    identity = SimpleNamespace(
+        run_id=row.run_id,
+        leg_id=row.leg_id,
+        kind=row.kind,
+        id=row.id,
+        position_ref=row.position_ref,
+        broker_order_id=None,
+        action=row.action,
+        qty=row.qty,
+        symbol=row.symbol,
+    )
+    event = SimpleNamespace(
+        order_status="rejected", filled_quantity=0, average_price=0, rejection_reason=reason
+    )
+    _apply_frame(f"row-{row.id}", identity, event)
+
+
 def _report_stranded_exit(
     run_id: int,
     leg_id: Any,

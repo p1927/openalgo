@@ -58,6 +58,7 @@ import threading
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, Literal, TypedDict
 
 from sqlalchemy import (
@@ -373,6 +374,11 @@ def _prune_old_tags() -> None:
 #: Each has a default in the database or takes NULL, so an older version, which
 #: does not name them, can still write its rows.
 _ADDED_COLUMNS = (
+    (
+        "strategy_closed_trades",
+        "mode",
+        text("ALTER TABLE strategy_closed_trades ADD COLUMN mode VARCHAR(10)"),
+    ),
     (
         "strategy_order_tags",
         "applied_notional",
@@ -817,7 +823,7 @@ def _apply_fill_locked(
             carried = _book(legs[UNDECIDED], _carried(legs[UNDECIDED], mode), signed, price)
             closed = closed or carried
         if closed:
-            record_closed_trade(**closed)
+            record_closed_trade(**closed, mode=mode)
 
         tag.mode = mode
         tag.applied_quantity = filled_quantity
@@ -874,13 +880,14 @@ def copy_figures(source: Any, target: Any) -> None:
 
 
 def _book(
-    leg: Any, figures: Any, signed: float, price: float, known: float = 1.0
+    leg: Any, figures: Any, signed: float, price: float, known: float = 1.0, priced: bool = False
 ) -> dict | None:
     """Net ``signed`` more at ``price`` into a leg, whose figures may be a carried row's.
 
     ``known`` is the share of it that traded at that price. The P&L of the rest is
     not known, so none is booked. Returns what this closed at a known P&L, for the
-    closed-trade log, or None.
+    closed-trade log, or None. A price of 0 means not known, unless ``priced``
+    says it is the price (a worthless expiry).
     """
     quantity, average = _held(leg, figures)
     if not _traded_today(figures):
@@ -894,7 +901,7 @@ def _book(
     figures.realized_pnl = float(figures.realized_pnl or 0) + realized * known
     figures.today_realized_pnl = float(figures.today_realized_pnl or 0) + realized * known
     closing = min(abs(signed), abs(quantity))
-    if not price or quantity * signed >= 0 or not closing * known:
+    if not (price or priced) or quantity * signed >= 0 or not closing * known:
         return None
     return {
         "user_id": leg.user_id,
@@ -1041,7 +1048,7 @@ def _end_legs(
             # at zero would read as the loss of the whole position.
             closed = _book(leg, figures, -ended, fill_price or average, known)
             if closed and fill_price:
-                record_closed_trade(**closed)
+                record_closed_trade(**closed, mode=mode)
 
         close.legs_at_close = {
             leg_id: left
@@ -1061,6 +1068,48 @@ def _end_legs(
             f"Strategy book: {close.symbol} {close.product} closed at "
             f"{fill_price or 'an unknown price'}, which ends what {names} held in the position"
         )
+
+
+def end_position(
+    user_id: str,
+    symbol: str,
+    exchange: str,
+    product: str,
+    closed_quantity: float,
+    price: float,
+    *,
+    mode: BookMode,
+) -> None:
+    """End every leg in a contract that was closed with no order, at ``price``.
+
+    Expiry settlement and the end of a replay pass zero a sandbox position
+    themselves, so no fill ever reaches the book. ``closed_quantity`` is the
+    signed quantity that was held. Never raises: the position is already closed.
+    """
+    where = SimpleNamespace(user_id=user_id, symbol=symbol, exchange=exchange, product=product)
+    with _fill_lock:
+        db_session.expire_all()
+        try:
+            ending = [
+                (leg, figures, part)
+                for leg, figures in _legs_closed_by(where, mode)
+                if (part := _in_position(leg, figures)) and part * closed_quantity > 0
+            ]
+            net = abs(sum(part for _leg, _figures, part in ending))
+            # As for a close order: legs holding more than the position had closed the
+            # rest before at a price not known, so P&L is booked for the share held.
+            undecided = any(leg.mode == UNDECIDED for leg, *_rest in ending)
+            known = min(1.0, abs(closed_quantity) / net) if net and not undecided else 1.0
+            for leg, figures, part in ending:
+                closed = _book(leg, figures, -part, price, known, priced=True)
+                if closed:
+                    record_closed_trade(**closed, mode=mode)
+            db_session.commit()
+        except Exception:
+            db_session.rollback()
+            logger.exception(f"Could not end the strategy legs of {symbol} closed with no order")
+        finally:
+            db_session.remove()
 
 
 def net_fill(

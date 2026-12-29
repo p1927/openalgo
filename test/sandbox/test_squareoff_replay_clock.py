@@ -21,7 +21,7 @@ def test_square_off_reads_the_replay_clock(monkeypatch, sim_time, due):
 
 
 def test_square_off_closes_only_when_the_replay_clock_is_past(monkeypatch):
-    position = SimpleNamespace(id=1, exchange="NFO", symbol="X")
+    position = SimpleNamespace(id=1, exchange="NFO", symbol="X", user_id="u", product="MIS", quantity=1)
     query = SimpleNamespace(filter=lambda *a: SimpleNamespace(all=lambda: [position]))
     monkeypatch.setattr(so, "SandboxPositions", SimpleNamespace(
         query=SimpleNamespace(filter_by=lambda **k: query), quantity=0))
@@ -42,7 +42,7 @@ def test_square_off_closes_only_when_the_replay_clock_is_past(monkeypatch):
 
 def test_square_off_window_passed_between_two_checks_still_closes(monkeypatch):
     # above 15x the 15:15-15:30 window fits between two checks: the next one is already on the next sim morning
-    position = SimpleNamespace(id=1, exchange="NFO", symbol="X")
+    position = SimpleNamespace(id=1, exchange="NFO", symbol="X", user_id="u", product="MIS", quantity=1)
     query = SimpleNamespace(filter=lambda *a: SimpleNamespace(all=lambda: [position]))
     monkeypatch.setattr(so, "SandboxPositions", SimpleNamespace(
         query=SimpleNamespace(filter_by=lambda **k: query), quantity=0))
@@ -62,7 +62,9 @@ def test_square_off_window_passed_between_two_checks_still_closes(monkeypatch):
 
 
 def test_a_stuck_close_does_not_square_off_later_positions_early(monkeypatch):
-    stuck, new = (SimpleNamespace(id=i, exchange="NFO", symbol=str(i)) for i in (1, 2))
+    stuck, new = (
+        SimpleNamespace(id=i, exchange="NFO", symbol=str(i), user_id="u", product="MIS", quantity=1) for i in (1, 2)
+    )
     held = [stuck]
     query = SimpleNamespace(filter=lambda *a: SimpleNamespace(all=lambda: list(held)))
     monkeypatch.setattr(so, "SandboxPositions", SimpleNamespace(

@@ -943,6 +943,12 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
     )
     vi.stubGlobal('fetch', send)
     const toasts: [string, string][] = []
+    const feed = (closes: boolean) =>
+      new OpenAlgoTradeFeed({
+        baseUrl: '',
+        apiKey: 'k',
+        fetchImpl: orderFeedFetch(() => mode === 'analyzer', closes),
+      })
     const page = Object.assign(Object.create(TradingTerminal.prototype), {
       refuseWhileReplaying: () => false,
       tradeMode: () => mode,
@@ -952,11 +958,8 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
       closeSent: new Map(),
       position: { net: 1, avg: 100, product: 'MIS' },
       sym: { symbol: 'BHEL', exchange: 'NSE' },
-      trade: new OpenAlgoTradeFeed({
-        baseUrl: '',
-        apiKey: 'k',
-        fetchImpl: orderFeedFetch(() => mode === 'analyzer'),
-      }),
+      trade: feed(false),
+      closer: feed(true),
     })
     await page.exitPosition()
     const order = send.mock.calls.find(([input]) => String(input).endsWith('/placeorder'))
@@ -980,6 +983,7 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
       position: { net: 1, avg: 100, product: 'MIS' },
       sym: { symbol: 'BHEL', exchange: 'NSE' },
       trade: { place },
+      closer: { place },
     })
     await page.exitPosition()
     await page.exitPosition()
@@ -1003,6 +1007,7 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
       closeSent: new Map(),
       position: { net: sent.length ? waiting + sent[0] : waiting, avg: 100, product: 'MIS' },
       sym: { symbol: 'BHEL', exchange: 'NSE' },
+      closer: { place },
       trade: {
         place,
         getOrders: async () => [{ ...order, qty: waiting, filledQty: 0, status: 'working' }],
@@ -1039,6 +1044,7 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
         apiKey: 'k',
         fetchImpl: orderFeedFetch(() => false),
       }),
+      closer: {},
     })
     const exiting = page.exitPosition()
     await vi.waitFor(() => expect(send).toHaveBeenCalled())
@@ -1075,8 +1081,9 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
     })
 
   it.each([
-    ['cannot be read', unreadable, 'Positions page'],
+    ['cannot be read', unreadable, "Close it in your broker's app, or place a SELL order"],
     ['says it is flat', bookOf(0), 'has changed'],
+    ['has no list', async () => Response.json({ status: 'success' }), 'could not be read'],
     ['shows another size', bookOf(2), 'has changed'],
   ])('sends no close on a stale line when the position book %s', async (_name, book, said) => {
     vi.stubGlobal('fetch', vi.fn(book))
@@ -1091,6 +1098,7 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
       position: { net: 1, avg: 100, product: 'MIS' },
       sym: { symbol: 'BHEL', exchange: 'NSE' },
       trade: { place },
+      closer: { place },
     })
     await page.exitPosition()
     expect(place).not.toHaveBeenCalled()
@@ -1113,6 +1121,7 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
       position: { net: 1, avg: 100, product: 'MIS' },
       sym: { symbol: 'BHEL', exchange: 'NSE' },
       trade: { place },
+      closer: { place },
     })
     await page.exitPosition() // sent; the re-read fails, so the line stays
     await page.exitPosition() // warned
@@ -1121,21 +1130,28 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
     expect(place).toHaveBeenCalledTimes(1)
   })
 
-  it('sends nothing when the chart moves to another symbol while the position is read', async () => {
+  it.each([
+    ['is read', held],
+    ['fails to read', () => Promise.reject(new Error('down'))],
+  ])('sends nothing, and says for which symbol, when the chart moves while the position %s', async (_name, read) => {
     const place = vi.fn(async () => {})
+    const toasts: string[] = []
     const page = Object.assign(Object.create(TradingTerminal.prototype), {
       refuseWhileReplaying: () => false,
-      readPosition: async () => {
+      readPosition: () => {
         page.sym = { symbol: 'SBIN', exchange: 'NSE' }
-        return held()
+        return read()
       },
+      cb: { onToast: (message: string) => toasts.push(message) },
       closeSent: new Map(),
       position: { net: 1, avg: 100, product: 'MIS' },
       sym: { symbol: 'BHEL', exchange: 'NSE' },
       trade: { place },
+      closer: { place },
     })
     await page.exitPosition()
     expect(place).not.toHaveBeenCalled()
+    expect(toasts).toEqual(['The chart moved off BHEL, so no close was sent for it.'])
     expect(page.exiting).toBe(false)
   })
 
@@ -1151,12 +1167,20 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
       position: { net: 1, avg: 100, product: 'MIS' },
       sym: { symbol: 'BHEL', exchange: 'NSE' },
       trade: { place },
+      closer: { place },
     })
+    const said = vi.fn()
+    page.cb.onToast = said
     await Promise.all([page.exitPosition(), page.exitPosition()])
     expect(place).toHaveBeenCalledTimes(1)
+    expect(said).toHaveBeenCalledWith(expect.stringContaining('did nothing'), 'err')
     page.position = { net: 2, avg: 100, product: 'MIS' } // the book moved on
     await page.exitPosition()
     expect(place).toHaveBeenCalledTimes(2)
+  })
+
+  it('marks a close, so an approval checks the position again', async () => {
+    expect((await exit('live', placed)).body.reduce_only).toBe(true)
   })
 
   it('says it is paper, so the server cannot send it live', async () => {

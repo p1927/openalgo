@@ -192,6 +192,8 @@ export default function OptionChain() {
   const [underlyingOpen, setUnderlyingOpen] = useState(false)
   const [selectedExpiry, setSelectedExpiry] = useState('')
   const [expiries, setExpiries] = useState<string[]>([])
+  // The underlying whose expiry list came back empty: there is no chain to wait for.
+  const [noExpiryFor, setNoExpiryFor] = useState<string | null>(null)
   // Use ref for previous data to avoid causing re-renders and enable proper flash animation
   const previousDataRef = useRef<Map<number, OptionStrike>>(new Map())
   const [orderDialog, setOrderDialog] = useState<{
@@ -271,6 +273,7 @@ export default function OptionChain() {
     if (!selectedUnderlying) return
     setExpiries([])
     setSelectedExpiry('')
+    setNoExpiryFor(null)
 
     let cancelled = false
     const fetchExpiries = async () => {
@@ -283,6 +286,7 @@ export default function OptionChain() {
         } else {
           setExpiries([])
           setSelectedExpiry('')
+          setNoExpiryFor(selectedUnderlying)
         }
       } catch (error) {
         if (cancelled) return
@@ -626,7 +630,15 @@ export default function OptionChain() {
         </div>
       </ToolControlBand>
 
-      {error ? (
+      {noExpiryFor && noExpiryFor === selectedUnderlying && !selectedExpiry ? (
+        <div className="flex flex-col items-center justify-center px-4 py-16 text-center md:py-24">
+          <CircleAlert className="text-text-2 size-5" aria-hidden="true" />
+          <h2 className="text-foreground mt-3 text-sm leading-5 font-semibold">No option chain</h2>
+          <p className="text-text-2 mt-1 text-xs leading-4">
+            No option expiry is listed for {noExpiryFor} on {selectedExchange}.
+          </p>
+        </div>
+      ) : error ? (
         // The error takes the chain's place under the band, so the trader can
         // still change the underlying or expiry, or retry.
         <div className="flex flex-col items-center justify-center px-4 py-16 text-center md:py-24">
@@ -789,6 +801,13 @@ export default function OptionChain() {
                   ))}
             </Table>
           </div>
+
+          {data?.chain.some((s) => s.ce?.stale || s.pe?.stale) && (
+            <p className="text-text-2 px-3 py-1 text-xs xl:px-4">
+              * Earlier session's close: that contract has not traded on this day, so it has no
+              current price.
+            </p>
+          )}
 
           {data && (
             <div className="border-line text-text-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t px-3 py-2 text-xs leading-4 [--tw-border-style:var(--rule-style)] xl:px-4">

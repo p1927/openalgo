@@ -46,8 +46,9 @@ export interface OptionLeg {
 
 export interface OptionChainRow {
   strike: number
-  ce: OptionLeg
-  pe: OptionLeg
+  /** Null when the strike has no such contract. */
+  ce: OptionLeg | null
+  pe: OptionLeg | null
 }
 
 export interface OptionChainResponse {

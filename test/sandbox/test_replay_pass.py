@@ -696,3 +696,78 @@ def test_a_resting_day_order_dies_at_its_sessions_close(market, monkeypatch, swe
         ExecutionEngine().check_and_execute_pending_orders()
     assert _order(resting).order_status == "cancelled"
     assert _funds().used_margin == 0
+
+
+def _rows(market):
+    ok, response, _ = PositionManager(USER).get_open_positions(update_mtm=False)
+    assert ok
+    return response["data"]
+
+
+def test_the_percent_is_the_open_positions_own_and_pnl_stays_the_days(market):
+    assert market.buy()[0]
+    market.ltp = 110
+    assert market.buy(action="SELL")[0]  # +100 booked
+    market.ltp = 100
+    assert market.buy()[0]
+    position = _position()
+    position.pnl = Decimal("-10")  # marked at 99
+    db_session.commit()
+
+    (row,) = _rows(market)
+    assert (row["pnl"], row["pnlpercent"]) == (90, -1.0)
+
+
+@pytest.mark.parametrize("later", [NEXT, None])
+def test_a_contract_reopened_after_its_replay_pass_does_not_carry_that_passs_profit(market, later):
+    market.run = RUN
+    assert market.buy()[0]
+    market.ltp = 110
+    assert market.buy(action="SELL")[0]
+    assert [(r["today_realized_pnl"], r["replay_run_id"]) for r in _rows(market)] == [(100, RUN)]
+
+    market.run = later
+    assert market.buy()[0]
+    (row,) = _rows(market)
+    assert (row["today_realized_pnl"], row["pnl"], row["replay_run_id"]) == (0, 0, later)
+    assert _funds().today_realized_pnl == Decimal("100")  # the money was still made today
+
+
+@pytest.mark.parametrize("opened_in", [None, FALLBACK, RUN])
+def test_a_contract_reopened_in_the_same_book_keeps_the_days_profit(market, opened_in):
+    market.run = opened_in
+    assert market.buy()[0]
+    market.ltp = 110
+    assert market.buy(action="SELL")[0]
+    assert market.buy()[0]
+    (row,) = _rows(market)
+    assert (row["today_realized_pnl"], row["replay_run_id"]) == (100, RUN if opened_in == RUN else None)
+
+
+@pytest.mark.parametrize("close_at", [110, 0])
+def test_a_close_with_no_order_ends_the_strategys_leg(market, close_at):
+    """A replay pass end (and an expiry, at any price down to 0) sends no order to book."""
+    from database import strategy_book_db as book
+
+    book.init_strategy_book_db()
+    book.reset_strategy(USER, "replayed")
+    market.run = RUN
+    ok, response, _ = market.buy()
+    assert ok
+    book.record_order_tag(
+        response["orderid"], USER, "replayed", "ZEEL", "NSE", "CNC", mode=book.SANDBOX
+    )
+    book.apply_fill(response["orderid"], 10, 100, "BUY", mode=book.SANDBOX, completes_order=True)
+
+    if close_at:
+        position = _position()
+        position.ltp = Decimal(close_at)
+        db_session.commit()
+        market.run = NEXT
+        replay_pass.end_previous_pass()
+    else:
+        book.end_position(USER, "ZEEL", "NSE", "CNC", 10, 0.0, mode=book.SANDBOX)
+
+    legs = book.get_strategy_legs(book.SANDBOX, USER, "replayed")
+    assert [(leg["quantity"], leg["realized_pnl"]) for leg in legs] == [(0, 10 * (close_at - 100))]
+    book.reset_strategy(USER, "replayed")

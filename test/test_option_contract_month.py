@@ -1072,3 +1072,9 @@ class TestAgentLiveCombo:
             self._toolkit(live)._custom_combo(["CRUDEOIL17NOV269300CE"], "CRUDEOIL", None, [])
 
         assert reached.value.args == (NOVEMBER, "MCX")
+
+
+@pytest.fixture(autouse=True)
+def _buys_fill_at_once(monkeypatch):
+    """The fake place_order answers no order status; the gate is tested in test_multileg_hedge_guard.py."""
+    monkeypatch.setattr("services.options_multiorder_service.hedge_filled", lambda *args: True)

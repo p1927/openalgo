@@ -12,7 +12,7 @@ from broker.tradesmart.mapping.transform_data import (
 )
 from database.token_db import get_br_symbol, get_symbol, get_token
 from utils.logging import get_logger
-from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 
@@ -96,15 +96,16 @@ def _position_book_ok(positions_data):
     return isinstance(positions_data, list)
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("tradesmart", lambda: get_positions(auth), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _POSITION_BOOK.get(
         auth,
-        lambda: read_position_book(
-            "tradesmart",
-            lambda: get_positions(auth),
-            _position_book_ok,
-        ),
+        lambda: _read_positions(auth),
     )
 
 
@@ -235,15 +236,13 @@ def place_smartorder_api(data, auth):
             return res, response, orderid
 
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key, auth):
     """Square off every open net position with market orders."""
-    positions_response = get_positions(auth)
+    positions_response = _read_positions(auth)
 
-    if positions_response is None or (
-        isinstance(positions_response, list)
-        and positions_response
-        and positions_response[0].get("stat") == "Not_Ok"
-    ):
+    # The read succeeded, so anything but a list of rows is the empty-book answer.
+    if not isinstance(positions_response, list) or not positions_response:
         return {"message": "No Open Positions Found"}, 200
 
     if positions_response and isinstance(positions_response, list):
@@ -275,7 +274,7 @@ def close_all_positions(current_api_key, auth):
 
             _, _, orderid = place_order_api(place_order_payload, auth)
             book.sent(orderid)
-        if book.held:
+        if book.refused:
             return {"status": "error", "message": book.problem()}, 500
 
     return {"status": "success", "message": "All Open Positions SquaredOff"}, 200

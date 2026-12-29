@@ -48,9 +48,10 @@ def test_returns_all_time_performance_when_no_strategy_given(client, monkeypatch
 
     captured = {}
 
-    def fake_get_strategy_performance(user_id, strategy=None):
+    def fake_get_strategy_performance(user_id, strategy=None, mode=None):
         captured["user_id"] = user_id
         captured["strategy"] = strategy
+        captured["mode"] = mode
         return {"status": "success", "trade_count": 3}
 
     monkeypatch.setattr(
@@ -61,7 +62,7 @@ def test_returns_all_time_performance_when_no_strategy_given(client, monkeypatch
 
     assert response.status_code == 200
     assert response.get_json() == {"status": "success", "trade_count": 3}
-    assert captured == {"user_id": "user-1", "strategy": None}
+    assert captured == {"user_id": "user-1", "strategy": None, "mode": "sandbox"}
 
 
 @pytest.mark.unit
@@ -70,7 +71,7 @@ def test_scopes_to_the_given_strategy(client, monkeypatch):
 
     captured = {}
 
-    def fake_get_strategy_performance(user_id, strategy=None):
+    def fake_get_strategy_performance(user_id, strategy=None, mode=None):
         captured["strategy"] = strategy
         return {"status": "success", "trade_count": 0}
 

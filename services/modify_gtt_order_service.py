@@ -49,6 +49,22 @@ def modify_gtt_order_with_auth(
     api_key = original_data.get("apikey", "")
     trigger_id = order_data.get("trigger_id", "")
 
+    # The app's route arrives with no schema loaded, so the quantity is checked here for every caller.
+    from restx_api.schemas import order_quantity_refusal  # here: restx_api imports this module
+
+    refusal = "quantity" in order_data and order_quantity_refusal(
+        order_data["quantity"], order_data.get("exchange")
+    )
+    if refusal:
+        error_response = {"status": "error", "message": refusal}
+        bus.publish(GTTModifyFailedEvent(
+            mode="analyze" if get_analyze_mode() else "live", api_type=API_TYPE,
+            symbol=order_data.get("symbol", ""), trigger_id=trigger_id,
+            error_message=refusal,
+            request_data=order_request_data, response_data=error_response, api_key=api_key,
+        ))
+        return False, error_response, 400
+
     if get_analyze_mode():
         from services.place_gtt_order_service import _fetch_last_price_for_sandbox
         from services.sandbox_service import sandbox_modify_gtt_order

@@ -53,4 +53,5 @@ def test_analyze_mode_reaches_alpaca_paper_not_the_sandbox(service, call):
         with _alpaca((207, [])) as sent:
             ok, _, code = getattr(service, call)({"require_analyze": True}, "k", "alpaca", {})
     assert (ok, code) == (True, 200)
-    assert sent.call_args.args[0] == "DELETE"
+    # A close also reads the order book afterwards, so the DELETE is not the last call.
+    assert "DELETE" in [c.args[0] for c in sent.call_args_list]

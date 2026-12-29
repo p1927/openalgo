@@ -47,11 +47,19 @@ export function StrikeSelect({
           <SelectValue placeholder={placeholder} />
         </SelectTrigger>
         <SelectContent>
-          {chain.map((r) => (
-            <SelectItem key={`${side}-${r.strike}`} value={String(r.strike)} className="font-mono">
-              {r.strike} {r[side].label ? `(${r[side].label})` : ''}
-            </SelectItem>
-          ))}
+          {chain.map((r) => {
+            // A strike with no contract on this side cannot be picked.
+            const leg = r[side]
+            return leg ? (
+              <SelectItem
+                key={`${side}-${r.strike}`}
+                value={String(r.strike)}
+                className="font-mono"
+              >
+                {r.strike} {leg.label ? `(${leg.label})` : ''}
+              </SelectItem>
+            ) : null
+          })}
         </SelectContent>
       </Select>
     </Field>

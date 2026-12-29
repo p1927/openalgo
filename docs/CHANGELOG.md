@@ -8,6 +8,92 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Multi-leg orders never leave a short ahead of its hedge
+
+- **A basket or options multi-order sends its SELL legs only once every
+  derivative BUY is shown filled**, not merely accepted.
+- **A strategy run sends a short entry only once its longs have filled**, buys
+  shorts back first on a stop, and keeps the longs until they are flat.
+- **A strategy order whose reply was lost is not re-sent**; it stays pending and
+  is reported.
+- **A second Approve All keeps sells pending** while a buy approved earlier
+  today on the same underlying and expiry is not shown filled.
+- **Approve All sends a sell-only derivative row only once the buys before it
+  show filled.**
+- **Approve All sends buys first**, and leaves sell-only derivative orders
+  pending after a buy that did not go through.
+
+### A replay stops at the close unless asked to start again
+
+- **The Sandbox replay panel no longer starts a replayed day over at 15:30.** It
+  stops on the close, so options expiring that day settle. Tick "Start again when
+  it ends" for the old behaviour.
+
+### Late WhatsApp close-all, and replayed contracts with no price
+
+- **A WhatsApp /closeall that arrives more than five minutes after it was sent is
+  now refused** with a reply, for example after the device was offline.
+- **Quotes and depth for a replayed contract with no price answer "not found"**
+  instead of a server error, and the order ticket says why it shows no price.
+
+### An approval never changes between Sandbox and Live
+
+- **An order queued in the Action Center goes only to the mode it was queued
+  in.** If the mode was switched since, approving it sends nothing and says so.
+- A reduce-only exit sends nothing when the mode is switched while its position
+  is being checked, and only the quantity that was checked goes out in freeze
+  slices.
+- A sandbox MIS order after the square-off time may be no bigger than the
+  position it closes.
+
+### A quantity must be a whole number
+
+- **A fraction or `true`/`false` in a quantity, split size, disclosed quantity
+  or smart-order position size is now refused** outside crypto. Options orders
+  used to round a fraction down and send it.
+- **Modifying an order from the app or a Flow, or a GTT from the app, now
+  refuses** a zero, negative, fractional or unreadable quantity instead of
+  sending it on. A fractional crypto order can still be re-priced from a Flow.
+
+### A broker reply that is not a position book, on the Positions page
+
+- **The Positions page and the positions export now refuse it,** and so does a
+  success answer that carries no positions field, which Close All also refuses.
+  A reply such as an empty object or a maintenance notice showed a flat account.
+- **Some failed reads that used to show as empty are now errors.** This covers
+  AliceBlue's "Failed to retrieve the position book", a failed cash segment on
+  Groww, and a failed wallet or derivatives read on Delta Exchange.
+
+### Sandbox orders part-fill against real market depth
+
+- **Where the broker's depth carries quantities, a sandbox order takes what each
+  level offers within its limit and the rest stays open.** The order book shows
+  the filled and pending quantity, each part is its own trade, brokerage is
+  charged once per order, and modify and cancel act on the pending part. With no
+  depth, including under the stock simulator, an order still fills whole, as
+  does an MIS exit after the square-off time.
+
+### Charges and books on the money screens
+
+- **Banked profit and Safe to Withdraw are net of charges.** They showed gross
+  profit, so more looked free to take out than the account held.
+- **Win rate, expectancy and Net P&L of strategy performance are after
+  charges,** worked out for each closed trade under the saved charge plan. A
+  trade that made less than it cost is a loss. `total_charges` is new.
+- **Strategy performance no longer adds paper and live trades together.** It
+  follows Analyze mode. A trade recorded before this is counted in the book its
+  position is in, and in both only when that cannot be told.
+- **Strategy Builder Net P&L takes off the charges of closed legs,** entry and
+  exit. A new nullable column, `strategy_closed_trades.mode`, is added at start.
+
+### IndMoney reads and protected prices
+
+- **A trade book or holdings that IndMoney did not answer now says so** instead
+  of showing an empty list.
+- **The protected limit of a market or stop order rounds away from the market
+  price,** a BUY up and a SELL down, for every broker that uses it. Rounding to
+  the nearest tick could remove the whole buffer on a cheap contract.
+
 ### Order actions under the dev server
 
 - **Cancel, modify, close and other actions work under `npm run dev` again.**

@@ -20,6 +20,7 @@ from database.token_db import get_br_symbol, get_oa_symbol, get_symbol, get_toke
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
+    refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
     refuse_smart_order_on_read_failure,
@@ -260,15 +261,16 @@ def _position_book_ok(positions_data):
         return False
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("fivepaisa", lambda: _request_positions(auth), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _position_cache.get(
         auth,
-        lambda: read_position_book(
-            "fivepaisa",
-            lambda: _request_positions(auth),
-            _position_book_ok,
-        ),
+        lambda: _read_positions(auth),
     )
 
 
@@ -536,17 +538,15 @@ def _place_smartorder_locked(data, AUTH_TOKEN, symbol, exchange, product):
         return res, response, orderid
 
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key: str, auth: str) -> dict[str, Any]:
     # Fetch the current open positions
     AUTH_TOKEN = auth
 
-    positions_response = get_positions(AUTH_TOKEN)
+    positions_response = _read_positions(AUTH_TOKEN)
     logger.debug(f"{positions_response}")
-    # Check if the positions data is null or empty
-    if (
-        positions_response["body"]["NetPositionDetail"] is None
-        or not positions_response["body"]["NetPositionDetail"]
-    ):
+    # An empty-book answer can carry no body at all.
+    if not (positions_response.get("body") or {}).get("NetPositionDetail"):
         return {"message": "No Open Positions Found"}, 200
 
     if positions_response["body"]["NetPositionDetail"]:
@@ -587,7 +587,7 @@ def close_all_positions(current_api_key: str, auth: str) -> dict[str, Any]:
             # Place the order to close the position
             res, response, orderid = place_order_api(place_order_payload, auth)
             book.sent(orderid)
-        if book.held:
+        if book.refused:
             return {"status": "error", "message": book.problem()}, 500
 
             # logger.debug(f"{res}")

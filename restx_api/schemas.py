@@ -13,19 +13,49 @@ from restx_api.idempotency_key import IdempotencyKeyMixin
 from utils.constants import CRYPTO_EXCHANGES, VALID_EXCHANGES
 
 
-def _coerce_quantity_to_int(data):
-    """Convert quantity from float to int for non-crypto exchanges.
+class Quantity(fields.Float):
+    """A number of units. A JSON boolean is refused rather than read as 1 or 0."""
 
-    Raises ValidationError if a fractional quantity (e.g. 1.9) is sent
+    def _deserialize(self, value, attr, data, **kwargs):
+        if isinstance(value, bool):
+            raise self.make_error("invalid", input=value)
+        return super()._deserialize(value, attr, data, **kwargs)
+
+
+class WholeNumber(Quantity):
+    """A whole number of units: a fraction is refused, never rounded down."""
+
+    def _deserialize(self, value, attr, data, **kwargs):
+        number = super()._deserialize(value, attr, data, **kwargs)
+        if not number.is_integer():
+            raise ValidationError(f"Fractional value ({value}) is not allowed.")
+        return int(number)
+
+
+def order_quantity_refusal(quantity, exchange) -> str | None:
+    """Why a quantity cannot be sent on this exchange, else None. For a path that loads no schema."""
+    field = Quantity() if exchange in CRYPTO_EXCHANGES else WholeNumber()
+    try:
+        if field.deserialize(quantity) > 0:
+            return None
+    except ValidationError:
+        pass
+    return f"Quantity must be a positive whole number (fractions only on crypto), got {quantity!r}"
+
+
+def _coerce_quantity_to_int(data, field="quantity"):
+    """Convert an order size from float to int for non-crypto exchanges.
+
+    Raises ValidationError if a fractional size (e.g. 1.9) is sent
     to a non-crypto exchange, since brokers like Zerodha only accept integers.
     """
-    if data.get("exchange") not in CRYPTO_EXCHANGES and "quantity" in data:
-        qty = data["quantity"]
-        if qty != int(qty):
+    if data.get("exchange") not in CRYPTO_EXCHANGES and field in data:
+        value = data[field]
+        if value != int(value):
             raise ValidationError(
-                {"quantity": [f"Fractional quantity ({qty}) is not allowed for non-crypto exchanges."]}
+                {field: [f"Fractional {field} ({value}) is not allowed for non-crypto exchanges."]}
             )
-        data["quantity"] = int(qty)
+        data[field] = int(value)
     return data
 
 
@@ -35,7 +65,7 @@ class OrderSchema(IdempotencyKeyMixin, Schema):
     exchange = fields.Str(required=True, validate=validate.OneOf(VALID_EXCHANGES))
     symbol = fields.Str(required=True)
     action = fields.Str(required=True, validate=validate.OneOf(["BUY", "SELL", "buy", "sell"]))
-    quantity = fields.Float(
+    quantity = Quantity(
         required=True, validate=validate.Range(min=0, min_inclusive=False, error="Quantity must be a positive number.")
     )
     pricetype = fields.Str(
@@ -49,7 +79,7 @@ class OrderSchema(IdempotencyKeyMixin, Schema):
         missing=0.0,
         validate=validate.Range(min=0, error="Trigger price must be a non-negative number."),
     )
-    disclosed_quantity = fields.Int(
+    disclosed_quantity = WholeNumber(
         missing=0,
         validate=validate.Range(min=0, error="Disclosed quantity must be a non-negative integer."),
     )
@@ -58,6 +88,9 @@ class OrderSchema(IdempotencyKeyMixin, Schema):
     )  # Optional: passed from options order for execution reference
     # Sent by a caller that means paper: refuse rather than send live if the mode changed since.
     require_analyze = fields.Bool()
+    # Fork (absent by default): this order closes something. Checked when a queued order is
+    # approved (services/reduce_only_service.py); it never skips approval.
+    reduce_only = fields.Bool()
 
     @post_load
     def coerce_quantity(self, data, **kwargs):
@@ -70,11 +103,11 @@ class SmartOrderSchema(Schema):
     exchange = fields.Str(required=True, validate=validate.OneOf(VALID_EXCHANGES))
     symbol = fields.Str(required=True)
     action = fields.Str(required=True, validate=validate.OneOf(["BUY", "SELL", "buy", "sell"]))
-    quantity = fields.Float(
+    quantity = Quantity(
         required=True,
         validate=validate.Range(min=0, error="Quantity must be a non-negative number."),
     )
-    position_size = fields.Float(required=True)
+    position_size = Quantity(required=True)
     pricetype = fields.Str(
         missing="MARKET", validate=validate.OneOf(["MARKET", "LIMIT", "SL", "SL-M"])
     )
@@ -86,7 +119,7 @@ class SmartOrderSchema(Schema):
         missing=0.0,
         validate=validate.Range(min=0, error="Trigger price must be a non-negative number."),
     )
-    disclosed_quantity = fields.Int(
+    disclosed_quantity = WholeNumber(
         missing=0,
         validate=validate.Range(min=0, error="Disclosed quantity must be a non-negative integer."),
     )
@@ -95,7 +128,7 @@ class SmartOrderSchema(Schema):
 
     @post_load
     def coerce_quantity(self, data, **kwargs):
-        return _coerce_quantity_to_int(data)
+        return _coerce_quantity_to_int(_coerce_quantity_to_int(data), "position_size")
 
 
 class ModifyOrderSchema(Schema):
@@ -112,10 +145,10 @@ class ModifyOrderSchema(Schema):
     price = fields.Float(
         required=True, validate=validate.Range(min=0, error="Price must be a non-negative number.")
     )
-    quantity = fields.Float(
+    quantity = Quantity(
         required=True, validate=validate.Range(min=0, min_inclusive=False, error="Quantity must be a positive number.")
     )
-    disclosed_quantity = fields.Int(
+    disclosed_quantity = WholeNumber(
         required=True,
         validate=validate.Range(min=0, error="Disclosed quantity must be a non-negative integer."),
     )
@@ -151,7 +184,7 @@ class BasketOrderItemSchema(Schema):
     exchange = fields.Str(required=True, validate=validate.OneOf(VALID_EXCHANGES))
     symbol = fields.Str(required=True)
     action = fields.Str(required=True, validate=validate.OneOf(["BUY", "SELL", "buy", "sell"]))
-    quantity = fields.Float(
+    quantity = Quantity(
         required=True, validate=validate.Range(min=0, min_inclusive=False, error="Quantity must be a positive number.")
     )
     pricetype = fields.Str(
@@ -165,7 +198,7 @@ class BasketOrderItemSchema(Schema):
         missing=0.0,
         validate=validate.Range(min=0, error="Trigger price must be a non-negative number."),
     )
-    disclosed_quantity = fields.Int(
+    disclosed_quantity = WholeNumber(
         missing=0,
         validate=validate.Range(min=0, error="Disclosed quantity must be a non-negative integer."),
     )
@@ -210,11 +243,11 @@ class SplitOrderSchema(Schema):
     exchange = fields.Str(required=True, validate=validate.OneOf(VALID_EXCHANGES))
     symbol = fields.Str(required=True)
     action = fields.Str(required=True, validate=validate.OneOf(["BUY", "SELL", "buy", "sell"]))
-    quantity = fields.Float(
+    quantity = Quantity(
         required=True,
         validate=validate.Range(min=0, min_inclusive=False, error="Total quantity must be a positive number."),
     )  # Total quantity to split
-    splitsize = fields.Int(
+    splitsize = WholeNumber(
         required=True,
         validate=validate.Range(min=1, error="Split size must be a positive integer."),
     )  # Size of each split
@@ -229,7 +262,7 @@ class SplitOrderSchema(Schema):
         missing=0.0,
         validate=validate.Range(min=0, error="Trigger price must be a non-negative number."),
     )
-    disclosed_quantity = fields.Int(
+    disclosed_quantity = WholeNumber(
         missing=0,
         validate=validate.Range(min=0, error="Disclosed quantity must be a non-negative integer."),
     )
@@ -257,10 +290,10 @@ class OptionsOrderSchema(Schema):
         required=True, validate=validate.OneOf(["CE", "PE", "ce", "pe"])
     )  # Call or Put
     action = fields.Str(required=True, validate=validate.OneOf(["BUY", "SELL", "buy", "sell"]))
-    quantity = fields.Int(
+    quantity = WholeNumber(
         required=True, validate=validate.Range(min=1, error="Quantity must be a positive integer.")
     )
-    splitsize = fields.Int(
+    splitsize = WholeNumber(
         missing=0,
         validate=validate.Range(min=0, error="Split size must be a non-negative integer."),
         allow_none=True,
@@ -278,7 +311,7 @@ class OptionsOrderSchema(Schema):
         missing=0.0,
         validate=validate.Range(min=0, error="Trigger price must be a non-negative number."),
     )
-    disclosed_quantity = fields.Int(
+    disclosed_quantity = WholeNumber(
         missing=0,
         validate=validate.Range(min=0, error="Disclosed quantity must be a non-negative integer."),
     )
@@ -303,10 +336,10 @@ class OptionsMultiOrderLegSchema(Schema):
         required=True, validate=validate.OneOf(["CE", "PE", "ce", "pe"])
     )  # Call or Put
     action = fields.Str(required=True, validate=validate.OneOf(["BUY", "SELL", "buy", "sell"]))
-    quantity = fields.Int(
+    quantity = WholeNumber(
         required=True, validate=validate.Range(min=1, error="Quantity must be a positive integer.")
     )
-    splitsize = fields.Int(
+    splitsize = WholeNumber(
         missing=0,
         validate=validate.Range(min=0, error="Split size must be a non-negative integer."),
         allow_none=True,
@@ -327,7 +360,7 @@ class OptionsMultiOrderLegSchema(Schema):
         missing=0.0,
         validate=validate.Range(min=0, error="Trigger price must be a non-negative number."),
     )
-    disclosed_quantity = fields.Int(
+    disclosed_quantity = WholeNumber(
         missing=0,
         validate=validate.Range(min=0, error="Disclosed quantity must be a non-negative integer."),
     )
@@ -417,7 +450,7 @@ class ChargesSchema(Schema):
     exchange = fields.Str(required=True, validate=validate.OneOf(VALID_EXCHANGES))
     action = fields.Str(required=True, validate=validate.OneOf(["BUY", "SELL", "buy", "sell"]))
     product = fields.Str(required=True, validate=validate.OneOf(["MIS", "NRML", "CNC"]))
-    quantity = fields.Float(
+    quantity = Quantity(
         required=True,
         validate=validate.Range(min=0, min_inclusive=False, error="Quantity must be a positive number."),
     )
@@ -544,7 +577,7 @@ class PlaceGTTOrderSchema(Schema):
             error="GTT supports only CNC (delivery) or NRML (overnight F&O); MIS is intraday-only.",
         ),
     )
-    quantity = fields.Float(
+    quantity = Quantity(
         required=True,
         validate=validate.Range(min=0, min_inclusive=False, error="Quantity must be a positive number."),
     )
@@ -603,7 +636,7 @@ class ModifyGTTOrderSchema(Schema):
             error="GTT supports only CNC (delivery) or NRML (overnight F&O); MIS is intraday-only.",
         ),
     )
-    quantity = fields.Float(
+    quantity = Quantity(
         required=True,
         validate=validate.Range(min=0, min_inclusive=False, error="Quantity must be a positive number."),
     )

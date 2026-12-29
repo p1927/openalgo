@@ -267,7 +267,9 @@ def on_batch_completed(event) -> None:
 def on_order_update(event) -> None:
     """Book a fill against its strategy's position."""
     status = str(getattr(event, "order_status", "") or "").strip().lower().replace("_", " ")
-    if status not in _FILLABLE:
+    # A sandbox order part-filled against depth stays "open" with what it has filled (Trade D679)
+    partial = status == "open" and event.mode == "analyze" and getattr(event, "filled_quantity", 0)
+    if status not in _FILLABLE and not partial:
         return
 
     ordered = getattr(event, "quantity", 0) or 0

@@ -6,6 +6,7 @@ from typing import Any
 from database.action_center_db import create_pending_order
 from database.auth_db import get_order_mode, verify_api_key
 from database.order_mode import OrderMode
+from database.settings_db import get_analyze_mode
 from events.agent_events import NeedsYouEvent
 from extensions import emit_from_any_thread
 from utils.event_bus import bus
@@ -166,6 +167,14 @@ def queue_order(
         order_data_clean = order_data.copy()
         if "apikey" in order_data_clean:
             del order_data_clean["apikey"]
+        # The destination the request had: an approval never moves it between Sandbox and Live
+        # (services/pending_order_execution_service.py).
+        try:
+            order_data_clean["queued_analyze"] = bool(get_analyze_mode())
+        except Exception:
+            # Queuing sends nothing; an order of unknown destination is refused at approval.
+            logger.exception("Could not read the Sandbox/Live mode of the order being queued")
+            order_data_clean["queued_analyze"] = "unknown"
 
         # Create pending order
         pending_order_id = create_pending_order(user_id, api_type, order_data_clean)

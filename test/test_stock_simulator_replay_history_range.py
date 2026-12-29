@@ -68,3 +68,17 @@ def test_without_a_running_replay_recorded_bars_are_not_clipped_to_its_clock(bro
     for interval in ("D", "1m"):
         frame = broker.get_history("NIFTY", "NSE_INDEX", interval, "2026-10-13", "2026-10-15")
         assert _days(frame) == ["2026-10-13", "2026-10-14", "2026-10-15"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("interval", ["D", "1m"])
+def test_an_index_forming_candle_is_not_rounded_to_a_tick(broker, monkeypatch, interval):
+    # the quote leaves an index level unrounded; the chart's forming close must be the same number
+    from trade_integrations.stock_simulator import quotes
+
+    seen = []
+    real = quotes.clip_forming_bars
+    monkeypatch.setattr(quotes, "clip_forming_bars", lambda frame, **kw: seen.append(kw["tick"]) or real(frame, **kw))
+    broker.get_history("NIFTY", "NSE_INDEX", interval, "2026-10-13", "2026-10-14")
+    broker.get_history("RELIANCE", "NSE", interval, "2026-10-13", "2026-10-14")
+    assert seen == [None, quotes.TICK]

@@ -152,18 +152,24 @@ def get_trade_book(auth):
     """
     try:
         all_trades = []
+        failed = {
+            "status": "error",
+            "message": "OpenAlgo could not read your trade book from IndMoney. "
+            "Check your trades in IndMoney and try again.",
+        }
 
         # /trade-book takes one segment per call (docs 09-order-management).
         for segment in ("EQUITY", "DERIVATIVE", "COMMODITY"):
             result = get_api_response("/trade-book", auth, params={"segment": segment})
-            if result and isinstance(result, list):
-                # Tag each trade with segment info for later mapping
-                for trade in result:
-                    if isinstance(trade, dict):
-                        trade["segment"] = segment
-                all_trades.extend(result)
-            elif result and isinstance(result, dict) and result.get("status") != "error":
-                logger.warning(f"Unexpected {segment} trade response format: {result}")
+            rows = _book_rows(result)
+            if rows is None:
+                logger.error(f"IndMoney {segment} trade book not read: {str(result)[:200]}")
+                return failed
+            # Tag each trade with segment info for later mapping
+            for trade in rows:
+                if isinstance(trade, dict):
+                    trade["segment"] = segment
+            all_trades.extend(rows)
 
         # Fetch order book to enrich trade data with product and transaction type
         order_book = get_order_book(auth)
@@ -214,9 +220,11 @@ def get_trade_book(auth):
             f"Fetched {len(all_trades)} total trades (all segments), enriched with order book data"
         )
         return all_trades
-    except Exception as e:
-        logger.error(f"Exception in get_trade_book: {e}")
-        return []
+    except BrokerBusyError:
+        raise  # never sent: [] would read as "no trades"
+    except Exception:
+        logger.exception("Exception in get_trade_book")
+        return failed
 
 
 # Scrip-code segment prefixes for the quote API, keyed by OpenAlgo exchange.
@@ -435,22 +443,52 @@ def _position_query_failed(result):
         return False
     if not isinstance(result, dict):
         return True
-    if result.get("status") in ("error", "failure") or result.get("success") is False:
-        return not says_no_positions(result)
-    return False
+    failed = result.get("status") in ("error", "failure") or result.get("success") is False
+    # The only dict that is a book is the older net/day grouping. Any other one
+    # (a 200 carrying {} or a maintenance notice) must not read as flat.
+    grouped = any(isinstance(result.get(k), list) for k in ("net_positions", "day_positions"))
+    return (failed or not grouped) and not says_no_positions(result)
+
+
+def _book_rows(result):
+    """The rows of one trade-book or holdings read, or None when it failed.
+
+    Empty is what get_api_response gives for a success with no data (None, or a
+    success envelope without rows) and a failure whose message says there is
+    nothing to report. Anything else that is not a list was not read.
+    """
+    if result is None:
+        return []
+    if isinstance(result, list):
+        return result
+    if isinstance(result, dict):
+        if result.get("status") == "success":
+            return []
+        if (
+            result.get("status") in ("error", "failure") or result.get("success") is False
+        ) and says_no_positions(result):
+            return []
+    return None
 
 
 def get_holdings(auth):
+    failed = {
+        "status": "error",
+        "message": "OpenAlgo could not read your holdings from IndMoney. "
+        "Check your holdings in IndMoney and try again.",
+    }
     try:
         result = get_api_response("/portfolio/holdings", auth)
-        # Ensure we never return None
-        if result is None:
-            logger.warning("get_api_response returned None for holdings, returning empty list")
-            return []
-        return result
-    except Exception as e:
-        logger.error(f"Exception in get_holdings: {e}")
-        return []
+        rows = _book_rows(result)
+        if rows is None:
+            logger.error(f"IndMoney holdings not read: {str(result)[:200]}")
+            return failed
+        return rows
+    except BrokerBusyError:
+        raise  # never sent: [] would read as "no holdings"
+    except Exception:
+        logger.exception("Exception in get_holdings")
+        return failed
 
 
 # --- Per-Symbol Smart Order Lock ---

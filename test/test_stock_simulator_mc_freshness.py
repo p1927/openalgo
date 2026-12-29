@@ -3,7 +3,7 @@
 Regression (review openalgo-fork-brokers): the check read the replay date from ``NSE_REPLAY_DATE``
 with a hardcoded ``2021-03-25`` default, but the tier .env leaves that key unset under
 week-rotation -- so every check reported "replay date changed" and the contract was rebuilt on
-every boot/login. The downloader stores ``mc_cache_fingerprint(replay_date=load_sim_config()...)``;
+every boot/login. The downloader stores ``mc_cache_fingerprint(replay_date=<the armed window>...)``;
 the check now recomputes exactly that.
 """
 
@@ -42,7 +42,12 @@ def wired(monkeypatch):
     monkeypatch.setattr("database.token_db.get_symbol_count", lambda: 10)
     monkeypatch.setattr(
         "trade_integrations.stock_simulator.config.load_sim_config",
-        lambda: SimpleNamespace(replay_date="2026-10-08", window_end="2026-10-08", data_root="/nowhere"),
+        lambda: SimpleNamespace(data_root="/nowhere"),
+    )
+    state["window"] = {"replay_date": "2026-10-08", "window_end": "2026-10-08"}
+    monkeypatch.setattr(
+        "trade_integrations.stock_simulator.client.StockSimulatorClient",
+        lambda: SimpleNamespace(status=lambda: {"listing_window": state["window"]}),
     )
     monkeypatch.setattr(
         "trade_integrations.stock_simulator.master_contract.mc_cache_fingerprint",
@@ -131,3 +136,13 @@ def test_config_failure_is_loud_not_swallowed(wired, monkeypatch) -> None:
     monkeypatch.setattr("trade_integrations.stock_simulator.config.load_sim_config", boom)
     with pytest.raises(ValueError):
         mc_freshness.should_download_stock_simulator_contract()
+
+
+@pytest.mark.unit
+def test_a_replay_day_armed_on_the_service_redownloads_the_contract(wired) -> None:
+    """The OpenAlgo process's own env still says the old day: only the service knows the arm."""
+    wired["window"] = {"replay_date": "2024-05-29", "window_end": "2024-05-29"}
+    assert mc_freshness.should_download_stock_simulator_contract() == (
+        True,
+        "Simulator replay date changed to 2024-05-29",
+    )

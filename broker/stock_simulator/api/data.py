@@ -97,27 +97,57 @@ class BrokerData:
         return chain
 
     def get_depth(self, symbol: str, exchange: str) -> dict[str, Any]:
+        """The book recorded at the quote's instant; where none was, a one-level book marked synthetic."""
         quote = self.get_quotes(symbol, exchange)
         ltp = float(quote.get("ltp") or 0)
-        from trade_integrations.stock_simulator.quotes import tick_bid_ask
-
-        bid, ask = tick_bid_ask(ltp)
-        return {
+        depth = {
             "symbol": symbol.upper(),
             "exchange": exchange.upper(),
             "ltp": ltp,
             "ltq": 0,
             # OpenAlgo's depth contract repeats the quote's day fields; an unknown one reads 0, as from a broker.
             **{k: quote.get(k) or 0 for k in ("open", "high", "low", "prev_close", "volume", "oi")},
-            "totalbuyqty": 100,  # the sum of the one-level book below
-            "totalsellqty": 100,
             "simulated": quote.get("mode") != "live",
             "source": quote.get("source", "stock_simulator"),
             "mode": quote.get("mode"),
             "replay_date": quote.get("replay_date"),
+        }
+        rows = self._recorded_book(symbol, exchange, quote.get("sim_ts"))
+        sides = {
+            side: [
+                {"price": row["price"], "quantity": int(row["quantity"])}
+                for row in sorted(rows, key=lambda r: r["level"])
+                if row["side"] == side and (row.get("price") or 0) > 0 and (row.get("quantity") or 0) > 0
+            ]
+            for side in ("buy", "sell")
+        }
+        if sides["buy"] or sides["sell"]:
+            totals = {
+                name: int(rows[0].get(column) or sum(level["quantity"] for level in sides[side]))
+                for name, column, side in (("totalbuyqty", "total_buy", "buy"), ("totalsellqty", "total_sell", "sell"))
+            }
+            return {**depth, **totals, "bids": sides["buy"], "asks": sides["sell"]}
+
+        from trade_integrations.stock_simulator.quotes import tick_bid_ask
+
+        bid, ask = tick_bid_ask(ltp)
+        return {
+            **depth,
+            "totalbuyqty": 100,  # the sum of the one-level book below
+            "totalsellqty": 100,
+            "synthetic_book": True,  # sizes are made up: paper never part-fills against them (D679)
             "bids": [{"price": bid, "quantity": 100}],
             "asks": [{"price": ask, "quantity": 100}],
         }
+
+    def _recorded_book(self, symbol: str, exchange: str, at: str | None) -> list[dict[str, Any]]:
+        if not at:
+            return []
+        try:
+            return self._client.get_market_depth(symbol, exchange, at=at)["data"]
+        except Exception:  # noqa: BLE001 - without a book the order fills whole, as before (D698)
+            logger.warning("recorded depth read failed for %s/%s", symbol, exchange, exc_info=True)
+            return []
 
     def get_intervals(self) -> list[str]:
         return list(self.timeframe_map.keys())
@@ -255,14 +285,14 @@ class BrokerData:
         # A day's candle is the aggregate of that day's minute bars, clipped to the sim clock like the
         # intraday path. It used to be the single 15:25 minute bar (open ~ close, one minute of volume)
         # and ignored the clock, so a replay at 10:00 drew the finished close of its own day.
-        from trade_integrations.stock_simulator.quotes import clip_forming_bars
+        from trade_integrations.stock_simulator.quotes import bar_tick, clip_forming_bars
 
         frame = catalog.frame(symbol, exchange)
         if frame.empty:
             return []
         day_frame = frame[(frame["day"] >= start) & (frame["day"] <= end)]
         if until is not None:
-            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until)
+            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until, tick=bar_tick(exchange))
         if day_frame.empty:
             return []
         daily = (
@@ -311,10 +341,10 @@ class BrokerData:
         # not-yet-reached minutes (the catalog may hold a full day even
         # though sim_now is only partway through it) never render as
         # "future" candles ahead of where the simulator actually is.
-        from trade_integrations.stock_simulator.quotes import clip_forming_bars
+        from trade_integrations.stock_simulator.quotes import bar_tick, clip_forming_bars
 
         if until is not None:
-            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until)
+            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until, tick=bar_tick(exchange))
         if day_frame.empty:
             return []
 

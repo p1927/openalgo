@@ -963,6 +963,8 @@ class BrokerData:
             "bid_qty": quote.get("bid_qty", 0),
             "ask_qty": quote.get("ask_qty", 0),
             "oi": quote.get("oi", 0),  # Add Open Interest field
+            "upper_circuit": quote.get("upper_circuit", 0),
+            "lower_circuit": quote.get("lower_circuit", 0),
         }
 
         logger.debug(f"Final OpenAlgo quote format (data only): {result}")
@@ -1890,6 +1892,8 @@ class BrokerData:
                 "oi": _safe_int(payload.get("open_interest")),
                 "total_buy_qty": _safe_int(payload.get("total_buy_quantity")),
                 "total_sell_qty": _safe_int(payload.get("total_sell_quantity")),
+                "upper_circuit": _safe_float(payload.get("upper_circuit_limit")),
+                "lower_circuit": _safe_float(payload.get("lower_circuit_limit")),
                 "depth": depth_normalized,
             }
 

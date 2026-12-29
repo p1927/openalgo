@@ -2422,3 +2422,9 @@ def test_a_refused_short_does_not_liquidate_the_long_it_would_have_flipped(marke
     assert len(broker) == placed_before, "the refused short still sent an order"
     assert _leg_state(run_id)["position"] == "B", "the long was squared by a refused signal"
     assert _leg_state(run_id)["status"] == "open"
+
+
+@pytest.fixture(autouse=True)
+def _longs_fill_at_once(monkeypatch):
+    """The fake broker fills the longs; the gate itself is tested in test_multileg_hedge_guard.py."""
+    monkeypatch.setattr("services.strategy_module.engine._longs_filled", lambda *args: True)

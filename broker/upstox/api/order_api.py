@@ -28,6 +28,8 @@ from utils.broker_backpressure import (
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
+    carries_book,
+    refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
     refuse_smart_order_on_read_failure,
@@ -215,14 +217,19 @@ def _get_symbol_lock(symbol, exchange, product):
 
 def _position_book_ok(positions_data):
     """Upstox wraps a position book it read as {"status": "success", ...}."""
-    return isinstance(positions_data, dict) and positions_data.get("status") == "success"
+    return carries_book(positions_data, "data") and isinstance(positions_data, dict) and positions_data.get("status") == "success"
+
+
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("upstox", lambda: get_positions(auth), _position_book_ok)
 
 
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _POSITION_BOOK.get(
         auth,
-        lambda: read_position_book("upstox", lambda: get_positions(auth), _position_book_ok),
+        lambda: _read_positions(auth),
     )
 
 
@@ -477,13 +484,14 @@ def place_smartorder_api(data, auth):
         return None, {"status": "error", "message": str(e)}, None
 
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key, auth):
     """
     Closes all open positions.
     """
     logger.debug("Attempting to close all open positions.")
     try:
-        positions_response = get_positions(auth)
+        positions_response = _read_positions(auth)
         if positions_response.get("status") != "success" or not positions_response.get("data"):
             logger.debug("No open positions found to close.")
             return {"message": "No Open Positions Found"}, 200
@@ -545,11 +553,15 @@ def close_all_positions(current_api_key, auth):
             }, 429
 
         logger.debug("Successfully initiated closing of all open positions.")
+        if book.refused:
+            return {"status": "error", "message": book.problem()}, 500
         return {"status": "success", "message": "All Open Positions SquaredOff"}, 200
 
     except BrokerBusyError:
         # The positions read was refused (gthread only). The service answers
         # with the busy sentence; a generic failure would hide why.
+        raise
+    except PositionReadError:
         raise
     except Exception:
         logger.exception("An error occurred while closing all positions.")

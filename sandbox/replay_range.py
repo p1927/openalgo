@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import heapq
 import threading
+from contextvars import ContextVar
 from datetime import datetime
 from decimal import Decimal
 
@@ -31,6 +32,8 @@ _since: dict[str, tuple[tuple, float]] = {}
 
 # One sweep at a time: a tick must not be judged while another thread's sweep is still filling.
 _sweep_lock = threading.RLock()
+#: set while a sweep is filling from bars: the depth at the replay clock is not the book those bars traded
+_from_bars = ContextVar("sandbox_fills_from_bars", default=False)
 #: the replay minute the last finished sweep read the bars up to
 _swept_minute: int | None = None
 
@@ -154,7 +157,7 @@ def _book(price: Decimal) -> tuple[float, float]:
 def sweep(engine) -> None:
     """Fill or trigger the resting orders and GTTs whose level traded inside a replayed bar."""
     with _sweep_lock:
-        _sweep(engine)
+        _judge_bars(engine)
 
 
 def sweep_new_bar(engine) -> None:
@@ -166,7 +169,20 @@ def sweep_new_bar(engine) -> None:
     with _sweep_lock:
         now = replay_now()
         if now is not None and int(now // 60) != _swept_minute:
-            _sweep(engine)
+            _judge_bars(engine)
+
+
+def filling_from_bars() -> bool:
+    """Whether this fill was reached by a replayed bar; no recorded book belongs to it (D698)."""
+    return _from_bars.get()
+
+
+def _judge_bars(engine) -> None:
+    token = _from_bars.set(True)
+    try:
+        _sweep(engine)
+    finally:
+        _from_bars.reset(token)
 
 
 def _sweep(engine) -> None:

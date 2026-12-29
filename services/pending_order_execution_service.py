@@ -12,11 +12,24 @@ from database.action_center_db import (
     update_broker_status,
 )
 from database.auth_db import get_api_key_for_tradingview, get_auth_token
+from database.settings_db import get_analyze_mode
 from utils.broker_backpressure import BrokerBusyError, RefusalRecorder
 from utils.logging import get_logger
 
 # Initialize logger
 logger = get_logger(__name__)
+
+#: What the operator reads when the mode was switched after the order was queued.
+MODE_CHANGED_MESSAGE = (
+    "This order was queued in {queued} mode and OpenAlgo is now in {now} mode, so it was not "
+    "sent. Send it again if you still want it."
+)
+
+#: The same, when the mode could not be read as the order was queued.
+MODE_UNKNOWN_MESSAGE = (
+    "OpenAlgo could not read the Sandbox or Live mode when this order was queued, so it was "
+    "not sent. Send it again."
+)
 
 #: HTTP status for an approved order that another request is already sending.
 ALREADY_SUBMITTING_STATUS = 409
@@ -171,6 +184,23 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
         api_type = pending_order.api_type
         user_id = pending_order.user_id
 
+        # An approval keeps the destination its request had. Rows queued before the mode was
+        # recorded carry none and follow the current mode, as they always did.
+        queued_analyze = order_data.pop("queued_analyze", None)
+        if queued_analyze is not None:
+            if bool(get_analyze_mode()) is not queued_analyze:
+                update_broker_status(pending_order_id, None, "blocked")
+                if queued_analyze == "unknown":
+                    message = MODE_UNKNOWN_MESSAGE
+                else:
+                    names = ("Sandbox", "Live") if queued_analyze else ("Live", "Sandbox")
+                    message = MODE_CHANGED_MESSAGE.format(queued=names[0], now=names[1])
+                logger.warning(f"Approved order {pending_order_id} not sent: {message}")
+                return False, {"status": "error", "message": message}, 409
+            # These three also check it on the branch that picks the pipe.
+            if queued_analyze and api_type in ("placeorder", "smartorder", "basketorder"):
+                order_data["require_analyze"] = True
+
         # Get the user's API key (needed for order_data validation and broker functions)
         api_key = get_api_key_for_tradingview(user_id)
 
@@ -210,34 +240,34 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
             # 2. Skip routing check (because auth_token and broker are present)
             # 3. Execute order with proper authentication
 
-            if api_type == "placeorder":
-                from services.place_order_service import place_order
+            if api_type in ("placeorder", "basketorder"):
+                closing: list[dict[str, Any]] = []
+                if api_type == "placeorder":
+                    from services.place_order_service import place_order
 
-                success, response_data, status_code = place_order(
-                    order_data=order_data, api_key=api_key, auth_token=auth_token, broker=broker
-                )
+                    def send(paper_only: bool = False):
+                        data = {**order_data, "require_analyze": True} if paper_only else order_data
+                        return place_order(
+                            order_data=data, api_key=api_key, auth_token=auth_token, broker=broker
+                        )
 
-            elif api_type == "smartorder":
-                from services.place_smart_order_service import place_smart_order
+                    if order_data.get("reduce_only"):
+                        closing = [order_data]
 
-                success, response_data, status_code = place_smart_order(
-                    order_data=order_data, api_key=api_key, auth_token=auth_token, broker=broker
-                )
+                else:
+                    from services.basket_order_service import place_basket_order
 
-            elif api_type == "basketorder":
-                from services.basket_order_service import place_basket_order
+                    def send(paper_only: bool = False):
+                        data = {**order_data, "require_analyze": True} if paper_only else order_data
+                        return place_basket_order(
+                            basket_data=data, api_key=api_key, auth_token=auth_token, broker=broker
+                        )
 
-                def send(paper_only: bool = False):
-                    data = {**order_data, "require_analyze": True} if paper_only else order_data
-                    return place_basket_order(
-                        basket_data=data, api_key=api_key, auth_token=auth_token, broker=broker
-                    )
-
-                orders = order_data.get("orders") or []
-                if order_data.get("reduce_only") or order_data.get("stop_loss_exit"):
-                    closing = orders
-                else:  # a roll: only its closing legs are flagged
-                    closing = [order for order in orders if order.get("reduce_only") is True]
+                    orders = order_data.get("orders") or []
+                    if order_data.get("reduce_only") or order_data.get("stop_loss_exit"):
+                        closing = orders
+                    else:  # a roll: only its closing legs are flagged
+                        closing = [order for order in orders if order.get("reduce_only") is True]
 
                 if closing:
                     # A close approved late, after the position already closed, would open the
@@ -266,6 +296,13 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                     success, response_data, status_code = result
                 else:
                     success, response_data, status_code = send()
+
+            elif api_type == "smartorder":
+                from services.place_smart_order_service import place_smart_order
+
+                success, response_data, status_code = place_smart_order(
+                    order_data=order_data, api_key=api_key, auth_token=auth_token, broker=broker
+                )
 
             elif api_type == "splitorder":
                 from services.split_order_service import split_order

@@ -34,6 +34,7 @@ import {
 } from '@/types/strategy_module'
 import { brokerBookRunId, brokerNumber } from './detailFormat'
 import { PhoneLine, PhoneRow, RowSymbol } from './detailParts'
+import { ResolveLostOrder } from './ResolveLostOrder'
 
 // Broker books first, strategy audit after: the broker is the authority on
 // what happened to an order, the audit rows on what the engine asked for.
@@ -131,7 +132,7 @@ function BrokerTradePhoneRow({ row }: { row: ReconciledBrokerTrade }) {
   )
 }
 
-function AuditOrderPhoneRow({ order }: { order: Order }) {
+function AuditOrderPhoneRow({ strategyId, order }: { strategyId: number; order: Order }) {
   return (
     <PhoneRow
       title={<SymbolAndAction symbol={order.symbol} action={order.action} />}
@@ -151,6 +152,7 @@ function AuditOrderPhoneRow({ order }: { order: Order }) {
         <RowFigure label="Broker order id" value={order.broker_order_id ?? '--'} wrap />
       </PhoneLine>
       <RejectLine label="Reject reason" reason={order.reject_reason} />
+      <ResolveLostOrder strategyId={strategyId} order={order} />
     </PhoneRow>
   )
 }
@@ -178,7 +180,7 @@ function AuditTradePhoneRow({ trade }: { trade: DerivedTrade }) {
   )
 }
 
-function LocalOrderAudit({ orders }: { orders: Order[] }) {
+function LocalOrderAudit({ strategyId, orders }: { strategyId: number; orders: Order[] }) {
   const phone = useMediaQuery(PHONE_QUERY)
   if (orders.length === 0) return null
   return (
@@ -190,7 +192,7 @@ function LocalOrderAudit({ orders }: { orders: Order[] }) {
       {phone ? (
         <ul>
           {orders.map((order) => (
-            <AuditOrderPhoneRow key={order.id} order={order} />
+            <AuditOrderPhoneRow key={order.id} strategyId={strategyId} order={order} />
           ))}
         </ul>
       ) : (
@@ -229,7 +231,10 @@ function LocalOrderAudit({ orders }: { orders: Order[] }) {
                   <Badge variant={orderStatusPill(order.status)}>{order.status}</Badge>
                 </TableCell>
                 <TableCell className="font-mono text-xs">{order.broker_order_id ?? '--'}</TableCell>
-                <TableCell className="text-loss text-xs">{order.reject_reason ?? ''}</TableCell>
+                <TableCell className="text-loss text-xs">
+                  {order.reject_reason ?? ''}
+                  <ResolveLostOrder strategyId={strategyId} order={order} />
+                </TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -488,7 +493,9 @@ export function OrdersTab({
           )}
         </StratPanel>
       )}
-      {!broker.isLoading && !loading && <LocalOrderAudit orders={auditRows} />}
+      {!broker.isLoading && !loading && (
+        <LocalOrderAudit strategyId={strategy.id} orders={auditRows} />
+      )}
     </div>
   )
 }

@@ -21,7 +21,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 from database.sandbox_db import SandboxPositions, db_session, get_config
-from sandbox.position_manager import PositionManager
+from sandbox.position_manager import PositionManager, resting_market_orders
 from sandbox.replay_pass import of_this_pass
 from sandbox.session_boundary import day_order_lapsed
 from utils.logging import get_logger
@@ -41,6 +41,13 @@ SWEEP_WAIT_SECONDS = 120.0
 #: Taken only by scheduler threads, which are green under eventlet, so a
 #: plain lock is the right kind.
 _sweep_lock = threading.Lock()
+
+
+def _exit_waiting(position) -> bool:
+    """Do resting market orders already cover this position's close?"""
+    action = "SELL" if position.quantity > 0 else "BUY"
+    orders = resting_market_orders(position.user_id, position.symbol, position.exchange, position.product)
+    return sum(o.pending_quantity for o in orders if o.action == action) >= abs(position.quantity)
 
 
 class SquareOffManager:
@@ -162,6 +169,8 @@ class SquareOffManager:
 
                     if not of_this_pass(position, run_id):
                         continue  # not this replay's: its clock does not square it off
+                    if _exit_waiting(position):
+                        continue  # already sent; it rests until a usable quote or the session's close
                     if position.id in self._overdue.get(run_id, ()) or self._due(exchange, now):
                         positions_to_close.append(position)
             else:
@@ -295,7 +304,13 @@ class SquareOffManager:
             for order in open_orders:
                 exchange = order.exchange
 
-                due = order.product == "MIS" and self._due(exchange, now)
+                # The square-off's own resting exit is not "over" at the square-off time: cancelling it
+                # sent a new one every sweep for as long as the contract had no usable quote.
+                due = (
+                    order.product == "MIS"
+                    and order.strategy != "AUTO_SQUARE_OFF"
+                    and self._due(exchange, now)
+                )
                 if of_this_pass(order, self._run_id) and (due or day_order_lapsed(order, now)):
                     try:
                         order_manager = OrderManager(order.user_id)

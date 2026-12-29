@@ -432,6 +432,21 @@ def close_position_row(position, price, reason) -> Decimal:
     return price
 
 
+def tell_strategy_book(position, quantity, price) -> None:
+    """A committed close with no order: the per-strategy book hears of it only here."""
+    from database.strategy_book_db import SANDBOX, end_position
+
+    end_position(
+        position.user_id,
+        position.symbol,
+        position.exchange,
+        position.product,
+        quantity,
+        float(price),
+        mode=SANDBOX,
+    )
+
+
 def settle_expired_position(position) -> bool:
     """Settle one expired position: book its P&L, release its margin, close it. The flat row is listed with that
     P&L until the next session's reset.
@@ -467,6 +482,7 @@ def settle_expired_position(position) -> bool:
         logger.exception(f"Could not settle expired {symbol}; it is settled on the next pass")
         return False
     db_session.commit()
+    tell_strategy_book(position, quantity, price)
 
     logger.info(f"Expired position {symbol} settled for user {position.user_id}")
     _notify_position_feed_closed(position.user_id, symbol, position.exchange)
@@ -474,15 +490,17 @@ def settle_expired_position(position) -> bool:
 
 
 def resting_market_orders(user_id, symbol, exchange, product) -> list:
-    """MARKET orders accepted but not yet filled (no usable quote yet, Trade D671). They are on their way to the
-    position, so a close or a smart order counts them: sizing from the row alone sent the same quantity again."""
+    """Market orders accepted but not yet (wholly) filled: no usable quote yet (Trade D671), or the depth held
+    less than asked (D679; an open SL-M has triggered). Their pending quantity is on its way to the position,
+    so a close or a smart order counts it: sizing from the row alone sent the same quantity again."""
     from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 
     rows = (
         SandboxOrders.query.filter_by(
             user_id=user_id, symbol=symbol, exchange=exchange, product=product,
-            price_type="MARKET", order_status="open",
+            order_status="open",
         )
+        .filter(SandboxOrders.price_type.in_(("MARKET", "SL-M")))
         .populate_existing()
         .all()
     )
@@ -490,7 +508,7 @@ def resting_market_orders(user_id, symbol, exchange, product) -> list:
 
 
 def signed_quantity(order) -> int:
-    return order.quantity if order.action == "BUY" else -order.quantity
+    return order.pending_quantity if order.action == "BUY" else -order.pending_quantity
 
 
 class PositionManager:
@@ -719,8 +737,8 @@ class PositionManager:
                 total_today_realized_pnl += today_realized
                 total_pnl_today += position_total_pnl_today
 
-                # Calculate P&L% based on total P&L (realized + unrealized) for the day
-                # For open positions: % based on total investment
+                # P&L% is the open position's own: unrealized over what it cost. What earlier
+                # rounds of the day booked stays in pnl, not in this percentage.
                 # For closed positions (qty=0): 0% (like Zerodha - avg resets to 0, can't calculate)
                 pos_cv = _cv_map.get(position.symbol, 1.0)
                 pos_cv_dec = Decimal(str(pos_cv))
@@ -731,9 +749,7 @@ class PositionManager:
                         * pos_cv_dec
                     )
                     if investment > 0:
-                        calculated_pnl_percent = (position_total_pnl_today / investment) * Decimal(
-                            "100"
-                        )
+                        calculated_pnl_percent = (unrealized_pnl / investment) * Decimal("100")
                     else:
                         calculated_pnl_percent = Decimal("0.00")
                     display_avg_price = float(position.average_price)
@@ -758,6 +774,10 @@ class PositionManager:
                         ),  # Fixed: use pnlpercent (no underscore) to match frontend
                         "unrealized_pnl": float(unrealized_pnl),  # Unrealized only (for reference)
                         "today_realized_pnl": float(today_realized),
+                        # The explicit replay pass the row's figures belong to, else None
+                        "replay_run_id": position.replay_run_id
+                        if is_explicit(position.replay_run_id)
+                        else None,
                         "total_pnl_today": float(position_total_pnl_today),
                         "lot_size": pos_cv,  # contract_value multiplier (e.g. 0.01 for ETHUSD.P)
                     }
@@ -1166,7 +1186,7 @@ class PositionManager:
             action = "SELL" if position.quantity > 0 else "BUY"
             quantity = abs(position.quantity)
             closing = [o for o in resting_market_orders(self.user_id, symbol, exchange, product) if o.action == action]
-            quantity -= sum(o.quantity for o in closing)
+            quantity -= sum(o.pending_quantity for o in closing)
             if quantity <= 0:
                 return (
                     True,

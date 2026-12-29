@@ -4,6 +4,7 @@ import { fetchCSRFToken } from '@/api/client'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -25,6 +26,9 @@ export function SimulatorReplayPanel() {
   const [simSpeed, setSimSpeed] = useState('2')
   const [simEvalMode, setSimEvalMode] = useState('continuous')
   const [simWeekMode, setSimWeekMode] = useState(true)
+  // Off by default: a replay that wraps closes open positions at the last price seen, so an
+  // option expiring on the replayed day never settles. Parked on the close, it does.
+  const [simRepeat, setSimRepeat] = useState(false)
   const [simSaving, setSimSaving] = useState(false)
   const [simStepping, setSimStepping] = useState(false)
   const simFormDirty = useRef(false)
@@ -54,7 +58,7 @@ export function SimulatorReplayPanel() {
           replay_date: simDate,
           replay_time: '09:15',
           replay_speed: simSpeed,
-          replay_loop: true,
+          replay_loop: simRepeat,
           eval_mode: simEvalMode,
           week_mode: simWeekMode,
           week_days_count: 5,
@@ -175,6 +179,29 @@ export function SimulatorReplayPanel() {
               }}
             />
           )}
+          {/* Off: any recorded day. On: the picker holds only the last week, which rotates. */}
+          <div className="mt-2 flex items-center gap-2">
+            <Checkbox
+              id="sim-week-mode"
+              checked={simWeekMode}
+              onCheckedChange={(v) => {
+                simFormDirty.current = true
+                setSimWeekMode(v === true)
+              }}
+            />
+            <Label htmlFor="sim-week-mode">Rotate the last week</Label>
+          </div>
+          <div className="mt-2 flex items-center gap-2">
+            <Checkbox
+              id="sim-repeat"
+              checked={simRepeat}
+              onCheckedChange={(v) => {
+                simFormDirty.current = true
+                setSimRepeat(v === true)
+              }}
+            />
+            <Label htmlFor="sim-repeat">Start again when it ends (positions do not settle)</Label>
+          </div>
         </div>
         <div>
           <Label htmlFor="sim-speed">Speed (x)</Label>
@@ -237,7 +264,7 @@ export function SimulatorReplayPanel() {
             <AlertDescription>Simulator status unavailable: {simError}</AlertDescription>
           </Alert>
         ) : null}
-        {simStatus?.clock ? (
+        {!simError && simStatus?.clock ? (
           <Alert className="md:col-span-4">
             <AlertDescription>
               SIM · {String(simClock.sim_now || '—')} · speed {String(simClock.speed ?? simSpeed)}x

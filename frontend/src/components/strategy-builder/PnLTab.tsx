@@ -325,7 +325,8 @@ export function PnLTab({
   // is 0 for any leg not present in the map, so missing IDs vanish cleanly.
   const totalPerLegCharges = useMemo(() => rows.reduce((acc, r) => acc + r.legCharge, 0), [rows])
   const totalAfterPerLegCharges = total - totalPerLegCharges
-  const entryCharges = planCharges?.total?.total_charges ?? 0
+  const entryCharges =
+    (planCharges?.total?.total_charges ?? 0) + (planCharges?.closed?.total_charges ?? 0)
   const chargeCur = chargeCurrencySymbol(planCharges?.currency)
   const netAfterCharges = total - entryCharges
   const chargeLines: ChargeLine[] = []
@@ -347,7 +348,12 @@ export function PnLTab({
   }
   if (entryCharges > 0) {
     chargeLines.push(
-      { label: 'Entry charges', value: entryCharges, isCharge: true, symbol: chargeCur },
+      {
+        label: planCharges?.closed ? 'Entry charges, and exit of closed legs' : 'Entry charges',
+        value: entryCharges,
+        isCharge: true,
+        symbol: chargeCur,
+      },
       { label: 'Net P&L (after entry chg.)', value: netAfterCharges }
     )
   }

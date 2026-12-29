@@ -1,16 +1,21 @@
 import csv
 import io
+import json
 import os
+import re
 from contextlib import nullcontext
 from importlib import import_module
 
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, session, url_for
+from marshmallow import ValidationError
 
-from database.auth_db import get_api_key_for_tradingview, get_auth_token
+from database.auth_db import get_api_key_for_tradingview, get_auth_token, get_auth_token_broker
 from database.settings_db import get_analyze_mode, paper_trading
 from database.strategy_book_db import LIVE, SANDBOX, BookMode, StrategyBookUnavailable
 from database.strategy_book_undecided import settle_undecided
 from limiter import limiter
+from restx_api.schemas import ModifyGTTOrderSchema
+from services.basket_order_service import _DERIVATIVE_EXCHANGES, hedge_filled
 from services.holdings_service import get_holdings
 from services.orderbook_service import get_orderbook
 from services.place_smart_order_service import place_smart_order
@@ -20,6 +25,7 @@ from services.tradebook_service import get_tradebook
 from utils import runtime
 from utils.latency_monitor import track_latency
 from utils.logging import get_logger
+from utils.position_read import says_no_positions
 from utils.session import check_session_validity
 
 logger = get_logger(__name__)
@@ -499,7 +505,13 @@ def export_tradebook():
                 return "Error loading broker-specific modules", 500
 
             tradebook_data = api_funcs["get_trade_book"](auth_token)
-            if "status" in tradebook_data and tradebook_data["status"] == "error":
+            if "status" in tradebook_data and (
+                tradebook_data["status"] == "error"
+                or (
+                    tradebook_data["status"] == "failure"
+                    and not says_no_positions(tradebook_data)
+                )
+            ):
                 logger.error("Error in tradebook data response")
                 return redirect(url_for("auth.logout"))
 
@@ -530,41 +542,23 @@ def export_positions():
             logger.warning(f"No auth token found for user {login_username}")
             return redirect(url_for("auth.logout"))
 
-        # Check if in analyze mode and route accordingly
+        # One read path for Live and Sandbox: the position book service
         if get_analyze_mode():
-            # Get API key for sandbox mode
             api_key = get_api_key_for_tradingview(login_username)
-            if api_key:
-                success, response, status_code = get_positionbook(api_key=api_key)
-                if not success:
-                    logger.error("Failed to get positions data in analyze mode")
-                    return "Error getting positions data", 500
-                positions_data = response.get("data", [])
-            else:
+            if not api_key:
                 logger.error("No API key found for analyze mode")
                 return "API key required for analyze mode", 400
+            success, response, status_code = get_positionbook(api_key=api_key)
         else:
-            # Use live broker
             if not broker:
                 logger.error("Broker not set in session")
                 return "Broker not set in session", 400
+            success, response, status_code = get_positionbook(auth_token=auth_token, broker=broker)
 
-            api_funcs = dynamic_import(broker, "api.order_api", ["get_positions"])
-            mapping_funcs = dynamic_import(
-                broker, "mapping.order_data", ["map_position_data", "transform_positions_data"]
-            )
-
-            if not api_funcs or not mapping_funcs:
-                logger.error(f"Error loading broker-specific modules for {broker}")
-                return "Error loading broker-specific modules", 500
-
-            positions_data = api_funcs["get_positions"](auth_token)
-            if "status" in positions_data and positions_data["status"] == "error":
-                logger.error("Error in positions data response")
-                return redirect(url_for("auth.logout"))
-
-            positions_data = mapping_funcs["map_position_data"](positions_data)
-            positions_data = mapping_funcs["transform_positions_data"](positions_data)
+        if not success:
+            logger.error(f"Failed to export positions: {response.get('message')}")
+            return response.get("message", "Error getting positions data"), 500
+        positions_data = response.get("data", [])
 
         csv_data = generate_positions_csv(positions_data)
         return Response(
@@ -641,6 +635,14 @@ def close_position():
                 success, response_data, status_code = place_smart_order(
                     order_data=order_data, api_key=api_key
                 )
+            if success:
+                from services.reduce_only_service import leftover_stops
+
+                warning = leftover_stops(
+                    api_key, auth_token, broker_name, True, symbol, exchange, product
+                )
+                if warning:
+                    response_data["warning"] = warning.strip()
             return jsonify(response_data), status_code
 
         # Live mode - continue with existing logic
@@ -690,6 +692,13 @@ def close_position():
 
             # Publish event for logging, socketio, and telegram (fixes missing API log)
             api_key = get_api_key_for_tradingview(login_username)
+            from services.reduce_only_service import leftover_stops
+
+            warning = leftover_stops(
+                api_key, auth_token, broker_name, False, symbol, exchange, product
+            )
+            if warning:
+                response_data["warning"] = warning.strip()
             if api_key:
                 from events import PositionClosedEvent
                 from utils.event_bus import bus
@@ -767,12 +776,13 @@ def close_all_positions():
 
         # Format the response for UI
         if success and status_code == 200:
-            return jsonify(
-                {
-                    "status": "success",
-                    "message": response_data.get("message", "All Open Positions Squared Off"),
-                }
-            ), 200
+            done = {
+                "status": "success",
+                "message": response_data.get("message", "All Open Positions Squared Off"),
+            }
+            if response_data.get("warning"):
+                done["warning"] = response_data["warning"]
+            return jsonify(done), 200
         else:
             return jsonify(response_data), status_code
 
@@ -924,6 +934,13 @@ def modify_gtt_order_ui():
             "stoploss": data.get("stoploss"),
             "target": data.get("target"),
         }
+
+        # One validation for both doors (REST loads the same schema); the session stands in for the key.
+        try:
+            order_data = ModifyGTTOrderSchema().load({**order_data, "apikey": "session"})
+        except ValidationError as err:
+            return jsonify({"status": "error", "message": str(err.messages)}), 400
+        order_data.pop("apikey")
 
         success, response_data, status_code = modify_gtt_order(
             order_data=order_data,
@@ -1116,6 +1133,7 @@ def approve_pending_order_route(order_id):
     from database.action_center_db import approve_pending_order
     from extensions import socketio
     from services.pending_order_execution_service import (
+        ALREADY_SUBMITTING_MESSAGE,
         ALREADY_SUBMITTING_STATUS,
         RETURNED_TO_PENDING,
         execute_approved_order,
@@ -1137,7 +1155,7 @@ def approve_pending_order_route(order_id):
         # Execute the order
         exec_success, response_data, status_code = execute_approved_order(order_id)
 
-        if not exec_success and status_code == ALREADY_SUBMITTING_STATUS:
+        if not exec_success and response_data.get("message") == ALREADY_SUBMITTING_MESSAGE:
             # The order is already on its way to the broker from another
             # request, which has announced it. Not an execution failure.
             return jsonify(
@@ -1165,18 +1183,22 @@ def approve_pending_order_route(order_id):
             return jsonify(
                 {
                     "status": "success",
-                    "message": "Order approved and executed successfully",
+                    "message": "Order approved and executed successfully"
+                    + (f". {response_data['warning']}" if response_data.get("warning") else ""),
                     "broker_order_id": response_data.get("broker_order_id")
                     or response_data.get("orderid")
                     or response_data.get("trigger_id"),
                 }
             )
         else:
+            reason = response_data.get("message")
             return jsonify(
                 {
                     "status": "warning",
-                    "message": "Order approved but execution failed",
-                    "error": response_data.get("message"),
+                    # The page shows only ``message``, and a 409 refusal lands in its error path.
+                    "message": "Order approved but execution failed"
+                    + (f": {reason}" if reason else ""),
+                    "error": reason,
                 }
             ), status_code
     else:
@@ -1246,6 +1268,130 @@ def action_center_count():
     return jsonify({"count": count})
 
 
+_LEFT_PENDING_MESSAGE = (
+    "Left pending: a buy approved with it is not confirmed filled, so selling could leave an "
+    "uncovered short. Check the buy, then approve it by itself if you still want it."
+)
+
+
+def _derivative_sides(order) -> set[str]:
+    """The sides a queued order trades on derivative contracts."""
+    return {str(leg.get("action") or "").upper() for leg in _derivative_legs(order)[1]}
+
+
+def _derivative_legs(order) -> tuple[dict, list[dict]]:
+    """A queued order's data and its legs on derivative contracts."""
+    try:
+        data = json.loads(order.order_data)
+        legs = data.get("orders") or data.get("legs") or [data]
+        return data, [
+            leg
+            for leg in legs
+            if order.api_type in ("optionsorder", "optionsmultiorder")
+            or leg.get("exchange") in _DERIVATIVE_EXCHANGES
+        ]
+    except (TypeError, ValueError, AttributeError):
+        return {}, []
+
+
+_CONTRACT = re.compile(r"^(.+?)(\d{2}[A-Z]{3}\d{2})(?:[\d.]+(?:CE|PE)|FUT)$")
+
+
+def _contract_key(leg: dict, data: dict) -> tuple[str, str]:
+    """(underlying, expiry) of a leg; an empty part matches any."""
+    symbol = str(leg.get("symbol") or "").upper()
+    underlying = symbol or str(data.get("underlying") or "").upper()
+    match = _CONTRACT.match(underlying)
+    if match:
+        return match.group(1), match.group(2)
+    expiry = str(leg.get("expiry_date") or data.get("expiry_date") or "")
+    return underlying, expiry.upper().replace("-", "")
+
+
+def _same_contracts(a: tuple[str, str], b: tuple[str, str]) -> bool:
+    return all(not x or not y or x == y for x, y in zip(a, b))
+
+
+def _unfilled_earlier_buys(user_id: str) -> list[tuple[tuple[str, str], int]]:
+    """Derivative BUYs approved today that the order book does not show filled, as
+    ``(contract key, pending order id)``. An unreadable book shows nothing filled."""
+    from database.action_center_db import NO_ACTION, get_ist_timestamp, get_pending_orders
+
+    today = get_ist_timestamp()[:10]
+    book = None
+    unfilled = []
+    for row in get_pending_orders(user_id, status="approved"):
+        if not str(row.approved_at_ist or "").startswith(today) or row.broker_status == NO_ACTION:
+            continue
+        data, legs = _derivative_legs(row)
+        buys = [leg for leg in legs if str(leg.get("action") or "").upper() == "BUY"]
+        # A buy queued in the other mode (Sandbox or Live) hedges nothing here.
+        queued = data.get("queued_analyze")
+        if not buys or (isinstance(queued, bool) and queued is not bool(get_analyze_mode())):
+            continue
+        if book is None:
+            book = _order_book_by_id(user_id)
+        ids = str(row.broker_order_id or "").split(",")
+        sent = [book[i] for i in ids if i in book]
+        sent = [o for o in sent if str(o.get("action") or "").upper() == "BUY"]
+        for leg in buys:
+            symbol = leg.get("symbol")
+            mine = [o for o in sent if o.get("symbol") == symbol] if symbol else sent
+            if len(mine) < (1 if symbol else len(buys)) or any(
+                str(o.get("order_status") or "").lower() != "complete" for o in mine
+            ):
+                unfilled.append((_contract_key(leg, data), row.id))
+    return unfilled
+
+
+def _order_book_by_id(user_id: str) -> dict:
+    """This user's order book (sandbox or live, as the mode says) by order id; empty if unread."""
+    try:
+        api_key = get_api_key_for_tradingview(user_id)
+        ok, response, _ = get_orderbook(api_key=api_key) if api_key else (False, {}, 403)
+        orders = (response.get("data") or {}).get("orders") if ok else None
+        return {str(order.get("orderid")): order for order in orders or []}
+    except Exception:
+        logger.exception("Could not read the order book for Approve All")
+        return {}
+
+
+def _buy_order_ids(order, response_data) -> list:
+    """The broker order ids of a sent row's derivative BUYs; empty when any of them has none."""
+    data = json.loads(order.order_data)
+    rows = response_data.get("results")
+    if not isinstance(rows, list):
+        order_id = response_data.get("orderid") or response_data.get("broker_order_id")
+        return [order_id] if order_id else []
+    if order.api_type == "basketorder":
+        wanted = {
+            leg.get("symbol")
+            for leg in data.get("orders") or []
+            if str(leg.get("action") or "").upper() == "BUY"
+            and leg.get("exchange") in _DERIVATIVE_EXCHANGES
+        }
+        rows = [row for row in rows if row.get("symbol") in wanted]
+        if wanted - {row.get("symbol") for row in rows}:
+            return []
+    elif order.api_type == "optionsmultiorder":
+        rows = [row for row in rows if str(row.get("action") or "").upper() == "BUY"]
+    rows = [leaf for row in rows for leaf in row.get("split_results") or [row]]
+    if not all(row.get("status") == "success" and row.get("orderid") for row in rows):
+        return []
+    return [order_id for row in rows for order_id in row.get("orderids") or [row["orderid"]]]
+
+
+def _buys_filled(order_ids: list, user_id: str) -> bool:
+    """The basket's fill check, on this user's session. Unreadable is not filled."""
+    api_key = get_api_key_for_tradingview(user_id)
+    auth_token, broker = get_auth_token_broker(api_key) if api_key else (None, None)
+    return bool(auth_token) and hedge_filled(order_ids, api_key, auth_token, broker)
+
+
+def _approval_key(order) -> tuple:
+    return ("BUY" not in _derivative_sides(order), order.id)
+
+
 @orders_bp.route("/action-center/approve-all", methods=["POST"])
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
@@ -1256,7 +1402,7 @@ def approve_all_pending_orders():
     from database.action_center_db import approve_pending_order, get_pending_orders
     from extensions import socketio
     from services.pending_order_execution_service import (
-        ALREADY_SUBMITTING_STATUS,
+        ALREADY_SUBMITTING_MESSAGE,
         execute_approved_order,
     )
 
@@ -1278,14 +1424,50 @@ def approve_all_pending_orders():
     # nothing was sent for them by this request, which is what must happen.
     already_handled = []
 
+    # Fork (Trade D714): buys first, then oldest first, so a hedge goes before its short;
+    # the sell-only derivative orders stay pending unless every buy before them is shown filled.
+    buy_failed = False
+    buy_ids: list = []
+
+    # Buys approved earlier today and still not filled hedge nothing either.
+    unfilled_earlier = (
+        _unfilled_earlier_buys(login_username)
+        if any(_derivative_sides(order) == {"SELL"} for order in pending_orders)
+        else []
+    )
+
     # Approve and execute each order
-    for order in pending_orders:
+    for order in sorted(pending_orders, key=_approval_key):
+        sides = _derivative_sides(order)
+        if sides == {"SELL"}:
+            data, legs = _derivative_legs(order)
+            waiting = [
+                row_id
+                for key, row_id in unfilled_earlier
+                if any(_same_contracts(key, _contract_key(leg, data)) for leg in legs)
+            ]
+            if waiting:
+                message = (
+                    f"Left pending: a buy approved earlier today (order {waiting[0]}) is not shown "
+                    "filled, so selling could leave an uncovered short. Check that buy, then "
+                    "approve this sell by itself if you still want it."
+                )
+                failed_executions.append({"order_id": order.id, "error": message})
+                continue
+        if sides == {"SELL"} and buy_ids and not buy_failed:
+            buy_failed = not _buys_filled(buy_ids, login_username)
+            buy_ids = []
+        if buy_failed and sides == {"SELL"}:
+            failed_executions.append({"order_id": order.id, "error": _LEFT_PENDING_MESSAGE})
+            continue
+
         # Approve the order
         success = approve_pending_order(order.id, login_username, login_username)
 
         if not success:
             if gthread and _pending_order_already_handled(order.id, login_username):
                 already_handled.append(order.id)
+                buy_failed = buy_failed or "BUY" in sides  # its fill is not known here
             continue
 
         approved_count += 1
@@ -1295,9 +1477,14 @@ def approve_all_pending_orders():
 
         if exec_success:
             executed_count += 1
-        elif gthread and status_code == ALREADY_SUBMITTING_STATUS:
+            if "BUY" in sides:
+                ids = _buy_order_ids(order, response_data)
+                buy_failed = buy_failed or not ids
+                buy_ids += ids
+        elif gthread and response_data.get("message") == ALREADY_SUBMITTING_MESSAGE:
             already_handled.append(order.id)
         else:
+            buy_failed = buy_failed or "BUY" in sides
             failed_executions.append(
                 {"order_id": order.id, "error": response_data.get("message", "Unknown error")}
             )
@@ -1315,7 +1502,7 @@ def approve_all_pending_orders():
             "none were sent again. Check the Action Center."
         )
         status = "warning"
-    elif approved_count == executed_count:
+    elif approved_count == executed_count and not failed_executions:
         message = f"Successfully approved and executed all {approved_count} orders"
         status = "success"
     elif gthread and not failed_executions:
@@ -1334,6 +1521,11 @@ def approve_all_pending_orders():
             f". {count} {'order was' if count == 1 else 'orders were'} already handled "
             "from another screen and not sent again"
         )
+
+    # The page shows only ``message``: a refused close says why, and what to cancel, only here.
+    for failed in failed_executions:
+        if str(failed["error"]).startswith(("Exit not sent:", "Left pending:")):
+            message += f". Order {failed['order_id']}: {failed['error']}"
 
     result = {
         "status": status,

@@ -4,8 +4,9 @@ Two order paths may act on a position without a fresh human decision about its s
 ask this module first:
 
 * a stop-loss exit in semi-auto mode (``stop_loss_exit``) skips the Action Center, and
-* a queued close approved later (``reduce_only`` on the basket, or on the closing legs of a
-  basket that also opens something) is executed only if it still closes something.
+* a queued close approved later (``reduce_only`` on a single order or a basket, or on the
+  closing legs of a basket that also opens something) is executed only if it still closes
+  something.
 
 The client flag is a request, never proof. Every checked leg must be opposite to the live
 position of the same symbol, exchange and product, and no bigger than that position less the
@@ -32,9 +33,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from database.settings_db import get_analyze_mode
+from utils.constants import CRYPTO_EXCHANGES
 from utils.freeze_slices import exit_slices, send_exit_slices
 from utils.logging import get_logger
 from utils.order_outcome import send_order
+from utils.sandbox_routing import has_own_paper_venue
 
 logger = get_logger(__name__)
 
@@ -51,6 +54,7 @@ _KEEP_SECONDS = 86400.0
 
 _DONE = {"complete", "completed", "filled", "traded", "rejected", "cancelled", "canceled"}
 _FAILED = {"rejected", "cancelled", "canceled"}
+MAX_NAMED_STOPS = 20
 
 
 @dataclass
@@ -82,6 +86,8 @@ class _Proof:
 
     user_id: str
     measured: _Measured
+    #: (leg key, quantity) of each proven order not yet sent: only these may go in slices.
+    proven: list[tuple[tuple[str, str, str, str], float]]
     #: (order, slice orders attempted, their accepted results) for each leg that was sliced.
     sliced: list[tuple[dict, list[dict], list[dict]]] = field(default_factory=list)
 
@@ -110,8 +116,9 @@ def _number(value: Any, what: str) -> float:
 
 
 def _positions(api_key: str, auth_token: str, broker: str, analyze: bool) -> list[dict[str, Any]]:
-    """The position book of the venue the order will go to (sandbox in analyze mode)."""
-    if analyze:
+    """The position book of the venue the order will go to (sandbox in analyze mode, unless the
+    broker has its own paper account)."""
+    if analyze and not has_own_paper_venue(broker):
         from services.sandbox_service import sandbox_get_positions
 
         ok, response, _ = sandbox_get_positions(api_key, {"apikey": api_key})
@@ -126,7 +133,7 @@ def _positions(api_key: str, auth_token: str, broker: str, analyze: bool) -> lis
 
 
 def _orders(api_key: str, auth_token: str, broker: str, analyze: bool) -> list[dict[str, Any]]:
-    if analyze:
+    if analyze and not has_own_paper_venue(broker):
         from services.sandbox_service import sandbox_get_orderbook
 
         ok, response, _ = sandbox_get_orderbook(api_key, {"apikey": api_key})
@@ -301,6 +308,125 @@ def _not_landed(
     return max(total - landed, 0.0)
 
 
+def _cancel_advice(
+    rows: list[dict[str, Any]], key: tuple[str, str, str, str], quantity: float, free: float
+) -> str:
+    """Which resting stop or limit orders stand in the way of a close that would otherwise fit
+    (``free``: open less our sends not yet in the position), or "" when cancelling would not help.
+
+    Nothing is cancelled here: that would strip the stop from a position whose close may then
+    fail, and a broker's cancel reply does not prove the stop did not fill first."""
+    named = []
+    for row in rows:
+        if _text(row.get("order_status")).lower() in _DONE or not _on_leg(row, key):
+            continue
+        pending = _pending(row)
+        if not pending:
+            continue
+        pricetype = _text(row.get("pricetype"))
+        orderid = _order_id(row)
+        if pricetype == "MARKET" or not orderid:  # a close on its way, or nothing to name
+            free -= pending
+            continue
+        at = "".join(
+            f", {label} {row.get(field)}"
+            for field, label in (("trigger_price", "trigger"), ("price", "price"))
+            if str(row.get(field) or "") not in ("", "0", "0.0")
+        )
+        named.append(f"order {orderid} ({key[3]} {pending:g} {pricetype}{at})".replace("  ", " "))
+    if not named or quantity > free + 1e-9:
+        return ""
+    them = "it" if len(named) == 1 else "them"
+    return (
+        f". Nothing was cancelled or sent: {' and '.join(named)} still resting. To close now, "
+        f"cancel {them} in the Order Book, then send the close again. If the Order Book shows "
+        f"{them} filled or part filled, check the position before sending anything. From that "
+        "cancel the position has no stop or target until the new close fills, and whatever it "
+        "leaves open stays without one until you place it again"
+    )
+
+
+def leftover_stops(
+    api_key: str,
+    auth_token: str,
+    broker: str,
+    analyze: bool,
+    symbol: str,
+    exchange: str,
+    product: str,
+) -> str:
+    """What still rests on a position that was just closed in full, or "": unfinished LIMIT/SL
+    orders and active GTTs, which would open a new position when they fill. Nothing is
+    cancelled, and a book that cannot be read is said so, never passed as clean.
+    An empty ``symbol`` means every position was closed: everything resting is named."""
+    key = (_text(symbol), _text(exchange), _text(product or "MIS"))
+    named, unread = [], []
+    try:
+        for row in _orders(api_key, auth_token, broker, analyze):
+            if (
+                _text(row.get("order_status")).lower() in _DONE
+                or _text(row.get("pricetype")) == "MARKET"
+                or (key[0] and not _on_leg(row, (*key, _text(row.get("action")))))
+            ):
+                continue
+            on = "" if key[0] else f"{_text(row.get('symbol'))} "
+            named.append(
+                f"order {_order_id(row)} ({on}{_text(row.get('action'))} {_pending(row):g} "
+                f"{_text(row.get('pricetype'))})"
+            )
+    except Exception:
+        logger.exception("Order book not read for resting stops")
+        unread.append("order book")
+    try:
+        from services.gtt_orderbook_service import get_gtt_orderbook_with_auth
+
+        # No key: the broker's own book. With one, analyze mode reads the sandbox's.
+        sandboxed = analyze and not has_own_paper_venue(broker)
+        ok, response, status = get_gtt_orderbook_with_auth(
+            auth_token, broker, {"apikey": api_key} if sandboxed else None
+        )
+        if not ok and status != 501:  # 501: this broker has no GTT
+            raise _Unreadable(response.get("message"))
+        for gtt in (response.get("data") or []) if ok else []:
+            if (
+                _text(gtt.get("status")) != "ACTIVE"
+                or (
+                    key[0]
+                    and (
+                        _text(gtt.get("symbol")) != key[0]
+                        or _text(gtt.get("exchange")) not in ("", key[1])
+                    )
+                )
+            ):
+                continue
+            legs = [
+                f"{_text(leg.get('action'))} {leg.get('quantity')}"
+                for leg in gtt.get("legs") or []
+                if not key[0] or _text(leg.get("product")) in ("", key[2])
+            ]
+            if legs:
+                on = "" if key[0] else f"{_text(gtt.get('symbol'))} "
+                named.append(f"GTT {gtt.get('trigger_id')} ({on}{' or '.join(legs)})")
+    except Exception:
+        logger.exception("GTT book not read for resting stops")
+        unread.append("GTT book")
+
+    text = ""
+    if named:
+        # A long book must still fit one Telegram message and a toast.
+        if len(named) > MAX_NAMED_STOPS:
+            more = len(named) - MAX_NAMED_STOPS
+            named[MAX_NAMED_STOPS:] = [f"and {more} more in the Order Book and GTT tab"]
+        text = (
+            f" Still resting{f' on {key[0]}' if key[0] else ''}: {', '.join(named)}. Nothing was "
+            "cancelled, and it can open a new position when it fills: cancel it if it belonged "
+            f"to {'this position' if key[0] else 'a closed position'}."
+        )
+    if unread:
+        text += f" The {' and '.join(unread)} could not be read: check for a resting stop."
+    return text
+
+
 def refusal(
     orders: list[dict[str, Any]],
     user_id: str,
@@ -327,7 +453,7 @@ def refusal(
             if market_only and _text(order.get("pricetype") or "MARKET") != "MARKET":
                 return f"{key[0]}: only a MARKET order can be proven to reduce the position"
             quantity = _number(order.get("quantity"), "order quantity")
-            if quantity <= 0 or quantity != int(quantity):
+            if quantity <= 0 or (key[1] not in CRYPTO_EXCHANGES and quantity != int(quantity)):
                 return f"{key[0]}: quantity must be a positive whole number"
             need[key] = need.get(key, 0.0) + quantity
 
@@ -352,10 +478,11 @@ def refusal(
             if measured is not None:
                 measured[key] = (open_quantity, resting_ids)
             in_flight = resting + sent
-            if quantity > open_quantity - in_flight:
+            if quantity > open_quantity - in_flight + 1e-9:  # fractional (crypto) float error
                 return (
                     f"{symbol}: {action} {quantity:g} is more than the {open_quantity:g} open "
                     f"less {in_flight:g} already exiting"
+                    + _cancel_advice(book, key, quantity, open_quantity - sent)
                 )
         return None
     except _Unreadable as exc:
@@ -376,6 +503,8 @@ def note_sent(
     now = time.monotonic()
     _recent[:] = [s for s in _recent if s.at >= now - _KEEP_SECONDS]
     results = response.get("results") if isinstance(response, dict) else None
+    if results is None and len(orders) == 1 and _order_id(response):  # a single placeorder
+        results = [{**orders[0], "status": "success", "orderid": response["orderid"]}]
     # Matched on size too: freeze slices share a symbol and reply in any order, and an id on the
     # wrong slice would count a lost one as smaller than it is.
     accepted: dict[tuple[str, float], list[str]] = {}
@@ -415,6 +544,9 @@ def send_reduce_only(
     """``(refusal, None)`` when not provably reduce-only and nothing was sent, else
     ``(None, send(analyze))``. One lock covers the check and the send.
 
+    A leg closed in full with a stop or target still resting on it puts ``warning`` in the
+    response (:func:`leftover_stops`).
+
     ``analyze`` is the venue the orders were measured against. When it is the sandbox, ``send``
     must refuse the live pipe: a mode switched in between would send a real order sized against
     a paper position."""
@@ -426,7 +558,9 @@ def send_reduce_only(
         )
         if reason:
             return reason, None
-        proof = _Proof(user_id, measured)
+        if bool(get_analyze_mode()) != analyze:  # the books read above are the other venue's
+            return "the Sandbox/Live mode changed while the position was being checked", None
+        proof = _Proof(user_id, measured, [(_leg_key(o), float(o["quantity"])) for o in orders])
         token = _PROOF.set(proof)
         response: dict[str, Any] = {}  # stays empty when send raises: all of it may be on its way
         try:
@@ -444,7 +578,19 @@ def send_reduce_only(
                         del unsliced[i]
                         break
             note_sent(user_id, unsliced, response, measured, analyze)
-        return None, result
+
+    if result[0] and isinstance(response, dict):  # outside the lock: it only reads
+        need: dict[tuple[str, str, str, str], float] = {}
+        for order in orders:
+            need[_leg_key(order)] = need.get(_leg_key(order), 0.0) + float(order["quantity"])
+        warning = "".join(
+            leftover_stops(api_key, auth_token, broker, analyze, *key[:3])
+            for key, quantity in need.items()
+            if quantity >= measured[key][0] - 1e-9
+        )
+        if warning:
+            response["warning"] = warning.strip()
+    return None, result
 
 
 def _freeze_sizes(order: dict[str, Any]) -> list[int]:
@@ -502,7 +648,9 @@ def send_freeze_safe(
 
     proof = _PROOF.get()
     if proof is not None:  # LOCK is held, and only the proven legs may be sliced
-        if _leg_key(order_data) not in proof.measured:
+        try:  # one atomic take: basket legs are sent from several threads
+            proof.proven.remove((_leg_key(order_data), float(order_data["quantity"])))
+        except ValueError:
             return send_order(broker_module, order_data, auth_token)
         attempted, accepted, send = _send_slices(broker_module, order_data, auth_token, sizes)
         try:

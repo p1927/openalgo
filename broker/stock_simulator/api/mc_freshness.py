@@ -18,12 +18,27 @@ To remove stock_simulator support: delete this file and the
 from database.master_contract_status_db import get_status
 
 
+def listing_window() -> tuple[str, str]:
+    """``(replay_date, window_end)`` of the replay the stock_simulator service is armed with.
+
+    The one source for the master contract's days. This process's own ``load_sim_config()`` knows
+    nothing of a replay armed on the service, so it listed the latest week whatever was armed.
+    """
+    from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
+
+    ensure_trade_integrations_path()
+    from trade_integrations.stock_simulator.client import StockSimulatorClient
+
+    window = StockSimulatorClient().status()["listing_window"]
+    return window["replay_date"], window["window_end"]
+
+
 def should_download_stock_simulator_contract() -> tuple[bool, str]:
     """Return (should_download, reason) for the stock_simulator broker.
 
     Compares the cached master-contract fingerprint (replay date and window end, underlying
     universe, max expiries, recorded equities, stock-option symbols) against ``mc_cache_fingerprint`` for the
-    replay date ``load_sim_config()`` resolves — the exact call ``master_contract_download``
+    window ``listing_window()`` answers — the exact call ``master_contract_download``
     stores — rather than using a daily-cutoff rule that assumes a real broker feed. The replay
     date is never read from ``NSE_REPLAY_DATE``: under week-rotation that key is unset (a
     hardcoded default here made every check report a changed date and rebuild every time).
@@ -43,9 +58,9 @@ def should_download_stock_simulator_contract() -> tuple[bool, str]:
     from trade_integrations.stock_simulator.config import load_sim_config
     from trade_integrations.stock_simulator.master_contract import mc_cache_fingerprint
 
-    cfg = load_sim_config()
+    replay_date, window_end = listing_window()
     wanted = mc_cache_fingerprint(
-        replay_date=cfg.replay_date, data_root=cfg.data_root, window_end=cfg.window_end
+        replay_date=replay_date, data_root=load_sim_config().data_root, window_end=window_end
     )
     if stats.get("replay_date") != wanted["replay_date"]:
         return True, f"Simulator replay date changed to {wanted['replay_date']}"

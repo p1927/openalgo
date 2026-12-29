@@ -1801,7 +1801,18 @@ export function ChartPane({
             className="font-mono text-xs text-foreground [&_b]:text-sm [&_b]:font-medium @max-[67rem]:font-sans @max-[67rem]:font-medium @max-[67rem]:[&_b]:text-xs"
           />
           {sym && lotInfoText(sym, qty) && (
-            <span className="font-mono text-xs text-text-3">{lotInfoText(sym, qty)}</span>
+            // A phone-wide pane wraps the readout, and this line then prints over the
+            // on-chart Sell and Buy. The readout already names the lot, so only the
+            // freeze warning stays there. A quote-only pane has no buttons, so its
+            // notice stays too.
+            <span
+              className={cn(
+                'font-mono text-xs text-text-3',
+                sym.lots && !lotInfoText(sym, qty).includes('freeze') && '@max-[30rem]:hidden'
+              )}
+            >
+              {lotInfoText(sym, qty)}
+            </span>
           )}
         </div>
         {/* The armed drawing tool's glyph follows the pointer: the terminal
