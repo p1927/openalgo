@@ -586,7 +586,9 @@ def resolve_expiry_rank(
     # here because the monthly rule is defined against today and against
     # ordering, and a rule that quietly depends on somebody else having run
     # first is the kind that breaks when its input changes.
-    today = datetime.now().date()
+    from broker.stock_simulator.api.expiry_reference import expiry_reference_date
+
+    today = expiry_reference_date(api_key)  # the simulator's day under replay, not the wall clock
     pairs: list[tuple[str, date]] = []
     for text in raw_dates:
         parsed = _parse_expiry(text)
