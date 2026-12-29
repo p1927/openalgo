@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pytz
 
+from broker.stock_simulator.api.listed import only_listed
 from utils.constants import CRYPTO_EXCHANGES, FNO_EXCHANGES
 from utils.logging import get_logger
 
@@ -543,7 +544,7 @@ class BrokerSymbolCache:
             scored.append((score, len(symbol_upper), symbol_upper, seq, symbol_data))
 
         top = heapq.nsmallest(limit, scored, key=lambda row: row[:4])
-        return [row[4] for row in top]
+        return only_listed([row[4] for row in top])
 
     def fno_search_symbols(
         self,
@@ -1029,7 +1030,7 @@ def search_symbols(query: str, exchange: str | None = None, limit: int = 10000) 
         if exchange:
             query_obj = query_obj.filter_by(exchange=exchange)
 
-        results = query_obj.limit(limit).all()
+        results = only_listed(query_obj.limit(limit).all())
         return [
             {
                 "symbol": r.symbol,

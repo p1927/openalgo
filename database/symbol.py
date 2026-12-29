@@ -6,6 +6,7 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import scoped_session, sessionmaker
 from sqlalchemy.pool import NullPool
 
+from broker.stock_simulator.api.listed import only_listed
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -123,7 +124,7 @@ def enhanced_search_symbols(
             results = final_query.limit(limit).all()
         else:
             results = final_query.all()
-        return results
+        return only_listed(results)
 
     except Exception as e:
         logger.exception(f"Error in enhanced search: {str(e)}")
@@ -236,6 +237,8 @@ def fno_search_symbols_db(
 
         # Execute query with limit already applied
         results = base_query.all()
+
+        results = only_listed(results)
 
         # Import freeze qty function (uses in-memory cache, fast)
         from database.qty_freeze_db import get_freeze_qty_for_option
