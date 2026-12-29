@@ -1,4 +1,4 @@
-"""Paper refuses a single order above the exchange freeze quantity, as a broker would (Trade D666)."""
+"""Paper refuses a single order above the exchange freeze quantity, as a broker would (Trade D667)."""
 
 import pytest
 

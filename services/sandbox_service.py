@@ -71,7 +71,7 @@ def sandbox_place_order(
         if not user_id:
             return False, {"status": "error", "message": "Invalid API key", "mode": "analyze"}, 403
 
-        # Fork (Trade D666): the exchange refuses a single order above its freeze quantity, so paper does too;
+        # Fork (Trade D667): the exchange refuses a single order above its freeze quantity, so paper does too;
         # a fill the broker could never give would overstate what live can do. 0: no limit known.
         freeze = get_freeze_qty_for_option(str(order_data.get("symbol") or ""), str(order_data.get("exchange") or ""))
         quantity = float(order_data.get("quantity") or 0)
