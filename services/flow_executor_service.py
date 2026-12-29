@@ -37,7 +37,13 @@ from services.flow_node_contracts import (
 )
 from services.flow_openalgo_client import FlowOpenAlgoClient, get_flow_client
 from utils import real_threading as _real_threading
-from utils.constants import VALID_ACTIONS, VALID_EXCHANGES, VALID_PRICE_TYPES, VALID_PRODUCT_TYPES
+from utils.constants import (
+    CRYPTO_EXCHANGES,
+    VALID_ACTIONS,
+    VALID_EXCHANGES,
+    VALID_PRICE_TYPES,
+    VALID_PRODUCT_TYPES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1683,9 +1689,10 @@ class NodeExecutor:
         trigger_text = self._supplied(node_data, "newTriggerPrice", "triggerPrice")
 
         try:
-            quantity = _whole_size(
-                float(quantity_text or live.get("quantity", 0) or 0), "quantity"
-            )
+            quantity = float(quantity_text or live.get("quantity", 0) or 0)
+            # A crypto order rests at a fraction: re-pricing it must not fail on its own size.
+            if str(exchange).upper() not in CRYPTO_EXCHANGES:
+                quantity = _whole_size(quantity, "quantity")
             price = float(price_text) if price_text else float(live.get("price", 0) or 0)
             trigger_price = (
                 float(trigger_text) if trigger_text else float(live.get("trigger_price", 0) or 0)

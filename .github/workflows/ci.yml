@@ -461,6 +461,8 @@ jobs:
             test/test_search_api_expiries_simulator_seam.py \
             test/test_segO_fork_fixes.py \
             test/test_semi_auto_gate_fails_closed.py \
+            test/test_approval_keeps_destination.py \
+            test/sandbox/test_mis_after_square_off_exit_only.py \
             test/test_service_lock_no_trade_import.py \
             test/test_smartorder_alert_side.py \
             test/test_stale_chain_legs_unpriced.py \
