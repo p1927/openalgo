@@ -20,7 +20,7 @@ from utils.constants import (
 from utils.event_bus import bus
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
-from utils.order_outcome import refusal_reason, refused_reply
+from utils.order_outcome import all_filled, refusal_reason, refused_reply
 from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
@@ -122,8 +122,8 @@ def validate_order(order_data: dict[str, Any]) -> tuple[bool, str | None]:
 #: exchanges where a SELL can open a short that the basket's BUY legs were there to cover
 _DERIVATIVE_EXCHANGES = ("NFO", "BFO", "CDS", "BCD", "MCX", "NCO", "NCDEX")
 _WITHHELD = (
-    "Not sent: a buy in this order was not accepted, and selling without it could leave an uncovered short. "
-    "Check the buy, then send the sell again if you still want it."
+    "Not sent: a buy in this order was not confirmed filled, and selling without it could leave an "
+    "uncovered short. Check the buy, then send the sell again if you still want it."
 )
 
 
@@ -140,6 +140,47 @@ def _hedge_not_accepted(buys: list[dict[str, Any]], results: list[dict[str, Any]
     wanted = [o.get("symbol") for o in buys if o.get("exchange") in _DERIVATIVE_EXCHANGES]
     accepted = [r.get("symbol") for r in results if leg_accepted(r)]
     return any(accepted.count(symbol) < wanted.count(symbol) for symbol in wanted)
+
+
+def hedge_filled(order_ids: list[Any], api_key: str | None, auth_token: str, broker: str) -> bool:
+    """Whether every one of these BUY orders is shown filled, in the book they were sent to."""
+
+    def status_of(order_id: str) -> str:
+        if get_analyze_mode() and not has_own_paper_venue(broker):
+            from services.sandbox_service import sandbox_get_order_status
+
+            ok, response, _ = sandbox_get_order_status(
+                {"orderid": order_id}, api_key, {"apikey": api_key, "orderid": order_id}
+            )
+        else:
+            from services.orderstatus_service import get_order_status
+
+            ok, response, _ = get_order_status(
+                {"orderid": order_id}, api_key=api_key, auth_token=auth_token, broker=broker
+            )
+        return (response.get("data") or {}).get("order_status", "") if ok else ""
+
+    return all_filled(order_ids, status_of)
+
+
+def _hedge_unconfirmed(
+    buys: list[dict[str, Any]], sells: list[dict[str, Any]], results: list[dict[str, Any]],
+    api_key: str | None, auth_token: str, broker: str,
+) -> bool:
+    """Whether the derivative SELLs of this basket must be withheld: a derivative BUY of it is not
+    accepted and filled."""
+    if not any(o.get("exchange") in _DERIVATIVE_EXCHANGES for o in sells):
+        return False
+    if _hedge_not_accepted(buys, results):
+        return True
+    wanted = {o.get("symbol") for o in buys if o.get("exchange") in _DERIVATIVE_EXCHANGES}
+    order_ids = [
+        order_id
+        for r in results
+        if r.get("symbol") in wanted and leg_accepted(r)
+        for order_id in r.get("orderids") or [r["orderid"]]
+    ]
+    return not hedge_filled(order_ids, api_key, auth_token, broker)
 
 
 def _withheld_row(order: dict[str, Any]) -> dict[str, Any]:
@@ -317,14 +358,16 @@ def process_basket_order_with_auth(
         except Exception as e:
             logger.debug(f"Multiquotes pre-fetch failed, falling back to per-order fetch: {e}")
 
+        unhedged = None
         for i, order in enumerate(sorted_orders):
-            if (
-                i >= len(buy_orders)
-                and order.get("exchange") in _DERIVATIVE_EXCHANGES
-                and _hedge_not_accepted(buy_orders, analyze_results)
-            ):
-                analyze_results.append(_withheld_row(order))
-                continue
+            if i >= len(buy_orders) and order.get("exchange") in _DERIVATIVE_EXCHANGES:
+                if unhedged is None:
+                    unhedged = _hedge_unconfirmed(
+                        buy_orders, sell_orders, analyze_results, api_key, auth_token, broker
+                    )
+                if unhedged:
+                    analyze_results.append(_withheld_row(order))
+                    continue
             # Create order data with common fields from basket order
             order_with_auth = order.copy()
             order_with_auth["apikey"] = api_key
@@ -434,7 +477,7 @@ def process_basket_order_with_auth(
     ]
 
     # Place orders concurrently in batches of 10 with 1s delay between batches. Every BUY is
-    # answered before the first SELL goes out: a short must not reach the broker ahead of,
+    # filled before the first SELL goes out: a short must not reach the broker ahead of,
     # or without, the leg that covers it.
     BATCH_SIZE = 10
     results = []
@@ -442,7 +485,9 @@ def process_basket_order_with_auth(
 
     for phase_start, phase_end in ((0, bought), (bought, total_orders)):
         phase = orders_with_auth[phase_start:phase_end]
-        if phase_start == bought and _hedge_not_accepted(buy_orders, results):
+        if phase_start == bought and _hedge_unconfirmed(
+            buy_orders, sell_orders, results, api_key, auth_token, broker
+        ):
             results += [_withheld_row(o) for o in phase if o.get("exchange") in _DERIVATIVE_EXCHANGES]
             phase = [o for o in phase if o.get("exchange") not in _DERIVATIVE_EXCHANGES]
 

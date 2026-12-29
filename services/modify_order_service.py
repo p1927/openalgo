@@ -86,6 +86,8 @@ def modify_order_with_auth(
 
     from restx_api.schemas import order_quantity_refusal  # here: importing restx_api imports this module
     # The UI and Flow arrive with no schema loaded, so the quantity is checked here for every caller.
+    from restx_api.schemas import order_quantity_refusal  # here: restx_api imports this module
+
     refusal = "quantity" in order_data and order_quantity_refusal(
         order_data["quantity"], order_data.get("exchange")
     )

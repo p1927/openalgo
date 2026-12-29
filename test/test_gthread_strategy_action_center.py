@@ -383,3 +383,26 @@ def test_a_refused_exit_is_a_failure_not_another_screens_order(
     assert body["status"] == "error"
     assert f"Order {queued}: Exit not sent: gone" in body["message"]
     assert broker == []
+
+
+def test_approve_all_sends_the_hedge_first_and_holds_the_short_when_it_fails(client, monkeypatch, broker):
+    """Trade D704: a queued SELL never goes ahead of, or without, the BUY approved with it."""
+    import services.place_order_service as place_order_service
+
+    sent = []
+
+    def place(order_data, api_key, auth_token, broker):
+        sent.append(order_data["action"])
+        return False, {"status": "error", "message": "margin"}, 400
+
+    monkeypatch.setattr(place_order_service, "place_order", place)
+    buy = _pending(symbol="NIFTY30DEC3024500CE", exchange="NFO", action="BUY")
+    sell = _pending(symbol="NIFTY30DEC3024000CE", exchange="NFO", action="SELL")
+
+    body = client.post("/action-center/approve-all").get_json()
+
+    assert sent == ["BUY"]
+    assert body["approved_count"] == 1
+    assert [f["order_id"] for f in body["failed_executions"]] == [buy, sell]
+    assert "Left pending" in body["message"]
+    assert action_center_db.get_pending_order_by_id(sell).status == "pending"

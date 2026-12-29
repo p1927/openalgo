@@ -320,28 +320,35 @@ def test_both_sources_failing_marks_the_symbol_stale():
         feed.stop()
 
 
-def test_a_stale_symbol_stops_being_polled_and_does_not_recover_by_itself():
+def test_a_stale_symbol_keeps_being_polled_so_its_stop_is_still_judged():
     feed, clock, _ws, quotes = make_feed(stale_threshold_sec=10.0, stale_fatal_sec=60.0)
+    seen = []
+    feed.set_on_price(lambda symbol, exchange, price: seen.append(price))
     try:
         feed.add_run_subscriptions(1, [("CE", "NFO")])
+        quotes.prices.clear()
         clock.advance(60)
         feed._poll_once()
         assert feed.get_source("CE", "NFO") == tf.STALE
         calls_at_stale = len(quotes.calls)
 
-        # A tick records its price, because a real number beats a missing one,
-        # but the source stays STALE: a halted run must not resume silently.
+        # A tick records its price and the label stays.
         clock.advance(1)
         feed.on_tick(tick("CE", "NFO", 42.0))
         feed._drain_ticks_once()
         assert feed.get_ltp("CE", "NFO") == 42.0
         assert feed.get_source("CE", "NFO") == tf.STALE
 
+        # The websocket stays quiet and the quote service recovers: the price still reaches risk.
+        quotes.prices[("CE", "NFO")] = 37.0
+        seen.clear()
         clock.advance(5)
         feed._poll_once()
-        assert len(quotes.calls) == calls_at_stale
+        assert len(quotes.calls) == calls_at_stale + 1
+        assert seen == [37.0] and feed.get_ltp("CE", "NFO") == 37.0
+        assert feed.get_source("CE", "NFO") == tf.STALE
 
-        # Recovery is an explicit act.
+        # Clearing the label is an explicit act.
         assert feed.clear_stale("CE", "NFO") is True
         assert feed.get_source("CE", "NFO") == tf.POLLING
         assert feed.clear_stale("CE", "NFO") is False

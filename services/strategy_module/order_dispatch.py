@@ -46,9 +46,10 @@ risk management until the trader logs back in to the right one.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from services.basket_order_service import refused_by
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -70,6 +71,8 @@ class DispatchResult:
     broker_order_id: str | None = None
     response: dict[str, Any] | None = None
     error: str | None = None
+    #: A live order whose reply was lost or unreadable: it may be at the broker.
+    unknown: bool = False
 
     @property
     def rejected(self) -> bool:
@@ -555,9 +558,12 @@ def _dispatch_live(
         )
     except Exception:
         logger.exception("Live order placement raised for %s", order.get("symbol"))
-        return DispatchResult(ok=False, error="Live order placement failed")
+        return DispatchResult(ok=False, error="Live order placement failed", unknown=True)
 
-    return _normalise(ok, response)
+    result = _normalise(ok, response)
+    if not ok and not refused_by(_status):
+        return replace(result, unknown=True)
+    return result
 
 
 def _normalise(ok: bool, response: Any) -> DispatchResult:

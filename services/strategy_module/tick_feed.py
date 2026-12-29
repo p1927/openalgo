@@ -29,9 +29,10 @@ as a terminal state:
 * **WS_LIVE** again the moment a tick arrives while polling, which also drops
   the symbol from the next poll cycle.
 * **STALE** when *neither* source has produced a price for
-  ``STRATEGY_TICK_STALE_FATAL_SEC``. Terminal on purpose: a risk engine that
-  halted on stale prices must not silently resume on its own. Recovery is an
-  explicit :meth:`clear_stale` call, or dropping and re-adding the symbol.
+  ``STRATEGY_TICK_STALE_FATAL_SEC``. The label does not clear by itself (that is
+  :meth:`clear_stale`, or dropping and re-adding the symbol), but the symbol is
+  still polled and its prices still reach the risk hook: nothing halts or closes
+  a run on STALE, so dropping it would leave its stops unjudged for good.
 
 Threading
 ---------
@@ -621,7 +622,8 @@ class RiskTickFeed:
 
         Re-evaluates every symbol's source first, so the WS -> POLLING and the
         -> STALE transitions fire on this cadence whether or not the REST call
-        is possible, then fetches prices for whatever is POLLING.
+        is possible, then fetches prices for whatever is POLLING or STALE: a
+        stop on a STALE leg is still judged on any real price that comes back.
         """
         now = self._clock()
         events: list[TickSourceEvent] = []
@@ -631,7 +633,9 @@ class RiskTickFeed:
                 if event is not None:
                     events.append(event)
             polling = [
-                (s.symbol, s.exchange) for s in self._symbols.values() if s.source == POLLING
+                (s.symbol, s.exchange)
+                for s in self._symbols.values()
+                if s.source in (POLLING, STALE)
             ]
         self._emit(events)
 
@@ -748,7 +752,7 @@ class RiskTickFeed:
                 if not symbol or not exchange:
                     continue
                 state = self._symbols.get(_key(str(symbol), str(exchange).upper()))
-                if state is None or state.source != POLLING:
+                if state is None or state.source not in (POLLING, STALE):
                     # Either it was released, or a websocket tick promoted it
                     # while this call was in flight. The tick is newer.
                     continue

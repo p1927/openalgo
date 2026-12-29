@@ -1,16 +1,20 @@
 import csv
 import io
+import json
 import os
 from contextlib import nullcontext
 from importlib import import_module
 
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, session, url_for
+from marshmallow import ValidationError
 
 from database.auth_db import get_api_key_for_tradingview, get_auth_token
 from database.settings_db import get_analyze_mode, paper_trading
 from database.strategy_book_db import LIVE, SANDBOX, BookMode, StrategyBookUnavailable
 from database.strategy_book_undecided import settle_undecided
 from limiter import limiter
+from restx_api.schemas import ModifyGTTOrderSchema
+from services.basket_order_service import _DERIVATIVE_EXCHANGES
 from services.holdings_service import get_holdings
 from services.orderbook_service import get_orderbook
 from services.place_smart_order_service import place_smart_order
@@ -930,6 +934,13 @@ def modify_gtt_order_ui():
             "target": data.get("target"),
         }
 
+        # One validation for both doors (REST loads the same schema); the session stands in for the key.
+        try:
+            order_data = ModifyGTTOrderSchema().load({**order_data, "apikey": "session"})
+        except ValidationError as err:
+            return jsonify({"status": "error", "message": str(err.messages)}), 400
+        order_data.pop("apikey")
+
         success, response_data, status_code = modify_gtt_order(
             order_data=order_data,
             api_key=api_key,
@@ -1256,6 +1267,31 @@ def action_center_count():
     return jsonify({"count": count})
 
 
+_LEFT_PENDING_MESSAGE = (
+    "Left pending: a buy approved with it did not go through, so selling could leave an "
+    "uncovered short. Approve it by itself if you still want it."
+)
+
+
+def _derivative_sides(order) -> set[str]:
+    """The sides a queued order trades on derivative contracts."""
+    try:
+        data = json.loads(order.order_data)
+        legs = data.get("orders") or data.get("legs") or [data]
+        return {
+            str(leg.get("action") or "").upper()
+            for leg in legs
+            if order.api_type in ("optionsorder", "optionsmultiorder")
+            or leg.get("exchange") in _DERIVATIVE_EXCHANGES
+        }
+    except (TypeError, ValueError, AttributeError):
+        return set()
+
+
+def _approval_key(order) -> tuple:
+    return ("BUY" not in _derivative_sides(order), order.id)
+
+
 @orders_bp.route("/action-center/approve-all", methods=["POST"])
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
@@ -1288,8 +1324,17 @@ def approve_all_pending_orders():
     # nothing was sent for them by this request, which is what must happen.
     already_handled = []
 
+    # Fork (Trade D704): buys first, then oldest first, so a hedge goes before its short;
+    # after a buy that did not go through, the sell-only derivative orders stay pending.
+    buy_failed = False
+
     # Approve and execute each order
-    for order in pending_orders:
+    for order in sorted(pending_orders, key=_approval_key):
+        sides = _derivative_sides(order)
+        if buy_failed and sides == {"SELL"}:
+            failed_executions.append({"order_id": order.id, "error": _LEFT_PENDING_MESSAGE})
+            continue
+
         # Approve the order
         success = approve_pending_order(order.id, login_username, login_username)
 
@@ -1308,6 +1353,7 @@ def approve_all_pending_orders():
         elif gthread and response_data.get("message") == ALREADY_SUBMITTING_MESSAGE:
             already_handled.append(order.id)
         else:
+            buy_failed = buy_failed or "BUY" in sides
             failed_executions.append(
                 {"order_id": order.id, "error": response_data.get("message", "Unknown error")}
             )
@@ -1325,7 +1371,7 @@ def approve_all_pending_orders():
             "none were sent again. Check the Action Center."
         )
         status = "warning"
-    elif approved_count == executed_count:
+    elif approved_count == executed_count and not failed_executions:
         message = f"Successfully approved and executed all {approved_count} orders"
         status = "success"
     elif gthread and not failed_executions:
@@ -1347,7 +1393,7 @@ def approve_all_pending_orders():
 
     # The page shows only ``message``: a refused close says why, and what to cancel, only here.
     for failed in failed_executions:
-        if str(failed["error"]).startswith("Exit not sent:"):
+        if str(failed["error"]).startswith(("Exit not sent:", "Left pending:")):
             message += f". Order {failed['order_id']}: {failed['error']}"
 
     result = {
