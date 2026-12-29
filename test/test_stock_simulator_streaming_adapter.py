@@ -210,3 +210,31 @@ def test_unsubscribe_clears_dedup_state():
     adapter.unsubscribe("NIFTY", "NSE_INDEX")
     assert adapter._last_ltp == {}
     assert adapter._last_sim_ts == {}
+
+
+@pytest.mark.unit
+def test_two_modes_on_one_symbol_keep_the_richer_stream_and_each_unsubscribe_drops_only_its_own():
+    """The proxy subscribes per (symbol, exchange, mode) and delivers a higher-mode topic to lower-mode clients."""
+    adapter = _make_adapter()
+    adapter.subscribe("NIFTY", "NSE_INDEX", mode=3)
+    adapter.subscribe("NIFTY", "NSE_INDEX", mode=1)
+    adapter._publish_quote("NIFTY", "NSE_INDEX", _quote(), is_live=False)
+    adapter.unsubscribe("NIFTY", "NSE_INDEX", mode=1)
+    adapter._publish_quote("NIFTY", "NSE_INDEX", _quote(ltp=101.0), is_live=False)
+    assert [t for t, _ in adapter.published] == ["NSE_INDEX_NIFTY_DEPTH"] * 2
+    adapter.subscribe("NIFTY", "NSE_INDEX", mode=1)
+    adapter.unsubscribe("NIFTY", "NSE_INDEX", mode=3)
+    adapter._publish_quote("NIFTY", "NSE_INDEX", _quote(ltp=102.0), is_live=False)
+    assert adapter.published[-1][0] == "NSE_INDEX_NIFTY_LTP"
+    adapter.unsubscribe("NIFTY", "NSE_INDEX", mode=1)
+    assert adapter._desired_subscriptions() == set()
+
+
+@pytest.mark.unit
+def test_a_new_subscriber_gets_the_current_quote_even_when_the_price_has_not_moved():
+    adapter = _make_adapter()
+    adapter.subscribe("NIFTY", "NSE_INDEX", mode=2)
+    adapter._publish_quote("NIFTY", "NSE_INDEX", _quote(), is_live=False)
+    adapter.subscribe("NIFTY", "NSE_INDEX", mode=2)  # a second client, replay clock paused
+    adapter._publish_quote("NIFTY", "NSE_INDEX", _quote(), is_live=False)
+    assert len(adapter.published) == 2
