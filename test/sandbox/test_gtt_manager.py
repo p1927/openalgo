@@ -923,6 +923,25 @@ class TestModifyImmutability:
         assert mgr.modify_gtt(trigger_id, payload)[0] is True
 
 
+class TestModifyAcrossTheMarket:
+    @pytest.mark.parametrize(
+        "trigger,ltp,direction",
+        [(110.0, 100, "above"), (95.0, 90, "below")],  # moved across; then unmoved
+    )
+    def test_a_moved_trigger_takes_the_side_of_the_price(
+        self, clean_gtt_user, trigger, ltp, direction
+    ):
+        from database.sandbox_db import SandboxGTTLeg
+
+        mgr = GTTManager(GTT_TEST_USER)
+        ok, response, _ = mgr.place_gtt(_single_gtt(trigger=95.0), last_price=100)
+        assert ok, response
+        trigger_id = response["trigger_id"]
+        assert mgr.modify_gtt(trigger_id, _single_gtt(trigger=trigger), last_price=ltp)[0]
+        leg = SandboxGTTLeg.query.filter_by(gtt_id=trigger_id).one()
+        assert leg.trigger_direction == direction
+
+
 class TestTimezoneAwareExpiry:
     def test_offset_is_converted_not_ignored(self):
         """13:00Z and 13:00+05:30 are 5.5 hours apart, not the same instant."""

@@ -23,6 +23,7 @@ import {
   buildOrderTicket,
   dedupeIndicators,
   ORDER_COOLDOWN_MS,
+  OrderQueued,
   orderFeedFetch,
   orderUnits,
   productOptionsFor,
@@ -945,6 +946,7 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
       tradeMode: () => mode,
       pollBook: () => {},
       cb: { onToast: (message: string, kind: string) => toasts.push([message, kind]) },
+      closeSent: new Map(),
       position: { net: 1, avg: 100, product: 'MIS' },
       sym: { symbol: 'BHEL', exchange: 'NSE' },
       trade: new OpenAlgoTradeFeed({
@@ -959,6 +961,29 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
   }
   const placed = async () => Response.json({ status: 'success', orderid: '1' })
 
+  it.each([
+    ['a placed close', async () => {}],
+    ['a queued close', () => Promise.reject(new OrderQueued('queued'))],
+    ['a lost reply', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])('asks before a second close after %s the book does not show yet', async (_name, reply) => {
+    const place = vi.fn(reply)
+    const page = Object.assign(Object.create(TradingTerminal.prototype), {
+      refuseWhileReplaying: () => false,
+      tradeMode: () => 'live',
+      pollBook: async () => {},
+      cb: { onToast: () => {} },
+      closeSent: new Map(),
+      position: { net: 1, avg: 100, product: 'MIS' },
+      sym: { symbol: 'BHEL', exchange: 'NSE' },
+      trade: { place },
+    })
+    await page.exitPosition()
+    await page.exitPosition()
+    expect(place).toHaveBeenCalledTimes(1)
+    await page.exitPosition()
+    expect(place).toHaveBeenCalledTimes(2)
+  })
+
   it('sends one close for a double click, and the next close after it', async () => {
     const place = vi.fn(async () => {})
     const page = Object.assign(Object.create(TradingTerminal.prototype), {
@@ -966,12 +991,14 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
       tradeMode: () => 'live',
       pollBook: async () => {},
       cb: { onToast: () => {} },
+      closeSent: new Map(),
       position: { net: 1, avg: 100, product: 'MIS' },
       sym: { symbol: 'BHEL', exchange: 'NSE' },
       trade: { place },
     })
     await Promise.all([page.exitPosition(), page.exitPosition()])
     expect(place).toHaveBeenCalledTimes(1)
+    page.position = { net: 2, avg: 100, product: 'MIS' } // the book moved on
     await page.exitPosition()
     expect(place).toHaveBeenCalledTimes(2)
   })
