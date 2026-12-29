@@ -23,16 +23,14 @@ describe('SimulatorReplayPanel past day', () => {
   afterEach(() => vi.restoreAllMocks())
 
   it('takes any day once the last-week rotation is switched off', async () => {
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(
-        ok({
-          mode: 'replay',
-          week_mode: true,
-          week_dates: ['2026-09-30'],
-          clock: { replay_date: '2026-09-30' },
-        })
-      )
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      ok({
+        mode: 'replay',
+        week_mode: true,
+        week_dates: ['2026-09-30'],
+        clock: { replay_date: '2026-09-30' },
+      })
+    )
     render(<SimulatorReplayPanel />)
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Rotate the last week' }))
     const day = screen.getByLabelText('Replay date')
@@ -43,6 +41,7 @@ describe('SimulatorReplayPanel past day', () => {
       expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({
         replay_date: '2026-09-10',
         week_mode: false,
+        replay_loop: false,
       })
     })
   })
