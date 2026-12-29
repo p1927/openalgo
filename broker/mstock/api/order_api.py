@@ -16,7 +16,7 @@ from database.auth_db import get_auth_token
 from database.token_db import get_symbol, get_token
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import carries_book, refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 
@@ -170,7 +170,9 @@ def _position_book_ok(positions_data):
     """
     if not isinstance(positions_data, dict):
         return False
-    return str(positions_data.get("status", "")).lower() in ("true", "success")
+    return carries_book(positions_data, "data") and str(
+        positions_data.get("status", "")
+    ).lower() in ("true", "success")
 
 
 def _read_positions(auth):
