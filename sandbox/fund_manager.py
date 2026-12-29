@@ -345,11 +345,14 @@ class FundManager:
                 logger.exception(f"Error blocking margin for user {self.user_id}: {e}")
                 return False, f"Error blocking margin: {str(e)}"
 
-    def release_margin(self, amount, realized_pnl=0, description="", commit=True):
+    def release_margin(
+        self, amount, realized_pnl=0, description="", commit=True, book_today=True
+    ):
         """Release blocked margin and update P&L.
 
         ``commit=False`` leaves the change in the caller's transaction (and lets errors raise), so a
-        fill's funds, trade and position land together or not at all.
+        fill's funds, trade and position land together or not at all. ``book_today=False`` keeps a
+        previous day's P&L out of today's figure.
 
         An amount above ``used_margin`` releases no margin and returns False, but a realized P&L is
         still booked: the caller closes the position whatever the reply."""
@@ -392,9 +395,10 @@ class FundManager:
                 funds.available_balance += realized_pnl
                 funds.realized_pnl += realized_pnl
                 # Add to today's realized P&L (resets daily at session boundary)
-                funds.today_realized_pnl = (
-                    funds.today_realized_pnl or Decimal("0.00")
-                ) + realized_pnl
+                if book_today:
+                    funds.today_realized_pnl = (
+                        funds.today_realized_pnl or Decimal("0.00")
+                    ) + realized_pnl
                 funds.total_pnl = funds.realized_pnl + funds.unrealized_pnl
 
                 if commit:

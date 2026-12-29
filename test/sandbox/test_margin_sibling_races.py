@@ -2,10 +2,10 @@
 
 import threading
 from decimal import Decimal
+from types import SimpleNamespace
 
 from sqlalchemy import text
 
-from database import token_db
 from database.sandbox_db import SandboxFunds, SandboxOrders, SandboxPositions, db_session
 from sandbox import position_manager as pm
 from sandbox.catch_up_processor import catch_up_mis_squareoff
@@ -81,7 +81,7 @@ def test_catch_up_and_expiry_sweep_book_a_stale_mis_position_once(monkeypatch):
             {"u": USER},
         )
         db_session.commit()
-        real_info = token_db.get_symbol_info
+        real_info = pm.get_symbol_info
         other = []
 
         def info_then_sweep(symbol, exchange):
@@ -90,7 +90,7 @@ def test_catch_up_and_expiry_sweep_book_a_stale_mis_position_once(monkeypatch):
                 other[0] = _in_thread(pm.cleanup_expired_contracts)
             return real_info(symbol, exchange)
 
-        monkeypatch.setattr(token_db, "get_symbol_info", info_then_sweep)
+        monkeypatch.setattr(pm, "get_symbol_info", info_then_sweep)
         catch_up_mis_squareoff()
         other[0].join(timeout=10)
 
@@ -99,3 +99,36 @@ def test_catch_up_and_expiry_sweep_book_a_stale_mis_position_once(monkeypatch):
         assert (row.used_margin, row.realized_pnl) == (Decimal("500"), Decimal("500"))
     finally:
         _wipe()
+
+
+def test_stale_mis_and_expiry_settle_through_the_one_funds_writer(monkeypatch):
+    """No over-release, a previous day's P&L stays out of today's, and contract_value applies."""
+    monkeypatch.setattr(pm, "get_symbol_info", lambda s, e: SimpleNamespace(contract_value=0.1))
+    for settle in (catch_up_mis_squareoff, pm.cleanup_expired_contracts):
+        _wipe()
+        try:
+            funds = FundManager(USER)
+            funds.initialize_funds()
+            assert funds.block_margin(Decimal("100"), "test")[0]
+            before = SandboxFunds.query.filter_by(user_id=USER).one().available_balance
+            db_session.add(SandboxPositions(
+                user_id=USER, symbol="NIFTY24MAR2624000CE", exchange="NFO", product="MIS",
+                quantity=10, average_price=Decimal("100"), ltp=Decimal("150"),
+                margin_blocked=Decimal("500"), accumulated_realized_pnl=Decimal("0"),
+            ))
+            db_session.commit()
+            db_session.execute(
+                text("UPDATE sandbox_positions SET updated_at = '2020-01-01' WHERE user_id = :u"),
+                {"u": USER},
+            )
+            db_session.commit()
+
+            settle()
+
+            db_session.remove()
+            row = SandboxFunds.query.filter_by(user_id=USER).one()
+            assert (row.used_margin, row.available_balance - before) == (100, 50)
+            assert row.realized_pnl == 50
+            assert row.today_realized_pnl == (0 if settle is catch_up_mis_squareoff else 50)
+        finally:
+            _wipe()
