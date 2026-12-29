@@ -5,7 +5,7 @@
 import { useState } from 'react'
 import { describe, expect, it } from 'vitest'
 import { render, screen, userEvent } from '@/test/test-utils'
-import { Input } from './input'
+import { BareNumberInput, Input } from './input'
 
 function Clamped({ fallback, onValue }: { fallback: number; onValue?: (n: number) => void }) {
   const [n, setN] = useState(70)
@@ -64,5 +64,25 @@ describe('Input type=number', () => {
     await userEvent.type(box, '8')
     await userEvent.click(screen.getByRole('button', { name: 'set' }))
     expect(box).toHaveValue(200)
+  })
+})
+
+describe('BareNumberInput', () => {
+  it('takes the figure typed into an emptied box, as Input does', async () => {
+    function Lots() {
+      const [lots, setLots] = useState(1)
+      return (
+        <BareNumberInput
+          aria-label="lots"
+          value={lots}
+          onChange={(e) => setLots(Math.max(1, Number(e.target.value) || 1))}
+        />
+      )
+    }
+    render(<Lots />)
+    const box = screen.getByRole('spinbutton', { name: 'lots' })
+    await userEvent.clear(box)
+    await userEvent.type(box, '5')
+    expect(box).toHaveValue(5)
   })
 })

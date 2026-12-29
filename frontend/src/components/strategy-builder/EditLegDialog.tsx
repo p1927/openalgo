@@ -10,7 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
+import { BareNumberInput, Input } from '@/components/ui/input'
 import {
   Select,
   SelectContent,
@@ -368,8 +368,7 @@ export function EditLegDialog({
               >
                 <Minus className="size-4" />
               </button>
-              <input
-                type="number"
+              <BareNumberInput
                 min={1}
                 value={lots}
                 onChange={(e) => setLots(Math.max(1, Number(e.target.value) || 1))}
