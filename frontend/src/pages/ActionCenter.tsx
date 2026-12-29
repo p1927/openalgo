@@ -521,7 +521,14 @@ export default function ActionCenterPage() {
                           <Badge variant="outline">{order.strategy}</Badge>
                           <div className="text-xs text-muted-foreground mt-1">{order.api_type}</div>
                         </TableCell>
-                        <TableCell className="font-medium">{order.symbol}</TableCell>
+                        <TableCell className="font-medium">
+                          {order.symbol}
+                          {typeof order.raw_order_data.warning === 'string' && (
+                            <p className="mt-1 max-w-xs whitespace-normal text-xs text-amber-600 dark:text-amber-400">
+                              {order.raw_order_data.warning}
+                            </p>
+                          )}
+                        </TableCell>
                         <TableCell>
                           <Badge variant={getExchangeBadgeVariant(order.exchange)}>
                             {order.exchange}

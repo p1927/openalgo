@@ -543,3 +543,9 @@ def test_an_exit_landing_between_the_two_reads_does_not_prove_ours_has(venue, mo
     monkeypatch.setattr(sandbox_service, "sandbox_get_positions", positions)
 
     assert not _send(_exit(quantity=150), stop_loss_exit=True)[0]
+
+
+def test_a_display_warning_is_accepted_and_kept_on_the_queued_row(venue):
+    """The warning is text for the Action Center row: it changes neither queueing nor the send."""
+    payload = {"apikey": "k", "strategy": "s", "orders": [_exit()], "warning": "another agent holds the other side"}
+    assert BasketOrderSchema().load(payload)["warning"] == payload["warning"]
