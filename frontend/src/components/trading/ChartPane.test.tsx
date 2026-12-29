@@ -463,6 +463,27 @@ describe('chart pane preparation ownership', () => {
     expect(initialized).toHaveBeenCalledWith('saved', current)
   })
 
+  it('hides the lot line on a phone-wide pane unless it warns of the freeze limit', async () => {
+    const view = render(<ChartPane {...props} />)
+    const symbol = {
+      symbol: 'NIFTY25AUG2624150CE',
+      exchange: 'NFO',
+      productOptions: [],
+      lots: true,
+      lotsize: 65,
+      freezeQty: 1800,
+    } as unknown as SymbolView
+    await act(async () => {
+      fake.owners[0].options.callbacks.onSymbolLoaded(symbol)
+      fake.owners[0].resolve()
+    })
+    expect(view.getByText('1 × 65 = 65 qty')).toHaveClass('@max-[30rem]:hidden')
+    await act(async () => {
+      fake.owners[0].options.callbacks.onSymbolLoaded({ ...symbol, freezeQty: 50 })
+    })
+    expect(view.getByText(/freeze 50/)).not.toHaveClass('@max-[30rem]:hidden')
+  })
+
   it('reports failed initialization and releases its terminal', async () => {
     const failed = vi.fn(),
       terminal = vi.fn()
