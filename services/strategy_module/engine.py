@@ -29,6 +29,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from database import strategy_module_db as store
@@ -980,18 +981,60 @@ def _longs_filled(
     return all_filled([o["broker_order_id"] for o in sent], status_of)
 
 
-def _short_still_held(run_id: int) -> bool:
-    """Whether a derivative short of this run is, or may yet be, on the book."""
+def _short_still_held(run_id: int, long: dict[str, Any] | None = None) -> bool:
+    """Whether a derivative short of this run is, or may yet be, on the book: any of them, or only
+    those the leg ``long`` could be covering (Trade D714)."""
     for leg in ((state.get_run_state(run_id) or {}).get("legs") or {}).values():
         if leg.get("exchange") not in DERIVATIVE_EXCHANGES:
             continue
-        if (leg.get("superseded") or {}).get("position") == "S":
-            return True
+        superseded = leg.get("superseded") or {}
+        shorts = [superseded] if superseded.get("position") == "S" else []
         if leg.get("position") == "S" and (
             leg.get("status") == "open" or leg.get("entry_status") in ("pending", "open")
         ):
+            shorts.append(leg)
+        if any(long is None or _may_cover(long, short) for short in shorts):
             return True
     return False
+
+
+_FUTURE_SYMBOL = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}FUT$")
+_CONTRACT_EXPIRY = re.compile(r"(\d{2}[A-Z]{3}\d{2})(?:FUT|[\d.]+(?:CE|PE))$")
+
+
+def _past_expiry(symbol: str) -> bool:
+    """Whether the contract expired before today (the replay's day on the simulator). False when
+    that cannot be told."""
+    match = _CONTRACT_EXPIRY.search(symbol)
+    if not match:
+        return False
+    try:
+        from broker.stock_simulator.api.expiry_reference import expiry_reference_date
+
+        return datetime.strptime(match[1], "%d%b%y").date() < expiry_reference_date(None)
+    except Exception:
+        logger.exception("Could not tell whether %s has expired", symbol)
+        return False
+
+
+def _may_cover(long: dict[str, Any], short: dict[str, Any]) -> bool:
+    """Whether selling ``long`` could leave ``short`` with less cover: an option covers shorts of its
+    own CE/PE, a call also a short future, a future also a short call, all on one underlying. A
+    symbol that cannot be read counts as covered; an expired short needs no cover."""
+    symbol = str(short.get("symbol") or "")
+    if _past_expiry(symbol):
+        return False
+    kinds = []
+    for name in (str(long.get("symbol") or ""), symbol):
+        option, future = _OPTION_SYMBOL.match(name), _FUTURE_SYMBOL.match(name)
+        if option:
+            kinds.append((option[1], option[2]))
+        elif future:
+            kinds.append((future[1], "FUT"))
+        else:
+            return True
+    (held, cover), (owed, owes) = kinds
+    return held == owed and (cover == owes or {cover, owes} == {"CE", "FUT"})
 
 
 _OPTION_SYMBOL = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}[\d.]+(CE|PE)$")
@@ -1091,7 +1134,9 @@ def sale_hold(
     if leg["position"] != "B" or leg["exchange"] not in DERIVATIVE_EXCHANGES:
         return None
     if (state.get_run_state(run_id) or {}).get("stopping"):
-        return "a short is not yet confirmed bought back" if _short_still_held(run_id) else None
+        return (
+            "a short is not yet confirmed bought back" if _short_still_held(run_id, leg) else None
+        )
     if _sale_uncovers(run_id, leg):
         return "a short is not yet confirmed bought back. Close the short first, or stop the run"
     key = (run_id, str(leg["leg_id"]))
@@ -1636,7 +1681,7 @@ def _exit_legs(
             if bought_back:
                 # A market buy-back fills in a moment: look for it before giving up.
                 for pause in FILL_WAITS_S:
-                    if not _short_still_held(run_id):
+                    if not _short_still_held(run_id, leg):
                         break
                     time.sleep(pause)
                     _reconcile_working_exits(run_id, mode, api_key, binding)
