@@ -355,3 +355,32 @@ def test_catch_up_square_off_fills_at_the_missed_sessions_price_and_charges(
     assert (funds.total_charges, funds.today_charges) == (Decimal("20.00"), Decimal("0.00"))
 
     _clear_test_user(user_id)
+
+
+def test_catch_up_leaves_a_position_whose_exit_is_still_resting():
+    """Trade D701: an exit sent after the close rests into this session. Closing the position here too
+    would leave that exit to open a new one the other way."""
+    from database.sandbox_db import SandboxOrders, db_session, init_db
+    from sandbox.catch_up_processor import catch_up_mis_squareoff
+
+    init_db()
+    user = "catch-up-waiting-exit"
+    _clear_test_user(user)
+    SandboxOrders.query.filter_by(user_id=user).delete()
+    stale = _last_session_expiry() - timedelta(days=1)
+    position = _create_position(user, "SBIN", "NSE", "MIS", 100, 500, stale, stale)
+    now = datetime.now(IST)  # placed now, so its session has not closed
+    db_session.add(SandboxOrders(
+        orderid="catch-up-exit", user_id=user, symbol="SBIN", exchange="NSE", action="SELL", quantity=100,
+        price_type="MARKET", product="MIS", order_status="open", filled_quantity=0, pending_quantity=100,
+        strategy="AUTO_SQUARE_OFF", order_timestamp=now, update_timestamp=now, broker_timestamp=now,
+    ))
+    db_session.commit()
+
+    catch_up_mis_squareoff()
+
+    db_session.refresh(position)
+    assert position.quantity == 100
+    SandboxOrders.query.filter_by(user_id=user).delete()
+    db_session.commit()
+    _clear_test_user(user)

@@ -186,7 +186,7 @@ def catch_up_mis_squareoff():
             )
             return
 
-        from sandbox.squareoff_manager import SquareOffManager
+        from sandbox.squareoff_manager import SquareOffManager, _exit_waiting
 
         squareoff_manager = SquareOffManager()
         configured_exchanges = set(squareoff_manager.square_off_times)
@@ -220,6 +220,8 @@ def catch_up_mis_squareoff():
                     "(no square-off time configured)"
                 )
                 continue
+            if _exit_waiting(position):
+                continue  # its exit still rests (D701); closing here too would let it open a new position
 
             try:
                 # Read before the claim: no broker call while the write lock is held.
