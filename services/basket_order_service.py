@@ -2,11 +2,13 @@ import copy
 import importlib
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, BasketCompletedEvent, OrderFailedEvent
+from services.reduce_only_service import send_freeze_safe
 from utils.broker_backpressure import BrokerBusyError
 from utils.constants import (
     REQUIRED_ORDER_FIELDS,
@@ -155,6 +157,7 @@ def place_single_order(
     auth_token: str,
     total_orders: int,
     order_index: int,
+    broker: str | None = None,
 ) -> dict[str, Any]:
     """
     Place a single order (no per-order event emission - summary event emitted at end)
@@ -173,7 +176,9 @@ def place_single_order(
     try:
         # Place the order
         with watch_for_unanswered_writes() as unanswered:
-            res, response_data, order_id = broker_module.place_order_api(order_data, auth_token)
+            res, response_data, order_id = send_freeze_safe(
+                broker_module, order_data, auth_token, broker, order_data.get("apikey")
+            )
 
         if res.status == 200:
             # No per-order event emission - a summary event is emitted at the end of all orders.
@@ -187,6 +192,11 @@ def place_single_order(
                 "quantity": order_data.get("quantity"),
                 "status": "success",
                 "orderid": order_id,
+                **(
+                    {"orderids": response_data["orderids"]}  # freeze slices
+                    if isinstance(response_data, dict) and response_data.get("orderids")
+                    else {}
+                ),
                 **unknown_mark(True, res.status, order_id),
             }
         else:
@@ -439,8 +449,10 @@ def process_basket_order_with_auth(
             with ThreadPoolExecutor(max_workers=len(batch)) as executor:
                 future_to_order = {
                     executor.submit(
+                        # The reduce-only proof, if any, goes with the thread.
+                        copy_context().run,
                         place_single_order, order_data, broker_module, auth_token, total_orders,
-                        phase_start + batch_start + idx,
+                        phase_start + batch_start + idx, broker,
                     ): order_data
                     for idx, order_data in enumerate(batch)
                 }
