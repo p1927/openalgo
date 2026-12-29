@@ -263,8 +263,8 @@ def _forward_from_chain(
             continue
         ce = row.get("ce") or {}
         pe = row.get("pe") or {}
-        ce_ltp = ce.get("ltp") or 0
-        pe_ltp = pe.get("ltp") or 0
+        ce_ltp = 0 if ce.get("stale") else ce.get("ltp") or 0
+        pe_ltp = 0 if pe.get("stale") else pe.get("ltp") or 0
         if ce_ltp > 0 and pe_ltp > 0:
             return round(atm_strike + ce_ltp - pe_ltp, 4)
         break
@@ -302,8 +302,11 @@ def _attach_chain_greeks(
         return
 
     strikes = [row["strike"] for row in chain]
-    ce_prices = [(row.get("ce") or {}).get("ltp", 0) for row in chain]
-    pe_prices = [(row.get("pe") or {}).get("ltp", 0) for row in chain]
+    # A stale leg gets no Greeks: its price belongs to another session's spot.
+    ce_prices, pe_prices = (
+        [0 if (row.get(k) or {}).get("stale") else (row.get(k) or {}).get("ltp", 0) for row in chain]
+        for k in ("ce", "pe")
+    )
 
     ce_greeks, pe_greeks = calculate_chain_greeks(
         strikes, ce_prices, pe_prices, forward_price, time_to_expiry_years, interest_rate
@@ -694,9 +697,12 @@ def get_option_chain(
                                     # a recorded price gets a bid/ask around it.
                                     ltp = float(leg.get(f"{side}_ltp") or 0)
                                     spread = max(0.05, ltp * 0.0001)
-                                    priced = ltp > 0
+                                    # An earlier session's close (`ce_stale`) is shown, marked: no market today.
+                                    stale = bool(leg.get(f"{side}_stale"))
+                                    priced = ltp > 0 and not stale
                                     return {
                                         **sim_label,
+                                        **({"stale": True} if stale else {}),
                                         "ltp": ltp,
                                         "oi": int(leg.get(f"{side}_oi") or 0),
                                         "open": 0,
@@ -815,6 +821,7 @@ def get_option_chain(
                     "oi": ce_quote.get("oi", 0),
                     "lotsize": item["ce"]["lotsize"],
                     "tick_size": item["ce"]["tick_size"],
+                    **({"stale": True} if ce_quote.get("stale") else {}),
                 }
             else:
                 strike_data["ce"] = None
@@ -839,6 +846,7 @@ def get_option_chain(
                     "oi": pe_quote.get("oi", 0),
                     "lotsize": item["pe"]["lotsize"],
                     "tick_size": item["pe"]["tick_size"],
+                    **({"stale": True} if pe_quote.get("stale") else {}),
                 }
             else:
                 strike_data["pe"] = None
@@ -863,6 +871,9 @@ def get_option_chain(
         warnings = [fastpath_partial_warning] if fastpath_partial_warning else []
         if sim_quality_flags:
             warnings.append(f"simulator chain quality: {', '.join(sim_quality_flags)}; prices are not current")
+        stale_legs = sum(1 for q in quotes_map.values() if isinstance(q, dict) and q.get("stale"))
+        if stale_legs:
+            warnings.append(f"{stale_legs} leg(s) show an earlier session's close (marked stale), not a current price")
         # Quotes were asked for and none came back (the multiquote call failed, or every row errored): the zero prices
         # above are placeholders, not prices. Said in the response, never `quotes_included` with no warning.
         quotes_missing = bool(with_quotes and symbols_to_fetch and not quotes_map)

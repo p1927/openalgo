@@ -309,3 +309,28 @@ def test_fast_path_keeps_quality_flags_and_invents_no_prices(monkeypatch, patche
     assert row["ce"]["volume"] == 500
     assert row["ce"]["prev_close"] == 0
     assert (row["pe"]["ltp"], row["pe"]["bid"], row["pe"]["ask"]) == (0, 0, 0)
+
+
+def test_a_stale_leg_is_marked_and_quoted_no_bid_ask_or_greeks(patched_option_chain, monkeypatch):
+    """A leg the simulator priced from an earlier session is a last close, not a market."""
+    original = _FakeSimulatorBrokerData.get_option_chain
+
+    def with_stale_wing(self, *args, **kwargs):
+        out = original(self, *args, **kwargs)
+        out["chain"][0]["ce_stale"] = True
+        return out
+
+    monkeypatch.setattr(_FakeSimulatorBrokerData, "get_option_chain", with_stale_wing)
+    monkeypatch.setattr(svc, "calculate_time_to_expiry", lambda expiry: (0.02, 7.0))
+
+    _, response, _ = svc.get_option_chain(
+        underlying=BASE_SYMBOL, exchange=QUOTE_EXCHANGE, expiry_date=FINAL_EXPIRY,
+        strike_count=STRIKE_COUNT, api_key="fake-api-key", with_quotes=True, with_greeks=True,
+    )
+
+    legs = {row["strike"]: row for row in response["chain"]}
+    stale = legs[24700.0]["ce"]
+    assert stale["stale"] is True and stale["ltp"] == 24700.0 * 0.01
+    assert stale["bid"] == 0 and stale["ask"] == 0 and "delta" not in stale
+    assert "stale" not in legs[24700.0]["pe"] and legs[24700.0]["pe"]["bid"] > 0
+    assert any("earlier session" in w for w in response["warnings"])
