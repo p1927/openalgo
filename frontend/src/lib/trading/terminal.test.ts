@@ -1077,6 +1077,7 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
   it.each([
     ['cannot be read', unreadable, "Close it in your broker's app, or place a SELL order"],
     ['says it is flat', bookOf(0), 'has changed'],
+    ['has no list', async () => Response.json({ status: 'success' }), 'could not be read'],
     ['shows another size', bookOf(2), 'has changed'],
   ])('sends no close on a stale line when the position book %s', async (_name, book, said) => {
     vi.stubGlobal('fetch', vi.fn(book))
@@ -1121,14 +1122,19 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
     expect(place).toHaveBeenCalledTimes(1)
   })
 
-  it('sends nothing when the chart moves to another symbol while the position is read', async () => {
+  it.each([
+    ['is read', held],
+    ['fails to read', () => Promise.reject(new Error('down'))],
+  ])('sends nothing, and says for which symbol, when the chart moves while the position %s', async (_name, read) => {
     const place = vi.fn(async () => {})
+    const toasts: string[] = []
     const page = Object.assign(Object.create(TradingTerminal.prototype), {
       refuseWhileReplaying: () => false,
-      readPosition: async () => {
+      readPosition: () => {
         page.sym = { symbol: 'SBIN', exchange: 'NSE' }
-        return held()
+        return read()
       },
+      cb: { onToast: (message: string) => toasts.push(message) },
       closeSent: new Map(),
       position: { net: 1, avg: 100, product: 'MIS' },
       sym: { symbol: 'BHEL', exchange: 'NSE' },
@@ -1136,6 +1142,7 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
     })
     await page.exitPosition()
     expect(place).not.toHaveBeenCalled()
+    expect(toasts).toEqual(['The chart moved off BHEL, so no close was sent for it.'])
     expect(page.exiting).toBe(false)
   })
 

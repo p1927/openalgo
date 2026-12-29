@@ -1347,7 +1347,12 @@ export default function StrategyBuilder() {
       (l) => l.active && l.price > 0 && !(l.exitPrice !== undefined && l.exitPrice > 0)
     )
     const spot = spotPrice ?? 0
+    const closed = legs.filter((l) => l.active && l.price > 0 && (l.exitPrice ?? 0) > 0)
     return JSON.stringify({
+      closed: legsToChargeInput(closed).map((leg, i) => ({
+        ...leg,
+        exit_price: closed[i].exitPrice,
+      })),
       ids: active.map((l) => l.id), // a reloaded plan overwrites the live figure: ask again
       legs: legsToChargeInput(active),
       market: chargeMarketForExchange(selectedExchange),
@@ -1368,9 +1373,10 @@ export default function StrategyBuilder() {
   useEffect(() => {
     const request = JSON.parse(chargeRequestKey) as {
       legs: ReturnType<typeof legsToChargeInput>
+      closed: ReturnType<typeof legsToChargeInput>
       market: ReturnType<typeof chargeMarketForExchange>
     }
-    if (request.legs.length === 0) {
+    if (request.legs.length === 0 && request.closed.length === 0) {
       if (hasNoLegs) setPlanCharges(null)
       return
     }
@@ -1384,6 +1390,7 @@ export default function StrategyBuilder() {
             '/api/trade-charges',
             {
               legs: request.legs,
+              closed_legs: request.closed,
               spot: spotRef.current,
               include_exit: true,
               market: request.market,

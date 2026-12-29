@@ -27,6 +27,8 @@ export type PlanCharges = {
     total_charges?: number
   }
   exit?: { per_leg?: unknown[]; total?: Record<string, number> }
+  /** Round-trip charges of legs already exited; not in `total`. */
+  closed?: { total_charges?: number }
   exit_charges?: number
   round_trip_charges?: number
   net_debit_credit?: number

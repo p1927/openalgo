@@ -255,6 +255,12 @@ def react_holdings():
     return serve_react_app()
 
 
+# Portfolio Ledger (capital at risk, banked profit, safe to withdraw)
+@react_bp.route("/portfolio-ledger", strict_slashes=False)
+def react_portfolio_ledger():
+    return serve_react_app()
+
+
 # Scalping Terminal
 @react_bp.route("/scalping", strict_slashes=False)
 def react_scalping():
@@ -456,6 +462,12 @@ def react_straddlepnl():
 # logged out would push that address toward an IP ban.
 @react_bp.route("/agent", strict_slashes=False)
 def react_agent():
+    return serve_react_app()
+
+
+# The agent's inbox, registered for the same Error404Tracker reason as /agent above.
+@react_bp.route("/agent/inbox", strict_slashes=False)
+def react_agent_inbox():
     return serve_react_app()
 
 

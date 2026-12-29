@@ -142,16 +142,18 @@ def get_mpp_percentage(price: float, instrument_type: str = "EQ") -> float:
             return percentage
 
 
-def round_to_tick_size(price: float, tick_size: float = None) -> float:
+def round_to_tick_size(price: float, tick_size: float = None, toward: str = None) -> float:
     """
-    Round price to the nearest valid tick size.
+    Round price to the nearest valid tick size, or up or down to one.
 
     Args:
         price: The calculated price
         tick_size: The tick size for the instrument (from database)
+        toward: "up" or "down" for the first tick at or past the price in that
+            direction (never below one tick); None for the nearest tick
 
     Returns:
-        float: Price rounded to nearest tick size, or 2 decimal places if no tick size
+        float: Price rounded to a tick, or 2 decimal places if no tick size
 
     Example:
         >>> round_to_tick_size(102.0111, 0.05)  # Returns 102.0
@@ -162,11 +164,17 @@ def round_to_tick_size(price: float, tick_size: float = None) -> float:
         # No tick size available, just round to 2 decimal places
         return round(price, 2)
 
+    if toward:
+        # Six decimals drops float noise, so a price already on a tick stays there.
+        steps = round(price / tick_size, 6)
+        steps = max(math.ceil(steps) if toward == "up" else math.floor(steps), 1)
+        return round(steps * tick_size, 4)
+
     # Round to nearest tick size
     rounded = round(price / tick_size) * tick_size
 
-    # Ensure 2 decimal places for display
-    return round(rounded, 2)
+    # Four places keeps a 0.0025 or 0.0001 tick (currency, crypto) intact.
+    return round(rounded, 4)
 
 
 def calculate_protected_price(
@@ -191,7 +199,8 @@ def calculate_protected_price(
         exchange: Optional OpenAlgo exchange, used with symbol to derive the type
 
     Returns:
-        float: The adjusted limit price with protection, rounded to tick size
+        float: The adjusted limit price with protection, on a tick. A BUY rounds
+            up and a SELL down, so rounding never shrinks the protection.
 
     Example:
         >>> calculate_protected_price(100, 'BUY', instrument_type='EQ')  # ~102.0 (100 + 2%)
@@ -222,8 +231,10 @@ def calculate_protected_price(
         protected_price = price * (1 - multiplier)
         adjustment_type = "-"
 
-    # Round to tick size
-    protected_price = round_to_tick_size(protected_price, tick_size)
+    # Away from the LTP: the nearest tick can erase the whole buffer on a cheap
+    # contract (0.1% of 10.00 is a fifth of a 0.05 tick).
+    toward = "up" if adjustment_type == "+" else "down"
+    protected_price = round_to_tick_size(protected_price, tick_size, toward)
 
     logger.info(
         f"MPP Calculation: Symbol={symbol or 'N/A'}, InstrumentType={instrument_type}, "

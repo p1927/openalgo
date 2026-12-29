@@ -374,6 +374,11 @@ def _prune_old_tags() -> None:
 #: does not name them, can still write its rows.
 _ADDED_COLUMNS = (
     (
+        "strategy_closed_trades",
+        "mode",
+        text("ALTER TABLE strategy_closed_trades ADD COLUMN mode VARCHAR(10)"),
+    ),
+    (
         "strategy_order_tags",
         "applied_notional",
         text(
@@ -817,7 +822,7 @@ def _apply_fill_locked(
             carried = _book(legs[UNDECIDED], _carried(legs[UNDECIDED], mode), signed, price)
             closed = closed or carried
         if closed:
-            record_closed_trade(**closed)
+            record_closed_trade(**closed, mode=mode)
 
         tag.mode = mode
         tag.applied_quantity = filled_quantity
@@ -1041,7 +1046,7 @@ def _end_legs(
             # at zero would read as the loss of the whole position.
             closed = _book(leg, figures, -ended, fill_price or average, known)
             if closed and fill_price:
-                record_closed_trade(**closed)
+                record_closed_trade(**closed, mode=mode)
 
         close.legs_at_close = {
             leg_id: left

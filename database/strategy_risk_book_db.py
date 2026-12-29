@@ -14,7 +14,17 @@ transaction scope the position book itself uses.
 
 from datetime import datetime
 
-from sqlalchemy import Column, DateTime, Float, Integer, String, UniqueConstraint
+from sqlalchemy import (
+    Column,
+    DateTime,
+    Float,
+    Integer,
+    String,
+    UniqueConstraint,
+    and_,
+    exists,
+    or_,
+)
 
 from database.strategy_book_db import Base, db_session, logger
 
@@ -78,6 +88,8 @@ class StrategyClosedTrade(Base):
     realized_pnl = Column(Float, nullable=False)
     trade_date = Column(String(10), nullable=True)
     closed_at = Column(DateTime, nullable=False, default=datetime.now)
+    #: 'live' or 'sandbox'; NULL for a row written before the column, which counts in both (as an undecided leg does).
+    mode = Column(String(10), nullable=True)
 
 
 def record_closed_trade(
@@ -92,6 +104,7 @@ def record_closed_trade(
     exit_price: float,
     realized_pnl: float,
     trade_date: str | None,
+    mode: str | None = None,
 ) -> None:
     """Stage a `StrategyClosedTrade` row on the caller's open session.
 
@@ -111,6 +124,7 @@ def record_closed_trade(
             exit_price=exit_price,
             realized_pnl=realized_pnl,
             trade_date=trade_date,
+            mode=mode,
         )
     )
 
@@ -120,9 +134,31 @@ def get_closed_trades(
     strategy: str | None = None,
     *,
     limit: int | None = None,
+    mode: str | None = None,
 ) -> list[dict]:
-    """Realized-trade log, newest first. Feeds win-rate/expectancy stats."""
+    """Realized-trade log, newest first. Feeds win-rate/expectancy stats. ``mode`` keeps one book's trades.
+
+    A row written before ``mode`` existed is left as stored and placed by the legs:
+    it is left out of this book only when its leg is in the other book and not this one.
+    """
     query = db_session.query(StrategyClosedTrade)
+    if mode:
+        from database.strategy_book_db import LIVE, SANDBOX, StrategyPosition
+
+        def leg_in(book):
+            trade, leg = StrategyClosedTrade, StrategyPosition
+            return exists().where(
+                leg.user_id == trade.user_id,
+                leg.strategy == trade.strategy,
+                leg.symbol == trade.symbol,
+                leg.exchange == trade.exchange,
+                leg.product == trade.product,
+                leg.mode == book,
+            )
+
+        other = LIVE if mode == SANDBOX else SANDBOX
+        unmarked = and_(StrategyClosedTrade.mode.is_(None), or_(leg_in(mode), ~leg_in(other)))
+        query = query.filter(or_(StrategyClosedTrade.mode == mode, unmarked))
     if user_id:
         query = query.filter(StrategyClosedTrade.user_id == user_id)
     if strategy:

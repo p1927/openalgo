@@ -115,7 +115,7 @@ def transform_data(data, token):
                     "sending a native MARKET order."
                 )
             elif action in ("BUY", "SELL"):
-                # LTP +/- 0.1%, on the instrument's tick: an off-tick price is rejected.
+                # LTP +/- 0.1%, rounded away to the instrument's tick: an off-tick price is rejected.
                 price = str(
                     calculate_protected_price(
                         price=ltp,
