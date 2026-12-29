@@ -1,5 +1,5 @@
 """Fork (Trade D667, D676): an order that only reduces a position is never held back by the exchange's freeze
-quantity; it goes in whole-lot slices, each within it. Shared by paper (services/sandbox_service.py) and every
+quantity; it goes in whole-lot slices, each within it. Shared by paper (its smart order and position close) and every
 Indian broker plugin's exit paths (place_exit). Entries are not sliced: the freeze quantity still limits them.
 """
 
@@ -49,6 +49,29 @@ def unanswered_message(response: Any) -> str:
     """For a lost reply: what a partly sent exit already says went must not be replaced by it."""
     said = f"{response.get('message')} " if partly_sent(response) else ""
     return said + UNANSWERED_ORDER_MESSAGE
+
+
+def place_paper_slices(place: Callable, order_data: dict[str, Any], sizes: list[int]):
+    """Paper's `send_exit_slices`: `place(order) -> (success, response, status)`, one slice at a time,
+    stopping at the first refused one. A partial answer says how much went."""
+    orderids: list[Any] = []
+    closed = 0
+    for size in sizes:
+        success, response, status = place({**order_data, "quantity": size})
+        if not success:
+            if closed:
+                response = {
+                    **response,
+                    "message": f"Exit only partly placed: {closed} of {sum(sizes)}. {response.get('message', '')}",
+                    "closed_quantity": closed,
+                    "orderids": orderids,
+                }
+            return success, response, status
+        closed += size
+        orderids.append(response.get("orderid"))
+    if len(sizes) > 1:
+        response = {**response, "orderids": orderids}
+    return success, response, status
 
 
 def send_exit_slices(place: Callable, order_data: dict[str, Any], auth: str, sizes: list[int]):
