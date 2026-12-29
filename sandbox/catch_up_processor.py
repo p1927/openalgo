@@ -158,7 +158,9 @@ def _cancel_resting_closes(position, action, keep=()):
     ).all()
     for order in resting:
         if order.orderid not in keep:
-            OrderManager(position.user_id).cancel_order(order.orderid)
+            OrderManager(position.user_id).cancel_order(
+                order.orderid, "Cancelled by the MIS square-off of its position"
+            )
 
 
 def catch_up_mis_squareoff():

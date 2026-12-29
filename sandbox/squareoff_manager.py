@@ -23,7 +23,7 @@ from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 from database.sandbox_db import SandboxPositions, db_session, get_config
 from sandbox.position_manager import PositionManager, resting_market_orders
 from sandbox.replay_pass import of_this_pass
-from sandbox.session_boundary import day_order_lapsed
+from sandbox.session_boundary import LAPSED_REASON, day_order_lapsed
 from utils.logging import get_logger
 from utils.runtime import gthread_active
 
@@ -253,7 +253,9 @@ class SquareOffManager:
 
                 try:
                     order_manager = OrderManager(order.user_id)
-                    success, response, status_code = order_manager.cancel_order(order.orderid)
+                    success, response, status_code = order_manager.cancel_order(
+                        order.orderid, "Cancelled: the contract expired"
+                    )
                     if success:
                         logger.info(
                             f"Auto-cancelled order {order.orderid} for {order.symbol}: "
@@ -320,22 +322,14 @@ class SquareOffManager:
                     and self._due(exchange, now)
                 )
                 if of_this_pass(order, self._run_id) and (due or day_order_lapsed(order, now)):
-                    # The order book shows this: a bare "cancelled" left a stop gone with no word why.
-                    orderid = order.orderid
-                    reason = (
-                        "Cancelled at the MIS square-off time"
-                        if due
-                        else "Its session closed before it filled. A stop that must last needs a GTT"
-                    )
+                    reason = "Cancelled at the MIS square-off time" if due else LAPSED_REASON
                     try:
                         order_manager = OrderManager(order.user_id)
-                        success, response, status_code = order_manager.cancel_order(order.orderid)
+                        success, response, status_code = order_manager.cancel_order(
+                            order.orderid, reason
+                        )
 
                         if success:
-                            SandboxOrders.query.filter_by(orderid=orderid).update(
-                                {"rejection_reason": reason}
-                            )
-                            db_session.commit()
                             logger.info(
                                 f"Auto-cancelled {order.product} order {order.orderid} for {order.symbol}: its session is over"
                             )
