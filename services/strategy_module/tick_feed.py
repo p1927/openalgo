@@ -482,6 +482,12 @@ class RiskTickFeed:
     def is_stale(self, symbol: str, exchange: str) -> bool:
         return self.get_source(symbol, exchange) == STALE
 
+    def is_silent(self, symbol: str, exchange: str) -> bool:
+        """No price from either source for the fatal window, or not tracked at all. Unlike STALE, which
+        is sticky, this clears as soon as a price arrives."""
+        state = self._symbols.get(_key(symbol, exchange))
+        return state is None or self._clock() - state.last_price_at >= self.stale_fatal_sec
+
     @property
     def degraded(self) -> bool:
         """True while the REST fallback is backing off a broker rate limit."""
