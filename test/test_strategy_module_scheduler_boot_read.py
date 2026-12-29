@@ -2,12 +2,14 @@
 nothing, silently, leaving every strategy without its exit-time square-off). Reuses the fixtures of
 test_strategy_module_scheduler.py (paused scheduler, purged strategies)."""
 
+import types
+
 import pytest
+from test_strategy_module_scheduler import _job, _make, clean_slate  # noqa: F401
 
 import restx_api  # noqa: F401  (import order: see test_strategy_module_order_dispatch.py)
 from database import strategy_module_db as store
 from services.strategy_module import scheduler as sched
-from test_strategy_module_scheduler import _job, _make, clean_slate  # noqa: F401
 
 
 class _FlakyQuery:
@@ -56,7 +58,8 @@ def test_reads_once_when_the_first_read_works(monkeypatch):
     _make()
     flaky = _FlakyQuery(failures=0)
     slept = []
-    monkeypatch.setattr(sched.time, "sleep", slept.append)
+    # The module object is replaced, not `time.sleep`: other threads of the suite sleep on the real one.
+    monkeypatch.setattr(sched, "time", types.SimpleNamespace(sleep=slept.append))
     monkeypatch.setattr(store.db_session, "query", flaky)
 
     sched.sync_all_jobs()
