@@ -5,7 +5,6 @@ from typing import Any, Dict, Optional, Tuple
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, GTTModifiedEvent, GTTModifyFailedEvent
-from restx_api.schemas import order_quantity_refusal
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.logging import get_logger
@@ -50,6 +49,7 @@ def modify_gtt_order_with_auth(
     api_key = original_data.get("apikey", "")
     trigger_id = order_data.get("trigger_id", "")
 
+    from restx_api.schemas import order_quantity_refusal  # here: importing restx_api imports this module
     # The app's route arrives with no schema loaded, so the quantity is checked here for every caller.
     refusal = "quantity" in order_data and order_quantity_refusal(
         order_data["quantity"], order_data.get("exchange")
