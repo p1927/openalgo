@@ -128,6 +128,9 @@ def test_an_explicit_replay_closes_its_own_position_when_the_pass_wraps(market):
     assert ok and [(p["quantity"], p["today_realized_pnl"]) for p in response["data"]] == [(0, 100)]
     assert _funds().used_margin == 0
     assert _funds().available_balance == capital + Decimal("100")
+    # the close is a trade, so the Trade Book nets to the flat position; no charges are taken
+    close = SandboxTrades.query.filter(SandboxTrades.tradeid.startswith("REPLAYEND-")).one()
+    assert (close.action, close.quantity, close.price, close.total_charges) == ("SELL", 10, 110, 0)
 
 
 def test_a_replay_position_closed_at_no_profit_is_still_listed_and_reopens_as_the_users(market):
