@@ -69,6 +69,7 @@ export default function SandboxPnL() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: one-time data
   // load on mount; fetchData closure captures only stable setters — re-running
   // it on every render would refetch and re-render in a loop.
+  // react-doctor-disable-next-line react-doctor/no-fetch-in-effect -- a read-only GET that only sets state, so running it again is harmless
   useEffect(() => {
     fetchData()
   }, [])

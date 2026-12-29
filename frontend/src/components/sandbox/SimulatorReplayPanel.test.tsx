@@ -85,3 +85,25 @@ describe('SimulatorReplayPanel clock state', () => {
     expect(screen.queryByText(/SIM · /)).toBeNull()
   })
 })
+
+describe('SimulatorReplayPanel after a stop', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('keeps the last replayed day in the date box', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      ok({ mode: 'off', clock: {}, listing_window: { replay_date: '2026-09-24' } })
+    )
+    render(<SimulatorReplayPanel />)
+    await waitFor(() => expect(screen.getByLabelText('Replay date')).toHaveValue('2026-09-24'))
+  })
+})
+
+describe('SimulatorReplayPanel warning', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('says a day change closes paper positions', () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(ok({ mode: 'replay', clock: {} }))
+    render(<SimulatorReplayPanel />)
+    expect(screen.getByText(/closes open paper positions/)).toBeInTheDocument()
+  })
+})

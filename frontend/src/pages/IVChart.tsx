@@ -44,6 +44,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { serverSentence } from '@/lib/serverSentence'
 import { buildChartTheme } from '@/lib/trading/chartTheme'
@@ -329,7 +330,10 @@ export default function IVChart() {
     }
   }, [selectedExchange, defaultUnderlyings])
 
+  const replayDayChanges = useReplayDayChanges()
+
   // Fetch expiries when underlying changes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: replayDayChanges re-runs the fetch
   useEffect(() => {
     if (!selectedUnderlying) return
     setExpiries([])
@@ -358,7 +362,7 @@ export default function IVChart() {
     return () => {
       cancelled = true
     }
-  }, [selectedUnderlying, selectedExchange])
+  }, [selectedUnderlying, selectedExchange, replayDayChanges])
 
   // ── Load IV + Greeks data ───────────────────────────────────────
 

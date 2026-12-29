@@ -1,8 +1,8 @@
 import json
 import os
-from tokenize import Token
 import threading
 import time
+from tokenize import Token
 
 import httpx
 
@@ -15,6 +15,7 @@ from broker.compositedge.mapping.transform_data import (
 )
 from database.auth_db import get_auth_token
 from database.token_db import get_br_symbol, get_symbol, get_token
+from utils.freeze_slices import place_exit, place_xts_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
@@ -226,7 +227,7 @@ def place_smartorder_api(data, auth):
             quantity = data["quantity"]
             # logger.debug(f"action : {action}")
             # logger.debug(f"Quantity : {quantity}")
-            res, response, orderid = place_order_api(data, AUTH_TOKEN)
+            res, response, orderid = place_exit(place_order_api, data, AUTH_TOKEN, current_position)
             _invalidate_position_cache(AUTH_TOKEN)
             # logger.debug(f"{res}")
             # logger.debug(f"{response}")
@@ -274,7 +275,7 @@ def place_smartorder_api(data, auth):
 
             # logger.debug(f"{order_data}")
             # Place the order
-            res, response, orderid = place_order_api(order_data, auth)
+            res, response, orderid = place_exit(place_order_api, order_data, auth, current_position)
             _invalidate_position_cache(AUTH_TOKEN)
             # logger.debug(f"{res}")
             logger.debug(f"Placing order with payload: {order_data}")
@@ -333,7 +334,7 @@ def close_all_positions(current_api_key, auth):
         }
 
         # Place the order to close the position
-        res, response, orderid = place_order_api(place_order_payload, auth)
+        res, response, orderid = place_xts_exit(place_order_api, place_order_payload, auth)
         book.sent(orderid)
     if book.refused:
         return {"status": "error", "message": book.problem()}, 500

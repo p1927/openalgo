@@ -20,6 +20,10 @@ logger = get_logger(__name__)
 IST = pytz.timezone("Asia/Kolkata")
 
 
+# The order book shows this: a bare "cancelled" left a stop gone with no word why.
+LAPSED_REASON = "Its session closed before it filled. A stop that must last needs a GTT"
+
+
 def day_order_lapsed(order, now):
     """Is this order's session over at ``now``, the broker clock (the replay clock under
     stock_simulator)? A resting order is a DAY order: it dies at the first close of its exchange

@@ -173,6 +173,7 @@ def test_a_replays_resting_order_is_cancelled_in_the_next_pass_and_never_fills(m
     market.run = NEXT
     ExecutionEngine()._execute_order(order, Decimal("90"))
     assert _order(response).order_status == "cancelled"
+    assert "replay ended" in _order(response).rejection_reason  # the order book says why
     assert SandboxTrades.query.filter_by(user_id=USER).count() == 0
     assert _funds().used_margin == 0
 
@@ -695,6 +696,7 @@ def test_a_resting_day_order_dies_at_its_sessions_close(market, monkeypatch, swe
         market.ltp = 80
         ExecutionEngine().check_and_execute_pending_orders()
     assert _order(resting).order_status == "cancelled"
+    assert _order(resting).rejection_reason.startswith("Its session closed")
     assert _funds().used_margin == 0
 
 

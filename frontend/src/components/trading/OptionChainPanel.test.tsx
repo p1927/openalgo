@@ -7,6 +7,10 @@ const useOptionChainLive = vi.fn()
 const getAllUnderlyings = vi.fn()
 const getExpiry = vi.fn()
 const refetch = vi.fn()
+let replayDayChanges = 0
+vi.mock('@/hooks/useSimulatorStatus', () => ({
+  useReplayDayChanges: () => replayDayChanges,
+}))
 
 // The panel streams through this hook rather than polling the REST endpoint,
 // so the hook is the seam these tests drive. Fetching, request identity and
@@ -155,6 +159,17 @@ describe('OptionChainPanel', () => {
     expect(args[2]).toBe('NFO')
     // Underlying and options are quoted on the same segment here.
     expect(args[3]).toBe('NFO')
+  })
+
+  it('loads the expiries again when the replay moves to another day', async () => {
+    const panel = render(<OptionChainPanel apiKey="k" onPick={vi.fn()} />)
+    await waitFor(() => expect(useOptionChainLive.mock.calls.at(-1)?.[4]).toBe('01SEP26'))
+
+    getExpiry.mockResolvedValue({ status: 'success', data: ['19OCT26'] })
+    replayDayChanges++
+    panel.rerender(<OptionChainPanel apiKey="k" onPick={vi.fn()} />)
+
+    await waitFor(() => expect(useOptionChainLive.mock.calls.at(-1)?.[4]).toBe('19OCT26'))
   })
 
   it('charts the leg that was clicked', async () => {

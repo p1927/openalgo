@@ -34,6 +34,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import Plot from '@/lib/Plot2D'
 import { PLOT_SANS, plotAxis, plotFrame, plotLook } from '@/lib/plotLook'
@@ -123,7 +124,10 @@ export default function GammaDensity() {
     }
   }, [selectedExchange, exchangeDefaults])
 
+  const replayDayChanges = useReplayDayChanges()
+
   // Fetch expiries when underlying changes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: replayDayChanges re-runs the fetch
   useEffect(() => {
     if (!selectedUnderlying) return
     setExpiries([])
@@ -152,7 +156,7 @@ export default function GammaDensity() {
     return () => {
       cancelled = true
     }
-  }, [selectedUnderlying, selectedExchange])
+  }, [selectedUnderlying, selectedExchange, replayDayChanges])
 
   const fetchData = useCallback(async () => {
     if (!selectedExpiry) return

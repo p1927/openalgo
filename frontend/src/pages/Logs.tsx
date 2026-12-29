@@ -252,7 +252,7 @@ export default function LogsPage() {
     if (endDate) params.append('end_date', endDate)
     if (searchQuery) params.append('search', searchQuery)
 
-    window.open(`${API_BASE_URL}/logs/export?${params.toString()}`, '_blank')
+    window.open(`${API_BASE_URL}/logs/export?${params.toString()}`, '_blank', 'noopener,noreferrer')
   }
 
   const handleDateChange = () => {

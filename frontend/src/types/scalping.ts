@@ -93,6 +93,8 @@ export interface ScalpingOrderResponse {
   message?: string
   /** Positions that Close all did not touch, because another Close of them is under way. */
   left_out?: string[]
+  /** Stops and GTTs still resting on what was closed. */
+  warning?: string
   /** Whether the server has already shown this answer itself, as Analyze mode does. */
   is_shown?: boolean
 }

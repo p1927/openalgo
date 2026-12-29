@@ -355,8 +355,6 @@ export function PlaceOrderDialog({
   const [isDepthExpanded, setIsDepthExpanded] = useState(false)
   const [quantityMode, setQuantityMode] = useState<'lots' | 'shares'>('lots')
   const [lotMultiplier, setLotMultiplier] = useState(1)
-  // What is in the quantity box while it is being typed; null shows the order's own figure.
-  const [quantityText, setQuantityText] = useState<string | null>(null)
 
   // Equity trades on either cash exchange. The caller supplies the starting
   // exchange; for NSE/BSE the user may switch, since the same scrip is listed
@@ -421,7 +419,6 @@ export function PlaceOrderDialog({
       setFormQuantity(initialQuantity ?? lotSize)
       setFormPriceType(initialPriceType)
       setFormGtt(false)
-      setQuantityText(null)
       // Set default product based on exchange, validate initialProduct is valid for exchange
       const isFnO = isFnOExchange(exchange)
       const defaultProduct = isFnO ? 'NRML' : 'CNC'
@@ -616,10 +613,9 @@ export function PlaceOrderDialog({
     }
   }
 
-  // Quantity change handler. The text is taken as typed: rounding to whole lots on each
+  // Quantity change handler. The figure is taken as typed: rounding to whole lots on each
   // keystroke turned "225" into 75000 units, so that happens only when the box is left.
   const handleQuantityChange = (value: string) => {
-    setQuantityText(value)
     const num = Number(value)
     const whole = Number.isInteger(num) && num > 0 ? num : 0
     const quantity = quantityMode === 'lots' ? whole * lotSize : whole
@@ -628,7 +624,6 @@ export function PlaceOrderDialog({
   }
 
   const settleQuantity = () => {
-    setQuantityText(null)
     if (quantityMode === 'lots') return
     // In units mode the figure must be a multiple of the lot size
     const rounded = Math.max(lotSize, Math.round(formQuantity / lotSize) * lotSize)
@@ -637,7 +632,7 @@ export function PlaceOrderDialog({
   }
 
   // Get display quantity based on mode
-  const displayQuantity = quantityText ?? (quantityMode === 'lots' ? lotMultiplier : formQuantity)
+  const displayQuantity = quantityMode === 'lots' ? lotMultiplier : formQuantity
 
   // Determine if we're still loading initial data
   const isLoading = isLoadingQuotes && !mergedData.ltp && !isConnected
@@ -707,10 +702,7 @@ export function PlaceOrderDialog({
     <button
       type="button"
       aria-pressed={quantityMode === mode}
-      onClick={() => {
-        setQuantityText(null)
-        setQuantityMode(mode)
-      }}
+      onClick={() => setQuantityMode(mode)}
       className={cn(
         'relative inline-flex items-center rounded-sm border px-[7px] text-xs font-medium transition-colors duration-120 motion-reduce:transition-none',
         // A finger needs 44: the half draws 28 on a phone, at least 44 wide,

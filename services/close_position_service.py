@@ -5,8 +5,10 @@ from typing import Any, Dict, Optional, Tuple
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode, one_destination
 from events import AnalyzerErrorEvent, PositionClosedEvent
+from services.reduce_only_service import add_leftover_stops
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
+from utils.freeze_slices import exit_report
 from utils.logging import get_logger
 from utils.sandbox_routing import has_own_paper_venue
 
@@ -63,26 +65,6 @@ def import_broker_module(broker_name: str) -> Any | None:
         return None
 
 
-def _add_leftover_stops(
-    response: dict[str, Any],
-    api_key: str | None,
-    auth_token: str,
-    broker: str,
-    analyze: bool,
-    symbol: str | None = None,
-    exchange: str | None = None,
-    product: str | None = None,
-) -> None:
-    """Name the stops, targets and GTTs a close left resting, in ``warning`` (D696)."""
-    from services.reduce_only_service import leftover_stops
-
-    warning = leftover_stops(
-        api_key, auth_token, broker, analyze, symbol or "", exchange or "", product or ""
-    )
-    if warning:
-        response["warning"] = warning.strip()
-
-
 def _name_stops_after_failure(
     error: dict[str, Any], api_key: str | None, auth_token: str, broker: str, analyze: bool
 ) -> None:
@@ -90,7 +72,7 @@ def _name_stops_after_failure(
 
     Added to ``message``: it is what every caller shows for a failure (D696)."""
     found: dict[str, Any] = {}
-    _add_leftover_stops(found, api_key, auth_token, broker, analyze)
+    add_leftover_stops(found, api_key, auth_token, broker, analyze)
     if found:
         error["message"] = f"{str(error['message']).rstrip('.')}. {found['warning']}"
 
@@ -145,7 +127,7 @@ def close_position_with_auth(
 
         success, response, status_code = sandbox_close_position(close_data, api_key, original_data)
         if success:
-            _add_leftover_stops(
+            add_leftover_stops(
                 response,
                 api_key,
                 auth_token,
@@ -190,7 +172,14 @@ def close_position_with_auth(
     try:
         # Use the dynamically imported module's function to close all positions
         api_key = position_data.get("apikey", "")
-        response_code, status_code = broker_module.close_all_positions(api_key, auth_token)
+        with exit_report() as not_closed:
+            response_code, status_code = broker_module.close_all_positions(api_key, auth_token)
+        # Many plugins report success over a refused or partly sent square-off.
+        if not_closed and status_code == 200:
+            status_code = 500
+            response_code = {
+                "message": f"Not every position was closed. {'; '.join(not_closed)}. Check your positions."
+            }
     except BrokerBusyError as e:
         # Refused before it was sent: the broker's request queue was longer
         # than a caller may wait under the gthread worker. Never raised under
@@ -234,7 +223,7 @@ def close_position_with_auth(
     if status_code == 200:
         response_data = {"status": "success", "message": "All Open Positions Squared Off"}
         # The plugins flatten the whole account, whatever position_data names.
-        _add_leftover_stops(response_data, original_data.get("apikey"), auth_token, broker, analyze)
+        add_leftover_stops(response_data, original_data.get("apikey"), auth_token, broker, analyze)
         bus.publish(PositionClosedEvent(
             mode="live", api_type=API_TYPE,
             symbol=position_data.get("symbol", ""), exchange=position_data.get("exchange", ""),

@@ -32,9 +32,10 @@ from __future__ import annotations
 import hashlib
 import secrets
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import (
     JSON,
@@ -2445,11 +2446,66 @@ def record_event(
         )
         db_session.add(row)
         db_session.commit()
-        return row
     except Exception:
         db_session.rollback()
         logger.exception("Could not record event %s for strategy %s", kind, strategy_id)
         return None
+    if severity == "critical" and kind in _BLOCKED_STOP_KINDS:
+        _tell_owner(user_id, strategy_id, run_id, leg_id, kind, message)
+    return row
+
+
+#: Critical events that mean a stop or exit did not go out. The Events tab reaches only an open page,
+#: so these also go to the Needs you alert channels (fork, Trade D700).
+_BLOCKED_STOP_KINDS = frozenset(
+    {
+        "leg_exit_rejected",
+        "run_stop_failed",
+        "flip_outgoing_exit_rejected",
+        "recovery_failed",
+        "tick_source_stale",
+    }
+)
+#: (strategy, run, leg, kind) -> the IST day it was last sent: a stop is retried every few seconds.
+#: A restart forgets it, so a still-blocked stop is said once more.
+_owner_told: dict[tuple, date] = {}
+
+
+def ist_day() -> date:
+    """The trader's calendar day."""
+    return datetime.now(ZoneInfo("Asia/Kolkata")).date()
+
+
+def _tell_owner(
+    user_id: str, strategy_id: int, run_id: int | None, leg_id: Any, kind: str, message: str
+) -> None:
+    """One Needs you ping per blocked stop and day. Never allowed to break the caller."""
+    try:
+        key = (strategy_id, run_id, None if leg_id is None else str(leg_id), kind)
+        today = ist_day()
+        if _owner_told.get(key) == today:
+            return
+        _owner_told[key] = today
+
+        from events.agent_events import NeedsYouEvent
+        from services.agent.outbound import redacted
+        from utils.event_bus import bus
+
+        strategy = db_session.get(SmStrategy, strategy_id)
+        run = db_session.get(SmStrategyRun, run_id) if run_id else None
+        mode = f" ({run.mode})" if run else ""
+        bus.publish(
+            NeedsYouEvent(
+                username=user_id,
+                bot=str(strategy.name) if strategy else "Strategy",
+                kind="failed",
+                origin="engine",
+                subject=f"A stop did not go through{mode}",
+                text=redacted(message),
+            )
+        )
+    except Exception:
+        logger.exception("Could not alert the trader about a blocked stop of strategy %s", strategy_id)
 
 
 def list_events(

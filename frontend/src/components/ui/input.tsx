@@ -1,8 +1,40 @@
-import type * as React from 'react'
+import * as React from 'react'
 
 import { cn } from '@/lib/utils'
 
-function Input({ className, type, ...props }: React.ComponentProps<'input'>) {
+// A controlled number box keeps what is typed until it is left. Callers clamp and default what
+// they are given, and written back on each keystroke that turned an emptied box plus "5" into 15.
+function useTypedNumber({ type, value, onChange, onBlur }: React.ComponentProps<'input'>) {
+  const [draft, setDraft] = React.useState<{ text: string; seen?: unknown } | null>(null)
+  if (type !== 'number' || value === undefined) return { value, onChange, onBlur }
+  if (draft) {
+    // The first render after a keystroke records what the caller made of it; a later change is
+    // the caller's own and wins over the typed text.
+    if (!('seen' in draft)) setDraft({ ...draft, seen: value })
+    else if (!Object.is(draft.seen, value)) setDraft(null)
+  }
+  return {
+    value: draft ? draft.text : value,
+    onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+      setDraft({ text: event.target.value })
+      onChange?.(event)
+    },
+    onBlur: (event: React.FocusEvent<HTMLInputElement>) => {
+      setDraft(null)
+      onBlur?.(event)
+    },
+  }
+}
+
+function Input({
+  className,
+  type,
+  value,
+  onChange,
+  onBlur,
+  ...props
+}: React.ComponentProps<'input'>) {
+  const field = useTypedNumber({ type, value, onChange, onBlur })
   return (
     <input
       type={type}
@@ -18,8 +50,20 @@ function Input({ className, type, ...props }: React.ComponentProps<'input'>) {
         className
       )}
       {...props}
+      {...field}
     />
   )
 }
 
-export { Input }
+/** An unstyled number box with the same typed-text behaviour, for a figure that sits inside its own frame. */
+function BareNumberInput({
+  value,
+  onChange,
+  onBlur,
+  ...props
+}: Omit<React.ComponentProps<'input'>, 'type'>) {
+  const field = useTypedNumber({ type: 'number', value, onChange, onBlur })
+  return <input {...props} type="number" {...field} />
+}
+
+export { BareNumberInput, Input }
