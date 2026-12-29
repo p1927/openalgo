@@ -161,3 +161,28 @@ describe('opening a strike on a phone', () => {
     spy.mockRestore()
   })
 })
+
+describe('Option chain while the replay moves to another day', () => {
+  it('loads the expiries again', async () => {
+    useOptionChainLive.mockReturnValue({ data: null, refetch: vi.fn(), streamingSymbols: [] })
+    let day = '2026-09-24'
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        ({
+          ok: true,
+          json: async () => ({
+            status: 'success',
+            simulator: { mode: 'replay', clock: { replay_date: day } },
+          }),
+        }) as Response
+    )
+    const getExpiries = vi.mocked(oiProfileApi.getExpiries)
+    getExpiries.mockClear()
+    render(<OptionChain />)
+    await waitFor(() => expect(spy).toHaveBeenCalled())
+    await waitFor(() => expect(getExpiries).toHaveBeenCalledTimes(1))
+    day = '2026-10-19'
+    await waitFor(() => expect(getExpiries).toHaveBeenCalledTimes(2), { timeout: 4000 })
+    spy.mockRestore()
+  })
+})
