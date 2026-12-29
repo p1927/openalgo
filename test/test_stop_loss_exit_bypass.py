@@ -1,0 +1,396 @@
+"""Semi-auto: only a proven reduce-only stop-loss exit is sent without approval.
+
+Everything else is queued or refused. No broker and no real order: the venue reads and the send
+are fakes.
+"""
+
+import json
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import database.auth_db as auth_db
+import database.settings_db as settings_db
+import services.basket_order_service as basket
+import services.order_router_service as router
+import services.pending_order_execution_service as execution
+import services.positionbook_service as positionbook_service
+import services.reduce_only_service as reduce_only
+import services.sandbox_service as sandbox_service
+from restx_api.schemas import BasketOrderSchema, OrderSchema
+
+CE, PE = "NIFTY30DEC2624000CE", "NIFTY30DEC2624000PE"
+
+
+def _position(symbol=CE, quantity=75, product="NRML", exchange="NFO"):
+    return {"symbol": symbol, "exchange": exchange, "product": product, "quantity": quantity}
+
+
+def _exit(symbol=CE, quantity=75, action="SELL", **extra):
+    return {
+        "symbol": symbol,
+        "exchange": "NFO",
+        "product": "NRML",
+        "action": action,
+        "quantity": quantity,
+        "pricetype": "MARKET",
+        **extra,
+    }
+
+
+def _open_order(quantity=75, action="SELL", status="open", orderid="9", **extra):
+    return {
+        "orderid": orderid,
+        "symbol": CE,
+        "exchange": "NFO",
+        "product": "NRML",
+        "action": action,
+        "quantity": quantity,
+        "order_status": status,
+        **extra,
+    }
+
+
+@pytest.fixture
+def venue(monkeypatch):
+    """A semi-auto user whose orders go to a fake sandbox."""
+    reduce_only.reset_recent()
+    state = SimpleNamespace(
+        positions=[_position()],
+        orders=[],
+        sent=[],
+        queued=[],
+        analyze=True,
+        positions_ok=True,
+        orders_ok=True,
+        mode="semi_auto",
+    )
+
+    monkeypatch.setattr(router, "verify_api_key", lambda key: "u1")
+    monkeypatch.setattr(auth_db, "verify_api_key", lambda key: "u1")
+    monkeypatch.setattr(router, "get_order_mode", lambda user: state.mode)
+    monkeypatch.setattr(
+        router,
+        "create_pending_order",
+        lambda user, api_type, data: state.queued.append(data) or len(state.queued),
+    )
+    monkeypatch.setattr(router.socketio, "start_background_task", lambda *a, **k: None)
+    monkeypatch.setattr(basket, "get_auth_token_broker", lambda key: ("token", "zerodha"))
+    monkeypatch.setattr(reduce_only, "get_analyze_mode", lambda: state.analyze)
+
+    def process(data, token, broker, original):
+        state.sent.append(data["orders"])
+        return (
+            True,
+            {
+                "status": "success",
+                "results": [
+                    {
+                        "symbol": o["symbol"],
+                        "status": "success",
+                        "orderid": f"o{len(state.sent)}{i}",
+                    }
+                    for i, o in enumerate(data["orders"])
+                ],
+            },
+            200,
+        )
+
+    monkeypatch.setattr(basket, "process_basket_order_with_auth", process)
+    monkeypatch.setattr(
+        sandbox_service,
+        "sandbox_get_positions",
+        lambda key, data: (state.positions_ok, {"data": state.positions}, 200),
+    )
+    monkeypatch.setattr(
+        sandbox_service,
+        "sandbox_get_orderbook",
+        lambda key, data: (state.orders_ok, {"data": {"orders": state.orders}}, 200),
+    )
+    yield state
+    reduce_only.reset_recent()
+
+
+def _send(*orders, **flags):
+    return basket.place_basket_order(
+        {"strategy": "s", "orders": list(orders), **flags}, api_key="k"
+    )
+
+
+def test_without_the_flag_semi_auto_queues_as_before(venue):
+    ok, response, status = _send(_exit())
+    assert (ok, status, response["mode"]) == (True, 200, "semi_auto")
+    assert venue.sent == [] and len(venue.queued) == 1
+
+
+@pytest.mark.parametrize("flag", [False, "true", 1])
+def test_only_a_real_true_asks_to_skip_approval(venue, flag):
+    assert _send(_exit(), stop_loss_exit=flag)[1]["mode"] == "semi_auto"
+    assert venue.sent == []
+
+
+def test_reduce_only_flag_alone_does_not_skip_approval(venue):
+    assert _send(_exit(), reduce_only=True)[1]["mode"] == "semi_auto"
+    assert venue.sent == [] and venue.queued[0]["reduce_only"] is True
+
+
+def test_a_proven_stop_loss_exit_is_sent_without_approval(venue):
+    ok, response, status = _send(_exit(), stop_loss_exit=True)
+    assert (ok, status) == (True, 200), response
+    assert len(venue.sent) == 1 and venue.queued == []
+
+
+def test_a_short_is_closed_by_a_buy(venue):
+    venue.positions = [_position(quantity=-75)]
+    assert _send(_exit(action="BUY"), stop_loss_exit=True)[0]
+    assert len(venue.sent) == 1
+
+
+def _refused(venue, result):
+    ok, response, status = result
+    assert (ok, status, response["error_code"]) == (False, 409, "stop_loss_not_verified"), response
+    assert venue.sent == [] and venue.queued == []
+    return response["message"]
+
+
+@pytest.mark.parametrize(
+    "positions, order",
+    [
+        ([], _exit()),  # nothing held: would open a position
+        ([_position(quantity=0)], _exit()),
+        ([_position(quantity=75)], _exit(action="BUY")),  # would grow a long
+        ([_position(quantity=-75)], _exit(action="SELL")),  # would grow a short
+        ([_position(quantity=75)], _exit(quantity=150)),  # would flip
+        ([_position(symbol=PE)], _exit()),  # another contract
+        ([_position(product="MIS")], _exit()),  # another product
+        ([_position(exchange="BFO")], _exit()),  # another exchange
+        ([_position()], _exit(pricetype="LIMIT")),  # would rest and fill later
+        ([_position()], _exit(pricetype="SL-M")),
+        ([_position()], _exit(quantity=0)),
+        ([_position()], _exit(quantity=7.5)),
+        ([_position(quantity="many")], _exit()),  # unreadable quantity
+        ([_position(quantity=None)], _exit()),
+    ],
+)
+def test_refused_unless_it_strictly_reduces(venue, positions, order):
+    venue.positions = positions
+    _refused(venue, _send(order, stop_loss_exit=True))
+
+
+def test_one_bad_leg_refuses_the_whole_basket(venue):
+    _refused(venue, _send(_exit(), _exit(symbol=PE), stop_loss_exit=True))
+
+
+def test_two_legs_on_one_contract_add_up(venue):
+    _refused(venue, _send(_exit(quantity=50), _exit(quantity=50), stop_loss_exit=True))
+
+
+@pytest.mark.parametrize("status", ["open", "trigger pending", "validation pending", "", "weird"])
+def test_an_exit_already_in_flight_counts(venue, status):
+    venue.orders = [_open_order(status=status)]
+    assert "already exiting" in _refused(venue, _send(_exit(), stop_loss_exit=True))
+
+
+def test_a_partly_filled_exit_counts_only_what_is_left(venue):
+    venue.positions = [_position(quantity=100)]
+    venue.orders = [_open_order(quantity=75, filled_quantity=50)]
+    assert _send(_exit(quantity=75), stop_loss_exit=True)[0]
+    assert len(venue.sent) == 1
+
+
+@pytest.mark.parametrize(
+    "order",
+    [_open_order(status="complete"), _open_order(status="rejected"), _open_order(action="BUY")],
+)
+def test_finished_or_opposite_orders_are_not_in_flight(venue, order):
+    venue.orders = [order]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+
+
+@pytest.mark.parametrize("what", ["positions_ok", "orders_ok"])
+def test_an_unreadable_book_never_sends(venue, what):
+    setattr(venue, what, False)
+    assert "could not be read" in _refused(venue, _send(_exit(), stop_loss_exit=True))
+
+
+def test_a_database_error_while_checking_never_sends(venue, monkeypatch):
+    def boom(*_):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(sandbox_service, "sandbox_get_positions", boom)
+    _refused(venue, _send(_exit(), stop_loss_exit=True))
+
+
+def test_an_unreadable_order_mode_never_sends(venue):
+    venue.mode = None
+    with pytest.raises(RuntimeError):
+        _send(_exit(), stop_loss_exit=True)
+    assert venue.sent == []
+
+
+def test_live_mode_reads_the_brokers_book(venue, monkeypatch):
+    venue.analyze = False
+    seen = []
+
+    def positions(token, broker, original):
+        seen.append((token, broker, original))
+        return True, {"data": []}, 200
+
+    import services.orderbook_service as orderbook_service
+
+    monkeypatch.setattr(positionbook_service, "get_positionbook_with_auth", positions)
+    monkeypatch.setattr(
+        orderbook_service,
+        "get_orderbook_with_auth",
+        lambda *a: (True, {"data": {"orders": []}}, 200),
+    )
+    _refused(venue, _send(_exit(), stop_loss_exit=True))  # flat at the broker, long in the sandbox
+    assert seen == [("token", "zerodha", None)]
+
+
+def test_an_exit_measured_on_the_sandbox_refuses_the_live_pipe(venue, monkeypatch):
+    sent = []
+    monkeypatch.setattr(
+        basket,
+        "process_basket_order_with_auth",
+        lambda data, *_: (sent.append(data) or True, {"status": "success"}, 200),
+    )
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    assert sent[0]["require_analyze"] is True
+    reduce_only.reset_recent()
+    venue.analyze = False
+    import services.orderbook_service as orderbook_service
+
+    monkeypatch.setattr(
+        positionbook_service,
+        "get_positionbook_with_auth",
+        lambda *a: (True, {"data": [_position()]}, 200),
+    )
+    monkeypatch.setattr(
+        orderbook_service,
+        "get_orderbook_with_auth",
+        lambda *a: (True, {"data": {"orders": []}}, 200),
+    )
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    assert "require_analyze" not in sent[1]
+
+
+def test_a_second_exit_before_the_book_moves_is_refused(venue):
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    ok, response, status = _send(_exit(), stop_loss_exit=True)  # the fake book still shows 75
+    assert (ok, status) == (False, 409), response
+    assert len(venue.sent) == 1
+
+
+def test_a_sent_exit_the_book_shows_rejected_does_not_block_the_retry(venue):
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    venue.orders = [_open_order(status="rejected", orderid="o10")]
+    assert _send(_exit(), stop_loss_exit=True)[0]
+
+
+def test_an_exit_whose_send_raised_still_counts(venue, monkeypatch):
+    def boom(*_):
+        raise RuntimeError("lost reply")
+
+    monkeypatch.setattr(basket, "process_basket_order_with_auth", boom)
+    with pytest.raises(RuntimeError):
+        _send(_exit(), stop_loss_exit=True)
+    assert reduce_only.refusal([_exit()], "u1", "k", "token", "zerodha", True) is not None
+
+
+def test_concurrent_exits_send_once(venue, monkeypatch):
+    inner = basket.process_basket_order_with_auth
+
+    def slow(*args):
+        time.sleep(0.2)
+        return inner(*args)
+
+    monkeypatch.setattr(basket, "process_basket_order_with_auth", slow)
+    threads = [
+        threading.Thread(target=_send, args=(_exit(),), kwargs={"stop_loss_exit": True})
+        for _ in range(4)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert len(venue.sent) == 1
+
+
+def test_auto_mode_is_unchanged(venue):
+    venue.mode, venue.positions = "auto", []
+    assert _send(_exit(), stop_loss_exit=True)[0]
+    assert len(venue.sent) == 1
+
+
+def test_flags_are_absent_unless_sent_and_only_basketorder_takes_them():
+    body = {"apikey": "k", "strategy": "s", "orders": [_exit()]}
+    assert not {"stop_loss_exit", "reduce_only"} & set(BasketOrderSchema().load(body))
+    for flag in ("stop_loss_exit", "reduce_only"):
+        assert flag in BasketOrderSchema().load({**body, flag: True})
+        assert OrderSchema().validate({"apikey": "k", "strategy": "s", **_exit(), flag: True})
+        assert BasketOrderSchema().validate({**body, "orders": [_exit(**{flag: True})]})
+
+
+# --- a queued exit approved later ---------------------------------------------------------------
+
+
+def _approve(monkeypatch, data):
+    pending = SimpleNamespace(
+        status="approved", order_data=json.dumps(data), api_type="basketorder", user_id="u1"
+    )
+    updates, placed = [], []
+    monkeypatch.setattr(execution, "get_pending_order_by_id", lambda _id: pending)
+    monkeypatch.setattr(execution, "get_api_key_for_tradingview", lambda _u: "k")
+    monkeypatch.setattr(execution, "get_auth_token", lambda _u: "token")
+    monkeypatch.setattr(execution, "update_broker_status", lambda *args: updates.append(args))
+
+    class AuthQuery:
+        def filter_by(self, **_):
+            return self
+
+        def first(self):
+            return SimpleNamespace(broker="zerodha")
+
+    monkeypatch.setattr(auth_db, "Auth", SimpleNamespace(query=AuthQuery()))
+
+    def place(**kwargs):
+        placed.append(kwargs)
+        return (
+            True,
+            {
+                "status": "success",
+                "results": [{"symbol": CE, "status": "success", "orderid": "77"}],
+            },
+            200,
+        )
+
+    monkeypatch.setattr(basket, "place_basket_order", place)
+    return execution.execute_approved_order(5), updates, placed
+
+
+def test_a_queued_exit_is_refused_when_the_position_is_gone(venue, monkeypatch):
+    venue.positions = []
+    (ok, _, status), updates, placed = _approve(
+        monkeypatch, {"strategy": "s", "orders": [_exit()], "reduce_only": True}
+    )
+    assert (ok, status) == (False, 409)
+    assert placed == [] and updates == [(5, None, "blocked")]
+
+
+def test_a_queued_exit_that_still_reduces_is_sent_on_approval(venue, monkeypatch):
+    (ok, _, _), updates, placed = _approve(
+        monkeypatch, {"strategy": "s", "orders": [_exit()], "reduce_only": True}
+    )
+    assert ok and len(placed) == 1
+    assert updates == [(5, "77", "open")]
+
+
+def test_a_queued_entry_is_approved_without_any_position_check(venue, monkeypatch):
+    venue.positions, venue.positions_ok = [], False
+    (ok, _, _), _, placed = _approve(
+        monkeypatch, {"strategy": "s", "orders": [_exit(action="BUY")]}
+    )
+    assert ok and len(placed) == 1
