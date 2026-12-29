@@ -115,6 +115,7 @@ class BrokerData:
             "source": quote.get("source", "stock_simulator"),
             "mode": quote.get("mode"),
             "replay_date": quote.get("replay_date"),
+            "synthetic_book": True,  # sizes are made up: paper never part-fills against them (D679)
             "bids": [{"price": bid, "quantity": 100}],
             "asks": [{"price": ask, "quantity": 100}],
         }

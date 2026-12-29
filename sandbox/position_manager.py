@@ -474,15 +474,17 @@ def settle_expired_position(position) -> bool:
 
 
 def resting_market_orders(user_id, symbol, exchange, product) -> list:
-    """MARKET orders accepted but not yet filled (no usable quote yet, Trade D671). They are on their way to the
-    position, so a close or a smart order counts them: sizing from the row alone sent the same quantity again."""
+    """Market orders accepted but not yet (wholly) filled: no usable quote yet (Trade D671), or the depth held
+    less than asked (D679; an open SL-M has triggered). Their pending quantity is on its way to the position,
+    so a close or a smart order counts it: sizing from the row alone sent the same quantity again."""
     from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 
     rows = (
         SandboxOrders.query.filter_by(
             user_id=user_id, symbol=symbol, exchange=exchange, product=product,
-            price_type="MARKET", order_status="open",
+            order_status="open",
         )
+        .filter(SandboxOrders.price_type.in_(("MARKET", "SL-M")))
         .populate_existing()
         .all()
     )
@@ -490,7 +492,7 @@ def resting_market_orders(user_id, symbol, exchange, product) -> list:
 
 
 def signed_quantity(order) -> int:
-    return order.quantity if order.action == "BUY" else -order.quantity
+    return order.pending_quantity if order.action == "BUY" else -order.pending_quantity
 
 
 class PositionManager:
@@ -1166,7 +1168,7 @@ class PositionManager:
             action = "SELL" if position.quantity > 0 else "BUY"
             quantity = abs(position.quantity)
             closing = [o for o in resting_market_orders(self.user_id, symbol, exchange, product) if o.action == action]
-            quantity -= sum(o.quantity for o in closing)
+            quantity -= sum(o.pending_quantity for o in closing)
             if quantity <= 0:
                 return (
                     True,
