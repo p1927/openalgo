@@ -56,6 +56,8 @@ class OrderSchema(IdempotencyKeyMixin, Schema):
     underlying_ltp = fields.Float(
         missing=None, allow_none=True
     )  # Optional: passed from options order for execution reference
+    # Sent by a caller that means paper: refuse rather than send live if the mode changed since.
+    require_analyze = fields.Bool()
 
     @post_load
     def coerce_quantity(self, data, **kwargs):
@@ -88,6 +90,8 @@ class SmartOrderSchema(Schema):
         missing=0,
         validate=validate.Range(min=0, error="Disclosed quantity must be a non-negative integer."),
     )
+    # Sent by a caller that means paper: refuse rather than send live if the mode changed since.
+    require_analyze = fields.Bool()
 
     @post_load
     def coerce_quantity(self, data, **kwargs):

@@ -6,6 +6,7 @@ from database.apilog_db import async_log_order
 from database.apilog_db import executor as log_executor
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode, set_analyze_mode
+from database.strategy_module_db import has_open_live_run
 from utils.logging import get_logger
 
 # Initialize logger
@@ -47,6 +48,9 @@ def get_analyzer_status_with_auth(
                 "mode": "analyze" if current_mode else "live",
                 "analyze_mode": current_mode,
                 "total_logs": logs_count,
+                # A live strategy-module run sends real orders whatever the toggle says.
+                # None = unreadable, never "no".
+                "live_strategy_running": has_open_live_run(),
             },
         }
 
@@ -237,6 +241,15 @@ def toggle_analyzer_mode(
             error_response = {
                 "status": "error",
                 "message": "Operation analyzer/toggle is not allowed in Semi-Auto mode. This operation can only be performed by the client via the UI. This restriction ensures SEBI Research Analyst compliance where mode switching is a client-only decision.",
+            }
+            log_executor.submit(async_log_order, "analyzer_toggle", original_data, error_response)
+            return False, error_response, 403
+
+        # An API key may only make the platform safer. Going live needs the confirmed switch in the UI.
+        if not analyzer_data.get("mode"):
+            error_response = {
+                "status": "error",
+                "message": "Switching to live is not allowed over the API. Confirm it in the OpenAlgo UI.",
             }
             log_executor.submit(async_log_order, "analyzer_toggle", original_data, error_response)
             return False, error_response, 403

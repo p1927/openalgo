@@ -110,6 +110,7 @@ curl -X POST http://127.0.0.1:5000/api/v1/placeorder \
 | price | Order price (required for LIMIT and SL orders) | Optional | 0 |
 | trigger_price | Trigger price (required for SL and SL-M orders) | Optional | 0 |
 | disclosed_quantity | Disclosed quantity for iceberg orders | Optional | 0 |
+| require_analyze | true = this is a paper order: refuse (409) instead of sending live | Optional | false |
 
 ## Response Fields
 
