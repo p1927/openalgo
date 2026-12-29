@@ -61,3 +61,54 @@ def test_smart_gtt_and_modified_orders_are_held_to_the_freeze_too(monkeypatch):
     ):
         assert (success, status) == (False, 400), response
         assert "freeze" in response["message"]
+
+
+def _smart(monkeypatch, held, target, fail_after=None):
+    sent = []
+
+    class Manager:
+        def __init__(self, user_id):
+            pass
+
+        def place_order(self, order, prefetched_quote=None):
+            if len(sent) == fail_after:
+                return False, {"status": "error", "message": "no quote"}, 400
+            sent.append((order["action"], order["quantity"]))
+            return True, {"status": "success", "orderid": f"o{len(sent)}"}, 200
+
+        def get_open_positions(self):
+            return True, {"data": [{"symbol": "NIFTY30DEC2624000CE", "exchange": "NFO", "product": "NRML",
+                                    "quantity": held}]}, 200
+
+    monkeypatch.setattr(sandbox_service, "get_user_id_from_apikey", lambda key: "u")
+    monkeypatch.setattr(sandbox_service, "OrderManager", Manager)
+    monkeypatch.setattr(sandbox_service, "PositionManager", Manager)
+    monkeypatch.setattr(sandbox_service, "get_freeze_qty_for_option", lambda symbol, exchange: 1800)
+    monkeypatch.setattr(sandbox_service, "_lot_size", lambda symbol, exchange: 65)
+    result = sandbox_service.sandbox_place_smart_order(
+        {"symbol": "NIFTY30DEC2624000CE", "exchange": "NFO", "action": "BUY", "quantity": 0,
+         "position_size": target, "product": "NRML"}, "key", {})
+    return result, sent
+
+
+@pytest.mark.parametrize("held,target,action", [(3900, 0, "SELL"), (-3900, 0, "BUY"), (3900, 65, "SELL")])
+def test_a_smart_exit_above_the_freeze_goes_in_whole_lot_slices(monkeypatch, held, target, action):
+    (success, response, status), sent = _smart(monkeypatch, held, target)
+
+    assert success and status == 200, response
+    assert {a for a, _ in sent} == {action} and sum(q for _, q in sent) == response["quantity"] == abs(held - target)
+    assert all(q <= 1800 and q % 65 == 0 for _, q in sent)
+    assert response["orderids"] == [f"o{i + 1}" for i in range(len(sent))]
+
+
+@pytest.mark.parametrize("held,target", [(65, 2600), (1950, -1950)])
+def test_an_entry_or_reversal_above_the_freeze_is_still_refused(monkeypatch, held, target):
+    (success, response, status), sent = _smart(monkeypatch, held, target)
+
+    assert (success, status, sent) == (False, 400, []) and "freeze" in response["message"]
+
+
+def test_a_failed_exit_slice_says_how_much_was_closed(monkeypatch):
+    (success, response, _), sent = _smart(monkeypatch, 3900, 0, fail_after=1)
+
+    assert not success and response["closed_quantity"] == sent[0][1] == 1755
