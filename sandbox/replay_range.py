@@ -45,7 +45,14 @@ def replay_now() -> float | None:
 
 
 def _terms(order) -> tuple:
-    return (order.quantity, order.price, order.trigger_price, order.price_type, order.action)
+    return (
+        order.order_status,  # a stop released by a quote starts resting at its limit now
+        order.quantity,
+        order.price,
+        order.trigger_price,
+        order.price_type,
+        order.action,
+    )
 
 
 def note_resting(order) -> None:
@@ -91,7 +98,7 @@ def _touch(order, bar) -> Decimal | None:
     """
     buy = order.action == "BUY"
     low, high, open_ = (Decimal(str(bar[k])) for k in ("low", "high", "open"))
-    if order.order_status == "trigger pending":
+    if order.order_status == "trigger pending" or order.price_type == "SL-M":
         level = order.trigger_price
         if buy:
             return max(level, open_) if high >= level else None
@@ -141,7 +148,7 @@ def sweep(engine) -> None:
         if contract not in bars_by_symbol:
             bars_by_symbol[contract] = _bars(*contract)
         for bar in bars_by_symbol[contract]:
-            if bar["timestamp"] <= since:
+            if not since < bar["timestamp"] <= now:  # before it rested, or not replayed yet
                 continue
             price = _touch(order, bar)
             if price is None:

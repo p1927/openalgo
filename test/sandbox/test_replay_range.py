@@ -58,7 +58,7 @@ def market(monkeypatch):
             return response["orderid"]
 
         def look(self):
-            self.now = PLACED + 600
+            self.now += 600
             ExecutionEngine().check_and_execute_pending_orders()
             db_session.expire_all()
 
@@ -139,3 +139,37 @@ def test_a_triggered_stop_limit_waits_for_a_later_bar_to_reach_its_limit(market)
     market.bars.append(market.bar(PLACED + 120, high=95))
     market.look()
     assert _order(orderid).average_price == Decimal("89")
+
+
+def test_a_stop_limit_released_by_a_quote_is_not_filled_by_bars_from_before(market):
+    orderid = market.place("BUY", "SL", trigger_price=105, price=106)
+    market.bars = [market.bar(PLACED + 60)]  # traded at the limit before the trigger
+    market.ltp = 110  # a quote releases it above the limit
+
+    ExecutionEngine()._process_order(_order(orderid), {"ltp": 110})
+    db_session.expire_all()
+    market.look()
+
+    assert _order(orderid).order_status == "open"
+
+
+def test_a_bar_later_than_the_replay_clock_does_not_fill(market):
+    orderid = market.place("BUY", "LIMIT", price=90)
+    market.bars = [market.bar(PLACED + 9000, low=80)]
+
+    market.look()
+
+    assert _order(orderid).order_status == "open"
+
+
+def test_an_open_stop_market_fills_on_its_trigger_not_as_a_limit(market):
+    orderid = market.place("SELL", "SL-M", trigger_price=90)
+    order = _order(orderid)
+    order.order_status = "open"  # trigger met at placement, the immediate fill failed
+    db_session.commit()
+    market.look()  # first sight of the new status
+    market.bars = [market.bar(PLACED + 660, low=80)]
+
+    market.look()
+
+    assert _order(orderid).average_price == Decimal("89.5")

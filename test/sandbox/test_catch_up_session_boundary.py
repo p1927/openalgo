@@ -290,8 +290,14 @@ def test_catch_up_square_off_leaves_no_unrealized_pnl_in_funds():
     _clear_test_user(user)
 
 
-def test_catch_up_square_off_fills_at_the_missed_sessions_price_and_charges(monkeypatch):
-    """The close is a real fill: the last 1m close before square-off, with a trade and charges."""
+@pytest.mark.parametrize("replay_hour, filled_at", [(None, "210.00"), (10, "200.00")])
+def test_catch_up_square_off_fills_at_the_missed_sessions_price_and_charges(
+    monkeypatch, replay_hour, filled_at
+):
+    """The close is a real fill: the last 1m close before square-off, with a trade and charges.
+
+    A replay that has not reached that square-off cannot price it: the last seen price does.
+    """
     from database.sandbox_db import (
         SandboxFunds,
         SandboxOrders,
@@ -316,6 +322,10 @@ def test_catch_up_square_off_fills_at_the_missed_sessions_price_and_charges(monk
     def epoch(hour, minute):
         return datetime(day.year, day.month, day.day, hour, minute, tzinfo=IST).timestamp()
 
+    monkeypatch.setattr(
+        "sandbox.replay_range.replay_now",
+        lambda: None if replay_hour is None else epoch(replay_hour, 0),
+    )
     bars = [
         {"timestamp": epoch(15, 14), "close": 210.0},
         {"timestamp": epoch(15, 29), "close": 250.0},  # after square-off
@@ -335,12 +345,12 @@ def test_catch_up_square_off_fills_at_the_missed_sessions_price_and_charges(monk
 
     db_session.expire_all()
     trade = SandboxTrades.query.filter_by(user_id=user_id).one()
-    assert (trade.action, trade.quantity, trade.price) == ("SELL", 10, Decimal("210.00"))
+    assert (trade.action, trade.quantity, trade.price) == ("SELL", 10, Decimal(filled_at))
     assert trade.total_charges == Decimal("20.00")
     assert trade.trade_timestamp.date() == day
     assert SandboxOrders.query.filter_by(user_id=user_id).one().order_status == "complete"
     row = SandboxPositions.query.filter_by(id=position.id).one()
-    assert (row.quantity, row.pnl) == (0, Decimal("100.00"))
+    assert (row.quantity, row.pnl) == (0, (Decimal(filled_at) - 200) * 10)
     funds = SandboxFunds.query.filter_by(user_id=user_id).one()
     assert (funds.total_charges, funds.today_charges) == (Decimal("20.00"), Decimal("0.00"))
 
