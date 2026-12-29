@@ -48,7 +48,11 @@ class StrategyPerformance(Resource):
                     jsonify({"status": "error", "message": "Invalid openalgo apikey"}), 403
                 )
 
-            result = get_strategy_performance(user_id, strategy=data["strategy"])
+            from database.settings_db import get_analyze_mode
+
+            result = get_strategy_performance(
+                user_id, strategy=data["strategy"], mode="sandbox" if get_analyze_mode() else "live"
+            )
             return make_response(jsonify(result), 200)
 
         except ValidationError as err:

@@ -41,6 +41,7 @@ def get_capital_account(user_id: str) -> dict[str, Any] | None:
         "available_balance": float(funds.available_balance or 0),
         "used_margin": float(funds.used_margin or 0),
         "realized_pnl": float(funds.realized_pnl or 0),
+        "total_charges": float(funds.total_charges or 0),
         "today_realized_pnl": float(funds.today_realized_pnl or 0),
         "unrealized_pnl": float(funds.unrealized_pnl or 0),
         "total_pnl": float(funds.total_pnl or 0),
@@ -107,7 +108,8 @@ def get_portfolio_rollup(user_id: str) -> dict[str, Any]:
         capital_at_risk += profile["max_risk"]
         open_strategies.append(profile)
 
-    banked_pnl = capital["realized_pnl"]
+    # Charges come out of the cash, so gross profit is not all there to withdraw.
+    banked_pnl = capital["realized_pnl"] - capital["total_charges"]
     # An open strategy with no risk profile has UNKNOWN risk, not zero: a number computed without it overstates
     # what is safe to take out, so the headline is None (unknown) until every open strategy is profiled (R4).
     safe_to_withdraw = None if unprofiled_open_strategies else banked_pnl - capital_at_risk
@@ -123,7 +125,9 @@ def get_portfolio_rollup(user_id: str) -> dict[str, Any]:
     }
 
 
-def get_strategy_performance(user_id: str, strategy: str | None = None) -> dict[str, Any]:
+def get_strategy_performance(
+    user_id: str, strategy: str | None = None, mode: str = "sandbox"
+) -> dict[str, Any]:
     """Win-rate/expectancy stats over realized-trade-closure events.
 
     `strategy=None` aggregates every closed trade across the whole account;
@@ -141,7 +145,7 @@ def get_strategy_performance(user_id: str, strategy: str | None = None) -> dict[
     """
     from database.strategy_book_db import get_closed_trades
 
-    trades = get_closed_trades(user_id=user_id, strategy=strategy)
+    trades = get_closed_trades(user_id=user_id, strategy=strategy, mode=mode)
     if not trades:
         return {
             "status": "success",

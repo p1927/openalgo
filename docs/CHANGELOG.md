@@ -8,6 +8,16 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Charges and books on the money screens
+
+- **Banked profit and Safe to Withdraw are net of charges.** They showed gross
+  profit, so more looked free to take out than the account held. The strategy
+  performance figures (win rate, expectancy) are still before charges.
+- **Strategy performance no longer adds paper and live trades together.** It
+  follows Analyze mode. Trades recorded before this count in both.
+- **Strategy Builder Net P&L takes off the charges of closed legs,** entry and
+  exit. A new nullable column, `strategy_closed_trades.mode`, is added at start.
+
 ### IndMoney reads and protected prices
 
 - **A trade book or holdings that IndMoney did not answer now says so** instead
