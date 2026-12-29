@@ -2431,7 +2431,13 @@ export class TradingTerminal {
       this.pollBook()
       return { orderId: r.orderId }
     } catch (e) {
-      throw new Error(this.cleanError(e))
+      // A lost reply, a 408/5xx, or a reply without an orderid (Semi-Auto queues it) may have
+      // reached the server; the feed's other throws refused before or at the server.
+      const raw = String((e as Error)?.message ?? e)
+      const outcomeUnknown =
+        !raw.startsWith('openalgo-charts:') ||
+        /returned no orderid|placeorder failed \((408|5\d\d)\)/.test(raw)
+      throw Object.assign(new Error(this.cleanError(e)), { outcomeUnknown })
     }
   }
 

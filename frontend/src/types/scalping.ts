@@ -86,6 +86,8 @@ export interface ScalpingOrderRequest {
 
 export interface ScalpingOrderResponse {
   status: string
+  /** `semi_auto`: only queued for approval in Action Center, nothing placed. */
+  mode?: string
   orderid?: string
   message?: string
   /** Positions that Close all did not touch, because another Close of them is under way. */

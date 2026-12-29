@@ -684,6 +684,9 @@ def order():
         "product": product,
         "quantity": quantity,
     }
+    # Set by a screen in Analyze mode: the order service refuses rather than send it live.
+    if data.get("require_analyze") is True:
+        order_data["require_analyze"] = True
 
     # Pass the client-supplied LTP (from the live WebSocket feed) through as a prefetched
     # quote. In analyze/sandbox mode the sandbox engine uses it instead of fetching its own

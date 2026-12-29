@@ -180,10 +180,14 @@ export function unfilledSymbols(orders: BasketOrderItem[], results: BasketOrderR
 const QUEUED_NOTICE =
   'Queued for approval in Action Center: nothing is placed yet. Approve or reject it there; do not submit it again.'
 const UNKNOWN_NOTICE =
-  'No clear answer from the server: the order may have been placed. Check the order book before sending it again.'
+  'No clear answer from the server: the order may have been placed or queued. Check the order book and Action Center before sending it again.'
 
-/** True when the server answered with a clear refusal (a 4xx, a timeout excepted), so nothing was placed. */
+/**
+ * True when nothing was placed: the server answered with a clear refusal (a 4xx, a timeout excepted), or the
+ * caller's own send route marked the failure `outcomeUnknown: false`.
+ */
 function refused(err: unknown): boolean {
+  if ((err as { outcomeUnknown?: boolean } | null)?.outcomeUnknown === false) return true
   const status = (err as { response?: { status?: number } } | null)?.response?.status
   return status !== undefined && status >= 400 && status < 500 && status !== 408
 }
@@ -219,7 +223,8 @@ export function useBasketSubmit() {
    */
   const sendOnce = async <T extends { status: string; mode?: string; message?: string }>(
     send: () => Promise<T>,
-    failText: string
+    failText: string,
+    report: (message: string) => void = (message) => showToast.error(message)
   ): Promise<T | null> => {
     if (sentRef.current) return null
     sentRef.current = true
@@ -238,10 +243,12 @@ export function useBasketSubmit() {
     } catch (err) {
       if (refused(err)) {
         release()
-        showToast.error(serverSentence(err, err instanceof Error ? err.message : failText))
+        const data = (err as { response?: { data?: { message?: string } } }).response?.data
+        const said = data?.message ?? (err instanceof Error ? err.message : failText)
+        report(serverSentence(err, said))
       } else {
         setNotice(UNKNOWN_NOTICE)
-        showToast.error(UNKNOWN_NOTICE)
+        report(UNKNOWN_NOTICE)
       }
       return null
     } finally {

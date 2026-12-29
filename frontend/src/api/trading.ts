@@ -98,13 +98,14 @@ export interface BasketOrderResponse {
  * The one send of a new order. A screen in Analyze mode says so to the server, which then refuses
  * (409) rather than send it live if the mode was switched on another tab or device meanwhile.
  */
-async function sendConfirmedOrder<T>(path: string, body: Record<string, unknown>): Promise<T> {
+export async function sendConfirmedOrder<T>(
+  path: string,
+  body: object,
+  client: typeof apiClient = apiClient
+): Promise<T> {
   const paper = useThemeStore.getState().appMode === 'analyzer'
   try {
-    const response = await apiClient.post<T>(
-      path,
-      paper ? { ...body, require_analyze: true } : body
-    )
+    const response = await client.post<T>(path, paper ? { ...body, require_analyze: true } : body)
     return response.data
   } catch (err) {
     // The screen still says Analyze: bring it up to date so the next confirm is for what it shows.

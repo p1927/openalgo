@@ -827,7 +827,10 @@ export default function Scalping() {
           ltp: legLtp != null && legLtp > 0 ? legLtp : undefined,
         })
         setLastLatencyMs(Math.round(performance.now() - t0))
-        if (res.status === 'success') {
+        if (res.mode === 'semi_auto') {
+          // Held in Action Center: nothing is at the broker, so there is no leg to protect yet.
+          showToast.warning(res.message ?? 'Order queued for approval in Action Center', 'orders')
+        } else if (res.status === 'success') {
           attachPredefinedSL(leg, action, quantity, s.product)
           // Books refresh from this order's SocketIO event (order_event / analyzer_update)
           // via useOrderEventRefresh — no manual refetch here, to avoid a double refresh.
@@ -836,7 +839,9 @@ export default function Scalping() {
         }
       } catch (e) {
         setLastLatencyMs(Math.round(performance.now() - t0))
-        const handledGlobally = s.appMode === 'analyzer' && !!(e as { response?: unknown }).response
+        // A 409 refusal (mode switched to live) publishes no analyzer event: say it here.
+        const status = (e as { response?: { status?: number } }).response?.status
+        const handledGlobally = s.appMode === 'analyzer' && status !== undefined && status !== 409
         if (!handledGlobally) showToast.error(apiErrorMessage(e), 'orders')
       }
     },
