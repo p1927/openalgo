@@ -1,4 +1,4 @@
-"""rmoney / compositedge / iiflcapital callbacks were removed: they set the admin session without a login."""
+"""The compositedge callback stays removed: it can only work by signing in an unauthenticated post."""
 
 import inspect
 
@@ -7,7 +7,7 @@ from flask import Flask, session
 
 from blueprints import brlogin
 
-REMOVED = ("rmoney", "compositedge", "iiflcapital")
+REMOVED = ("compositedge",)
 
 
 def _call(broker, *, method="GET", logged_in=False, **kwargs):
@@ -40,7 +40,5 @@ def test_removed_callback_refused_even_with_a_session(broker):
 
 
 def test_removed_brokers_are_refused_and_have_no_session_less_fallback():
-    assert REMOVED <= brlogin.REMOVED_LOGIN_BROKERS if isinstance(REMOVED, set | frozenset) else (
-        set(REMOVED) <= brlogin.REMOVED_LOGIN_BROKERS
-    )
+    assert set(REMOVED) <= brlogin.REMOVED_LOGIN_BROKERS
     assert "find_user_by_username" not in inspect.getsource(brlogin)

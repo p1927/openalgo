@@ -40,8 +40,9 @@ LOGIN_RATE_LIMIT_HOUR = get_login_rate_limit_hour()
 
 brlogin_bp = Blueprint("brlogin", __name__, url_prefix="/")
 
-# Broker logins removed from this fork (session-less callbacks that minted the admin session).
-REMOVED_LOGIN_BROKERS = frozenset({"rmoney", "compositedge", "iiflcapital"})
+# Broker logins removed from this fork. CompositEdge posts its answer cross-site, so no session
+# cookie arrives: it could only complete by letting an unauthenticated post sign the trader in.
+REMOVED_LOGIN_BROKERS = frozenset({"compositedge"})
 
 
 @brlogin_bp.errorhandler(429)
@@ -151,8 +152,7 @@ def broker_callback(broker, para=None):
     the work lives in _broker_callback and this wrapper turns a refusal into an
     answer the trader can act on.
     """
-    # Fork: these callbacks accept a broker-site post that signs in without a session. The owner uses
-    # none of them: removed.
+    # Fork: no callback signs anyone in. A removed broker answers 404 (see the set above).
     if broker in REMOVED_LOGIN_BROKERS:
         return jsonify(error="Broker login is not supported."), 404
     had_user = "user" in session

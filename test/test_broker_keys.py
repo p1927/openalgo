@@ -68,7 +68,7 @@ SAVED_FYERS = {
 
 
 FORK_REMOVED = pytest.mark.skip(
-    reason="fork blocks compositedge, rmoney and iiflcapital logins (brlogin.REMOVED_LOGIN_BROKERS)"
+    reason="fork blocks compositedge logins (brlogin.REMOVED_LOGIN_BROKERS)"
 )
 
 
@@ -2532,7 +2532,6 @@ def test_dhan_consent_needs_a_started_login(stores, environment, monkeypatch):
     assert asked == ["1100"]
 
 
-@FORK_REMOVED
 def test_iifl_capital_carries_the_state_and_its_answer_is_checked(
     stores, environment, completed, monkeypatch
 ):
@@ -2554,13 +2553,14 @@ def test_iifl_capital_carries_the_state_and_its_answer_is_checked(
     return_url = parse_qs(urlparse(start.headers["Location"]).query)["redirecturl"][0]
     state = parse_qs(urlparse(return_url).query)["state"][0]
 
-    forged = app.test_client().post(
-        "/iiflcapital/callback?state=guessed", data={"authCode": "x", "clientId": "c"}
+    stranger = app.test_client().get(
+        f"/iiflcapital/callback?state={state}&authCode=x&clientId=c"
     )
-    answered = app.test_client().post(
-        f"/iiflcapital/callback?state={state}", data={"authCode": "a1", "clientId": "c1"}
-    )
+    forged = starter.get("/iiflcapital/callback?state=guessed&authCode=x&clientId=c")
+    answered = starter.get(f"/iiflcapital/callback?state={state}&authCode=a1&clientId=c1")
 
+    # No callback signs anyone in: without the OpenAlgo session even the right state is refused.
+    assert "/login" in stranger.headers["Location"]
     assert (
         forged.headers["Location"].split("&broker=")[0].endswith("/broker?error=login_not_started")
     )
@@ -2600,7 +2600,6 @@ def test_a_state_broker_answer_needs_its_state_even_in_the_browser_that_started(
     assert completed == [("fy-token", USER, "fyers")]
 
 
-@FORK_REMOVED
 def test_an_iifl_capital_answer_without_its_state_never_completes(
     stores, environment, completed, monkeypatch
 ):
@@ -2622,7 +2621,6 @@ def test_an_iifl_capital_answer_without_its_state_never_completes(
     assert completed == []
 
 
-@FORK_REMOVED
 def test_an_rmoney_login_starts_at_the_callback_with_saved_keys(
     stores, environment, completed, monkeypatch
 ):
