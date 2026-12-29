@@ -7,6 +7,8 @@ import pytest
 
 from database.sandbox_db import (
     SandboxFunds,
+    SandboxGTT,
+    SandboxGTTLeg,
     SandboxOrders,
     SandboxPositions,
     SandboxTrades,
@@ -15,6 +17,7 @@ from database.sandbox_db import (
 from sandbox import replay_range
 from sandbox.execution_engine import ExecutionEngine
 from sandbox.fund_manager import FundManager
+from sandbox.gtt_manager import GTTManager
 from sandbox.order_manager import OrderManager
 
 USER = "replay-range-user"
@@ -23,7 +26,9 @@ PLACED = 1000.0
 
 def _wipe():
     replay_range._since.clear()
-    for model in (SandboxOrders, SandboxTrades, SandboxFunds, SandboxPositions):
+    ids = [g.gtt_id for g in SandboxGTT.query.filter_by(user_id=USER)]
+    SandboxGTTLeg.query.filter(SandboxGTTLeg.gtt_id.in_(ids)).delete()
+    for model in (SandboxGTT, SandboxOrders, SandboxTrades, SandboxFunds, SandboxPositions):
         model.query.filter_by(user_id=USER).delete()
     db_session.commit()
 
@@ -207,3 +212,52 @@ def test_mis_order_does_not_fill_from_a_bar_past_square_off(market):
     market.look()
 
     assert _order(orderid).order_status == "open"
+
+
+def _gtt(market, **levels):
+    """A BUY GTT on ZEEL (a BUY needs no holdings)."""
+    data = {"symbol": "ZEEL", "exchange": "NSE", "action": "BUY", "product": "CNC", "quantity": 10}
+    data["trigger_type"] = "OCO" if len(levels) > 2 else "SINGLE"
+    ok, response, _ = GTTManager(USER).place_gtt({**data, **levels}, last_price=market.ltp)
+    assert ok, response
+    return response["trigger_id"]
+
+
+def _fired(gtt_id):
+    db_session.expire_all()
+    legs = SandboxGTTLeg.query.filter_by(gtt_id=gtt_id, leg_status="triggered").all()
+    return [(_order(leg.triggered_order_id), float(leg.trigger_price)) for leg in legs]
+
+
+def test_a_gtt_crossed_inside_a_bar_fires_at_the_touched_price(market):
+    gtt_id = _gtt(market, triggerprice_sl=90, price=95)
+    market.bars = [market.bar(PLACED - 30, low=80)]
+    market.look()
+    assert _fired(gtt_id) == []  # that bar started before the GTT rested
+
+    market.bars = [market.bar(PLACED + 660, low=80)]
+    market.look()
+
+    [(order, _level)] = _fired(gtt_id)
+    assert order.order_status == "complete"
+    assert order.average_price <= Decimal("95")
+
+
+def test_a_fired_gtt_limit_is_filled_by_a_later_bar(market):
+    gtt_id = _gtt(market, triggerprice_sl=90, price=85)
+    market.bars = [market.bar(PLACED + 60, low=88), market.bar(PLACED + 120, low=80)]
+
+    market.look()
+    market.look()
+
+    [(order, _level)] = _fired(gtt_id)
+    assert order.average_price == Decimal("85")
+
+
+def test_an_oco_fires_the_leg_a_bar_reached_first(market):
+    gtt_id = _gtt(market, triggerprice_sl=90, stoploss=95, triggerprice_tg=110, target=111)
+    market.bars = [market.bar(PLACED + 60, high=120), market.bar(PLACED + 120, low=80)]
+
+    market.look()
+
+    assert [level for _child, level in _fired(gtt_id)] == [110.0]
