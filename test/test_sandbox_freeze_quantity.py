@@ -3,6 +3,7 @@
 import pytest
 
 from services import sandbox_service
+from utils import freeze_slices
 
 
 @pytest.mark.parametrize("quantity,freeze,refused", [(2600, 1800, True), (1800, 1800, False), (2600, 0, False)])
@@ -84,7 +85,8 @@ def _smart(monkeypatch, held, target, fail_after=None):
     monkeypatch.setattr(sandbox_service, "OrderManager", Manager)
     monkeypatch.setattr(sandbox_service, "PositionManager", Manager)
     monkeypatch.setattr(sandbox_service, "get_freeze_qty_for_option", lambda symbol, exchange: 1800)
-    monkeypatch.setattr(sandbox_service, "_lot_size", lambda symbol, exchange: 65)
+    monkeypatch.setattr(freeze_slices, "get_freeze_qty_for_option", lambda symbol, exchange: 1800)
+    monkeypatch.setattr(freeze_slices, "_lot_size", lambda symbol, exchange: 65)
     result = sandbox_service.sandbox_place_smart_order(
         {"symbol": "NIFTY30DEC2624000CE", "exchange": "NFO", "action": "BUY", "quantity": 0,
          "position_size": target, "product": "NRML"}, "key", {})
