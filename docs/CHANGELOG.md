@@ -10,6 +10,9 @@ fix, live in [docs/releases](releases/).
 
 ### Paper: order faults
 
+- **The scheduled fund reset cancels resting orders and GTTs first**: they were
+  left open on margin the reset had dropped, and could not be cancelled.
+
 - **Cancelling an order while it is being modified releases that order's
   margin only**, not margin reserved by your other orders.
 
