@@ -233,13 +233,25 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                         basket_data=data, api_key=api_key, auth_token=auth_token, broker=broker
                     )
 
+                orders = order_data.get("orders") or []
                 if order_data.get("reduce_only") or order_data.get("stop_loss_exit"):
-                    # An exit approved late, after the position already closed, would open the
+                    closing = orders
+                else:  # a roll: only its closing legs are flagged
+                    closing = [order for order in orders if order.get("reduce_only") is True]
+
+                if closing:
+                    # A close approved late, after the position already closed, would open the
                     # opposite one: it is measured against the position as it is now.
                     from services.reduce_only_service import send_reduce_only
 
                     refused, result = send_reduce_only(
-                        order_data.get("orders") or [], user_id, api_key, auth_token, broker, send
+                        closing,
+                        user_id,
+                        api_key,
+                        auth_token,
+                        broker,
+                        send,
+                        market_only=False,
                     )
                     if refused:
                         update_broker_status(pending_order_id, None, "blocked")
@@ -314,7 +326,13 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                             "back in the pending list"
                         )
                         return offered_back
-                update_broker_status(pending_order_id, None, "rejected")
+                # "no_orders" tells the caller nothing reached the broker; "rejected" (kept for
+                # everything else) may hide a send whose outcome is unknown. A basket answers 4xx
+                # only when it refused before sending.
+                refused_unsent = api_type == "basketorder" and 400 <= status_code < 500
+                update_broker_status(
+                    pending_order_id, None, "no_orders" if refused_unsent else "rejected"
+                )
                 logger.warning(f"Order rejected by broker: pending_order_id={pending_order_id}")
 
             elif api_type == "placegttorder":
@@ -344,7 +362,13 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                 ]
 
                 if not order_ids:
-                    update_broker_status(pending_order_id, None, "rejected")
+                    # Every basket leg was answered with an error: what a direct basket order
+                    # reports as "nothing placed".
+                    update_broker_status(
+                        pending_order_id,
+                        None,
+                        "no_orders" if api_type == "basketorder" else "rejected",
+                    )
                     response_data = {
                         **response_data,
                         "status": "error",

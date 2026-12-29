@@ -76,7 +76,7 @@ def hold_for_approval(
     if mode is None:
         return _invalid_api_key()
     logger.warning(f"{api_type} refused: the order mode could not be read")
-    return False, {"status": "error", "message": ORDER_MODE_UNREADABLE_MESSAGE}, 503
+    return False, {"status": "error", "message": ORDER_MODE_UNREADABLE_MESSAGE}, 409
 
 
 def refuse_unless_auto(
@@ -114,7 +114,7 @@ def refuse_unless_auto(
         refusal, status = {"status": "error", "message": semi_auto_message}, 403
     else:
         logger.warning(f"{api_type} refused: the order mode could not be read")
-        refusal, status = {"status": "error", "message": unreadable_message}, 503
+        refusal, status = {"status": "error", "message": unreadable_message}, 409
     publish_refusal(refusal)
     return False, refusal, status
 

@@ -14,23 +14,27 @@ logger = get_logger(__name__)
 
 
 def delete_matching_symtoken_rows(keys: list[tuple[str, str]]) -> None:
-    """Delete only the ``(symbol, exchange)`` rows this rebuild is about to
-    reinsert, not the whole table.
+    """Delete the simulator's own rows, plus any row holding a ``(symbol, exchange)``
+    key this rebuild is about to insert, never the whole table.
 
     ``symtoken`` has no ``broker`` column -- OpenAlgo's normal single-broker
     deployment model never needed one -- but this fork runs the real
     ``indmoney`` broker's master contract (e.g. per-stock NFO options)
-    alongside ``stock_simulator``'s own scoped rebuild (index options +
-    ~50 equities) in the same table. The previous unconditional
-    ``SymToken.query.delete()`` wiped indmoney's entire download on every
-    stock_simulator rebuild (which fires automatically on replay
-    start/date-change -- see ``replay.py``/``_mc_rebuild.py``), silently
-    losing e.g. every individual stock's options chain. Scoping the delete
-    to exactly the keys this rebuild produces leaves any other broker's
-    independently-downloaded instruments untouched.
+    alongside ``stock_simulator``'s own scoped rebuild in the same table. An
+    unconditional ``SymToken.query.delete()`` wiped indmoney's entire download
+    on every rebuild (replay start/date-change, see ``replay.py``/
+    ``_mc_rebuild.py``). The simulator's rows are told apart by their synthetic
+    token: all of them go, so contracts of an earlier replay day (expired, or
+    not yet listed on the new day) do not survive a date change.
     """
     if not keys:
         return
+    from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
+
+    ensure_trade_integrations_path()
+    from trade_integrations.stock_simulator.master_contract import SYNTHETIC_TOKEN_PREFIX
+
+    own = SymToken.query.filter(SymToken.token.like(f"{SYNTHETIC_TOKEN_PREFIX}%")).delete(synchronize_session=False)
     exchanges = {exch for _, exch in keys}
     symbols = {sym for sym, _ in keys}
     # Coarse pre-filter on indexed columns (exchange, symbol), then exact
@@ -43,7 +47,7 @@ def delete_matching_symtoken_rows(keys: list[tuple[str, str]]) -> None:
     to_delete_ids = [row.id for row in candidates if (row.symbol, row.exchange) in key_set]
     other_rows = len(candidates) - len(to_delete_ids)
     logger.info(
-        f"Deleting {len(to_delete_ids)} existing stock_simulator symtoken rows before "
+        f"Deleting {own} simulator and {len(to_delete_ids)} same-key symtoken rows before "
         f"rebuild (leaving {other_rows} other rows untouched)"
     )
     if to_delete_ids:

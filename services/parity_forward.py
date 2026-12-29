@@ -45,8 +45,10 @@ class CheckedForward(NamedTuple):
 
 def parity_forward(pair: Mapping[str, Any]) -> float | None:
     """The forward one strike's call and put imply, or None when either is unpriced."""
-    ce_ltp = (pair.get("ce") or {}).get("ltp") or 0
-    pe_ltp = (pair.get("pe") or {}).get("ltp") or 0
+    # A leg marked stale carries an earlier session's close: no price today.
+    ce, pe = pair.get("ce") or {}, pair.get("pe") or {}
+    ce_ltp = 0 if ce.get("stale") else ce.get("ltp") or 0
+    pe_ltp = 0 if pe.get("stale") else pe.get("ltp") or 0
     if ce_ltp > 0 and pe_ltp > 0:
         return float(pair["strike"] + ce_ltp - pe_ltp)
     return None

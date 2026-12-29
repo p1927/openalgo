@@ -244,7 +244,6 @@ class Stock_simulatorWebSocketAdapter(BaseBrokerWebSocketAdapter):
                     "open": float(quote.get("open") or ltp),
                     "high": float(quote.get("high") or ltp),
                     "low": float(quote.get("low") or ltp),
-                    "close": float(quote.get("close") or ltp),
                     "bid": bid,
                     "ask": ask,
                     "bid_price": bid,
@@ -253,6 +252,9 @@ class Stock_simulatorWebSocketAdapter(BaseBrokerWebSocketAdapter):
                     "ask_size": 100,
                 }
             )
+            # OpenAlgo's `close` is the previous session's close (the client computes change from it).
+            if quote.get("prev_close"):
+                market_data["close"] = float(quote["prev_close"])
         if mode >= 3:
             bid = float(market_data.get("bid") or ltp)
             ask = float(market_data.get("ask") or ltp)

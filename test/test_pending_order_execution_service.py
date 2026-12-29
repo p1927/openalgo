@@ -270,6 +270,7 @@ def test_only_pilot_brokers_ship_gtt_modules():
 
 def test_queue_order_remains_successful_when_notification_fails(monkeypatch):
     monkeypatch.setattr(order_router_service, "verify_api_key", lambda api_key: "test-user")
+    monkeypatch.setattr(order_router_service, "get_order_mode", lambda user_id: "semi_auto")
     monkeypatch.setattr(
         order_router_service,
         "create_pending_order",

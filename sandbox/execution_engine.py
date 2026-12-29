@@ -20,7 +20,7 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytz
-from sqlalchemy import update
+from sqlalchemy import null, update
 
 # Add parent directory to path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -137,7 +137,7 @@ class ExecutionEngine:
     # A class attribute is shared across every instance in this process and
     # therefore serializes the position RMW for them. Multi-process deployments
     # would still need a DB-level lock.
-    _position_lock = threading.Lock()
+    _position_lock = threading.RLock()
 
     def check_and_execute_pending_orders(self):
         """
@@ -543,17 +543,15 @@ class ExecutionEngine:
                     execution_price = order.price  # Fill at limit price
 
             elif order.price_type == "SL":
-                # Stop Loss Limit order
-                # SL BUY: When LTP >= trigger price, order activates. Execute at LTP if LTP <= limit price
-                # SL SELL: When LTP <= trigger price, order activates. Execute at LTP if LTP >= limit price
-                if order.action == "BUY" and ltp >= order.trigger_price:
-                    if ltp <= order.price:
-                        should_execute = True
-                        execution_price = ltp  # Execute at current market price (LTP)
-                elif order.action == "SELL" and ltp <= order.trigger_price:
-                    if ltp >= order.price:
-                        should_execute = True
-                        execution_price = ltp  # Execute at current market price (LTP)
+                # Stop Loss Limit order. An "open" SL order has already triggered (an untriggered one
+                # rests as "trigger pending"), so it is a resting limit order: it fills at its limit
+                # whenever the market crosses it, even after the price has gone back past the trigger.
+                if order.action == "BUY" and ltp <= order.price:
+                    should_execute = True
+                    execution_price = order.price
+                elif order.action == "SELL" and ltp >= order.price:
+                    should_execute = True
+                    execution_price = order.price
 
             elif order.price_type == "SL-M":
                 # Stop Loss Market order
@@ -587,10 +585,8 @@ class ExecutionEngine:
         simultaneous trigger+limit match as an instant fill rather than an
         observable middle state). Otherwise it transitions to "open" - now
         resting live in the regular order book, unfilled - and the unmodified
-        SL branch in _process_order picks it up on subsequent ticks exactly
-        like any other open SL order (re-checking the trigger condition there
-        is safe: once crossed, BUY prices staying at/above trigger, or SELL
-        prices staying at/below it, keep satisfying the same comparison).
+        SL branch in _process_order picks it up on subsequent ticks
+        like a resting limit order: the trigger is not checked again.
         """
         try:
             trigger_met = False
@@ -656,6 +652,71 @@ class ExecutionEngine:
             logger.exception(f"Error processing trigger-pending order {order.orderid}: {e}")
 
     def _execute_order(self, order, execution_price):
+        """Fill an order. One lock across the margin check and the position update: two fills
+        must not both count on the same position."""
+        with self._position_lock:
+            self._fill_order(order, execution_price)
+
+    def _true_up_margin(self, order):
+        """An order reserves margin for the position as it stood at placement. A stop or target
+        whose position is gone by the time it fills opens new exposure, so reserve for what this
+        fill opens now (and give back what it no longer needs). Staged: it commits with the fill.
+        Returns why it cannot, else None.
+        """
+        # NULL is an explicit zero reservation; 0.00 marks a migrated legacy row, left as it is.
+        held = order.margin_blocked
+        if held is not None and held == 0:
+            return None
+        from sandbox.order_manager import OrderManager
+
+        manager = OrderManager(order.user_id)
+        basis = order.trigger_price if order.price_type in ("SL", "SL-M") else order.price
+        needed, message = manager._margin_to_block(
+            order.symbol, order.exchange, order.action, order.product, order.quantity, basis
+        )
+        if needed is None:
+            return f"Unable to calculate margin: {message}"
+        extra = needed - (held or Decimal("0"))
+        if extra:
+            stage = (
+                manager._check_and_stage_margin
+                if extra > 0
+                else manager.fund_manager.stage_margin_delta
+            )
+            success, message = stage(extra, f"Order fill: {order.orderid}")
+            if not success:
+                return message
+            order.margin_blocked = needed if needed > 0 else null()
+        return None
+
+    def _reject_unfunded(self, order, reason):
+        """Reject a pending order the account cannot carry, giving back what it had reserved."""
+        db_session.refresh(order)
+        held = order.margin_blocked
+        rejected = db_session.execute(
+            update(SandboxOrders)
+            .where(
+                SandboxOrders.id == order.id,
+                SandboxOrders.order_status.in_(PENDING_ORDER_STATUSES),
+            )
+            .values(
+                order_status="rejected",
+                margin_blocked=Decimal("0.00"),
+                rejection_reason=reason,
+                update_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
+            ),
+            execution_options={"synchronize_session": False},
+        )
+        if rejected.rowcount != 1:
+            db_session.rollback()
+            return
+        if held:
+            FundManager(order.user_id).stage_margin_delta(-held, f"Order rejected: {order.orderid}")
+        db_session.commit()
+        db_session.refresh(order)
+        self._publish_order_update_event(order, order_status="rejected", rejection_reason=reason)
+
+    def _fill_order(self, order, execution_price):
         """
         Execute an order - create trade, update positions, release/adjust margin
 
@@ -694,6 +755,19 @@ class ExecutionEngine:
                     f"Order {order.orderid} was modified while its fill was being "
                     "decided; re-evaluating on the next price"
                 )
+                return
+
+            # Under the claim, so the margin move commits with the fill or not at all. A check
+            # that fails to run leaves the order pending for the next price.
+            try:
+                refusal = self._true_up_margin(order)
+            except Exception:
+                db_session.rollback()
+                logger.exception(f"Margin check failed for order {order.orderid}; it stays pending")
+                return
+            if refusal:
+                db_session.rollback()
+                self._reject_unfunded(order, refusal)
                 return
 
             # Brokerage and statutory charges for this fill, under the plan
@@ -989,7 +1063,8 @@ class ExecutionEngine:
                         else Decimal("0.00")
                     )
 
-                    if margin_to_release > 0:
+                    # release_margin also books the P&L into funds: call it with no margin too.
+                    if margin_to_release > 0 or realized_pnl:
                         fund_manager.release_margin(
                             margin_to_release, realized_pnl, f"Position closed: {order.symbol}"
                         )
@@ -1094,12 +1169,12 @@ class ExecutionEngine:
                     else:
                         margin_to_release = Decimal("0.00")
 
-                    if margin_to_release > 0:
+                    if margin_to_release > 0 or realized_pnl:
                         fund_manager.release_margin(
                             margin_to_release, realized_pnl, f"Position reduced: {order.symbol}"
                         )
                         logger.info(
-                            f"Released proportional margin ₹{margin_to_release} for reduced position ({reduction_proportion * 100:.1f}% of ₹{current_margin})"
+                            f"Released proportional margin ₹{margin_to_release} for reduced position (of ₹{current_margin})"
                         )
 
                     # Update remaining margin after proportional release
@@ -1114,26 +1189,12 @@ class ExecutionEngine:
                         )
                         position.average_price = execution_price
 
-                        # For reversed position, the new margin comes from the excess quantity in the order
-                        # The old position's margin was fully released, new position gets fresh margin
-                        # Note: order.margin_blocked contains margin for the FULL order quantity
-                        # We need to calculate what portion corresponds to the excess quantity
-                        if abs(new_quantity) > 0:
-                            excess_proportion = Decimal(str(remaining_quantity)) / Decimal(
-                                str(abs(new_quantity))
-                            )
-                            order_margin = (
-                                order.margin_blocked
-                                if hasattr(order, "margin_blocked") and order.margin_blocked
-                                else Decimal("0.00")
-                            )
-                            new_position_margin = order_margin * excess_proportion
-                            position.margin_blocked = new_position_margin
-                            logger.info(
-                                f"Position reversed: {order.symbol}, New qty: {position.quantity} (new margin: ₹{new_position_margin})"
-                            )
-                        else:
-                            position.margin_blocked = Decimal("0.00")
+                        # The order reserved margin for the excess quantity only
+                        # (_margin_to_block), so all of it belongs to the new position.
+                        position.margin_blocked = order.margin_blocked or Decimal("0.00")
+                        logger.info(
+                            f"Position reversed: {order.symbol}, New qty: {position.quantity} (new margin: ₹{position.margin_blocked})"
+                        )
                     else:
                         # Position reduced but not reversed - keep remaining margin
                         position.quantity = final_quantity

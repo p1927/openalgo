@@ -7,8 +7,8 @@ Freeze quantity is the maximum order quantity allowed in a single order.
 Orders exceeding this limit need to be split.
 
 Freeze quantities are admin-managed per exchange + underlying (NFO seeded from
-NSE's qtyfreeze.csv; BFO/CDS/MCX and others added via the Freeze Quantities page
-or a CSV upload). Any F&O exchange with a configured entry is honored; symbols
+data/qtyfreeze.csv, BFO SENSEX/BANKEX from data/qtyfreeze_bfo.csv; CDS/MCX and others
+added via the Freeze Quantities page or a CSV upload). Any F&O exchange with a configured entry is honored; symbols
 without an entry return 0, meaning no limit is known and none is enforced.
 """
 
@@ -290,19 +290,18 @@ def ensure_qty_freeze_tables_exists():
     """Wrapper function for parallel initialization"""
     init_db()
 
-    # Auto-load from CSV if table is empty
-    try:
-        count = QtyFreeze.query.count()
-        if count == 0:
-            # Try to load from default CSV location
-            csv_path = os.path.join(os.path.dirname(__file__), "..", "data", "qtyfreeze.csv")
-            if os.path.exists(csv_path):
-                logger.info(f"Qty Freeze DB: Loading freeze quantities from {csv_path}")
-                load_freeze_qty_from_csv(csv_path, "NFO")
-            else:
-                logger.debug("Qty Freeze DB: No CSV file found, table remains empty")
-    except Exception as e:
-        logger.debug(f"Qty Freeze DB: Auto-load may have race condition: {e}")
+    # Auto-load each exchange's shipped CSV while it has no rows (the admin page's edits are never overwritten)
+    for exchange, name in (("NFO", "qtyfreeze.csv"), ("BFO", "qtyfreeze_bfo.csv")):
+        try:
+            if QtyFreeze.query.filter(QtyFreeze.exchange == exchange).count() == 0:
+                csv_path = os.path.join(os.path.dirname(__file__), "..", "data", name)
+                if os.path.exists(csv_path):
+                    logger.info(f"Qty Freeze DB: Loading {exchange} freeze quantities from {csv_path}")
+                    load_freeze_qty_from_csv(csv_path, exchange)
+                else:
+                    logger.debug(f"Qty Freeze DB: No CSV file for {exchange}")
+        except Exception as e:
+            logger.debug(f"Qty Freeze DB: Auto-load may have race condition: {e}")
 
     # Load cache at startup
     load_freeze_qty_cache()

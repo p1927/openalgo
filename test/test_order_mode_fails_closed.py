@@ -389,7 +389,7 @@ def test_an_unreadable_order_mode_refuses_and_sends_nothing(path, monkeypatch, s
 
     result = path.call()
 
-    assert result == (False, {"status": "error", "message": path.unreadable}, 503)
+    assert result == (False, {"status": "error", "message": path.unreadable}, 409)
     assert sends == []
     monkeypatch.undo()
     assert action_center_db.get_pending_count(USER) == 0
@@ -424,7 +424,7 @@ def test_an_order_sent_after_the_database_recovers_waits_for_approval(monkeypatc
 
     queued = place_order_service.place_order(dict(ORDER), api_key=KEY)
 
-    assert refused == (False, {"status": "error", "message": UNREADABLE}, 503)
+    assert refused == (False, {"status": "error", "message": UNREADABLE}, 409)
     assert queued[0] is True
     assert queued[1]["message"] == QUEUED
     assert sends == []
@@ -437,7 +437,7 @@ def test_a_stored_mode_that_is_neither_refuses_and_is_not_cached(stored, sends):
 
     result = place_order_service.place_order(dict(ORDER), api_key=KEY)
 
-    assert result == (False, {"status": "error", "message": UNREADABLE}, 503)
+    assert result == (False, {"status": "error", "message": UNREADABLE}, 409)
     assert sends == []
     assert auth_db.order_mode_cache.get(USER) is None
 
@@ -451,7 +451,7 @@ def test_a_verified_key_whose_row_is_gone_is_refused(sends):
 
     result = place_order_service.place_order(dict(ORDER), api_key=KEY)
 
-    assert result == (False, {"status": "error", "message": UNREADABLE}, 503)
+    assert result == (False, {"status": "error", "message": UNREADABLE}, 409)
     assert sends == []
 
 
@@ -522,7 +522,7 @@ def test_in_sandbox_mode_an_unreadable_mode_still_refuses_a_new_order(monkeypatc
 
     result = place_order_service.place_order(dict(ORDER), api_key=KEY)
 
-    assert result == (False, {"status": "error", "message": UNREADABLE}, 503)
+    assert result == (False, {"status": "error", "message": UNREADABLE}, 409)
     assert sends == []
 
 

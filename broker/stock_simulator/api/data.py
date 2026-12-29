@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 import pandas as pd
@@ -25,6 +25,16 @@ _INTRADAY_MINUTES: dict[str, int] = {
     "60m": 60,
     "60minute": 60,
 }
+
+
+def _epoch_seconds(value: Any) -> Any:
+    """A history timestamp as OpenAlgo's epoch seconds; a naive time or bare date is IST."""
+    if not isinstance(value, str):
+        return value
+    stamp = pd.Timestamp(value)
+    if stamp.tzinfo is None:
+        stamp = stamp.tz_localize("Asia/Kolkata")
+    return int(stamp.timestamp())
 
 
 class BrokerData:
@@ -87,6 +97,11 @@ class BrokerData:
             "symbol": symbol.upper(),
             "exchange": exchange.upper(),
             "ltp": ltp,
+            "ltq": 0,
+            # OpenAlgo's depth contract repeats the quote's day fields; an unknown one reads 0, as from a broker.
+            **{k: quote.get(k) or 0 for k in ("open", "high", "low", "prev_close", "volume", "oi")},
+            "totalbuyqty": 100,  # the sum of the one-level book below
+            "totalsellqty": 100,
             "simulated": quote.get("mode") != "live",
             "source": quote.get("source", "stock_simulator"),
             "mode": quote.get("mode"),
@@ -124,6 +139,7 @@ class BrokerData:
                 rows = result["data"]
                 if rows:
                     df = pd.DataFrame(rows)
+                    df["timestamp"] = df["timestamp"].map(_epoch_seconds)
                     if "oi" not in df.columns:
                         df["oi"] = 0
                     return df
@@ -158,22 +174,15 @@ class BrokerData:
         start = str(start_date)[:10]
         end = str(end_date)[:10]
 
-        # The chart client only knows the real wall-clock date and always
-        # requests a range anchored on it (e.g. "last 30 days from today"),
-        # not the day actually being replayed. The replay catalog's data
-        # root is the same directory the live recorder writes into, so a
-        # real "today" query can come back non-empty with genuine
-        # live-recorded candles even while a different day is armed for
-        # replay — silently showing the chart real-world dates instead of
-        # the simulator's simulated day. Whenever this broker is actually
-        # in replay mode, the active replay window is authoritative: source
-        # the query range from it instead of trusting the caller's dates,
-        # so real-today data in the same catalog can never masquerade as
-        # the requested replay window.
+        # A chart only knows the real wall-clock date, so its "last 30 days" ends after the day being
+        # replayed (and the catalog is also where the live recorder writes real today's candles). Such a
+        # window keeps its length and ends on the simulator's day; a window already in the simulator's
+        # past is served as asked, never swapped for the replay day.
         if self._mode()["mode"] != "live":
-            fallback_start, fallback_end = self._active_replay_window()
-            if fallback_start:
-                start, end = fallback_start, fallback_end
+            sim_day = datetime.fromisoformat(self._client.status()["clock"]["sim_now"]).date()
+            if date.fromisoformat(end) > sim_day:
+                span = date.fromisoformat(end) - date.fromisoformat(start)
+                start, end = (sim_day - span).isoformat(), sim_day.isoformat()
 
         if is_option:
             # Option candles come from the recorded bars in every mode; in a replay they stop at the sim clock.
@@ -183,7 +192,7 @@ class BrokerData:
             rows = self._history_options(symbol, exchange, start, end, interval, until=until)
         elif interval in _INTRADAY_MINUTES:
             rows = self._history_intraday(
-                catalog, symbol, exchange, start, end, until=until, bar_minutes=_INTRADAY_MINUTES[interval]
+                catalog, symbol, exchange, start, end, bar_minutes=_INTRADAY_MINUTES[interval]
             )
         elif interval in {"D", "1d", "1day"}:
             rows = self._history_daily(catalog, symbol, exchange, start, end)
@@ -193,22 +202,10 @@ class BrokerData:
         if not rows:
             return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume", "oi"])
         df = pd.DataFrame(rows)
+        df["timestamp"] = df["timestamp"].map(_epoch_seconds)
         if "oi" not in df.columns:
             df["oi"] = 0
         return df
-
-    def _active_replay_window(self) -> tuple[str | None, str | None]:
-        """The replay day(s) actually loaded — the whole rotation week when
-        week-mode is on, else just the single active replay date."""
-        status = self._client.status()
-        week_dates = status.get("week_dates") or []
-        if status.get("week_mode") and week_dates:
-            dates = sorted(week_dates)
-            return dates[0], dates[-1]
-        replay_date = (status.get("clock") or {}).get("replay_date")
-        if replay_date:
-            return replay_date, replay_date
-        return None, None
 
     def _history_options(
         self,
@@ -246,11 +243,15 @@ class BrokerData:
         # A day's candle is the aggregate of that day's minute bars, clipped to the sim clock like the
         # intraday path. It used to be the single 15:25 minute bar (open ~ close, one minute of volume)
         # and ignored the clock, so a replay at 10:00 drew the finished close of its own day.
+        from trade_integrations.stock_simulator.quotes import clip_forming_bars
+
         frame = catalog.frame(symbol, exchange)
         if frame.empty:
             return []
         sim_now = datetime.fromisoformat(self._client.status()["clock"]["sim_now"])
-        day_frame = frame[(frame["day"] >= start) & (frame["day"] <= end) & (frame["ts_ist"] <= sim_now)]
+        day_frame = clip_forming_bars(
+            frame[(frame["day"] >= start) & (frame["day"] <= end)], ts_column="ts_ist", until=sim_now
+        )
         if day_frame.empty:
             return []
         daily = (
@@ -303,13 +304,17 @@ class BrokerData:
         # not-yet-reached minutes (the catalog may hold a full day even
         # though sim_now is only partway through it) never render as
         # "future" candles ahead of where the simulator actually is.
+        from trade_integrations.stock_simulator.quotes import clip_forming_bars
+
         sim_now = datetime.fromisoformat(self._client.status()["clock"]["sim_now"])
-        day_frame = day_frame[day_frame["ts_ist"] <= sim_now]
+        day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=sim_now)
         if day_frame.empty:
             return []
 
         if bar_minutes > 1:
-            bucket = day_frame["ts_ist"].dt.floor(f"{bar_minutes}min")
+            from trade_integrations.stock_simulator.options.replay_store import session_bucket
+
+            bucket = session_bucket(day_frame["ts_ist"], bar_minutes)
             day_frame = (
                 day_frame.assign(bucket=bucket)
                 .groupby(["day", "bucket"], as_index=False)
@@ -319,7 +324,7 @@ class BrokerData:
                     low=("low", "min"),
                     close=("close", "last"),
                     volume=("volume", "sum"),
-                    ts_ist=("ts_ist", "last"),
+                    ts_ist=("bucket", "first"),  # a candle is stamped with its start
                 )
             )
 

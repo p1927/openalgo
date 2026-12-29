@@ -80,7 +80,8 @@ def _schedule_square_off_jobs(scheduler):
         except Exception as e:
             logger.exception(f"Failed to schedule square-off for {config_name}: {e}")
 
-    # Add a backup job that runs every minute to catch any missed executions
+    # Add a backup job that runs every 5 seconds to catch any missed executions. The cron jobs above are on the
+    # wall clock; under a replay this job is what sees the sim 15:15-15:30 window (up to 180x).
     # This provides a safety net in case:
     # - System was restarted during square-off time
     # - Primary cron job failed to execute
@@ -90,14 +91,14 @@ def _schedule_square_off_jobs(scheduler):
     backup_job = scheduler.add_job(
         func=square_off,
         trigger="interval",
-        minutes=1,
+        seconds=5,
         id="squareoff_backup",
         name="MIS Square-off Backup Check",
         replace_existing=True,
         timezone=IST,
     )
 
-    logger.debug(f"  Backup check: Every 1 minute (Job ID: {backup_job.id})")
+    logger.debug(f"  Backup check: Every 5 seconds (Job ID: {backup_job.id})")
     logger.debug("  Note: APScheduler logs have been set to WARNING level to reduce verbosity")
 
     # Schedule T+1 settlement job at midnight (00:00 IST)

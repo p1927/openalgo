@@ -1080,6 +1080,30 @@ def rebase_starting_capital(new_capital) -> int:
     return len(user_ids)
 
 
+def reserved_margin(user_id):
+    """Everything that holds used_margin: open positions, resting orders and active GTTs.
+
+    Leave one out and reconcile_margin(auto_fix=True) credits its margin back after any fill.
+    """
+    from database.sandbox_db import SandboxGTT, SandboxOrders
+
+    # populate_existing: the committed margins, not copies this session loaded earlier.
+    positions = SandboxPositions.query.filter_by(user_id=user_id).populate_existing().all()
+    held = [p for p in positions if p.quantity != 0]
+    held += (
+        SandboxOrders.query.filter(
+            SandboxOrders.user_id == user_id,
+            SandboxOrders.order_status.in_(["open", "trigger pending"]),
+        )
+        .populate_existing()
+        .all()
+    )
+    held += (
+        SandboxGTT.query.filter_by(user_id=user_id, gtt_status="active").populate_existing().all()
+    )
+    return sum((Decimal(str(row.margin_blocked or 0)) for row in held), Decimal("0"))
+
+
 def reconcile_margin(user_id, auto_fix=True):
     """
     Reconcile used_margin in funds with actual margin blocked in positions.
@@ -1140,37 +1164,21 @@ def _reconcile_once(user_id, auto_fix):
     if snapshot is None:
         return False, Decimal("0"), "No funds record found for user"
 
-    # Calculate total margin blocked across all open positions. populate_existing
-    # so the margins are the committed ones, not copies this session loaded
-    # earlier (a second pass, a pooled thread).
-    positions = SandboxPositions.query.filter_by(user_id=user_id).populate_existing().all()
-    total_position_margin = sum(
-        Decimal(str(pos.margin_blocked or 0))
-        for pos in positions
-        if pos.quantity != 0  # Only count open positions
-    )
-
-    # Active GTTs hold margin too. Without counting them a resting GTT looks
-    # exactly like a leaked reservation, and with auto_fix on that would
-    # release the very margin the GTT needs to place its order when it
-    # fires.
+    # Positions, resting orders and GTTs together. A fill moves margin from its
+    # order to the position without touching funds, so the compare-and-set below
+    # cannot see one landing between those reads: read the total twice and repeat
+    # the pass if it moved.
     try:
-        from database.sandbox_db import SandboxGTT
-
-        total_gtt_margin = sum(
-            Decimal(str(gtt.margin_blocked or 0))
-            for gtt in SandboxGTT.query.filter_by(user_id=user_id, gtt_status="active")
-            .populate_existing()
-            .all()
-        )
+        total_position_margin = reserved_margin(user_id)
+        if reserved_margin(user_id) != total_position_margin:
+            db_session.rollback()
+            return None
     except Exception:
         logger.exception(
-            "Could not total active GTT margin during reconciliation; "
+            "Could not total reserved margin during reconciliation; "
             "skipping reconciliation rather than risk releasing it"
         )
-        return False, Decimal("0"), "GTT margin unavailable; reconciliation skipped"
-
-    total_position_margin += total_gtt_margin
+        return False, Decimal("0"), "Reserved margin unavailable; reconciliation skipped"
 
     # used_margin as read above, fresh from the database: a copy read earlier
     # would decide the discrepancy on a balance that has since moved.
@@ -1272,13 +1280,7 @@ def validate_margin_consistency(user_id):
         tuple: (is_consistent: bool, discrepancy: Decimal)
     """
     try:
-        # Calculate total margin blocked across all open positions
-        positions = SandboxPositions.query.filter_by(user_id=user_id).all()
-        total_position_margin = sum(
-            Decimal(str(pos.margin_blocked or 0))
-            for pos in positions
-            if pos.quantity != 0  # Only count open positions
-        )
+        total_position_margin = reserved_margin(user_id)
 
         # Get current used_margin from funds
         funds = SandboxFunds.query.filter_by(user_id=user_id).first()

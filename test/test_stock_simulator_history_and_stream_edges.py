@@ -90,3 +90,26 @@ def test_unconfigured_stream_logs_once_and_idles(monkeypatch, caplog):
         adapter._stream_loop(1)
     warnings = [r for r in caplog.records if "no control token" in r.getMessage()]
     assert len(warnings) == 1 and len(sleeps) == 3
+
+
+@pytest.mark.unit
+def test_streamed_close_is_the_previous_close_never_the_ltp():
+    adapter = Stock_simulatorWebSocketAdapter.__new__(Stock_simulatorWebSocketAdapter)
+    adapter._last_ltp, adapter._last_sim_ts, sent = {}, {}, []
+    adapter._mode_for = lambda *_a: 2
+    adapter.publish_market_data = lambda _topic, data: sent.append(data)
+    adapter._publish_quote("NIFTY", "NSE_INDEX", {"ltp": 101.0, "prev_close": 99.0}, is_live=False)
+    adapter._publish_quote("NIFTY06OCT2625000CE", "NFO", {"ltp": 12.0, "prev_close": None}, is_live=False)
+    assert sent[0]["close"] == 99.0
+    assert "close" not in sent[1]  # unknown previous close: the client keeps its REST one
+
+
+@pytest.mark.unit
+def test_depth_carries_the_standard_quote_fields(monkeypatch):
+    quote = {"ltp": 101.0, "open": 100.0, "high": 102.0, "low": 99.0, "prev_close": 98.0, "volume": 10, "oi": None}
+    monkeypatch.setattr(BrokerData, "get_quotes", lambda self, *_a: dict(quote))
+    depth = BrokerData.__new__(BrokerData).get_depth("NIFTY", "NSE_INDEX")
+    assert [depth[k] for k in ("open", "high", "low", "prev_close", "volume", "oi", "ltq")] == [
+        100.0, 102.0, 99.0, 98.0, 10, 0, 0
+    ]
+    assert (depth["totalbuyqty"], depth["totalsellqty"]) == (100, 100)

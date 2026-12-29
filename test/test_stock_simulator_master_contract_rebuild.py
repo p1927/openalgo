@@ -82,6 +82,21 @@ def test_own_rows_are_replaced_not_duplicated():
     assert rows[0].strike == 24000.0
 
 
+def test_rebuild_drops_the_simulators_contracts_from_earlier_replay_days():
+    """A date change must not leave the previous day's contracts (expired or not yet listed) behind."""
+    from broker.stock_simulator.database.master_contract_db import delete_matching_symtoken_rows
+
+    earlier_day = _row(symbol="NIFTY01SEP2625000CE", exchange="NFO", name="NIFTY")
+    earlier_day.token = "SIM0123456789ab"  # the simulator's synthetic token: how its own rows are told apart
+    other_broker = _row(symbol="RELIANCE28AUG2600CE", exchange="NFO", name="RELIANCE")
+    db_session.add_all([earlier_day, other_broker])
+    db_session.commit()
+
+    delete_matching_symtoken_rows([("NIFTY29SEP2625000CE", "NFO")])
+
+    assert {r.symbol for r in SymToken.query.all()} == {"RELIANCE28AUG2600CE"}
+
+
 def test_empty_keys_deletes_nothing():
     from broker.stock_simulator.database.master_contract_db import delete_matching_symtoken_rows
 
