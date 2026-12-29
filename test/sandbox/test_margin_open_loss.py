@@ -102,3 +102,42 @@ def test_expiry_day_short_index_option_margin(om, monkeypatch, symbol, today, ex
     assert margin == SHORT_MARGIN + extra
     bought, _ = om.fund_manager.calculate_margin_required(symbol, "NFO", "NRML", LOT, 100, "BUY")
     assert bought == 100 * LOT
+
+
+def test_a_second_close_behind_a_waiting_one_needs_margin(om):
+    """A MARKET close with no usable price yet (D671) is on its way to the position, so the next SELL is a new short."""
+    assert _place(om, CE, "BUY", LOT, 100)[0]
+    stale = {"ltp": 100, "high": 90, "low": 80}
+    close = {"symbol": CE, "exchange": "NFO", "action": "SELL", "quantity": LOT,
+             "price_type": "MARKET", "product": "NRML"}
+    ok, body, _ = om.place_order(close, prefetched_quote=stale)
+    assert ok and SandboxOrders.query.filter_by(orderid=body["orderid"]).first().order_status == "open"
+    _set_cash(1000)
+    ok, body, _ = om.place_order(close, prefetched_quote=stale)
+    assert not ok and "Insufficient funds" in body["message"]
+    # Modifying the waiting close itself still does not count it against itself.
+    waiting = SandboxOrders.query.filter_by(user_id=USER, order_status="open").first()
+    assert om._margin_to_block(CE, "NFO", "SELL", "NRML", LOT, 100, waiting.orderid) == (0, None)
+
+
+@pytest.mark.parametrize("held, today", [("SELL", date(2030, 3, 27)), ("BUY", date(2030, 3, 28))])
+def test_a_protective_gtt_exit_reserves_nothing(om, monkeypatch, held, today):
+    """A losing short, or a long held on expiry day: the stop that only closes it is never refused (D677)."""
+    from sandbox import gtt_manager as gtt_mod
+
+    monkeypatch.setattr(expiry_reference, "expiry_reference_date", lambda *a, **k: today)
+    monkeypatch.setattr(gtt_mod, "end_previous_pass", lambda: None)
+    monkeypatch.setattr(gtt_mod, "expired_contract_refusal", lambda s, e: None)
+    monkeypatch.setattr(gtt_mod, "held_contract_refusal", lambda *a: None)
+    monkeypatch.setattr(gtt_mod, "_notify_websocket_engine", lambda g: None)
+    assert _place(om, CE, held, LOT, 100)[0]
+    _set_cash(60000)
+    _mark(CE, Decimal("-45000"))
+    gtts = gtt_mod.GTTManager(USER)
+    stop = {"trigger_type": "SINGLE", "symbol": CE, "exchange": "NFO", "product": "NRML", "quantity": LOT,
+            "action": "BUY" if held == "SELL" else "SELL", "pricetype": "MARKET",
+            "triggerprice_tg" if held == "SELL" else "triggerprice_sl": 700 if held == "SELL" else 50}
+    ok, body, _ = gtts.place_gtt(dict(stop), 100)
+    assert ok, body
+    ok, body, _ = gtts.modify_gtt(body["trigger_id"], dict(stop))
+    assert ok, body
