@@ -765,6 +765,11 @@
    ]
   },
   {
+   "id": "database/strategy_module_db.py:_owner_told",
+   "role": "throttle",
+   "why": "The day each stop alert was last sent, so a retried stop is said once a day."
+  },
+  {
    "id": "database/strategy_module_db.py:_session_pnl_cache",
    "role": "cache",
    "owner": "strategy daily loss limit",
@@ -1992,6 +1997,11 @@
    ]
   },
   {
+   "id": "services/order_router_service.py:_reping_day",
+   "role": "throttle",
+   "why": "The day each pending order was last pinged again."
+  },
+  {
    "id": "services/order_update_service.py:_ADAPTERS",
    "role": "registry",
    "why": "The live order-update adapter per user."
@@ -2013,9 +2023,29 @@
    "why": "When each strategy's last delta was admitted."
   },
   {
+   "id": "services/strategy_module/engine.py:_blind_said",
+   "role": "throttle",
+   "why": "The day each leg's missing price was last said."
+  },
+  {
+   "id": "services/strategy_module/engine.py:_held_hedges",
+   "role": "throttle",
+   "why": "The day each held hedge was last reported."
+  },
+  {
+   "id": "services/strategy_module/engine.py:_unactionable_day",
+   "role": "throttle",
+   "why": "The day each run's inability to act was last said."
+  },
+  {
    "id": "services/strategy_module/order_events.py:_pending_updates",
    "role": "state",
    "why": "Order updates held until their row exists."
+  },
+  {
+   "id": "services/strategy_module/signals.py:_held_shorts",
+   "role": "throttle",
+   "why": "A warn-once mark per short entry held back."
   },
   {
    "id": "services/strategy_module/state.py:_run_state",

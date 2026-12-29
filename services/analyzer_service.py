@@ -10,6 +10,8 @@ from database.apilog_db import executor as log_executor
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode, set_analyze_mode
 from database.strategy_module_db import has_open_live_run
+from events.agent_events import NeedsYouEvent
+from utils.event_bus import bus
 from utils.keyed_locks import LockBusy
 from utils.logging import get_logger
 
@@ -132,6 +134,74 @@ def _reconcile_sandbox(mode: bool, *, with_scheduler: bool, catchup: bool) -> No
             logger.info("Execution engine stopped for Live mode")
 
 
+def _live_account() -> tuple[str, str | None, str | None]:
+    """``(username, auth_token, broker)`` of the account's Live session."""
+    from database.auth_db import get_api_key_for_tradingview
+    from database.user_db import find_user_by_username
+
+    user = find_user_by_username()
+    if not user:
+        return "", None, None
+    api_key = get_api_key_for_tradingview(user.username)
+    token, broker = get_auth_token_broker(api_key) if api_key else (None, None)
+    return user.username, token, broker
+
+
+def warn_live_left_behind() -> str | None:
+    """Say what stays open in the Live account after a switch from Live to Analyze.
+
+    Returns the warning, also sent to the "Needs you" alert channels, or None when the
+    Live position book was read and is flat. It never blocks or reroutes anything.
+    """
+    username = ""
+    rows, problem = [], "no broker session"
+    try:
+        from services.scalping_exit import read_positions_in_time
+
+        username, token, broker = _live_account()
+        if token and broker:
+            rows, problem = read_positions_in_time((None, token, broker))
+        held = [str(row.get("symbol")) for row in rows if float(row.get("quantity") or 0)]
+    except Exception:
+        logger.exception("The Live positions could not be read after the switch to Analyze")
+        held, problem = [], "the read failed"
+    if held:
+        named = ", ".join(held[:5]) + (f" and {len(held) - 5} more" if len(held) > 5 else "")
+        found = f"Your Live account still has open positions: {named}."
+    elif problem:
+        found = "Your Live positions could not be read, so some may still be open."
+    else:
+        return None
+    text = (
+        f"OpenAlgo is now in Analyze mode. {found} New exits from signals, scripts and this "
+        "app now trade on paper only and will not close them. Switch back to Live, or close "
+        "them at your broker."
+    )
+    try:
+        bus.publish(
+            NeedsYouEvent(
+                username=username,
+                bot="OpenAlgo",
+                kind="engine",
+                origin="engine",
+                subject="Live positions left open in Analyze mode",
+                text=text,
+            )
+        )
+    except Exception:
+        logger.exception("The alert channels were not told about the Live positions")
+    return text
+
+
+def was_analyze_mode() -> bool:
+    """The mode before a switch. Unreadable counts as Live, so the switch warns."""
+    try:
+        return bool(get_analyze_mode())
+    except Exception:
+        logger.exception("The mode before the switch could not be read")
+        return False  # warn rather than stay silent
+
+
 def apply_analyze_mode(
     new_mode: bool | None = None,
     *,
@@ -139,6 +209,7 @@ def apply_analyze_mode(
     with_scheduler: bool = True,
     catchup: bool = True,
     timeout: float | None = MODE_TRANSITION_TIMEOUT_SECONDS,
+    warnings: list[str] | None = None,
 ) -> bool:
     """Set the analyzer mode and bring the sandbox engine in line with it, as one step.
 
@@ -153,6 +224,7 @@ def apply_analyze_mode(
         with_scheduler: Also start or stop the square-off scheduler.
         catchup: When turning on, run the missed-settlement catch-up.
         timeout: See :func:`mode_transition`.
+        warnings: Gets the :func:`warn_live_left_behind` text of a switch to Analyze.
 
     Returns:
         The persisted mode: True for analyzer (sandbox) mode.
@@ -162,6 +234,7 @@ def apply_analyze_mode(
         Exception: Whatever writing the mode raised, after the reconcile.
     """
     with mode_transition(timeout):
+        was_analyze = was_analyze_mode()
         if toggle:
             new_mode = not get_analyze_mode()
         try:
@@ -169,7 +242,11 @@ def apply_analyze_mode(
         finally:
             persisted = bool(get_analyze_mode())
             _reconcile_sandbox(persisted, with_scheduler=with_scheduler, catchup=catchup)
-        return persisted
+    # Outside the lock: a slow broker must not hold up the next switch.
+    if persisted and not was_analyze and (warning := warn_live_left_behind()):
+        if warnings is not None:
+            warnings.append(warning)
+    return persisted
 
 
 def get_analyzer_status_with_auth(
@@ -251,8 +328,9 @@ def toggle_analyzer_mode_with_auth(
 
         # Set the analyzer mode and start or stop the execution engine and
         # square-off scheduler to match, as one step.
+        warnings: list[str] = []
         try:
-            new_mode = apply_analyze_mode(new_mode)
+            new_mode = apply_analyze_mode(new_mode, warnings=warnings)
         except LockBusy:
             busy_response = {"status": "error", "message": MODE_BUSY_MESSAGE}
             log_executor.submit(async_log_order, "analyzer_toggle", original_data, busy_response)
@@ -270,6 +348,8 @@ def toggle_analyzer_mode_with_auth(
                 "message": f"Analyzer mode switched to {'analyze' if new_mode else 'live'}",
             },
         }
+        if warnings:
+            response_data["data"]["warning"] = warnings[0]
 
         log_executor.submit(async_log_order, "analyzer_toggle", request_data, response_data)
         return True, response_data, 200

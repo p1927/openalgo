@@ -270,7 +270,7 @@ export default function TradeBook() {
         sanitizeCSV(t.average_price),
         sanitizeCSV(t.trade_value),
         sanitizeCSV(t.orderid),
-        sanitizeCSV(t.timestamp),
+        sanitizeCSV(t.broker_timestamp ?? t.timestamp),
       ])
 
       const csv = [headers, ...rows].map((row) => row.join(',')).join('\n')
@@ -544,7 +544,7 @@ export default function TradeBook() {
                     {trade.orderid}
                   </TableCell>
                   <TableCell className="text-text-2 font-mono text-xs max-md:order-[11] max-md:ml-auto">
-                    {formatTime(trade.timestamp)}
+                    {formatTime(trade.broker_timestamp ?? trade.timestamp)}
                   </TableCell>
                 </TableRow>
               )

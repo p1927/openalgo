@@ -26,7 +26,6 @@ first can be rejected for margin it would have had once the long leg existed.
 
 from __future__ import annotations
 
-import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -44,6 +43,7 @@ from services.strategy_module.symbol_resolver import DERIVATIVE_EXCHANGES, resol
 from utils import real_threading
 from utils.logging import get_logger
 from utils.order_outcome import FILL_WAITS_S, all_filled
+from utils.square_off import option_group
 from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
@@ -994,7 +994,6 @@ def _short_still_held(run_id: int) -> bool:
     return False
 
 
-_OPTION_SYMBOL = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}[\d.]+(CE|PE)$")
 #: (run_id, leg_id, stopping) of hedges already reported as held: a leg's stop fires again on every
 #: tick and a pending stop is retried every few seconds.
 _held_hedges: dict[tuple[int, str, bool], object] = {}  # the value: the IST day it was last said
@@ -1005,8 +1004,7 @@ _account_holds = LockedTTLCache(maxsize=512, ttl=_ACCOUNT_REREAD_S)
 
 
 def _cover_group(leg: dict[str, Any]) -> tuple[str, str, str] | None:
-    match = _OPTION_SYMBOL.match(str(leg.get("symbol") or ""))
-    return (str(leg.get("exchange")), match[1], match[2]) if match else None
+    return option_group(str(leg.get("symbol") or ""), str(leg.get("exchange")))
 
 
 def _sale_uncovers(run_id: int, sold: dict[str, Any]) -> bool:
@@ -1069,7 +1067,7 @@ def _account_uncovers(
     if max(0.0, short - (cover - quantity)) <= max(0.0, short - cover):
         return None
     return (
-        f"the account holds {short:g} short and {cover:g} long {group[1]} of {group[2]}, so selling it would "
+        f"the account holds {short:g} short and {cover:g} long {group[0]} of {group[2]}, so selling it would "
         "leave a short uncovered. Buy the short back first (stopping the whole run sells this long anyway)"
     )
 

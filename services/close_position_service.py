@@ -1,11 +1,12 @@
 import copy
 import importlib
+import threading
 from typing import Any, Dict, Optional, Tuple
 
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode, one_destination
 from events import AnalyzerErrorEvent, PositionClosedEvent
-from services.reduce_only_service import add_leftover_stops
+from services.reduce_only_service import add_leftover_stops, hedge_uncovered_by
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.freeze_slices import exit_report
@@ -16,6 +17,15 @@ from utils.sandbox_routing import has_own_paper_venue
 logger = get_logger(__name__)
 
 API_TYPE = "closeposition"
+
+CLOSE_ALL_UNDER_WAY = (
+    "A Close All is already under way for this account. Nothing was sent. "
+    "Check your positions before pressing it again."
+)
+# Fork (Trade D743): one Close All in flight per account. Two read the same book and each sends every exit.
+# ponytail: keyed by broker (one account per broker login) and held in this process (gunicorn has one worker).
+# A second press after the first returned but before the book moved is not caught.
+_closing_all: dict[str, threading.Lock] = {}
 
 
 def emit_analyzer_error(request_data: dict[str, Any], error_message: str) -> dict[str, Any]:
@@ -77,6 +87,48 @@ def _name_stops_after_failure(
         error["message"] = f"{str(error['message']).rstrip('.')}. {found['warning']}"
 
 
+def _close_one(
+    position_data: dict[str, Any], auth_token: str, broker: str, original_data: dict[str, Any], analyze: bool
+) -> tuple[bool, dict[str, Any], int]:
+    """Fork (Trade D743): a live close that names a symbol closes only that position, through the smart order
+    with position_size 0, as the UI's Exit does. The plugins' close_all_positions ignores the name."""
+    symbol = position_data.get("symbol")
+    exchange = position_data.get("exchange")
+    product = position_data.get("product_type") or position_data.get("product")
+    if not (symbol and exchange and product):
+        return False, {
+            "status": "error",
+            "message": "Closing one position needs its symbol, exchange and product. Nothing was sent.",
+        }, 400
+
+    broker_module = import_broker_module(broker)
+    if broker_module is not None and not hasattr(broker_module, "place_smartorder_api"):
+        # Alpaca: no smart order, but its own close of one symbol.
+        status, payload = broker_module.close_position(symbol, auth_token)
+        if 200 <= status < 300:
+            return True, {"status": "success", "message": f"Position close order placed for {symbol}"}, 200
+        reason = payload.get("message") if isinstance(payload, dict) else payload
+        return False, {"status": "error", "message": f"{symbol} was not closed: {reason}"}, status or 502
+
+    from services.place_smart_order_service import place_smart_order_with_auth
+
+    order_data = {
+        "apikey": original_data.get("apikey", ""),
+        "strategy": position_data.get("strategy") or "Close Position",
+        "symbol": symbol,
+        "exchange": exchange,
+        "product": product,
+        "action": "BUY",  # the smart order takes the side from the position
+        "pricetype": "MARKET",
+        "quantity": "0",
+        "position_size": "0",
+        "price": "0",
+        "trigger_price": "0",
+        "disclosed_quantity": "0",
+    }
+    return place_smart_order_with_auth(order_data, auth_token, broker, original_data)
+
+
 def close_position_with_auth(
     position_data: dict[str, Any], auth_token: str, broker: str, original_data: dict[str, Any]
 ) -> tuple[bool, dict[str, Any], int]:
@@ -101,6 +153,17 @@ def close_position_with_auth(
 
     # Alpaca US: analyze mode means its own paper account, not the sandbox
     analyze = get_analyze_mode()
+
+    # A close of one position does not sell the long that covers a held short (D723, D743).
+    if position_data.get("symbol"):
+        held = hedge_uncovered_by(
+            position_data["symbol"],
+            position_data.get("exchange"),
+            position_data.get("product_type") or position_data.get("product"),
+            original_data.get("apikey"), auth_token, broker, analyze,
+        )
+        if held:
+            return False, {"status": "error", "message": held}, 409
 
     # If in analyze mode, route to sandbox for real position closing
     if analyze and not has_own_paper_venue(broker):
@@ -137,6 +200,8 @@ def close_position_with_auth(
                 close_data["exchange"],
                 close_data["product"],
             )
+        elif "failed_closures" in response:  # a close all that closed some and not others
+            _name_stops_after_failure(response, api_key, auth_token, broker, True)
 
         position_request_data["api_type"] = API_TYPE
         bus.publish(PositionClosedEvent(
@@ -156,6 +221,9 @@ def close_position_with_auth(
     if position_data.get("require_analyze") and not analyze:
         return False, {"status": "error", "message": "Order mode is now LIVE; this close-all was sent as paper. Nothing was sent."}, 409
 
+    if position_data.get("symbol") or position_data.get("exchange"):
+        return _close_one(position_data, auth_token, broker, original_data, analyze)
+
     broker_module = import_broker_module(broker)
     if broker_module is None:
         error_response = {"status": "error", "message": "Broker-specific module not found"}
@@ -169,11 +237,24 @@ def close_position_with_auth(
         ))
         return False, error_response, 404
 
+    under_way = _closing_all.setdefault(broker, threading.Lock())
+    if not under_way.acquire(blocking=False):  # takes it, or not: nothing can land in between
+        error_response = {"status": "error", "message": CLOSE_ALL_UNDER_WAY}
+        bus.publish(PositionClosedEvent(
+            mode="live", api_type=API_TYPE, symbol="", exchange="", product="", orderid="",
+            message=CLOSE_ALL_UNDER_WAY, request_data=position_request_data,
+            response_data=error_response, api_key=original_data.get("apikey", ""),
+        ))
+        return False, error_response, 409
+
     try:
         # Use the dynamically imported module's function to close all positions
         api_key = position_data.get("apikey", "")
-        with exit_report() as not_closed:
-            response_code, status_code = broker_module.close_all_positions(api_key, auth_token)
+        try:
+            with exit_report() as not_closed:
+                response_code, status_code = broker_module.close_all_positions(api_key, auth_token)
+        finally:  # an error, a timeout or a killed request never keeps the next one out
+            under_way.release()
         # Many plugins report success over a refused or partly sent square-off.
         if not_closed and status_code == 200:
             status_code = 500
