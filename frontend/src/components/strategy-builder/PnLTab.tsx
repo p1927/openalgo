@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/table'
 import { useMarketData } from '@/hooks/useMarketData'
 import { isLegClosed, type StrategyLeg } from '@/lib/strategyMath'
+import { chargeCurrencySymbol } from '@/lib/tradeCharges'
 import { cn } from '@/lib/utils'
 
 export interface PnLTabProps {
@@ -193,12 +194,10 @@ export function PnLTab({
   const total = useMemo(() => rows.reduce((acc, r) => acc + r.pnl, 0), [rows])
   // Sum of per-leg charges for legs rendered in the table. `perLegCharge`
   // is 0 for any leg not present in the map, so missing IDs vanish cleanly.
-  const totalPerLegCharges = useMemo(
-    () => rows.reduce((acc, r) => acc + r.legCharge, 0),
-    [rows]
-  )
+  const totalPerLegCharges = useMemo(() => rows.reduce((acc, r) => acc + r.legCharge, 0), [rows])
   const totalAfterPerLegCharges = total - totalPerLegCharges
   const entryCharges = planCharges?.total?.total_charges ?? 0
+  const chargeCur = chargeCurrencySymbol(planCharges?.currency)
   const netAfterCharges = total - entryCharges
   const openCount = rows.filter((r) => !r.isClosed).length
   const closedCount = rows.filter((r) => r.isClosed).length
@@ -383,18 +382,25 @@ export function PnLTab({
             {totalPerLegCharges > 0 && (
               <>
                 <TableRow>
-                  <TableCell colSpan={7} className="text-[10px] font-semibold uppercase tracking-wider">
+                  <TableCell
+                    colSpan={7}
+                    className="text-[10px] font-semibold uppercase tracking-wider"
+                  >
                     Less: per-leg charges
                   </TableCell>
                   <TableCell
                     className="whitespace-nowrap text-right text-sm tabular-nums text-amber-700 dark:text-amber-400"
                     data-testid="pnl-net-footer-charges"
                   >
-                    −₹{totalPerLegCharges.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                    −{chargeCur}
+                    {totalPerLegCharges.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
                   </TableCell>
                 </TableRow>
                 <TableRow>
-                  <TableCell colSpan={7} className="text-[10px] font-semibold uppercase tracking-wider">
+                  <TableCell
+                    colSpan={7}
+                    className="text-[10px] font-semibold uppercase tracking-wider"
+                  >
                     Total P&amp;L (after per-leg chg.)
                   </TableCell>
                   <TableCell
@@ -409,15 +415,22 @@ export function PnLTab({
             {entryCharges > 0 && (
               <>
                 <TableRow>
-                  <TableCell colSpan={7} className="text-[10px] font-semibold uppercase tracking-wider">
+                  <TableCell
+                    colSpan={7}
+                    className="text-[10px] font-semibold uppercase tracking-wider"
+                  >
                     Entry charges
                   </TableCell>
                   <TableCell className="whitespace-nowrap text-right text-sm tabular-nums text-amber-700 dark:text-amber-400">
-                    −₹{entryCharges.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                    −{chargeCur}
+                    {entryCharges.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
                   </TableCell>
                 </TableRow>
                 <TableRow>
-                  <TableCell colSpan={7} className="text-[10px] font-semibold uppercase tracking-wider">
+                  <TableCell
+                    colSpan={7}
+                    className="text-[10px] font-semibold uppercase tracking-wider"
+                  >
                     Net P&amp;L (after entry chg.)
                   </TableCell>
                   <TableCell className="whitespace-nowrap text-right text-sm">

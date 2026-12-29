@@ -148,3 +148,25 @@ describe('PnLTab per-leg Net P&L after charges', () => {
   })
 })
 
+describe('PnLTab charge currency', () => {
+  it('shows charges the server answered in USD with a dollar sign', () => {
+    mocks.useMarketData.mockReturnValue({
+      data: new Map(),
+      isConnected: false,
+      isPaused: false,
+      isFallbackMode: false,
+    })
+
+    render(
+      <PnLTab
+        legs={[closedAtZero()]}
+        fnoExchange="NFO"
+        fallbackPrices={{}}
+        formatCurrency={makeFormatCurrency(null)}
+        planCharges={{ currency: 'USD', total: { total_charges: 1.95 } }}
+      />
+    )
+
+    expect(screen.getByText('−$1.95')).toBeInTheDocument()
+  })
+})
