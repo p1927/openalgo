@@ -2308,6 +2308,19 @@
       "invalidated_by": [],
       "crosses_processes": false,
       "why_no_invalidation": "The exchange's band as the broker quotes it, re-read after a minute; nothing in OpenAlgo writes it."
+    },
+    {
+      "id": "services/strategy_module/engine.py:_account_holds",
+      "role": "cache",
+      "owner": "strategy sale holds",
+      "holds": "account",
+      "ttl_s": 5,
+      "maxsize": 512,
+      "lock": "intrinsic",
+      "invalidated_by": [],
+      "crosses_processes": false,
+      "why_no_invalidation": "Why the broker's positions held a long's sale, repeated only to a stop firing tick after tick for 5 seconds; every other caller reads the positions again.",
+      "order_invalidation_exempt": "Only ever holds a sale back: a stale entry delays a repeated stop by at most 5 seconds, and a sale goes out only after a fresh read of the positions."
     }
   ]
 }

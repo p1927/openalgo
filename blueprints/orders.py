@@ -3,14 +3,13 @@ import io
 import json
 import os
 import re
-from contextlib import nullcontext
 from importlib import import_module
 
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, session, url_for
 from marshmallow import ValidationError
 
 from database.auth_db import get_api_key_for_tradingview, get_auth_token, get_auth_token_broker
-from database.settings_db import get_analyze_mode, paper_trading
+from database.settings_db import analyze_mode_pinned, get_analyze_mode, paper_trading
 from database.strategy_book_db import LIVE, SANDBOX, BookMode, StrategyBookUnavailable
 from database.strategy_book_undecided import settle_undecided
 from limiter import limiter
@@ -769,7 +768,7 @@ def close_all_positions():
             api_key = get_api_key_for_tradingview(login_username)
 
         # Call the service with appropriate parameters
-        with paper_trading() if in_sandbox else nullcontext():
+        with analyze_mode_pinned(bool(in_sandbox)):
             success, response_data, status_code = close_position(
                 position_data={}, api_key=api_key, auth_token=auth_token, broker=broker_name
             )
