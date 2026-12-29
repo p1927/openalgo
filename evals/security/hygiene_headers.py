@@ -225,7 +225,9 @@ def _first_asset(dist: Path) -> str:
     index = dist / "index.html"
     if not index.exists():
         return "/assets/frontend-not-built.js"
-    found = re.search(r"src=\"(/assets/[^\"]+\.js)\"", index.read_text(encoding="utf-8"))
+    # The build may carry a base prefix (/apps/openalgo/, frontend/vite.config.ts): ask for the
+    # path the document names, as a browser does.
+    found = re.search(r"src=\"(/(?:[^\"]*/)?assets/[^\"]+\.js)\"", index.read_text(encoding="utf-8"))
     return found.group(1) if found else "/assets/no-script-in-index.js"
 
 
