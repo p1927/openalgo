@@ -102,3 +102,14 @@ def test_streamed_close_is_the_previous_close_never_the_ltp():
     adapter._publish_quote("NIFTY06OCT2625000CE", "NFO", {"ltp": 12.0, "prev_close": None}, is_live=False)
     assert sent[0]["close"] == 99.0
     assert "close" not in sent[1]  # unknown previous close: the client keeps its REST one
+
+
+@pytest.mark.unit
+def test_depth_carries_the_standard_quote_fields(monkeypatch):
+    quote = {"ltp": 101.0, "open": 100.0, "high": 102.0, "low": 99.0, "prev_close": 98.0, "volume": 10, "oi": None}
+    monkeypatch.setattr(BrokerData, "get_quotes", lambda self, *_a: dict(quote))
+    depth = BrokerData.__new__(BrokerData).get_depth("NIFTY", "NSE_INDEX")
+    assert [depth[k] for k in ("open", "high", "low", "prev_close", "volume", "oi", "ltq")] == [
+        100.0, 102.0, 99.0, 98.0, 10, 0, 0
+    ]
+    assert (depth["totalbuyqty"], depth["totalsellqty"]) == (100, 100)

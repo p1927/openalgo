@@ -97,6 +97,11 @@ class BrokerData:
             "symbol": symbol.upper(),
             "exchange": exchange.upper(),
             "ltp": ltp,
+            "ltq": 0,
+            # OpenAlgo's depth contract repeats the quote's day fields; an unknown one reads 0, as from a broker.
+            **{k: quote.get(k) or 0 for k in ("open", "high", "low", "prev_close", "volume", "oi")},
+            "totalbuyqty": 100,  # the sum of the one-level book below
+            "totalsellqty": 100,
             "simulated": quote.get("mode") != "live",
             "source": quote.get("source", "stock_simulator"),
             "mode": quote.get("mode"),
