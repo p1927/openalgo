@@ -180,6 +180,8 @@ class _SymbolSnapshot:
         default_factory=dict
     )
     cache_loaded: bool = False
+    #: any simulator row (``SIM`` token, D616): only then does a cached expiry list ask what is listed yet
+    has_simulator_rows: bool = False
     active_broker: str | None = None
     session_start: datetime | None = None
     next_reset_time: datetime | None = None
@@ -323,6 +325,7 @@ def _build_snapshot(symbols, broker: str) -> _SymbolSnapshot:
 
     session_start, next_reset = _session_timing()
     return _SymbolSnapshot(
+        has_simulator_rows=any(str(token).startswith("SIM") for token in by_token),
         symbols=primary,
         by_symbol_exchange=by_symbol_exchange,
         by_token_exchange=by_token_exchange,
@@ -1361,7 +1364,10 @@ def get_distinct_expiries_cached(
 
         today = expiry_reference_date(None)
         live_expiries = [e for e in expiries if parse_expiry(e).date() >= today]
-        return listed_expiries(sorted(live_expiries, key=parse_expiry), exchange=exchange, underlying=underlying)
+        live_expiries = sorted(live_expiries, key=parse_expiry)
+        if not snap.has_simulator_rows:  # the gate reads the database, which a reload may be half way through
+            return live_expiries
+        return listed_expiries(live_expiries, exchange=exchange, underlying=underlying)
 
     # Fallback to database
     try:
