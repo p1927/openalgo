@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pytz
 
-from broker.stock_simulator.api.listed import only_listed
+from broker.stock_simulator.api.listed import listed_expiries, only_listed
 from utils.constants import CRYPTO_EXCHANGES, FNO_EXCHANGES
 from utils.logging import get_logger
 
@@ -1192,7 +1192,7 @@ def get_distinct_expiries_cached(
 
         today = expiry_reference_date(None)
         live_expiries = [e for e in expiries if parse_expiry(e).date() >= today]
-        return sorted(live_expiries, key=parse_expiry)
+        return listed_expiries(sorted(live_expiries, key=parse_expiry), exchange=exchange, underlying=underlying)
 
     # Fallback to database
     try:

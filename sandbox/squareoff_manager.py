@@ -22,6 +22,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 from database.sandbox_db import SandboxPositions, db_session, get_config
 from sandbox.position_manager import PositionManager
+from sandbox.replay_pass import of_this_pass
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -48,6 +49,7 @@ class SquareOffManager:
         }
         # The broker clock at the last completed check: a replay can cross a whole square-off window between two.
         self._last_checked = None
+        self._run_id = None  # the explicit replay running at the current check
         self._overdue = set()  # ids of positions whose close failed: due again at the next check
 
     def _due(self, exchange, now):
@@ -81,7 +83,8 @@ class SquareOffManager:
         try:
             from sandbox.replay_pass import end_previous_pass
 
-            end_previous_pass()  # the websocket engine does not poll: this is the periodic check
+            # The periodic check: the websocket engine does not poll
+            run_id = self._run_id = end_previous_pass()
 
             # The broker's own "now": the replay clock under stock_simulator, else the wall clock.
             now = expiry_reference_now()
@@ -128,6 +131,8 @@ class SquareOffManager:
                         logger.warning(f"No square-off time configured for exchange {exchange}")
                         continue
 
+                    if not of_this_pass(position, run_id):
+                        continue  # the user's: a replay's clock does not square it off
                     if position.id in self._overdue or self._due(exchange, now):
                         positions_to_close.append(position)
             else:
@@ -140,7 +145,9 @@ class SquareOffManager:
             else:
                 logger.debug(f"No positions due for square-off at {now.strftime('%H:%M')}")
             self._overdue = failed or set()
-            self._last_checked = now  # always: a stuck close must not leave later days' new positions "missed"
+            # always: a stuck close must not leave later days' new positions "missed". Not a replay's
+            # clock: the jump back to the present would read as a missed square-off of the user's MIS.
+            self._last_checked = None if run_id else now
 
             # Notify UI if anything changed. The per-position close goes through
             # _execute_order (already publishes SandboxOrderFilledEvent), so
@@ -194,7 +201,7 @@ class SquareOffManager:
                 # Same timing rule as position settlement: with the default
                 # expiry_day_close config an order dies at the closing bell of
                 # expiry day, not the following midnight.
-                if not is_contract_expired_now(expiry_date, order.exchange):
+                if not is_contract_expired_now(expiry_date, order.exchange) or not of_this_pass(order, self._run_id):
                     continue
 
                 try:
@@ -249,7 +256,7 @@ class SquareOffManager:
             for order in open_orders:
                 exchange = order.exchange
 
-                if self._due(exchange, now):
+                if self._due(exchange, now) and of_this_pass(order, self._run_id):
                     try:
                         order_manager = OrderManager(order.user_id)
                         success, response, status_code = order_manager.cancel_order(order.orderid)

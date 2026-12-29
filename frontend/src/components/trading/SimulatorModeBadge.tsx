@@ -32,6 +32,18 @@ export function SimulatorModeBadge() {
     )
   }
 
+  if (status.mode === 'off') {
+    return (
+      <span
+        title="Market is closed and the replay is stopped: no simulator quotes"
+        className="flex items-center gap-1.5 rounded border border-muted-foreground/40 px-2 py-0.5 text-xs font-medium text-muted-foreground"
+      >
+        <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground" />
+        SIM STOPPED
+      </span>
+    )
+  }
+
   const title =
     status.reason === 'market_closed_fallback'
       ? 'Market is closed — showing the most recently recorded day'

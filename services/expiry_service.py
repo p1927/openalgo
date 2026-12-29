@@ -2,6 +2,7 @@ from typing import Any
 
 from sqlalchemy import distinct, func
 
+from broker.stock_simulator.api.listed import only_listed
 from database.auth_db import verify_api_key
 from database.symbol import SymToken, db_session
 from utils.logging import get_logger
@@ -112,7 +113,7 @@ def get_expiry_dates(
         # For exact matching, we need to ensure the symbol starts with the underlying symbol
         # followed by a date pattern (for F&O instruments)
         # Use startswith and filter in Python for exact matching
-        query = db_session.query(SymToken.symbol, SymToken.expiry, SymToken.instrumenttype).filter(
+        query = db_session.query(SymToken.symbol, SymToken.expiry, SymToken.token).filter(
             SymToken.symbol.like(f"{symbol}%"),
             SymToken.exchange == exchange,
             SymToken.expiry.isnot(None),
@@ -142,7 +143,8 @@ def get_expiry_dates(
                 query = query.filter(SymToken.instrumenttype.in_(["CE", "PE"]))
 
         # Execute query and get results
-        results = query.all()
+        # The simulator's contracts not listed yet at the sim instant do not make an expiry (D616).
+        results = only_listed(query.all())
 
         if not results:
             logger.info(
