@@ -405,6 +405,10 @@ jobs:
             test/sandbox/test_carried_expiry_day_margin.py \
             test/test_eval_gate_fork_fixes.py \
             test/test_historify_metadata_enrich.py \
+            test/sandbox/test_mis_exit_counts_waiting.py \
+            test/test_deferred_orders_keep_mode.py \
+            test/test_destination_is_kept.py \
+            test/test_partial_slices_are_reported.py \
             test/sandbox/test_price_bands.py \
             test/test_basket_hedge_first.py \
             test/test_close_all_square_off.py \
