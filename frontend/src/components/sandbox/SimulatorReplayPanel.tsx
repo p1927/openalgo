@@ -40,6 +40,8 @@ export function SimulatorReplayPanel() {
     if (clock.replay_date) setSimDate(String(clock.replay_date))
     if (clock.speed != null) setSimSpeed(String(clock.speed))
     if (typeof clock.stepped === 'boolean') setSimEvalMode(clock.stepped ? 'stepped' : 'continuous')
+    // Else the box reads unchecked while the running replay wraps, and the next Apply turns repeat off.
+    if (typeof clock.loop === 'boolean') setSimRepeat(clock.loop)
     if (typeof simStatus.week_mode === 'boolean') setSimWeekMode(simStatus.week_mode)
   }, [simStatus])
 

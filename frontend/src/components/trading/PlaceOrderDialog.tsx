@@ -355,6 +355,8 @@ export function PlaceOrderDialog({
   const [isDepthExpanded, setIsDepthExpanded] = useState(false)
   const [quantityMode, setQuantityMode] = useState<'lots' | 'shares'>('lots')
   const [lotMultiplier, setLotMultiplier] = useState(1)
+  // What is in the quantity box while it is being typed; null shows the order's own figure.
+  const [quantityText, setQuantityText] = useState<string | null>(null)
 
   // Equity trades on either cash exchange. The caller supplies the starting
   // exchange; for NSE/BSE the user may switch, since the same scrip is listed
@@ -419,6 +421,7 @@ export function PlaceOrderDialog({
       setFormQuantity(initialQuantity ?? lotSize)
       setFormPriceType(initialPriceType)
       setFormGtt(false)
+      setQuantityText(null)
       // Set default product based on exchange, validate initialProduct is valid for exchange
       const isFnO = isFnOExchange(exchange)
       const defaultProduct = isFnO ? 'NRML' : 'CNC'
@@ -489,6 +492,7 @@ export function PlaceOrderDialog({
     // only the bare API post needs the one in the auth store.
     if (!place && !apiKey) return false
     if (formQuantity <= 0) return false
+    if (usesLots && formQuantity % lotSize !== 0) return false
     if (needsPrice && formPrice <= 0) return false
     if (needsTrigger && formTriggerPrice <= 0) return false
     if (isGtt && !gttSide) return false
@@ -505,6 +509,8 @@ export function PlaceOrderDialog({
     formTriggerPrice,
     isGtt,
     gttSide,
+    usesLots,
+    lotSize,
   ])
 
   // Submit order
@@ -610,23 +616,28 @@ export function PlaceOrderDialog({
     }
   }
 
-  // Quantity change handler
+  // Quantity change handler. The text is taken as typed: rounding to whole lots on each
+  // keystroke turned "225" into 75000 units, so that happens only when the box is left.
   const handleQuantityChange = (value: string) => {
-    const num = parseInt(value, 10) || 0
-    if (quantityMode === 'lots') {
-      // In lots mode, multiply by lot size
-      setFormQuantity(num * lotSize)
-      setLotMultiplier(num)
-    } else {
-      // In shares mode, ensure it's a multiple of lot size
-      const roundedQty = Math.max(lotSize, Math.round(num / lotSize) * lotSize)
-      setFormQuantity(roundedQty)
-      setLotMultiplier(roundedQty / lotSize)
-    }
+    setQuantityText(value)
+    const num = Number(value)
+    const whole = Number.isInteger(num) && num > 0 ? num : 0
+    const quantity = quantityMode === 'lots' ? whole * lotSize : whole
+    setFormQuantity(quantity)
+    setLotMultiplier(quantity / lotSize)
+  }
+
+  const settleQuantity = () => {
+    setQuantityText(null)
+    if (quantityMode === 'lots') return
+    // In units mode the figure must be a multiple of the lot size
+    const rounded = Math.max(lotSize, Math.round(formQuantity / lotSize) * lotSize)
+    setFormQuantity(rounded)
+    setLotMultiplier(rounded / lotSize)
   }
 
   // Get display quantity based on mode
-  const displayQuantity = quantityMode === 'lots' ? lotMultiplier : formQuantity
+  const displayQuantity = quantityText ?? (quantityMode === 'lots' ? lotMultiplier : formQuantity)
 
   // Determine if we're still loading initial data
   const isLoading = isLoadingQuotes && !mergedData.ltp && !isConnected
@@ -696,7 +707,10 @@ export function PlaceOrderDialog({
     <button
       type="button"
       aria-pressed={quantityMode === mode}
-      onClick={() => setQuantityMode(mode)}
+      onClick={() => {
+        setQuantityText(null)
+        setQuantityMode(mode)
+      }}
       className={cn(
         'relative inline-flex items-center rounded-sm border px-[7px] text-xs font-medium transition-colors duration-120 motion-reduce:transition-none',
         // A finger needs 44: the half draws 28 on a phone, at least 44 wide,
@@ -880,6 +894,7 @@ export function PlaceOrderDialog({
                     type="number"
                     value={displayQuantity}
                     onChange={(e) => handleQuantityChange(e.target.value)}
+                    onBlur={settleQuantity}
                     min={1}
                     aria-describedby={unit ? ids.unit : undefined}
                     className={cn(CONTROL_HEIGHT, 'text-right font-mono')}

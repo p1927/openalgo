@@ -82,6 +82,7 @@ jobs:
   # in parts at once; scripts/ci_part.py picks each part's files.
   backend-test:
     name: backend-test (${{ matrix.python-version }}, part ${{ matrix.part }})
+    needs: frontend-build
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -94,6 +95,12 @@ jobs:
         with:
           enable-cache: true
           python-version: ${{ matrix.python-version }}
+      # test_eval_security.py judges the built page: the header check loads its script
+      # and the route check compares index.html byte for byte. dist/ is not committed.
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend-dist-node24
+          path: frontend/dist
       - run: uv sync
       - name: Run CI-safe tests
         run: |
@@ -478,6 +485,7 @@ jobs:
             test/test_mcp_propose_allowed_instruments_schema.py \
             test/test_mcp_run_browser_task_max_steps.py \
             test/test_option_chain_simulator_fastpath_partial.py \
+            test/test_pending_order_expiry.py \
             test/test_pending_order_status.py \
             test/test_portfolio_ledger_restx.py \
             test/test_portfolio_ledger_routes.py \
@@ -489,6 +497,7 @@ jobs:
             test/test_replay_expiry_wall_clock.py \
             test/test_gtt_modify_ui_validation.py \
             test/test_order_quantity_validation.py \
+            test/test_order_services_import_first.py \
             test/test_require_analyze_single_orders.py \
             test/test_requirements_cover_pyproject.py \
             test/test_sandbox_freeze_quantity.py \
@@ -715,7 +724,7 @@ jobs:
   # The ARM64 cell installs eventlet so the default-worker cases run.
   gthread-platforms:
     name: gthread-platforms (${{ matrix.runner }}, part ${{ matrix.part }})
-    needs: backend-lint
+    needs: [backend-lint, frontend-build]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
@@ -743,6 +752,12 @@ jobs:
           # Downloading the wheels a pruned cache leaves out sometimes takes
           # the Windows runner over two minutes; restoring them takes seconds.
           prune-cache: ${{ runner.os != 'Windows' }}
+      # test_eval_security.py judges the built page: the header check loads its script
+      # and the route check compares index.html byte for byte. dist/ is not committed.
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend-dist-node24
+          path: frontend/dist
       - run: uv sync
       - name: Install the default worker on Linux ARM64
         if: runner.os == 'Linux'

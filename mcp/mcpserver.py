@@ -2752,7 +2752,12 @@ if os.path.exists(_custom_tools_path):
     )
     _custom_tools_module = _ilu.module_from_spec(_custom_tools_spec)
     _custom_tools_spec.loader.exec_module(_custom_tools_module)
-    _custom_tools_module.register(sys.modules[__name__])
+    # The helpers the market-data tools above call live in the sidecar with our other Trade code.
+    (
+        _ensure_trade_stack_import,
+        _chain_snapshot_via_hub_channel,
+        _normalize_openalgo_expiry,
+    ) = _custom_tools_module.register(sys.modules[__name__])
 
 
 # Same sidecar treatment for the api-key hot-reload watcher: the stdio branch
