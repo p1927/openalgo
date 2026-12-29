@@ -40,7 +40,7 @@ from database.sandbox_db import (
 )
 from sandbox.fund_manager import FundManager
 from sandbox.order_manager import OrderManager
-from sandbox.replay_pass import end_previous_pass
+from sandbox.replay_pass import end_previous_pass, held_contract_refusal
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -209,6 +209,12 @@ class GTTManager:
             product = gtt_data.get("product")
             trigger_type = "two-leg" if len(legs) == 2 else "single"
 
+            run_id = end_previous_pass()  # before anything is staged: it commits
+            if run_id is not None:
+                refusal = held_contract_refusal(self.user_id, symbol, exchange)
+                if refusal:
+                    return False, {"status": "error", "mode": "analyze", "message": refusal}, 400
+
             # Price each leg, then decide what the GTT as a whole must reserve.
             for leg in legs:
                 margin, error = self._leg_margin(
@@ -261,6 +267,7 @@ class GTTManager:
                 gtt_status="active",
                 margin_blocked=blocked,
                 expires_at=_resolve_expiry(gtt_data.get("expires_at")),
+                replay_run_id=run_id,
             )
             db_session.add(gtt)
 
@@ -728,7 +735,9 @@ def try_claim_trigger(leg_id: int) -> bool:
         True if this caller now owns the leg and must call ``fire_leg``.
     """
     try:
-        end_previous_pass()  # a GTT of an earlier replay pass is cancelled, so it cannot be claimed
+        # A GTT of an earlier replay pass is cancelled here; the user's own GTT is not triggered
+        # by a replay's prices.
+        run_id = end_previous_pass()
 
         # Exclusivity is per GTT, not per leg. Claiming only on
         # leg_status='pending' lets both legs of an OCO be claimed at once by
@@ -749,7 +758,11 @@ def try_claim_trigger(leg_id: int) -> bool:
         )
         parent_active = (
             select(SandboxGTT.id)
-            .where(SandboxGTT.gtt_id == parent, SandboxGTT.gtt_status == "active")
+            .where(
+                SandboxGTT.gtt_id == parent,
+                SandboxGTT.gtt_status == "active",
+                *([SandboxGTT.replay_run_id == run_id] if run_id is not None else []),
+            )
             .exists()
         )
 

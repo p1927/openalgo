@@ -16,6 +16,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytz
+from sqlalchemy import or_
 
 # Add parent directory to path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -46,7 +47,7 @@ class HoldingsManager:
         try:
             from sandbox.replay_pass import end_previous_pass
 
-            end_previous_pass()  # before MTM: an ended pass closes at its own last price
+            run_id = end_previous_pass()
 
             # Get all holdings, excluding zero-quantity holdings
             holdings = (
@@ -55,7 +56,7 @@ class HoldingsManager:
                 .all()
             )
 
-            if update_mtm:
+            if update_mtm and run_id is None:  # holdings are the user's: not repriced by a replay
                 self._update_holdings_mtm(holdings)
 
             holdings_list = []
@@ -140,6 +141,10 @@ class HoldingsManager:
             cnc_positions = (
                 SandboxPositions.query.filter_by(user_id=self.user_id, product="CNC")
                 .filter(SandboxPositions.created_at < settlement_cutoff)
+                # A replay's open position never becomes a holding (holdings carry no stamp)
+                .filter(
+                    or_(SandboxPositions.replay_run_id.is_(None), SandboxPositions.quantity == 0)
+                )
                 .all()
             )
 

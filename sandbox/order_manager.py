@@ -26,7 +26,7 @@ from database.sandbox_db import SandboxOrders, SandboxPositions, SandboxTrades, 
 from database.symbol import SymToken
 from database.token_db import get_symbol_info
 from sandbox.fund_manager import FundManager
-from sandbox.replay_pass import end_previous_pass
+from sandbox.replay_pass import end_previous_pass, gtt_stamp, held_contract_refusal
 from utils.constants import VALID_EXCHANGES
 from utils.logging import get_logger
 from utils.symbol_utils import is_future, is_option
@@ -96,7 +96,13 @@ class OrderManager:
                 trigger_price = None
 
             # Before this order exists, so it is never taken for one of the earlier pass
-            end_previous_pass()
+            run_id = end_previous_pass()
+            leg_id = order_data.get("gtt_leg_id")
+            replay_run_id = gtt_stamp(leg_id) if leg_id else run_id
+            if replay_run_id is not None:
+                refusal = held_contract_refusal(self.user_id, symbol, exchange)
+                if refusal:
+                    return False, {"status": "error", "message": refusal, "mode": "analyze"}, 400
 
             # Get symbol info for lot size validation (from cache)
             symbol_obj = get_symbol_info(symbol, exchange)
@@ -476,6 +482,8 @@ class OrderManager:
 
                     order = SandboxOrders(
                         orderid=orderid,
+
+                        replay_run_id=replay_run_id,
                         user_id=self.user_id,
                         strategy=strategy,
                         symbol=symbol,
@@ -542,6 +550,8 @@ class OrderManager:
 
                 order = SandboxOrders(
                     orderid=orderid,
+
+                    replay_run_id=replay_run_id,
                     user_id=self.user_id,
                     strategy=strategy,
                     symbol=symbol,
