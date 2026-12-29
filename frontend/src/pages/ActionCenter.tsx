@@ -50,6 +50,7 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { failedChange } from '@/lib/basketExecution'
 import { PHONE_QUERY } from '@/lib/breakpoints'
 import { cn } from '@/lib/utils'
 import { useAlertStore } from '@/stores/alertStore'
@@ -365,7 +366,11 @@ export default function ActionCenterPage() {
       }
     } catch (error: unknown) {
       const err = error as { response?: { data?: { message?: string } } }
-      showToast.error(err.response?.data?.message || 'Failed to approve order', 'actionCenter')
+      showToast.error(
+        failedChange(error, err.response?.data?.message, 'Failed to approve order'),
+        'actionCenter'
+      )
+      fetchData()
     } finally {
       setIsApproving(null)
     }
@@ -387,7 +392,11 @@ export default function ActionCenterPage() {
       }
     } catch (error: unknown) {
       const err = error as { response?: { data?: { message?: string } } }
-      showToast.error(err.response?.data?.message || 'Failed to reject order', 'actionCenter')
+      showToast.error(
+        failedChange(error, err.response?.data?.message, 'Failed to reject order'),
+        'actionCenter'
+      )
+      fetchData()
     } finally {
       setIsRejecting(null)
     }
@@ -436,7 +445,11 @@ export default function ActionCenterPage() {
       }
     } catch (error: unknown) {
       const err = error as { response?: { data?: { message?: string } } }
-      showToast.error(err.response?.data?.message || 'Failed to approve all orders', 'actionCenter')
+      showToast.error(
+        failedChange(error, err.response?.data?.message, 'Failed to approve all orders'),
+        'actionCenter'
+      )
+      fetchData()
     } finally {
       setIsApprovingAll(false)
     }

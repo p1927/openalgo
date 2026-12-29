@@ -635,7 +635,7 @@ class BrokerSymbolCache:
                 pass
 
         # Use exchange index if available - significantly faster
-        exchange_rows = snap.by_exchange.get(exchange) if exchange else None
+        exchange_rows = snap.by_exchange.get(exchange, ()) if exchange else None
         if exchange_rows is not None:
             symbols_to_search = exchange_rows
         else:
@@ -749,7 +749,7 @@ class BrokerSymbolCache:
                         pass
 
         # Use exchange index if available - significantly faster for FNO searches
-        exchange_rows = snap.by_exchange.get(exchange) if exchange else None
+        exchange_rows = snap.by_exchange.get(exchange, ()) if exchange else None
         if exchange_rows is not None:
             symbols_to_search = exchange_rows
         else:

@@ -260,3 +260,31 @@ def test_unconfigured_exchange_mis_positions_are_skipped():
     assert refreshed.quantity == 10
 
     _clear_test_user(user_id)
+
+
+def test_catch_up_square_off_leaves_no_unrealized_pnl_in_funds():
+    """The stale position's P&L becomes realized; left in unrealized too, funds showed it twice."""
+    from database.sandbox_db import SandboxFunds, db_session, init_db
+    from sandbox.catch_up_processor import catch_up_mis_squareoff
+    from sandbox.fund_manager import FundManager
+
+    init_db()
+    user = "catch-up-funds"
+    _clear_test_user(user)
+    FundManager(user).initialize_funds()
+    stale = _last_session_expiry() - timedelta(days=1)
+    position = _create_position(user, "SBIN", "NSE", "MIS", 100, 500, stale, stale)
+    position.ltp = Decimal("600")
+    position.pnl = Decimal("10000")
+    position.updated_at = stale - timedelta(hours=1)  # a changed value, or onupdate stamps it as today's
+    funds = SandboxFunds.query.filter_by(user_id=user).one()
+    funds.unrealized_pnl = funds.total_pnl = Decimal("10000")
+    db_session.commit()
+
+    catch_up_mis_squareoff()
+
+    db_session.expire_all()
+    funds = SandboxFunds.query.filter_by(user_id=user).one()
+    assert funds.unrealized_pnl == 0
+    assert funds.total_pnl == funds.realized_pnl
+    _clear_test_user(user)

@@ -71,6 +71,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useOrderEventRefresh } from '@/hooks/useOrderEventRefresh'
 import { usePageVisibility } from '@/hooks/usePageVisibility'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
+import { failedChange } from '@/lib/basketExecution'
 import { PHONE_QUERY } from '@/lib/breakpoints'
 import {
   closeLabel,
@@ -363,10 +364,11 @@ export default function Positions() {
     grouping !== 'none'
 
   const closeFailed = (error: unknown, fallback: string) => {
-    const message = serverMessage(error, fallback)
+    const message = failedChange(error, serverMessage(error, ''), fallback)
     const serverMode = modeOfRefusal(error)
     if (!serverMode) {
       showToast.error(message, 'positions')
+      fetchPositions(true)
       return
     }
     // Not showToast: its messages can be switched off, and this one says that nothing was closed.

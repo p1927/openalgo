@@ -1341,17 +1341,40 @@ export default function StrategyBuilder() {
     }
   }, [apiKey, marginRequestKey])
 
-  // Live per-leg charges from the server only (no client calculator); a loading state shows until it answers.
-  useEffect(() => {
+  // What the charge answer depends on; live greeks and ticks replace `legs` without changing it.
+  const chargeRequestKey = useMemo(() => {
     const active = legs.filter(
       (l) => l.active && l.price > 0 && !(l.exitPrice !== undefined && l.exitPrice > 0)
     )
-    if (active.length === 0) {
-      if (legs.length === 0) setPlanCharges(null)
+    const spot = spotPrice ?? 0
+    return JSON.stringify({
+      ids: active.map((l) => l.id), // a reloaded plan overwrites the live figure: ask again
+      legs: legsToChargeInput(active),
+      market: chargeMarketForExchange(selectedExchange),
+      // Spot only sets the exercise STT on long in-the-money options, to paise per point.
+      hasSpot: spot > 0,
+      intrinsic: active.map((l) =>
+        l.side === 'BUY' && l.segment !== 'FUTURE' && l.strike && spot > 0
+          ? Math.round(Math.max(0, l.optionType === 'PE' ? l.strike - spot : spot - l.strike))
+          : 0
+      ),
+    })
+  }, [legs, spotPrice, selectedExchange])
+  const spotRef = useRef(0)
+  spotRef.current = spotPrice ?? 0
+  const hasNoLegs = legs.length === 0
+
+  // Live per-leg charges from the server only (no client calculator); a loading state shows until it answers.
+  useEffect(() => {
+    const request = JSON.parse(chargeRequestKey) as {
+      legs: ReturnType<typeof legsToChargeInput>
+      market: ReturnType<typeof chargeMarketForExchange>
+    }
+    if (request.legs.length === 0) {
+      if (hasNoLegs) setPlanCharges(null)
       return
     }
-    const chargeLegs = legsToChargeInput(active)
-    const market = chargeMarketForExchange(selectedExchange)
+    let cancelled = false
 
     const handle = setTimeout(async () => {
       setIsChargesLoading(true)
@@ -1360,15 +1383,16 @@ export default function StrategyBuilder() {
           webClient.post<{ status: string; charges?: PositionsPanelProps['planCharges'] }>(
             '/api/trade-charges',
             {
-              legs: chargeLegs,
-              spot: spotPrice ?? 0,
+              legs: request.legs,
+              spot: spotRef.current,
               include_exit: true,
-              market,
+              market: request.market,
               broker_preset: connectedBroker ?? undefined,
             },
             { validateStatus: () => true }
           )
         )
+        if (cancelled) return // a newer request owns the figure
         if (
           res.status === 200 &&
           res.data?.status === 'success' &&
@@ -1379,13 +1403,16 @@ export default function StrategyBuilder() {
           setPlanCharges(null)
         }
       } catch {
-        setPlanCharges(null) // no figure beats a stale one for different legs
+        if (!cancelled) setPlanCharges(null) // no figure beats a stale one for different legs
       } finally {
         setIsChargesLoading(false)
       }
     }, 400)
-    return () => clearTimeout(handle)
-  }, [legs, spotPrice, selectedExchange, connectedBroker, setIsChargesLoading, setPlanCharges])
+    return () => {
+      cancelled = true
+      clearTimeout(handle)
+    }
+  }, [chargeRequestKey, hasNoLegs, connectedBroker, setIsChargesLoading, setPlanCharges])
 
   // Backfill price for legs that were added without one (typically the far-
   // expiry leg of a calendar/diagonal — the loaded chain only covers the

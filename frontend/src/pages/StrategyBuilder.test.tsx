@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { webClient } from '@/api/client'
 import type { PortfolioEntry } from '@/api/strategy-portfolio'
 import { useBrokerStore } from '@/stores/brokerStore'
 import type { OptionChainResponse, OptionData } from '@/types/option-chain'
@@ -949,6 +950,48 @@ describe('StrategyBuilder live request orchestration', () => {
     expect(positionRow).toHaveTextContent('1.500000')
     expect(positionRow).toHaveTextContent('375.00')
   })
+
+  it(
+    'asks for charges again only when the answer could differ',
+    async () => {
+      const charges = vi.spyOn(webClient, 'post').mockResolvedValue({
+        status: 200,
+        data: { status: 'success', charges: { per_leg: [], total: { total_charges: 1 } } },
+      })
+      let spot = 24_580
+      let iv = 12
+      vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, string>
+        mocks.fetchRequests.push({ url: String(input), body })
+        const response = chainFixture(body.underlying, body.expiry_date)
+        response.underlying_ltp = spot
+        if (response.chain[0].ce) response.chain[0].ce.implied_volatility = iv
+        return new Response(JSON.stringify(response), { status: 200 })
+      })
+      const asked = () => charges.mock.calls.filter(([url]) => url === '/api/trade-charges')
+      const tick = async (nextSpot: number, nextIv: number, seen: string) => {
+        spot = nextSpot
+        iv = nextIv
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+        await screen.findByText(seen)
+        await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
+      }
+
+      renderBuilder()
+      await addOneLeg() // buys the 24600 CE
+      await waitFor(() => expect(asked()).toHaveLength(1), { timeout: ASYNC_READY_TIMEOUT })
+
+      // Greeks and an out-of-the-money spot move change no charge.
+      await tick(24_590, 20, '24,590.00')
+      expect(asked()).toHaveLength(1)
+
+      // In the money the exercise STT follows spot.
+      await tick(24_700, 20, '24,700.00')
+      expect(asked()).toHaveLength(2)
+      expect(asked()[1][1]).toMatchObject({ spot: 24_700 })
+    },
+    SLOW_INTEGRATION_TEST_TIMEOUT
+  )
 
   it('keeps a newer derivative-exchange chain when the prior request resolves late', async () => {
     const oldExchangeChain = deferred<OptionChainResponse>()

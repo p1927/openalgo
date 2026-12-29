@@ -251,8 +251,13 @@ export const tradingApi = {
   /**
    * Place order
    */
-  placeOrder: async (order: PlaceOrderRequest): Promise<ApiResponse<{ orderid: string }>> =>
-    sendConfirmedOrder<ApiResponse<{ orderid: string }>>('/placeorder', { ...order }),
+  // placeorder answers with the orderid at the top level, not under `data`.
+  placeOrder: async (
+    order: PlaceOrderRequest
+  ): Promise<ApiResponse<{ orderid: string }> & { orderid?: string }> =>
+    sendConfirmedOrder<ApiResponse<{ orderid: string }> & { orderid?: string }>('/placeorder', {
+      ...order,
+    }),
 
   /**
    * Place a basket of orders in one call. Each item is independent — the
