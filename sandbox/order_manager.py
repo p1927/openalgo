@@ -29,6 +29,7 @@ from database.symbol import SymToken
 from database.token_db import get_symbol_info
 from sandbox.fund_manager import FundManager
 from sandbox.position_locks import holds_position_lock
+from sandbox.position_manager import expired_contract_refusal
 from sandbox.replay_pass import FALLBACK, end_previous_pass, gtt_stamp, held_contract_refusal
 from utils.constants import VALID_EXCHANGES
 from utils.logging import get_logger
@@ -142,6 +143,10 @@ class OrderManager:
                 price = None
             if price_type in ("MARKET", "LIMIT"):
                 trigger_price = None
+
+            refusal = expired_contract_refusal(symbol, exchange)
+            if refusal:
+                return False, {"status": "error", "message": refusal, "mode": "analyze"}, 400
 
             # Before this order exists, so it is never taken for one of the earlier pass
             run_id = end_previous_pass()

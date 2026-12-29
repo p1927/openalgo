@@ -43,6 +43,7 @@ from database.sandbox_db import (
 from sandbox.fund_manager import FundManager
 from sandbox.order_manager import OrderManager
 from sandbox.position_locks import try_position_lock
+from sandbox.position_manager import expired_contract_refusal
 from sandbox.replay_pass import end_previous_pass, held_contract_refusal
 from utils.logging import get_logger
 
@@ -212,6 +213,10 @@ class GTTManager:
             exchange = gtt_data.get("exchange")
             product = gtt_data.get("product")
             trigger_type = "two-leg" if len(legs) == 2 else "single"
+
+            refusal = expired_contract_refusal(symbol, exchange)
+            if refusal:
+                return False, {"status": "error", "mode": "analyze", "message": refusal}, 400
 
             run_id = end_previous_pass()  # before anything is staged: it commits
             refusal = held_contract_refusal(run_id, self.user_id, symbol, exchange, product)

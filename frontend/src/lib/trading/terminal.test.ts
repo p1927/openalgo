@@ -15,7 +15,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { CandleBuilder, type IndicatorState } from 'openalgo-charts'
+import { CandleBuilder, type IndicatorState, OpenAlgoTradeFeed } from 'openalgo-charts'
 import { describe, expect, it, vi } from 'vitest'
 
 import { priceDp } from './format'
@@ -25,6 +25,7 @@ import {
   ORDER_COOLDOWN_MS,
   orderUnits,
   productOptionsFor,
+  queueAwareFetch,
   resolveTick,
   type SymbolView,
   sameIndicatorInstances,
@@ -862,9 +863,7 @@ describe('a chart with an armed alert stays awake when the tab is hidden', () =>
 
   it('does not decide visibility from the tab alone', () => {
     // The shape this replaces, which ignored every alert on the chart.
-    expect(source).not.toContain(
-      "this.data?.setVisible(document.visibilityState !== 'hidden')"
-    )
+    expect(source).not.toContain("this.data?.setVisible(document.visibilityState !== 'hidden')")
   })
 
   it('keeps the feed live while an alert is armed', () => {
@@ -888,5 +887,40 @@ describe('a chart with an armed alert stays awake when the tab is hidden', () =>
     // They are drawn, not watched. Nothing fires from a comparison, so keeping
     // one awake buys nothing.
     expect(source).toContain('this.comparisons?.setVisibleHost(visible)')
+  })
+})
+
+describe('a Semi-Auto queued order on the chart', () => {
+  it('is reported as queued, not as a reply without an orderid', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          status: 'success',
+          mode: 'semi_auto',
+          message: 'Order queued for approval in Action Center',
+        })
+      )
+    )
+    const page = {
+      tradingLocked: () => false,
+      tradeMode: () => 'live',
+      pollBook: () => {},
+      trade: new OpenAlgoTradeFeed({ baseUrl: '', apiKey: 'k', fetchImpl: queueAwareFetch }),
+    }
+    const order = {
+      symbol: 'BHEL',
+      exchange: 'NSE',
+      action: 'BUY',
+      quantity: 1,
+      product: 'MIS',
+      pricetype: 'MARKET',
+    } as const
+    await expect(TradingTerminal.prototype.placeTicket.call(page as never, order)).resolves.toEqual(
+      {
+        mode: 'semi_auto',
+      }
+    )
+    vi.unstubAllGlobals()
   })
 })

@@ -193,11 +193,7 @@ def _close(position) -> None:
     if not claim_position_for_settlement(position, position.quantity):
         db_session.rollback()
         return  # settled or changed elsewhere; still stale, so the next call looks again
-    before = position.accumulated_realized_pnl or Decimal("0")
     close_position_row(position, position.ltp or position.average_price, "replay pass ended")
-    position.today_realized_pnl = (position.today_realized_pnl or Decimal("0")) + (
-        position.accumulated_realized_pnl - before
-    )
     feed = (position.user_id, position.symbol, position.exchange)
     db_session.commit()
 
