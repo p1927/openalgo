@@ -4210,3 +4210,19 @@ def test_forgetting_a_broker_with_no_plan_removes_its_row(stores, environment):
     assert _forget(client, "fyers").status_code == 200
 
     assert keys_db.get_broker_keys("fyers") is None and keys_db.get_rate_plan("fyers") is None
+
+
+def test_the_default_broker_is_saved_to_env_and_listed(stores, environment, monkeypatch, tmp_path):
+    from blueprints import broker_config
+
+    env_file = tmp_path / "default.env"
+    env_file.write_text("A = 'b'\n")
+    monkeypatch.setattr(broker_config, "get_env_path", lambda: str(env_file))
+    monkeypatch.setenv("VALID_BROKERS", "zerodha,fyers")
+    monkeypatch.setenv("DEFAULT_BROKER", "")
+    client = _signed_in(_app())
+
+    assert client.put("/api/broker/default/nobroker").status_code == 404
+    assert client.put("/api/broker/default/fyers").status_code == 200
+    assert "DEFAULT_BROKER = 'fyers'" in env_file.read_text()
+    assert client.get("/api/broker/list").get_json()["data"]["default_broker"] == "fyers"

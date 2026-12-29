@@ -208,6 +208,13 @@ export default function BrokerConfig() {
   )
   const broker: BrokerEntry | undefined = brokers.find((b) => b.id === selected)
 
+  // With no `?broker=`, the default broker is preselected, once.
+  const [preselected, setPreselected] = useState(false)
+  if (!preselected && list.data) {
+    setPreselected(true)
+    if (!selected && list.data.default_broker) setSelected(list.data.default_broker)
+  }
+
   // A `?broker=` that names no broker selects nothing.
   useEffect(() => {
     if (list.data && selected && !list.data.brokers.some((b) => b.id === selected)) {
@@ -251,6 +258,20 @@ export default function BrokerConfig() {
       }
     } finally {
       setPlanSaving(false)
+    }
+  }
+
+  const chooseDefault = async (id: string) => {
+    setMessage(null)
+    setError(null)
+    try {
+      const text = await brokerConfigApi.setDefault(id)
+      if (selectedRef.current === id) setMessage(text)
+      await queryClient.invalidateQueries({ queryKey: ['broker-list'] })
+    } catch (e) {
+      if (selectedRef.current === id) {
+        setError(e instanceof Error ? e.message : 'The default broker was not saved. Try again.')
+      }
     }
   }
 
@@ -438,6 +459,11 @@ export default function BrokerConfig() {
                     </option>
                   ))}
                 </NativeSelect>
+                {list.data && brokers.length === 0 && (
+                  <p className="text-sm leading-5 text-destructive">
+                    No brokers available. Check VALID_BROKERS in .env.
+                  </p>
+                )}
               </div>
 
               {broker && (
@@ -449,6 +475,19 @@ export default function BrokerConfig() {
                       <Badge variant="secondary">Configured</Badge>
                     ) : (
                       <Badge variant="outline">Not Configured</Badge>
+                    )}
+                    {list.data?.default_broker === broker.id ? (
+                      <Badge variant="secondary">Default broker</Badge>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="link"
+                        size="sm"
+                        className="h-11 p-0 lg:h-auto"
+                        onClick={() => chooseDefault(broker.id)}
+                      >
+                        Set as default broker
+                      </Button>
                     )}
                   </div>
 

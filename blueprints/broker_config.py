@@ -22,6 +22,7 @@ app.
 """
 
 import functools
+import os
 import re
 
 from flask import Blueprint, jsonify, request, session
@@ -150,16 +151,24 @@ def list_brokers():
     env_name = env_broker(env_values)
     live = live_broker()
     saved = {row.broker: row for row in list_broker_keys()}
-    brokers = [_entry(b, env_values, env_name, live, saved) for b in enabled_brokers()]
+    enabled = enabled_brokers()
+    brokers = [_entry(b, env_values, env_name, live, saved) for b in enabled]
     return _ok(
         {
             "data": {
                 "logged_in": live,
+                "default_broker": _default_broker(env_name, enabled),
                 "switch_refusal": switch_refusal(live, session["user"]) if live else None,
                 "brokers": brokers,
             }
         }
     )
+
+
+def _default_broker(env_name, brokers):
+    """The broker the pages preselect: the trader's choice, else .env's, else the simulator."""
+    choices = (os.getenv("DEFAULT_BROKER", "").strip().lower(), env_name, "stock_simulator")
+    return next((b for b in choices if b in brokers), None)
 
 
 def _known_broker(broker):
@@ -187,6 +196,23 @@ def _under_commit_guard(view):
             return view(*args, **kwargs)
 
     return guarded
+
+
+@broker_config_bp.route("/default/<broker>", methods=["PUT"])
+@check_signed_in
+@limiter.limit(WRITE_RATE_LIMIT)
+def set_default_broker(broker):
+    """Remember the broker to preselect, as DEFAULT_BROKER in .env. No session changes."""
+    broker = _known_broker(broker)
+    if broker is None:
+        return _error("Choose a broker from the list.", 404)
+    try:
+        update_env_values(get_env_path(), {"DEFAULT_BROKER": broker})
+    except (OSError, ValueError):
+        logger.exception("Could not write DEFAULT_BROKER to .env")
+        return _error("The default broker was not saved. Check that .env can be written.", 500)
+    os.environ["DEFAULT_BROKER"] = broker
+    return _ok({"message": "Default broker saved."})
 
 
 @broker_config_bp.route("/credentials/<broker>", methods=["PUT"])

@@ -483,3 +483,38 @@ describe("The broker's setup guide", () => {
     expect(screen.queryByRole('link', { name: /How to get your/ })).toBeNull()
   })
 })
+
+describe('Broker Configuration default broker', () => {
+  it('preselects the default broker, and saves another as the default', async () => {
+    list = { ...list, default_broker: 'angel' }
+    serve({ status: 'success', message: 'Default broker saved.' })
+    renderPage()
+    expect(await select()).toHaveValue('angel')
+    fireEvent.change(await select(), { target: { value: 'zerodha' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Set as default broker' }))
+    expect(await screen.findByText('Default broker saved.')).toBeInTheDocument()
+    expect(calls).toContainEqual({
+      url: '/api/broker/default/zerodha',
+      method: 'PUT',
+      body: undefined,
+    })
+  })
+
+  it('shows why the default broker was not saved', async () => {
+    serve()
+    renderPage('zerodha')
+    await select()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        url === '/auth/csrf-token'
+          ? new Response(JSON.stringify({ csrf_token: 'tok' }))
+          : new Response(JSON.stringify({ status: 'error', message: 'Not writable.' }), {
+              status: 500,
+            })
+      )
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Set as default broker' }))
+    expect(await screen.findByText('Not writable.')).toBeInTheDocument()
+  })
+})

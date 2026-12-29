@@ -93,6 +93,8 @@ export interface BrokerEntry {
 export interface BrokerList {
   /** The broker logged in now, or null. */
   logged_in: string | null
+  /** The broker Broker Configuration preselects, or null. */
+  default_broker?: string | null
   /**
    * Why the logged-in broker's session cannot end for a switch now (Live
    * strategies or orders not yet settled), or null. The server refuses such
@@ -207,6 +209,15 @@ export const brokerConfigApi = {
       `/api/broker/rate-plan/${encodeURIComponent(id)}`,
       'PUT',
       { plan }
+    )
+    return body.message ?? 'Saved.'
+  },
+
+  /** Preselect this broker from now on. Returns the server's sentence. */
+  async setDefault(id: string): Promise<string> {
+    const body = await write<{ message?: string }>(
+      `/api/broker/default/${encodeURIComponent(id)}`,
+      'PUT'
     )
     return body.message ?? 'Saved.'
   },
