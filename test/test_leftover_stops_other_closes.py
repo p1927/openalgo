@@ -88,10 +88,34 @@ def test_a_smart_order_to_a_smaller_size_names_a_stop_larger_than_what_is_left(
         assert "more than the 50 left open" in response["warning"]
 
 
-def test_a_smart_order_that_grows_the_position_reads_no_books(books, monkeypatch):
+def test_a_smart_order_that_grows_the_position_names_nothing(books, monkeypatch):
     ok, response, _ = _smart(monkeypatch, "BUY", "150")
 
-    assert ok and "warning" not in response and not books
+    assert ok and "warning" not in response
+
+
+def _sent(books_rows, action, quantity):
+    """The broker's book row for the order the fake broker answers with ("1")."""
+    books_rows.append(
+        {"orderid": "1", "symbol": CE[0], "exchange": "NFO", "product": "NRML", "action": action,
+         "quantity": quantity, "pricetype": "MARKET", "order_status": "complete"}
+    )
+
+
+def test_a_smart_order_that_reverses_names_the_old_sides_stop(books, monkeypatch):
+    # long 75 to short 50: SELL 125, and the old SELL stop would add to the new short
+    rows = reduce_only._orders()
+    _sent(rows, "SELL", 125)
+    ok, response, _ = _smart(monkeypatch, "SELL", "-50")
+
+    assert ok and "order 9 (SELL 75 SL-M)" in response["warning"]
+
+
+def test_a_part_close_is_read_from_the_book_not_the_requests_action(books, monkeypatch):
+    _sent(reduce_only._orders(), "SELL", 25)
+    ok, response, _ = _smart(monkeypatch, "BUY", "50")
+
+    assert ok and "more than the 50 left open" in response["warning"]
 
 
 def test_part_close_counts_resting_orders_together_and_gtt_legs_once(books, monkeypatch):

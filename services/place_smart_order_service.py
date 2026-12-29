@@ -110,22 +110,29 @@ def validate_smart_order(order_data: dict[str, Any]) -> tuple[bool, str | None]:
 
 
 def _name_leftovers(response, order_data, api_key, auth_token, broker, analyze) -> None:
-    """Name what rests on a position this smart order closed or made smaller (D696)."""
+    """Name what rests on a position this smart order closed, made smaller or reversed (D696)."""
     try:
         target = float(order_data.get("position_size"))
     except (TypeError, ValueError):
         return
-    action = str(response.get("action") or order_data.get("action") or "").upper()
-    partial = {}
-    if target:
-        side = "SELL" if target > 0 else "BUY"
-        # ponytail: a live reply does not say which way it traded, so the request's action
-        # stands for it: an order that grew the position reads no books.
-        if action != side:
-            return
-        partial = {"side": side, "remaining": abs(target)}
+    from services.reduce_only_service import add_leftover_stops, sent_ids, sent_order
 
-    from services.reduce_only_service import add_leftover_stops
+    sent = sent_ids(response)
+    partial: dict[str, Any] = {"sent": sent}
+    if target:
+        side = "SELL" if target > 0 else "BUY"  # the side that closes what is left
+        action, quantity = str(response.get("action") or "").upper(), response.get("quantity")
+        if not action:  # a live reply does not say which way it traded: the order book does
+            action, quantity = sent_order(api_key, auth_token, broker, analyze, sent)
+        action = action or str(order_data.get("action") or "").upper()
+        if action == side:
+            partial.update(side=side, remaining=abs(target))
+        elif float(quantity or 0) > abs(target):
+            # More was traded than is now held, so the position was reversed: the old
+            # position's stops trade the way this order did and would add to the new one.
+            partial.update(side=action)
+        else:
+            return
 
     add_leftover_stops(
         response,

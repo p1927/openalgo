@@ -172,12 +172,26 @@ def _order_id(row: dict[str, Any]) -> str:
     return str(row.get("orderid") or "").strip()
 
 
-def _sent_ids(response: dict[str, Any]) -> frozenset[str]:
+def sent_ids(response: dict[str, Any]) -> frozenset[str]:
     """The order ids of the send that ``response`` answers."""
     rows = [response, *(response.get("results") or [])]
     ids = [r.get("orderid") for r in rows if isinstance(r, dict)]
     ids += response.get("orderids") or []
     return frozenset(str(i).strip() for i in ids if i)
+
+
+def sent_order(
+    api_key: str, auth_token: str, broker: str, analyze: bool, sent: frozenset[str]
+) -> tuple[str, float]:
+    """``(action, quantity)`` of the send ``sent`` as the order book shows it, or ``("", 0)``."""
+    try:
+        rows = [r for r in _orders(api_key, auth_token, broker, analyze) if _order_id(r) in sent]
+        if rows:
+            total = sum(_number(r.get("quantity"), "order quantity") for r in rows)
+            return _text(rows[0].get("action")), total
+    except Exception:
+        logger.exception("Order book not read for what a smart order sent")
+    return "", 0.0
 
 
 def _on_leg(row: dict[str, Any], key: tuple[str, str, str, str]) -> bool:
@@ -738,7 +752,7 @@ def send_reduce_only(
         need: dict[tuple[str, str, str, str], float] = {}
         for order in _without_unsent(orders, response):
             need[_leg_key(order)] = need.get(_leg_key(order), 0.0) + float(order["quantity"])
-        sent = _sent_ids(response)
+        sent = sent_ids(response)
         warning = ""
         rows = response.get("results") or []
         for key, quantity in need.items():
