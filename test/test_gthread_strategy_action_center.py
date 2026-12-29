@@ -508,3 +508,19 @@ def test_an_unfilled_far_expiry_hedge_holds_a_near_expiry_short(client, broker, 
 
     assert action_center_db.get_pending_order_by_id(sell).status == "pending"
     assert action_center_db.get_pending_order_by_id(exit_buy).status == "approved"  # a buy is never held
+
+
+def test_approve_all_says_why_an_order_failed(client, broker, monkeypatch):
+    """The page shows only ``message``: a broker's refusal must not read as a bare count."""
+    import services.place_order_service as place_order_service
+
+    order_id = _pending(symbol="SBIN")
+    monkeypatch.setattr(
+        place_order_service,
+        "place_order",
+        lambda *a, **k: (False, {"status": "error", "message": "Insufficient funds"}, 400),
+    )
+
+    body = client.post("/action-center/approve-all").get_json()
+
+    assert f"Order {order_id}: Insufficient funds" in body["message"]

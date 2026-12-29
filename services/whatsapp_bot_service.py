@@ -107,7 +107,7 @@ from database.whatsapp_db import (
 )
 from services import whatsapp_logout_notice as logout_notice
 from utils.db_sessions import remove_all_scoped_sessions
-from utils.logging import get_logger
+from utils.logging import get_logger, redact_outbound
 from utils.shared_executors import get_executor
 from utils.shutdown import register_shutdown_hook
 
@@ -1417,6 +1417,8 @@ class WhatsAppBotService:
     ) -> dict[str, Any]:
         """The real wars.send dispatcher. Must only run on `_bot_thread`."""
         report: dict[str, Any] = {"sent": [], "failed": [], "skipped": 0}
+        # Before the echo record below, which has to hold the words that were sent.
+        text, caption = (s and redact_outbound(s) for s in (text, caption))
 
         recipients = self._resolve_recipients(to)
         if not recipients:

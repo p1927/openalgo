@@ -164,7 +164,7 @@ def test_a_withheld_sell_is_not_counted_as_an_exit_on_its_way(monkeypatch):
     monkeypatch.setattr(reduce_only, "_positions", lambda *a: positions)
     monkeypatch.setattr(reduce_only, "get_analyze_mode", lambda: False)
     # A "still resting" warning for a position that was not closed would get its stop cancelled.
-    monkeypatch.setattr(reduce_only, "leftover_stops", lambda *a: f" resting on {a[-3]}")
+    monkeypatch.setattr(reduce_only, "leftover_stops", lambda *a, **k: f" resting on {a[-3]}")
 
     def send(paper_only):  # the buy-back rests, so the basket withholds the sell
         return (

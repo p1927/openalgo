@@ -104,6 +104,14 @@ def _flatten_execution_results(results: Any) -> list[dict[str, Any]]:
     return flattened
 
 
+def _leg_order_ids(result: dict[str, Any]) -> list[str]:
+    """Every order id of a leg. A freeze-sliced one has several (``orderids``), partly sent included."""
+    ids = result.get("orderids") or (
+        [result.get("orderid")] if result.get("status") == "success" else []
+    )
+    return [str(order_id) for order_id in ids if order_id]
+
+
 def _summarize_order_ids(order_ids: list[str]) -> str:
     """Fit one or more broker order IDs into the Action Center DB column."""
     combined = ",".join(order_ids)
@@ -412,11 +420,7 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                 # A leg whose reply was lost may be at the broker: never "no_orders", never "partial"
                 # (which reads a leg without an order id as not sent).
                 lost = any(result.get("outcome_unknown") for result in leaf_results)
-                order_ids = [
-                    str(result["orderid"])
-                    for result in leaf_results
-                    if result.get("status") == "success" and result.get("orderid")
-                ]
+                order_ids = [order_id for result in leaf_results for order_id in _leg_order_ids(result)]
 
                 if not order_ids:
                     # Every basket leg was refused: what a direct basket order reports as

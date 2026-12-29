@@ -35,7 +35,7 @@ from typing import Any
 
 from database.settings_db import analyze_mode_pinned, get_analyze_mode
 from utils.constants import CRYPTO_EXCHANGES
-from utils.freeze_slices import exit_slices, send_exit_slices
+from utils.freeze_slices import exit_slices, partly_sent, send_exit_slices
 from utils.logging import get_logger
 from utils.order_outcome import send_order
 from utils.sandbox_routing import has_own_paper_venue
@@ -170,6 +170,14 @@ def _held(rows: list[dict[str, Any]], symbol: str, exchange: str, product: str) 
 
 def _order_id(row: dict[str, Any]) -> str:
     return str(row.get("orderid") or "").strip()
+
+
+def _sent_ids(response: dict[str, Any]) -> frozenset[str]:
+    """The order ids of the send that ``response`` answers."""
+    rows = [response, *(response.get("results") or [])]
+    ids = [r.get("orderid") for r in rows if isinstance(r, dict)]
+    ids += response.get("orderids") or []
+    return frozenset(str(i).strip() for i in ids if i)
 
 
 def _on_leg(row: dict[str, Any], key: tuple[str, str, str, str]) -> bool:
@@ -356,12 +364,21 @@ def leftover_stops(
     exchange: str,
     product: str,
     legs: list[tuple[str, str, str]] | None = None,
+    side: str = "",
+    remaining: float | None = None,
+    sent: frozenset[str] = frozenset(),
+    partial: bool = False,
 ) -> str:
-    """What still rests on a position that was just closed in full, or "": unfinished LIMIT/SL
+    """What still rests on a position that was just closed, or "": unfinished LIMIT/SL
     orders and active GTTs, which would open a new position when they fill. Nothing is
     cancelled, and a book that cannot be read is said so, never passed as clean.
     An empty ``symbol`` means every position was closed: everything resting is named.
-    ``legs`` names several closed (symbol, exchange, product) at once, from one read."""
+    ``legs`` names several closed (symbol, exchange, product) at once, from one read.
+
+    A partial close gives ``remaining``, what is left open, and ``side``, the side that closes
+    it: that side's resting orders are named only when together they are larger than what
+    is left. ``sent`` are the ids of the close itself, which is not a leftover. ``partial``:
+    a sliced close of which only some may have gone."""
     keys = [
         (_text(s), _text(e), _text(p or "MIS"))
         for s, e, p in (legs if legs is not None else [(symbol, exchange, product)])
@@ -371,14 +388,19 @@ def leftover_stops(
         return ""
     one = keys[0][0] if len({k[0] for k in keys}) == 1 else ""
     named, unread = [], []
+    resting = 0.0  # what the named ones may still trade
     try:
         for row in _orders(api_key, auth_token, broker, analyze):
             if (
                 _text(row.get("order_status")).lower() in _DONE
                 or _text(row.get("pricetype")) == "MARKET"
                 or (keys and not any(_on_leg(row, (*k, _text(row.get("action")))) for k in keys))
+                or (side and _text(row.get("action")) != side)
+                or _order_id(row) in sent
             ):
                 continue
+            if remaining is not None:
+                resting += _pending(row)
             on = "" if one else f"{_text(row.get('symbol'))} "
             named.append(
                 f"order {_order_id(row)} ({on}{_text(row.get('action'))} {_pending(row):g} "
@@ -405,12 +427,16 @@ def leftover_stops(
             ]
             if _text(gtt.get("status")) != "ACTIVE" or (keys and not on_keys):
                 continue
-            sides = [
-                f"{_text(leg.get('action'))} {leg.get('quantity')}"
+            on_legs = [
+                leg
                 for leg in gtt.get("legs") or []
-                if not keys or _text(leg.get("product")) in ("", *(k[2] for k in on_keys))
+                if (not keys or _text(leg.get("product")) in ("", *(k[2] for k in on_keys)))
+                and (not side or _text(leg.get("action")) == side)
             ]
+            sides = [f"{_text(leg.get('action'))} {leg.get('quantity')}" for leg in on_legs]
             if sides:
+                if remaining is not None:  # a GTT's legs are alternatives: one of them fires
+                    resting += max(_number(leg.get("quantity"), "GTT quantity") for leg in on_legs)
                 on = "" if one else f"{_text(gtt.get('symbol'))} "
                 named.append(f"GTT {gtt.get('trigger_id')} ({on}{' or '.join(sides)})")
     except Exception:
@@ -418,19 +444,51 @@ def leftover_stops(
         unread.append("GTT book")
 
     text = ""
+    if remaining is not None and resting <= remaining + 1e-9:  # they fit what is left
+        named = []
     if named:
         # A long book must still fit one Telegram message and a toast.
         if len(named) > MAX_NAMED_STOPS:
             more = len(named) - MAX_NAMED_STOPS
             named[MAX_NAMED_STOPS:] = [f"and {more} more in the Order Book and GTT tab"]
-        text = (
-            f" Still resting{f' on {one}' if one else ''}: {', '.join(named)}. Nothing was "
-            "cancelled, and it can open a new position when it fills: cancel it if it belonged "
-            f"to {'this position' if one else 'a closed position'}."
-        )
+        if remaining is not None:
+            advice = (
+                f". That is more than the {remaining:g} left open after this close. Nothing was "
+                "cancelled or changed, and the excess can open a new position when it fills: "
+                "lower the quantity to what is left."
+            )
+        elif partial:  # how much of a sliced exit went is unknown
+            advice = (
+                ". Nothing was cancelled. Part of this position may be closed, so it can be for "
+                "more than is left and open the opposite position: change it to what is left."
+            )
+        else:
+            advice = (
+                ". Nothing was cancelled, and it can open a new position when it fills: cancel it "
+                f"if it belonged to {'this position' if one else 'a closed position'}."
+            )
+        text = f" Still resting{f' on {one}' if one else ''}: {', '.join(named)}{advice}"
     if unread:
         text += f" The {' and '.join(unread)} could not be read: check for a resting stop."
     return text
+
+
+def name_stops_after_partial(
+    response: Any, api_key: str | None, auth_token: str, broker: str, analyze: bool,
+    order: dict[str, Any],
+) -> None:
+    """A sliced exit of which only some may have gone leaves stops sized for the whole position.
+
+    Added to ``message``: it is what every caller shows for a failure (D696)."""
+    if not partly_sent(response):
+        return
+    warning = leftover_stops(
+        api_key, auth_token, broker, analyze,
+        order.get("symbol", ""), order.get("exchange", ""), order.get("product", ""),
+        partial=True,
+    )
+    if warning:
+        response["message"] = f"{str(response.get('message')).rstrip('.')}.{warning}"
 
 
 def add_leftover_stops(
@@ -443,10 +501,12 @@ def add_leftover_stops(
     exchange: str = "",
     product: str = "",
     legs: list[tuple[str, str, str]] | None = None,
+    **partial: Any,
 ) -> None:
-    """Name the stops, targets and GTTs a close left resting, in ``warning`` (D696)."""
+    """Name the stops, targets and GTTs a close left resting, in ``warning`` (D696).
+    ``partial``: ``side``, ``remaining``, ``sent`` of :func:`leftover_stops`."""
     warning = leftover_stops(
-        api_key, auth_token, broker, analyze, symbol, exchange, product, legs=legs
+        api_key, auth_token, broker, analyze, symbol, exchange, product, legs=legs, **partial
     )
     if warning:
         response["warning"] = warning.strip()
@@ -635,8 +695,8 @@ def send_reduce_only(
     """``(refusal, None)`` when not provably reduce-only and nothing was sent, else
     ``(None, send(analyze))``. One lock covers the check and the send.
 
-    A leg closed in full with a stop or target still resting on it puts ``warning`` in the
-    response (:func:`leftover_stops`).
+    A leg closed with a stop or target still resting on it puts ``warning`` in the response
+    (:func:`leftover_stops`): after a part close, only one larger than what is left.
 
     ``analyze`` is the venue the orders were measured against. When it is the sandbox, ``send``
     must refuse the live pipe: a mode switched in between would send a real order sized against
@@ -677,11 +737,14 @@ def send_reduce_only(
         need: dict[tuple[str, str, str, str], float] = {}
         for order in _without_unsent(orders, response):
             need[_leg_key(order)] = need.get(_leg_key(order), 0.0) + float(order["quantity"])
-        warning = "".join(
-            leftover_stops(api_key, auth_token, broker, analyze, *key[:3])
-            for key, quantity in need.items()
-            if quantity >= measured[key][0] - 1e-9
-        )
+        sent = _sent_ids(response)
+        warning = ""
+        for key, quantity in need.items():
+            left = measured[key][0] - quantity
+            partial = {"side": key[3], "remaining": left} if left > 1e-9 else {}
+            warning += leftover_stops(
+                api_key, auth_token, broker, analyze, *key[:3], sent=sent, **partial
+            )
         if warning:
             response["warning"] = warning.strip()
     return None, result
@@ -748,9 +811,11 @@ def send_freeze_safe(
             return send_order(broker_module, order_data, auth_token)
         attempted, accepted, send = _send_slices(broker_module, order_data, auth_token, sizes)
         try:
-            return send()
+            answer = send()
         finally:
             proof.sliced.append((order_data, attempted, accepted))
+        name_stops_after_partial(answer[1], api_key, auth_token, broker, False, order_data)
+        return answer
 
     from database.auth_db import get_username_by_apikey
 
@@ -765,9 +830,11 @@ def send_freeze_safe(
         if not reason:
             attempted, accepted, send = _send_slices(broker_module, order_data, auth_token, sizes)
             try:
-                return send()
+                answer = send()
             finally:
                 note_sent(user_id, attempted, {"results": accepted}, measured, False)
+            name_stops_after_partial(answer[1], api_key, auth_token, broker, False, order_data)
+            return answer
     logger.info(f"{order_data.get('symbol')}: above the freeze quantity, not sliced: {reason}")
     return send_order(broker_module, order_data, auth_token)
 

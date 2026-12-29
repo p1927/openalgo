@@ -240,6 +240,28 @@ def redact_text(text: str) -> str:
     return text
 
 
+#: The fields of a chat app's payload a person reads. Ids, tokens of buttons and URLs stay as they are.
+_OUTBOUND_TEXT_KEYS = frozenset({"text", "caption", "content", "description", "alt_txt"})
+
+
+def redact_outbound(payload):
+    """A chat message, or a chat app's API payload, with credentials masked in what a person
+    reads. Each transport calls it where it hands the message to the chat app, once: a
+    second pass would double the closing bracket of a mask."""
+    if isinstance(payload, str):
+        return redact_text(payload)
+    if isinstance(payload, list):
+        return [redact_outbound(item) if isinstance(item, (dict, list)) else item for item in payload]
+    if not isinstance(payload, dict):
+        return payload
+    return {
+        key: redact_outbound(value)
+        if isinstance(value, (dict, list)) or (key in _OUTBOUND_TEXT_KEYS and isinstance(value, str))
+        else value
+        for key, value in payload.items()
+    }
+
+
 _ERROR_PROSE_KEYS = frozenset({"message", "detail", "reason", "text"})
 #: An object whose ``status``/``type``/``level``... says it failed: event payloads are shaped this way.
 _FAILED_KEYS = ("status", "type", "level", "severity")
