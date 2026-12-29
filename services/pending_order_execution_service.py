@@ -249,6 +249,9 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
 
             elif isinstance(response_data.get("results"), list):
                 leaf_results = _flatten_execution_results(response_data["results"])
+                # A leg whose reply was lost may be at the broker: never "no_orders", never "partial"
+                # (which reads a leg without an order id as not sent).
+                lost = any(result.get("outcome_unknown") for result in leaf_results)
                 order_ids = [
                     str(result["orderid"])
                     for result in leaf_results
@@ -256,17 +259,18 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                 ]
 
                 if not order_ids:
-                    # Every basket leg was answered with an error: what a direct basket order
-                    # reports as "nothing placed".
+                    # Every basket leg was refused: what a direct basket order reports as
+                    # "nothing placed".
+                    refused = api_type == "basketorder" and not lost
                     update_broker_status(
-                        pending_order_id,
-                        None,
-                        "no_orders" if api_type == "basketorder" else "rejected",
+                        pending_order_id, None, "no_orders" if refused else "rejected"
                     )
                     response_data = {
                         **response_data,
                         "status": "error",
-                        "message": "No child orders were submitted successfully",
+                        "message": "Order outcome unknown: check the order book before sending again"
+                        if lost
+                        else "No child orders were submitted successfully",
                     }
                     return False, response_data, 502
 
@@ -275,7 +279,7 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                     for result in leaf_results
                 )
                 broker_order_id = _summarize_order_ids(order_ids)
-                broker_status = "partial" if has_failures else "open"
+                broker_status = "rejected" if lost else "partial" if has_failures else "open"
                 update_broker_status(pending_order_id, broker_order_id, broker_status)
                 response_data["broker_order_id"] = broker_order_id
                 response_data["broker_order_ids"] = order_ids
