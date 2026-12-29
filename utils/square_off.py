@@ -13,7 +13,7 @@ def option_group(symbol: str, exchange: str) -> tuple[str, str, str] | None:
 
 
 def hedge_held_message(symbol: str) -> str:
-    """For a close-all that kept a long (Trade D741)."""
+    """For a close-all that kept a long (Trade D743)."""
     return f"{symbol}: not sold, a short it covers is not yet bought back. Buy the short back first"
 
 

@@ -968,7 +968,7 @@ def close_all():
         return not bought_back[group]
 
     left_out = [leg.symbol for leg in closes.left_out]
-    # Buy-backs first (Trade D714), and no hedge is sold over a short still open (D741).
+    # Buy-backs first (Trade D714), and no hedge is sold over a short still open (D743).
     for leg, netqty in SquareOff(open_legs, lambda o: o[1], lambda o: o[0].exchange):
         if netqty > 0 and short_still_open(leg):
             results.append(

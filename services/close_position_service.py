@@ -22,7 +22,7 @@ CLOSE_ALL_UNDER_WAY = (
     "A Close All is already under way for this account. Nothing was sent. "
     "Check your positions before pressing it again."
 )
-# Fork (Trade D741): one Close All in flight per account. Two read the same book and each sends every exit.
+# Fork (Trade D743): one Close All in flight per account. Two read the same book and each sends every exit.
 # ponytail: keyed by broker (one account per broker login) and held in this process (gunicorn has one worker).
 # A second press after the first returned but before the book moved is not caught.
 _closing_all: dict[str, threading.Lock] = {}
@@ -90,7 +90,7 @@ def _name_stops_after_failure(
 def _close_one(
     position_data: dict[str, Any], auth_token: str, broker: str, original_data: dict[str, Any], analyze: bool
 ) -> tuple[bool, dict[str, Any], int]:
-    """Fork (Trade D741): a live close that names a symbol closes only that position, through the smart order
+    """Fork (Trade D743): a live close that names a symbol closes only that position, through the smart order
     with position_size 0, as the UI's Exit does. The plugins' close_all_positions ignores the name."""
     symbol = position_data.get("symbol")
     exchange = position_data.get("exchange")
@@ -154,7 +154,7 @@ def close_position_with_auth(
     # Alpaca US: analyze mode means its own paper account, not the sandbox
     analyze = get_analyze_mode()
 
-    # A close of one position does not sell the long that covers a held short (D723, D741).
+    # A close of one position does not sell the long that covers a held short (D723, D743).
     if position_data.get("symbol"):
         held = hedge_uncovered_by(
             position_data["symbol"],

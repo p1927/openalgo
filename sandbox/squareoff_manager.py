@@ -358,7 +358,7 @@ class SquareOffManager:
         success_count = 0
         failed = set()
 
-        # Buy-backs first (Trade D714), and no hedge is sold over a short still open (D741): the long is
+        # Buy-backs first (Trade D714), and no hedge is sold over a short still open (D743): the long is
         # due again at the next check, once the buy-back shows filled.
         for position in SquareOff(positions, lambda p: p.quantity, lambda p: p.exchange):
             try:

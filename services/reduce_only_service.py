@@ -517,7 +517,7 @@ def add_leftover_stops(
 def hedge_uncovered_by(
     symbol: str, exchange: str, product: str, api_key: str | None, auth_token: str, broker: str, analyze: bool
 ) -> str | None:
-    """Why closing this one position would sell a long that covers a held short, or None (Trade D741, counted
+    """Why closing this one position would sell a long that covers a held short, or None (Trade D743, counted
     over the account's position book as D703 counts it). An unreadable book holds. Never holds a buy-back."""
     symbol, exchange, product = _text(symbol), _text(exchange), _text(product or "MIS")
     if option_group(symbol, exchange) is None:

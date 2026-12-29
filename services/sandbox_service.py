@@ -394,7 +394,7 @@ def sandbox_close_position(
             closed_count = 0
             failed: list[str] = []
 
-            # Buy-backs first (Trade D714), and no hedge is sold over a short still open (D741).
+            # Buy-backs first (Trade D714), and no hedge is sold over a short still open (D743).
             for pos in SquareOff(positions, lambda p: p.get("quantity"), lambda p: p.get("exchange")):
                 pos_symbol = pos.get("symbol")
                 pos_exchange = pos.get("exchange")

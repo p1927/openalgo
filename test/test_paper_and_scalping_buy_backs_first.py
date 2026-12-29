@@ -1,6 +1,6 @@
 """Paper Close All, the MIS square-off and Scalping's Close All buy shorts back first (Trade D714).
 
-A long that covers a short whose buy-back was refused or has not filled stays (D741); every other position is
+A long that covers a short whose buy-back was refused or has not filled stays (D743); every other position is
 still sent, whatever becomes of the one before it.
 """
 
