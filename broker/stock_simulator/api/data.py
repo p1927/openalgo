@@ -27,6 +27,16 @@ _INTRADAY_MINUTES: dict[str, int] = {
 }
 
 
+def _epoch_seconds(value: Any) -> Any:
+    """A history timestamp as OpenAlgo's epoch seconds; a naive time or bare date is IST."""
+    if not isinstance(value, str):
+        return value
+    stamp = pd.Timestamp(value)
+    if stamp.tzinfo is None:
+        stamp = stamp.tz_localize("Asia/Kolkata")
+    return int(stamp.timestamp())
+
+
 class BrokerData:
     timeframe_map = {
         "1m": "1minute",
@@ -124,6 +134,7 @@ class BrokerData:
                 rows = result["data"]
                 if rows:
                     df = pd.DataFrame(rows)
+                    df["timestamp"] = df["timestamp"].map(_epoch_seconds)
                     if "oi" not in df.columns:
                         df["oi"] = 0
                     return df
@@ -193,6 +204,7 @@ class BrokerData:
         if not rows:
             return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume", "oi"])
         df = pd.DataFrame(rows)
+        df["timestamp"] = df["timestamp"].map(_epoch_seconds)
         if "oi" not in df.columns:
             df["oi"] = 0
         return df
@@ -315,7 +327,9 @@ class BrokerData:
             return []
 
         if bar_minutes > 1:
-            bucket = day_frame["ts_ist"].dt.floor(f"{bar_minutes}min")
+            from trade_integrations.stock_simulator.options.replay_store import session_bucket
+
+            bucket = session_bucket(day_frame["ts_ist"], bar_minutes)
             day_frame = (
                 day_frame.assign(bucket=bucket)
                 .groupby(["day", "bucket"], as_index=False)
@@ -325,7 +339,7 @@ class BrokerData:
                     low=("low", "min"),
                     close=("close", "last"),
                     volume=("volume", "sum"),
-                    ts_ist=("ts_ist", "last"),
+                    ts_ist=("bucket", "first"),  # a candle is stamped with its start
                 )
             )
 
