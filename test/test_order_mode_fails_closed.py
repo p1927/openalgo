@@ -318,6 +318,7 @@ def live_session(monkeypatch):
             raising=False,
         )
     monkeypatch.setattr(order_router_service, "emit_from_any_thread", lambda *_a, **_k: None)
+    monkeypatch.setattr(order_router_service, "get_analyze_mode", lambda: False)
     monkeypatch.setattr(
         place_options_order_service,
         "get_option_symbol",
