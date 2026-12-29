@@ -1,4 +1,4 @@
-"""What OpenAlgo lists of the simulator's master contract at the sim instant (Trade D614).
+"""What OpenAlgo lists of the simulator's master contract at the sim instant (Trade D616).
 
 ``symtoken`` holds every contract of the replay window so symbol lookups work on any of its days; a search,
 a strike list or a download shows a contract only from its first recorded bar. Only the simulator's own rows

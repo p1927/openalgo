@@ -1,4 +1,4 @@
-"""The simulator's contracts are listed only from their first recorded bar (Trade D614)."""
+"""The simulator's contracts are listed only from their first recorded bar (Trade D616)."""
 
 from __future__ import annotations
 
