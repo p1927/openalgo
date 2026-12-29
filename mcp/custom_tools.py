@@ -2221,12 +2221,6 @@ def register(mcpserver):
         if _tool_name in mcpserver.TOOL_META:
             setattr(mcpserver, _tool_name, _tool_fn)
 
-    # mcpserver.py's own get_quote/get_multi_quotes/get_option_chain call these
-    # helpers directly (not through this module), so they must exist on the
-    # mcpserver module object too. register() runs before mcpserver.py's
-    # _finalize_registry() and before any @mcp.tool() is actually invoked, so
-    # this injection is always in place before these names are ever called.
-    # See .claude/backlog/items/2026-08-31-mcp-quote-optionchain-nameerror-undefined-helpers.md
-    mcpserver._ensure_trade_stack_import = _ensure_trade_stack_import
-    mcpserver._chain_snapshot_via_hub_channel = _chain_snapshot_via_hub_channel
-    mcpserver._normalize_openalgo_expiry = _normalize_openalgo_expiry
+    # mcpserver.py's own get_quote/get_multi_quotes/get_option_chain call these three; it binds
+    # them from this return value, so the names exist there for a reader and for ruff F821.
+    return _ensure_trade_stack_import, _chain_snapshot_via_hub_channel, _normalize_openalgo_expiry
