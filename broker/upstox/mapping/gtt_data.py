@@ -402,17 +402,20 @@ def map_gtt_book(gtt_data):
 
         legs = []
         for rule in shown:
-            legs.append(
-                {
-                    "action": (rule.get("transaction_type") or "").upper(),
-                    "quantity": quantity,
-                    # Upstox GTT has no separate limit price - the child order
-                    # is placed at the rule's trigger price.
-                    "price": float(rule.get("trigger_price") or 0),
-                    "pricetype": "LIMIT",
-                    "product": product,
-                }
-            )
+            leg = {
+                "action": (rule.get("transaction_type") or "").upper(),
+                "quantity": quantity,
+                # Upstox GTT has no separate limit price - the child order
+                # is placed at the rule's trigger price.
+                "price": float(rule.get("trigger_price") or 0),
+                "pricetype": "LIMIT",
+                "product": product,
+            }
+            # The GTT tab keeps a single trigger on its side only if told it.
+            side = (rule.get("trigger_type") or "").upper()
+            if side in ("ABOVE", "BELOW"):
+                leg["direction"] = side.lower()
+            legs.append(leg)
 
         normalised.append(
             {

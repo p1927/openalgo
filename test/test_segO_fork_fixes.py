@@ -154,10 +154,10 @@ def _toy_search():
     return search, templates, prices, np.zeros_like(prices), ctx
 
 
-def test_exhaustive_search_yields_to_the_hub_regularly(monkeypatch):
+def test_exhaustive_search_yields_to_the_hub_regularly(monkeypatch, module_sleep):
     search, templates, prices, target, ctx = _toy_search()
     yields = []
-    monkeypatch.setattr(search.time, "sleep", yields.append)
+    module_sleep(search, yields.append)
     monkeypatch.setattr(search, "_scored", 0)
 
     out = search._exhaustive(templates, 3, prices, target, ctx)
@@ -167,10 +167,10 @@ def test_exhaustive_search_yields_to_the_hub_regularly(monkeypatch):
     assert len(yields) == 4960 // search._YIELD_EVERY
 
 
-def test_greedy_search_yields_too(monkeypatch):
+def test_greedy_search_yields_too(monkeypatch, module_sleep):
     search, templates, prices, target, ctx = _toy_search()
     yields = []
-    monkeypatch.setattr(search.time, "sleep", yields.append)
+    module_sleep(search, yields.append)
     monkeypatch.setattr(search, "_scored", 0)
     monkeypatch.setattr(search, "_YIELD_EVERY", 16)
 
@@ -179,9 +179,9 @@ def test_greedy_search_yields_too(monkeypatch):
     assert len(yields) >= 1
 
 
-def test_yielding_does_not_change_the_result(monkeypatch):
+def test_yielding_does_not_change_the_result(monkeypatch, module_sleep):
     search, templates, prices, target, ctx = _toy_search()
-    monkeypatch.setattr(search.time, "sleep", lambda _s: None)
+    module_sleep(search, lambda _s: None)
     plain = search._exhaustive(templates, 2, prices, target, ctx)
     monkeypatch.setattr(search, "_YIELD_EVERY", 1)
     eager = search._exhaustive(templates, 2, prices, target, ctx)

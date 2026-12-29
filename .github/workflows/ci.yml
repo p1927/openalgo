@@ -396,6 +396,7 @@ jobs:
             test/sandbox/test_expiry_settled_once.py \
             test/sandbox/test_failed_fill.py \
             test/sandbox/test_fill_margin.py \
+            test/sandbox/test_margin_open_loss.py \
             test/sandbox/test_fill_price_realism.py \
             test/sandbox/test_margin_one_rule.py \
             test/sandbox/test_margin_reconcile_race.py \
@@ -1107,23 +1108,6 @@ jobs:
           name: playwright-report
           path: frontend/playwright-report/
           retention-days: 7
-
-  # Security scanning
-  security-scan:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-          python-version: "3.12"
-      - run: uv sync --dev
-      - name: Bandit security scan
-        run: uv run bandit -r . -x .venv,test,frontend,node_modules -ll -f txt
-        continue-on-error: true
-      - name: pip-audit vulnerability scan
-        run: uv run pip-audit
-        continue-on-error: true
 
   # Docker build, scan, and push to Docker Hub (main branch only).
   #

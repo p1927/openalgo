@@ -40,9 +40,15 @@ def delete_matching_symtoken_rows(keys: list[tuple[str, str]]) -> None:
     # Coarse pre-filter on indexed columns (exchange, symbol), then exact
     # (symbol, exchange) match in Python -- avoids one DELETE per row while
     # still only touching rows this rebuild actually owns.
-    candidates = SymToken.query.filter(
-        SymToken.exchange.in_(exchanges), SymToken.symbol.in_(symbols)
-    ).all()
+    # In slices: SQLite binds at most 32766 variables a statement, and a wide option chain has more symbols.
+    symbol_list, step = sorted(symbols), 10_000
+    candidates = [
+        row
+        for i in range(0, len(symbol_list), step)
+        for row in SymToken.query.filter(
+            SymToken.exchange.in_(exchanges), SymToken.symbol.in_(symbol_list[i : i + step])
+        ).all()
+    ]
     key_set = set(keys)
     to_delete_ids = [row.id for row in candidates if (row.symbol, row.exchange) in key_set]
     other_rows = len(candidates) - len(to_delete_ids)
@@ -50,8 +56,8 @@ def delete_matching_symtoken_rows(keys: list[tuple[str, str]]) -> None:
         f"Deleting {own} simulator and {len(to_delete_ids)} same-key symtoken rows before "
         f"rebuild (leaving {other_rows} other rows untouched)"
     )
-    if to_delete_ids:
-        SymToken.query.filter(SymToken.id.in_(to_delete_ids)).delete(synchronize_session=False)
+    for i in range(0, len(to_delete_ids), step):
+        SymToken.query.filter(SymToken.id.in_(to_delete_ids[i : i + step])).delete(synchronize_session=False)
     db_session.commit()
 
 

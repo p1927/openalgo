@@ -143,6 +143,7 @@ export interface GttLeg {
   pricetype: string // usually "LIMIT"
   product: string // "MIS" | "NRML" | "CNC"
   triggered_order_id?: string | null // the order this leg placed when it fired (sandbox)
+  direction?: 'above' | 'below' // which side the trigger sits on (sandbox)
 }
 
 export type GttStatus =
