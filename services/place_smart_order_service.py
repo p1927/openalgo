@@ -109,6 +109,29 @@ def validate_smart_order(order_data: dict[str, Any]) -> tuple[bool, str | None]:
     return True, None
 
 
+def _closes_position(order_data: dict[str, Any]) -> bool:
+    """A smart order to size 0 is a full close."""
+    try:
+        return float(order_data.get("position_size")) == 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _name_leftovers(response, order_data, api_key, auth_token, broker, analyze) -> None:
+    from services.reduce_only_service import add_leftover_stops
+
+    add_leftover_stops(
+        response,
+        api_key,
+        auth_token,
+        broker,
+        analyze,
+        order_data.get("symbol", ""),
+        order_data.get("exchange", ""),
+        order_data.get("product", ""),
+    )
+
+
 def place_smart_order_with_auth(
     order_data: dict[str, Any],
     auth_token: str,
@@ -198,6 +221,8 @@ def place_smart_order_with_auth(
                 request_data=analyzer_request, response_data=response_data,
                 api_key=api_key,
             ))
+            if success and _closes_position(order_data):
+                _name_leftovers(response_data, order_data, api_key, auth_token, broker, analyze)
 
         return success, response_data, status_code
 
@@ -298,6 +323,8 @@ def place_smart_order_with_auth(
         return False, error_response, 502 if unanswered else 500
 
     if res and res.status == 200 and not refused:
+        if _closes_position(order_data):
+            _name_leftovers(order_response_data, order_data, api_key, auth_token, broker, analyze)
         return True, order_response_data, 200
     else:
         message = (

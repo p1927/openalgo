@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { API_BASE_URL } from '@/api/basePath'
+import { useBrokerStore } from '@/stores/brokerStore'
 
 export interface SimulatorClock {
   replay_date?: string
@@ -20,6 +21,7 @@ export interface SimulatorStatus {
   week_dates?: string[]
   data_watermark?: string | null
   active_expiry?: string | null
+  listing_window?: { replay_date?: string | null } | null
 }
 
 interface UseSimulatorStatusOptions {
@@ -73,6 +75,28 @@ export function useSimulatorStatus(options: UseSimulatorStatusOptions = {}) {
   }, [enabled, pollMs])
 
   return { status, setStatus, available, error, clock: status?.clock ?? null }
+}
+
+/** Bumps when the replayed day moves to another one, so a page holding that day's expiry list
+ * loads it again. The first status seen is not a change, unless it was a stopped simulator: a page
+ * opened then holds no day's list, so the day that starts counts. */
+export function useReplayDayChanges(): number {
+  const enabled = useBrokerStore((s) => s.capabilities?.broker_name === 'stock_simulator')
+  const { status } = useSimulatorStatus({ pollMs: 5000, enabled })
+  const [changes, setChanges] = useState(0)
+  const seen = useRef('')
+  const day =
+    status?.mode === 'replay'
+      ? String(status.clock?.replay_date ?? '')
+      : status?.mode === 'off'
+        ? 'off'
+        : ''
+  useEffect(() => {
+    if (!day || (day === 'off' && seen.current)) return
+    if (day !== 'off' && seen.current && seen.current !== day) setChanges((n) => n + 1)
+    seen.current = day
+  }, [day])
+  return changes
 }
 
 /** `clock.sim_now` (ISO, IST) as epoch seconds, for feeding TradingTerminal's

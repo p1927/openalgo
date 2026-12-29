@@ -19,7 +19,7 @@ from utils.constants import INVALID_API_KEY
 from utils.db_sessions import session_cleanup
 from utils.device_auth.revocation_bus import DEVICE_REVOKE_TOPIC, DEVICE_SIGN_IN_OFF
 from utils.device_auth.scopes import READ_ACCOUNT, READ_MARKET
-from utils.logging import get_logger, highlight_url
+from utils.logging import get_logger, highlight_url, redact_frame
 
 from . import device_auth
 from .base_adapter import BaseBrokerWebSocketAdapter
@@ -2166,7 +2166,8 @@ class WebSocketProxy:
         if client_id in self.clients:
             websocket = self.clients[client_id]
             try:
-                await websocket.send(json.dumps(message))
+                # the one send path, so the one place error text is redacted
+                await websocket.send(redact_frame(json.dumps(message)))
             except websockets.exceptions.ConnectionClosed:
                 logger.info(f"Connection closed while sending message to client {client_id}")
 

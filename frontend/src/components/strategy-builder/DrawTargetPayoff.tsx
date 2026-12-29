@@ -630,7 +630,11 @@ export default function DrawTargetPayoff({
             {results.length} possibilit{results.length > 1 ? 'ies' : 'y'}, best match first
           </p>
           {results.map((result, index) => (
-            <div key={index} className="rounded-lg border bg-card p-3">
+            <div
+              // react-doctor-disable-next-line react-doctor/no-array-index-as-key -- a search's results are replaced whole and drawn in rank order, rows hold no state, and the applying row is tracked by the same position
+              key={index}
+              className="rounded-lg border bg-card p-3"
+            >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 space-y-1">
                   {index === 0 && (

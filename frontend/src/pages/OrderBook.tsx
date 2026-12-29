@@ -1051,7 +1051,18 @@ export default function OrderBook() {
             >
               Cancel
             </Button>
-            <Button className="max-md:h-11" onClick={handleModifyOrder}>
+            {/* An emptied box reads 0, which the server ignores while still answering success. */}
+            <Button
+              className="max-md:h-11"
+              onClick={handleModifyOrder}
+              disabled={
+                !(modifyForm.quantity > 0) ||
+                ((modifyForm.pricetype === 'LIMIT' || modifyForm.pricetype === 'SL') &&
+                  !(modifyForm.price > 0)) ||
+                ((modifyForm.pricetype === 'SL' || modifyForm.pricetype === 'SL-M') &&
+                  !(modifyForm.trigger_price > 0))
+              }
+            >
               Modify Order
             </Button>
           </DialogFooter>

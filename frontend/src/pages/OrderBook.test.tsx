@@ -246,3 +246,21 @@ describe('OrderBook reasons', () => {
     expect(rowOf(SL_M.symbol).getByText(reason)).toBeInTheDocument()
   })
 })
+
+describe('OrderBook modify with an emptied box', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.getQuotes.mockResolvedValue({ status: 'error' })
+  })
+
+  it('cannot be sent: a 0 price is ignored by the server, which still answers success', async () => {
+    await renderOrderBook([LIMIT])
+    await userEvent.click(
+      rowOf(LIMIT.symbol).getByRole('button', { name: `Modify order for ${LIMIT.symbol}` })
+    )
+    const dialog = within(await screen.findByRole('dialog'))
+    await userEvent.clear(dialog.getByLabelText('Price'))
+
+    expect(dialog.getByRole('button', { name: 'Modify Order' })).toBeDisabled()
+  })
+})

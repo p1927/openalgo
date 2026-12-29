@@ -1025,12 +1025,13 @@ class OrderManager:
                 500,
             )
 
-    def cancel_order(self, orderid):
+    def cancel_order(self, orderid, reason=None):
         """
         Cancel an existing open order
 
         Args:
             orderid: str - Order ID to cancel
+            reason: str - why, when the app cancels it; the order book shows it
 
         Returns:
             tuple: (success: bool, response: dict, status_code: int)
@@ -1176,6 +1177,7 @@ class OrderManager:
                 )
                 .values(
                     order_status="cancelled",
+                    **({"rejection_reason": reason} if reason else {}),
                     update_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
                 ),
                 execution_options={"synchronize_session": False},
@@ -1184,7 +1186,7 @@ class OrderManager:
                 db_session.rollback()
                 db_session.refresh(order)
                 if order.order_status in _PENDING_STATUSES and (order.filled_quantity or 0) != filled:
-                    return self.cancel_order(orderid)  # part-filled meanwhile: cancel what is left
+                    return self.cancel_order(orderid, reason)  # part-filled meanwhile: cancel what is left
                 return (
                     False,
                     {

@@ -4,7 +4,7 @@ from collections.abc import Callable
 from flask_socketio import SocketIO
 
 from utils import real_threading
-from utils.logging import get_logger
+from utils.logging import get_logger, redact_event
 from utils.runtime import is_monkey_patched
 
 logger = get_logger(__name__)
@@ -73,6 +73,8 @@ class SerializedSocketIO(SocketIO):
 
     def emit(self, event, *args, **kwargs):
         self._count(bool(args) and self._has_binary(args[0]))
+        # The one boundary for str(exc) in events: every emit, flask_socketio's own included, lands here.
+        args = tuple(redact_event(event, arg) for arg in args)
         if is_monkey_patched("thread"):
             return super().emit(event, *args, **kwargs)
         with self._emit_lock:

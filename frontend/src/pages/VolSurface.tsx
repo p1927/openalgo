@@ -29,6 +29,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { TABLET_UP_QUERY } from '@/lib/breakpoints'
 import Plot from '@/lib/Plot3D'
@@ -141,7 +142,10 @@ export default function VolSurface() {
     }
   }, [selectedExchange, exchangeDefaults])
 
+  const replayDayChanges = useReplayDayChanges()
+
   // Fetch expiries when underlying changes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: replayDayChanges re-runs the fetch
   useEffect(() => {
     if (!selectedUnderlying) return
     setExpiries([])
@@ -167,7 +171,7 @@ export default function VolSurface() {
     return () => {
       cancelled = true
     }
-  }, [selectedUnderlying, selectedExchange])
+  }, [selectedUnderlying, selectedExchange, replayDayChanges])
 
   // Toggle an expiry selection
   const toggleExpiry = useCallback((expiry: string) => {

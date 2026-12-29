@@ -24,6 +24,7 @@ from broker.rupeezy.mapping.transform_data import (
 )
 from database.token_db import get_oa_symbol
 from utils.broker_backpressure import BrokerBusyError, busy_response
+from utils.freeze_slices import place_exit
 from utils.logging import get_logger
 from utils.position_read import (
     carries_book,
@@ -310,7 +311,7 @@ def place_smartorder_api(data, auth):
                 order_data = data.copy()
                 order_data["action"] = action
                 order_data["quantity"] = str(quantity)
-                res, response, orderid = place_order_api(order_data, auth)
+                res, response, orderid = place_exit(place_order_api, order_data, auth, current_position)
                 _invalidate_position_cache(auth)
                 return res, response, orderid
 
@@ -381,7 +382,7 @@ def close_all_positions(current_api_key, auth):
             "product": reverse_map_product_type(oa_exchange, position.get("product")),
             "quantity": str(abs(quantity)),
         }
-        _, api_response, orderid = place_order_api(order, auth)
+        _, api_response, orderid = place_exit(place_order_api, order, auth)
         book.sent(orderid)
         logger.debug(f"Rupeezy square-off response: {api_response}")
         if not orderid:
