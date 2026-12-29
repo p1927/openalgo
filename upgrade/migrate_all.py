@@ -110,7 +110,6 @@ MIGRATIONS = [
     ("migrate_password_reset_grants.py", "Password Reset Grants (single-use, expiring resets)"),
     ("migrate_sandbox_charges.py", "Sandbox Brokerage and Statutory Charges"),
     ("migrate_device_auth.py", "Device Sign-in (mobile and TV apps; off until Admin turns it on)"),
-    ("migrate_chart_sync.py", "Chart Sync (web chart setup for devices)"),
     ("migrate_fo_close_dec_2026.py", "NFO and BFO Close at 15:45 (7 December 2026)"),
     ("migrate_alert_openalgo_updates.py", "OpenAlgo Updates Alert Group on Saved Channels"),
     ("migrate_agent_approval_levels.py", "Agent Approval Levels for Every Tool"),
@@ -119,6 +118,7 @@ MIGRATIONS = [
     ("migrate_replay_run_id.py", "Sandbox Replay Ownership Columns"),
     ("migrate_sandbox_average_price.py", "Sandbox Average Price Precision"),
     ("migrate_broker_timestamp.py", "Sandbox DAY Order Session Column"),
+    ("migrate_chart_sync.py", "Chart Sync (web chart setup for devices)"),
 ]
 
 # Legacy migrations historically used non-zero exits for best-effort warnings,
