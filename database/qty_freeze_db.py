@@ -123,6 +123,8 @@ def refresh_freeze_qty_seed(exchange: str) -> None:
     shipped_before = {symbol for symbol, _ in superseded}
 
     rows = {r.symbol: r for r in QtyFreeze.query.filter(QtyFreeze.exchange == exchange)}
+    if not rows:
+        return  # the first load failed; adding only new symbols here would stop it being retried
     changed = 0
     for symbol, row in rows.items():
         if (symbol, row.freeze_qty) not in superseded or seed.get(symbol) == row.freeze_qty:

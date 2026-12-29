@@ -59,3 +59,14 @@ def test_a_loaded_database_gets_the_newer_seed_once_and_keeps_admin_edits():
         db.QtyFreezeSeed.query.delete()
         db.db_session.commit()
         db.load_freeze_qty_cache()
+
+
+def test_a_failed_first_load_is_not_filled_with_only_the_new_symbols(monkeypatch):
+    db.init_db()
+    db.QtyFreeze.query.delete()
+    db.QtyFreezeSeed.query.delete()
+    db.db_session.commit()
+    monkeypatch.setattr(db, "load_freeze_qty_from_csv", lambda *a: False)
+    db.ensure_qty_freeze_tables_exists()
+    assert db.get_all_freeze_qty("NFO") == {}
+    assert db.db_session.get(db.QtyFreezeSeed, "NFO") is None
