@@ -420,7 +420,10 @@ def place_basket_order(
         # Check if order should be routed to Action Center (semi-auto mode)
         from services.order_router_service import queue_order, should_route_to_pending
 
-        if should_route_to_pending(api_key, "basketorder"):
+        needs_approval = should_route_to_pending(api_key, "basketorder")
+        # Semi-auto queues everything except a stop-loss exit that is proven reduce-only below.
+        stop_loss = needs_approval and basket_data.get("stop_loss_exit") is True
+        if needs_approval and not stop_loss:
             return queue_order(api_key, original_data, "basketorder")
 
         AUTH_TOKEN, broker_name = get_auth_token_broker(api_key)
@@ -429,7 +432,37 @@ def place_basket_order(
             # Skip logging for invalid API keys to prevent database flooding
             return False, error_response, 403
 
-        return process_basket_order_with_auth(basket_data, AUTH_TOKEN, broker_name, original_data)
+        def send(paper_only: bool = False):
+            data = {**basket_data, "require_analyze": True} if paper_only else basket_data
+            return process_basket_order_with_auth(data, AUTH_TOKEN, broker_name, original_data)
+
+        if not stop_loss:
+            return send()
+
+        from database.auth_db import verify_api_key
+        from services.reduce_only_service import send_reduce_only
+
+        refused, result = send_reduce_only(
+            basket_data.get("orders") or [],
+            verify_api_key(api_key),
+            api_key,
+            AUTH_TOKEN,
+            broker_name,
+            send,
+        )
+        if refused:
+            logger.warning("Stop-loss exit refused without approval: %s", refused)
+            # A 4xx on purpose: the caller must know that nothing was sent.
+            return (
+                False,
+                {
+                    "status": "error",
+                    "error_code": "stop_loss_not_verified",
+                    "message": f"Stop-loss exit not sent without approval: {refused}",
+                },
+                409,
+            )
+        return result
 
     # Case 2: Direct internal call with auth_token and broker
     elif auth_token and broker:

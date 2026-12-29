@@ -115,6 +115,10 @@ def cancel_all_orders_with_auth(
         ))
         return success, response_data, status_code
 
+    # On the branch that picks the live pipe, so a toggle after the caller's check cannot reach the broker (D582).
+    if order_data.get("require_analyze"):
+        return False, {"status": "error", "message": "Order mode is now LIVE; this cancel-all was sent as paper. Nothing was sent."}, 409
+
     broker_module = import_broker_module(broker)
     if broker_module is None:
         error_response = {"status": "error", "message": "Broker-specific module not found"}

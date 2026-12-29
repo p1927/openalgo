@@ -170,7 +170,7 @@ class BrokerData:
         # the query range from it instead of trusting the caller's dates,
         # so real-today data in the same catalog can never masquerade as
         # the requested replay window.
-        if is_option or self._mode()["mode"] != "live":
+        if self._mode()["mode"] != "live":
             fallback_start, fallback_end = self._active_replay_window()
             if fallback_start:
                 start, end = fallback_start, fallback_end

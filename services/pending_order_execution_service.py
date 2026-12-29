@@ -129,9 +129,33 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
             elif api_type == "basketorder":
                 from services.basket_order_service import place_basket_order
 
-                success, response_data, status_code = place_basket_order(
-                    basket_data=order_data, api_key=api_key, auth_token=auth_token, broker=broker
-                )
+                def send(paper_only: bool = False):
+                    data = {**order_data, "require_analyze": True} if paper_only else order_data
+                    return place_basket_order(
+                        basket_data=data, api_key=api_key, auth_token=auth_token, broker=broker
+                    )
+
+                if order_data.get("reduce_only") or order_data.get("stop_loss_exit"):
+                    # An exit approved late, after the position already closed, would open the
+                    # opposite one: it is measured against the position as it is now.
+                    from services.reduce_only_service import send_reduce_only
+
+                    refused, result = send_reduce_only(
+                        order_data.get("orders") or [], user_id, api_key, auth_token, broker, send
+                    )
+                    if refused:
+                        update_broker_status(pending_order_id, None, "blocked")
+                        logger.warning(
+                            f"Approved exit not sent: pending_order_id={pending_order_id}: {refused}"
+                        )
+                        return (
+                            False,
+                            {"status": "error", "message": f"Exit not sent: {refused}"},
+                            409,
+                        )
+                    success, response_data, status_code = result
+                else:
+                    success, response_data, status_code = send()
 
             elif api_type == "splitorder":
                 from services.split_order_service import split_order
