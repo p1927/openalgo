@@ -46,6 +46,7 @@ from sandbox.position_locks import try_position_lock
 from sandbox.position_manager import expired_contract_refusal
 from sandbox.replay_pass import end_previous_pass, held_contract_refusal
 from utils.logging import get_logger
+from utils.symbol_utils import is_future, is_option
 
 logger = get_logger(__name__)
 
@@ -162,20 +163,27 @@ class GTTManager:
     # -- placement ---------------------------------------------------------
 
     def _leg_margin(self, symbol, exchange, product, quantity, price, action):
-        """Margin one leg would need if it fired.
+        """Margin one leg would need if it fired: the order rule, so a leg that only closes a
+        held position reserves nothing and a protective exit is never refused (D677).
 
         ``price`` must already be a realistic execution price. A MARKET leg
         carries no limit price, so pricing it at 0 reserves nothing and the GTT
         promises an order it cannot fund - see ``_pricing_basis``.
         """
-        margin, error = self.fund_manager.calculate_margin_required(
-            symbol=symbol,
-            exchange=exchange,
-            product=product,
-            quantity=quantity,
-            price=price,
-            action=action,
-        )
+        orders = OrderManager(self.user_id)
+        # A CNC SELL of shares that are not held exits nothing, so it keeps the full reservation.
+        if (
+            action == "SELL"
+            and product == "CNC"
+            and not is_option(symbol, exchange)
+            and not is_future(symbol, exchange)
+            and orders._cnc_sell_rejection(symbol, exchange, product, quantity)
+        ):
+            margin, error = self.fund_manager.calculate_margin_required(
+                symbol, exchange, product, quantity, price, action
+            )
+        else:
+            margin, error = orders._margin_to_block(symbol, exchange, action, product, quantity, price)
         if margin is None:
             return None, error
         return Decimal(str(margin)), None
