@@ -309,6 +309,9 @@ class GTTManager:
                 f"Sandbox GTT {gtt_id} placed for {self.user_id}: {trigger_type} "
                 f"{symbol}/{exchange}, margin blocked {blocked}"
             )
+            from sandbox.replay_range import note_gtt
+
+            note_gtt(gtt)
             _notify_websocket_engine(gtt)
             return True, {"status": "success", "mode": "analyze", "trigger_id": gtt_id}, 200
 
@@ -497,6 +500,9 @@ class GTTManager:
                 raise
 
             logger.info(f"Sandbox GTT {trigger_id} modified; margin now {new_blocked}")
+            from sandbox.replay_range import note_gtt
+
+            note_gtt(gtt)
             return True, {"status": "success", "mode": "analyze", "trigger_id": trigger_id}, 200
 
         except Exception as e:
@@ -939,10 +945,13 @@ def _revert_claim(leg_id: int) -> None:
         logger.exception(f"Error reverting GTT leg {leg_id} claim: {e}")
 
 
-def fire_leg(leg_id: int, execution_price=None) -> bool:
+def fire_leg(leg_id: int, execution_price=None, quote=None) -> bool:
     """Place the order for a leg this caller has already claimed.
 
     Must only be called after ``try_claim_trigger(leg_id)`` returned True.
+
+    ``quote`` is the market to place the child order against (a replayed bar's touched
+    price); without it the order reads the current quote.
 
     On success the leg becomes ``triggered``, its sibling (OCO) is cancelled,
     the parent becomes ``triggered`` and the GTT's margin is released - the
@@ -982,10 +991,10 @@ def fire_leg(leg_id: int, execution_price=None) -> bool:
             )
             _revert_claim(leg_id)
             return False
-        return _fire_claimed_leg(leg, gtt, leg_id, execution_price)
+        return _fire_claimed_leg(leg, gtt, leg_id, execution_price, quote)
 
 
-def _fire_claimed_leg(leg, gtt, leg_id: int, execution_price) -> bool:
+def _fire_claimed_leg(leg, gtt, leg_id: int, execution_price, quote) -> bool:
     """The body of :func:`fire_leg`, run holding the position's lock."""
     # Take the parent atomically, before any irreversible step. Reading
     # gtt_status here would be check-then-act: a cancel landing between the read
@@ -1070,7 +1079,9 @@ def _fire_claimed_leg(leg, gtt, leg_id: int, execution_price) -> bool:
                 return False
             released_ok = True
 
-        success, response, _status = order_manager.place_order(order_payload)
+        success, response, _status = order_manager.place_order(
+            order_payload, prefetched_quote=quote
+        )
 
         if not success:
             message = response.get("message") if isinstance(response, dict) else response

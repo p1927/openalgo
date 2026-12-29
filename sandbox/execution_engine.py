@@ -168,11 +168,9 @@ class ExecutionEngine:
                 SandboxOrders.order_status.in_(["open", "trigger pending"])
             ).all()
 
-            if not pending_orders:
-                logger.debug("No pending orders to process")
-                return
-
-            logger.info(f"Processing {len(pending_orders)} pending orders")
+            # No early return with nothing pending: the GTT check below must still run.
+            if pending_orders:
+                logger.info(f"Processing {len(pending_orders)} pending orders")
 
             # Group orders by user and symbol for efficient quote fetching
             orders_by_symbol = {}
@@ -229,7 +227,8 @@ class ExecutionEngine:
                 if position % self.order_rate_limit == 0:
                     time.sleep(0)
 
-            logger.info(f"Processed {orders_processed} orders")
+            if pending_orders:
+                logger.info(f"Processed {orders_processed} orders")
 
         except Exception as e:
             logger.exception(f"Error in execution engine: {e}")
