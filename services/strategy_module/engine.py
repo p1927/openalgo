@@ -26,6 +26,7 @@ first can be rejected for margin it would have had once the long leg existed.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -38,9 +39,10 @@ from services.strategy_module import (
     state,
 )
 from services.strategy_module.audit_messages import leg_close_requested_message
-from services.strategy_module.symbol_resolver import resolve_leg
+from services.strategy_module.symbol_resolver import DERIVATIVE_EXCHANGES, resolve_leg
 from utils import real_threading
 from utils.logging import get_logger
+from utils.order_outcome import FILL_WAITS_S, all_filled
 
 logger = get_logger(__name__)
 
@@ -426,7 +428,7 @@ def start_run(
 
         # Every leg rejected means there is no position and nothing to manage.
         # Leaving the run open would show a running strategy holding nothing.
-        if not any(leg["ok"] for leg in placed):
+        if not any(leg["ok"] or leg.get("unknown") for leg in placed):
             finalised = _finalise(
                 run_id,
                 strategy_id,
@@ -632,8 +634,11 @@ def _record_acknowledgement(
     the shared scheduler revisits ordinary open runs if that first repair is
     interrupted; ambiguous ownership remains open and reserved.
     """
+    # Fork (Trade D704): a lost reply stays "pending", which recovery treats as still working,
+    # so the leg is never re-sent on a guess (Trade D37).
+    unknown = result.unknown is True
     fields = {
-        "status": "open" if result.ok else "rejected",
+        "status": "open" if result.ok else "pending" if unknown else "rejected",
         "broker_order_id": result.broker_order_id,
         "reject_reason": None if result.ok else result.error,
     }
@@ -646,7 +651,7 @@ def _record_acknowledgement(
         result.broker_order_id,
     )
     broker_order_id = str(result.broker_order_id) if result.broker_order_id else None
-    status = "open" if result.ok else "rejected"
+    status = fields["status"]
     _emit(
         strategy_id,
         user_id,
@@ -754,8 +759,35 @@ def _place_entries(
     progress = placement_progress if placement_progress is not None else {}
     dispatch_attempted = progress.setdefault("dispatch_attempted", set())
     binding = _binding_for(run_id, mode, api_key, user_id)
+    hedged: bool | None = None
 
     for leg in ordered:
+        if leg["position"] != "B" and leg["exchange"] in DERIVATIVE_EXCHANGES:
+            if hedged is None:
+                hedged = _longs_filled(ordered, outcomes, mode, api_key, binding)
+            if not hedged:
+                # A short without its long is a naked short (Trade D704).
+                reason = "a long leg of this run is not confirmed filled"
+                state.reject_entry_intent(run_id, leg["leg_id"], leg.get("position_ref"))
+                _emit(
+                    strategy["id"],
+                    user_id,
+                    "leg_entry_rejected",
+                    f"Short entry on leg {leg['leg_id']} {leg['symbol']} not sent: {reason}",
+                    run_id=run_id,
+                    leg_id=leg["leg_id"],
+                    severity="critical",
+                )
+                outcomes.append(
+                    {
+                        "leg_id": leg["leg_id"],
+                        "ok": False,
+                        "symbol": leg["symbol"],
+                        "broker_order_id": None,
+                        "error": f"Not sent: {reason}",
+                    }
+                )
+                continue
         if leg.get("expiry_fallback"):
             # Said out loud, on the run, before the order goes out. The
             # resolver computes this and the engine used to drop it, so a
@@ -862,8 +894,9 @@ def _place_entries(
                     and leg_state.get("entry_status") == "pending"
                 ):
                     leg_state["entry_order_id"] = row_id
-                    leg_state["entry_status"] = "open" if result.ok else "rejected"
-                    leg_state["status"] = "open" if result.ok else "rejected"
+                    if result.unknown is not True:  # a lost reply stays a pending entry
+                        leg_state["entry_status"] = "open" if result.ok else "rejected"
+                        leg_state["status"] = "open" if result.ok else "rejected"
 
         # After the leg's own bookkeeping, never before it: the sandbox fills a
         # MARKET order inside the dispatch above, so the fill was published
@@ -880,11 +913,14 @@ def _place_entries(
             (
                 f"Entry {action} {leg['quantity']} {leg['symbol']} placed"
                 if result.ok
+                else f"Reply lost on the entry for leg {leg['leg_id']}: it may be at the broker. "
+                "Check the order book; nothing is re-sent."
+                if result.unknown is True
                 else f"Entry rejected on leg {leg['leg_id']}: {result.error}"
             ),
             run_id=run_id,
             leg_id=leg["leg_id"],
-            severity="info" if result.ok else "warn",
+            severity="info" if result.ok else "critical" if result.unknown is True else "warn",
         )
 
         outcomes.append(
@@ -894,6 +930,7 @@ def _place_entries(
                 "symbol": leg["symbol"],
                 "broker_order_id": result.broker_order_id,
                 "error": result.error,
+                "unknown": result.unknown is True,
                 # False when the broker accepted the order but its
                 # acknowledgement could not be persisted, so the caller can see
                 # that this leg is live without being attributable from the
@@ -903,6 +940,46 @@ def _place_entries(
         )
 
     return outcomes
+
+
+def _longs_filled(
+    legs: list[dict[str, Any]],
+    outcomes: list[dict[str, Any]],
+    mode: str,
+    api_key: str,
+    binding: order_dispatch.BrokerBinding | None,
+) -> bool:
+    """Whether every derivative long of this start was accepted and is shown filled."""
+    wanted = {
+        leg["leg_id"]
+        for leg in legs
+        if leg["position"] == "B" and leg["exchange"] in DERIVATIVE_EXCHANGES
+    }
+    sent = [o for o in outcomes if o["leg_id"] in wanted]
+    if not all(o["ok"] and o.get("broker_order_id") for o in sent) or len(sent) != len(wanted):
+        return False
+
+    def status_of(order_id: str) -> str:
+        status = order_dispatch.fetch_order_status(
+            mode=mode, api_key=api_key, broker_order_id=order_id, binding=binding
+        )
+        return str((status.order or {}).get("order_status") or "") if status.ok else ""
+
+    return all_filled([o["broker_order_id"] for o in sent], status_of)
+
+
+def _short_still_held(run_id: int) -> bool:
+    """Whether a derivative short of this run is, or may yet be, on the book."""
+    for leg in ((state.get_run_state(run_id) or {}).get("legs") or {}).values():
+        if leg.get("exchange") not in DERIVATIVE_EXCHANGES:
+            continue
+        if (leg.get("superseded") or {}).get("position") == "S":
+            return True
+        if leg.get("position") == "S" and (
+            leg.get("status") == "open" or leg.get("entry_status") in ("pending", "open")
+        ):
+            return True
+    return False
 
 
 def _manage_failed_start(
@@ -1348,8 +1425,54 @@ def _exit_legs(
     binding = _binding_for(run_id, mode, api_key, user_id) if targets else None
 
     # Dispatch outside the lock. See the module docstring.
+    # Fork (Trade D704): shorts are bought back first, and while the run is stopping no long
+    # is sold until every derivative short is confirmed flat.
+    targets.sort(key=lambda target: 0 if target[0]["position"] == "S" else 1)
+    stopping = bool((state.get_run_state(run_id) or {}).get("stopping"))
+    bought_back = False
+    held_reported = False
     outcomes: list[dict[str, Any]] = []
     for leg, exit_owner in targets:
+        if stopping and leg["position"] == "B" and leg["exchange"] in DERIVATIVE_EXCHANGES:
+            if bought_back:
+                # A market buy-back fills in a moment: look for it before giving up.
+                for pause in FILL_WAITS_S:
+                    if not _short_still_held(run_id):
+                        break
+                    time.sleep(pause)
+                    _reconcile_working_exits(run_id, mode, api_key, binding)
+            if _short_still_held(run_id):
+                if exit_owner == "superseded":
+                    state.release_superseded_exit(run_id, leg["leg_id"], leg.get("claim_token"))
+                else:
+                    state.release_leg_exit(run_id, leg["leg_id"], leg.get("exit_claim_token"))
+                message = (
+                    f"Long on leg {leg['leg_id']} {leg['symbol']} not sold: a short is not yet "
+                    "confirmed bought back"
+                )
+                if bought_back and not held_reported:  # once, not on every retry
+                    held_reported = True
+                    _emit(
+                        strategy["id"],
+                        user_id,
+                        "leg_exit_rejected",
+                        message,
+                        run_id=run_id,
+                        leg_id=leg["leg_id"],
+                        severity="critical",
+                    )
+                outcomes.append(
+                    {
+                        "leg_id": leg["leg_id"],
+                        "ok": False,
+                        "held_back": True,
+                        "error": message,
+                        "position_ref": leg.get("position_ref"),
+                        "exit_owner": exit_owner,
+                    }
+                )
+                continue
+        bought_back = bought_back or leg["position"] == "S"
         quantity = leg.get("qty") or leg.get("quantity")
         action = order_dispatch.exit_action(leg["position"])
         order = order_dispatch.build_order(
@@ -1468,9 +1591,11 @@ def _exit_legs(
         if row_id is not None:
             _record_acknowledgement(row_id, result, strategy["id"], user_id, run_id, leg["leg_id"])
 
-        if not result.ok:
+        if not result.ok and result.unknown is not True:
             # Release the claim so a later attempt is not mistaken for a
-            # duplicate and skipped for the rest of the session.
+            # duplicate and skipped for the rest of the session. A lost reply
+            # keeps it: the order may be live, and a second one would reverse
+            # the position.
             if exit_owner == "superseded":
                 released = state.release_superseded_exit(run_id, leg["leg_id"], exit_claim_id)
                 if released:
@@ -1492,6 +1617,9 @@ def _exit_legs(
             (
                 f"Exit {action} {quantity} {leg['symbol']} placed ({kind})"
                 if result.ok
+                else f"Reply lost on the exit for leg {leg['leg_id']}: it may be at the broker. "
+                "Check the order book; it is not re-sent."
+                if result.unknown is True
                 else f"Exit rejected on leg {leg['leg_id']}: {result.error}"
             ),
             run_id=run_id,
@@ -1830,7 +1958,7 @@ def stop_run(run_id: int, user_id: str, reason: str = "manual") -> dict[str, Any
     # the rest of the session with nothing evaluating its stop while the
     # dashboard read "stopped". A broker rate limit or a momentary auth failure
     # at 15:20 is enough to reach this, so it stays open and says why.
-    refused = [outcome for outcome in exits if not outcome.get("ok")]
+    refused = [o for o in exits if not o.get("ok") and not o.get("held_back")]
     if refused and still_held:
         _emit(
             strategy_id,

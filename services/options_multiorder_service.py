@@ -18,6 +18,7 @@ from events import AnalyzerErrorEvent, MultiOrderCompletedEvent
 from services.basket_order_service import (
     _DERIVATIVE_EXCHANGES,
     _WITHHELD,
+    hedge_filled,
     leg_accepted,
     unknown_mark,
 )
@@ -723,12 +724,18 @@ def process_multiorder_with_auth(
         if result:
             results.append(result)
 
-    # A sell is not sent unless every derivative buy (each of its split orders too) is confirmed:
+    # A sell is not sent unless every derivative buy (each of its split orders too) is filled:
     # it could be an uncovered short. A leg that never resolved has no exchange and counts.
-    unhedged = any(
-        not all(leg_accepted(row) for row in r.get("split_results") or [r])
-        for r in results
-        if not r.get("exchange") or r["exchange"] in _DERIVATIVE_EXCHANGES
+    hedges = [r for r in results if not r.get("exchange") or r["exchange"] in _DERIVATIVE_EXCHANGES]
+    rows = [row for r in hedges for row in r.get("split_results") or [r]]
+    unhedged = not all(leg_accepted(row) for row in rows) or (
+        bool(sell_legs)
+        and not hedge_filled(
+            [i for row in rows for i in row.get("orderids") or [row["orderid"]]],
+            api_key,
+            auth_token,
+            broker,
+        )
     )
 
     # Then process SELL legs

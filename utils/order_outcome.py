@@ -13,7 +13,8 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections.abc import Iterator, Sequence
+import time
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -144,6 +145,36 @@ def watch_order_outcomes() -> Iterator[list[OrderOutcome]]:
         yield sent
     finally:
         _watch.sent = previous
+
+
+#: Pauses between the looks for a hedge's fill: a market order fills well inside this.
+FILL_WAITS_S = (0.0, 0.5, 1.0, 2.0)
+
+
+def all_filled(order_ids: Sequence[Any], read_status: Callable[[str], Any]) -> bool:
+    """Fork (Trade D704): whether every order is shown filled, after a short wait.
+
+    Acceptance is not a fill: a hedge that rests, is part filled, is rejected or
+    cannot be read covers nothing yet.
+    """
+    pending = [str(order_id) for order_id in order_ids]
+    for pause in FILL_WAITS_S:
+        if not pending:
+            break
+        if pause:
+            time.sleep(pause)
+        still = []
+        for order_id in pending:
+            try:
+                status = str(read_status(order_id) or "").strip().lower()
+            except Exception:  # a broker read: unread is not filled
+                status = ""
+            if status in ("rejected", "cancelled"):
+                return False
+            if status != "complete":
+                still.append(order_id)
+        pending = still
+    return not pending
 
 
 def refusal_reason(response_data: Any) -> str:

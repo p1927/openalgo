@@ -635,12 +635,14 @@ def _exit(strategy: Any, run_id: int, leg: dict, side: str) -> SignalResult:
                 True,
                 exit_owner="superseded",
             )
-            if not placed.ok:
+            if not placed.ok and not placed.unknown:
                 released = state.release_superseded_exit(run_id, leg_id, placed.exit_claim_id)
                 if released:
                     from services.strategy_module import order_events
 
                     order_events.report_flip_outgoing_exit_rejected(run_id, leg_id, "refused")
+                return SignalResult(ok=False, leg_id=leg_id, run_id=run_id, error=placed.error)
+            if not placed.ok:
                 return SignalResult(ok=False, leg_id=leg_id, run_id=run_id, error=placed.error)
             return SignalResult(ok=True, leg_id=leg_id, run_id=run_id)
 
@@ -680,7 +682,8 @@ def _exit(strategy: Any, run_id: int, leg: dict, side: str) -> SignalResult:
     if not outcome.ok:
         # Leave the leg exitable: its stop loss, its target and the square-off
         # all skip a leg that still looks like it has an exit in flight.
-        state.release_leg_exit(run_id, leg_id, outcome.exit_claim_id)
+        if not outcome.unknown:  # a lost reply may be live: never re-sent
+            state.release_leg_exit(run_id, leg_id, outcome.exit_claim_id)
         return SignalResult(ok=False, leg_id=leg_id, run_id=run_id, error=outcome.error)
 
     return SignalResult(ok=True, leg_id=leg_id, run_id=run_id)
@@ -691,6 +694,7 @@ class _Placement:
     ok: bool
     error: str | None = None
     exit_claim_id: Any = None
+    unknown: bool = False
 
 
 def _place(
@@ -866,7 +870,7 @@ def _place(
             leg["leg_id"],
             leg["position_ref"],
             entry_claim["claim_token"],
-            result.ok,
+            result.ok or result.unknown is True,  # a lost reply stays a pending entry
         )
         reconcile_rejected_entry_stop = not result.ok
 
@@ -897,4 +901,9 @@ def _place(
 
         engine.reconcile_pending_stop(run_id)
 
-    return _Placement(ok=result.ok, error=result.error, exit_claim_id=exit_claim_id)
+    return _Placement(
+        ok=result.ok,
+        error=result.error,
+        exit_claim_id=exit_claim_id,
+        unknown=result.unknown is True,
+    )
