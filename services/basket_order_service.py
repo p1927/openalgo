@@ -307,6 +307,11 @@ def process_basket_order_with_auth(
 
         return True, response_data, 200
 
+    # Checked on the same branch that picks the live pipe, so a mode toggle after the caller's own
+    # check cannot turn a confirmed paper basket into real orders.
+    if basket_data.get("require_analyze"):
+        return False, {"status": "error", "message": "Order mode is now LIVE; this basket was confirmed as paper. Nothing was sent."}, 409
+
     # Live mode - process actual orders
     broker_module = import_broker_module(broker)
     if broker_module is None:

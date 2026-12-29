@@ -175,6 +175,8 @@ class BasketOrderSchema(IdempotencyKeyMixin, Schema):
     orders = fields.List(
         fields.Nested(BasketOrderItemSchema), required=True
     )  # List of order details
+    # The caller confirmed a paper order: refuse rather than send live if the mode changed since.
+    require_analyze = fields.Bool(load_default=False)
 
 
 class SplitOrderSchema(Schema):

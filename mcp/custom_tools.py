@@ -1565,18 +1565,20 @@ def register(mcpserver):
     def _import_agent_debate():
         _ensure_trade_stack_import()
         import trade_integrations  # noqa: F401
-        from trade_integrations.bridge.agent_debate import refuse_debate_in_replay, run_agent_debate
+        from trade_integrations.bridge.agent_debate import (
+            is_debate_running,
+            refuse_debate_in_replay,
+            run_agent_debate_locked,
+        )
         from trade_integrations.context.hub import (
             is_agent_debate_cache_fresh,
             load_agent_debate_json,
         )
 
-        return run_agent_debate, load_agent_debate_json, is_agent_debate_cache_fresh, refuse_debate_in_replay
-
-    import threading as _threading
-
-    _debates_lock = _threading.Lock()
-    _debates_inflight: set[str] = set()  # tickers with a background debate running in this process
+        return (
+            run_agent_debate_locked, is_debate_running, load_agent_debate_json,
+            is_agent_debate_cache_fresh, refuse_debate_in_replay,
+        )
 
 
     @tool('research', title='Run TradingAgents Analysis', risk=RISK_EXTERNAL_TEXT)
@@ -1600,9 +1602,8 @@ def register(mcpserver):
             Markdown debate summary with rating and key perspectives.
         """
         try:
-            run_agent_debate, load_agent_debate_json, is_agent_debate_cache_fresh, refuse_debate_in_replay = (
-                _import_agent_debate()
-            )
+            (run_agent_debate_locked, is_debate_running, load_agent_debate_json,
+             is_agent_debate_cache_fresh, refuse_debate_in_replay) = _import_agent_debate()
             from trade_integrations.bridge.hub_context import infer_debate_asset_type
 
             key = ticker.strip().upper()
@@ -1644,10 +1645,8 @@ def register(mcpserver):
             # One run per ticker at a time: the reply above tells the model to call this again with
             # refresh=false until the cache is fresh, and every such poll used to start ANOTHER
             # multi-minute LLM debate while the first was still running.
-            with _debates_lock:
-                already_running = key in _debates_inflight
-                _debates_inflight.add(key)
-            if already_running:
+            # `run_agent_debate_locked` is the one in-flight guard, shared with every other entry point.
+            if is_debate_running(key):
                 return (
                     f"A TradingAgents debate for **{key}** is already running in the background "
                     f"(typically 2–5 minutes). Call this tool again later; no new run was started."
@@ -1655,12 +1654,9 @@ def register(mcpserver):
 
             def _worker() -> None:
                 try:
-                    run_agent_debate(key, asset_type=resolved_asset)
+                    run_agent_debate_locked(key, asset_type=resolved_asset)
                 except Exception:
                     logger.exception("background agent debate failed for %s", key)
-                finally:
-                    with _debates_lock:
-                        _debates_inflight.discard(key)
 
             threading.Thread(target=_worker, daemon=True, name=f"mcp-debate-{key}").start()
             return body
