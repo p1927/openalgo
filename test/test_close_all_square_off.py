@@ -156,6 +156,7 @@ def test_a_refused_exit_is_never_reported_as_squared_off(monkeypatch, broker):
             monkeypatch.setattr(api, name, value)
 
     patch("get_positions", lambda *a, **k: _book(broker, dict(_ROW)))
+    patch("_request_positions", lambda *a: _book(broker, dict(_ROW)))  # fivepaisa's order read
     patch("_read", lambda *a, **k: {"positions": [{**_ROW, "exchange_segment": "NSE"}]})
     patch("_collect_open_positions", lambda auth: ([dict(_ROW)], []))
     patch("read_position_book", lambda name, fetch, ok: fetch())

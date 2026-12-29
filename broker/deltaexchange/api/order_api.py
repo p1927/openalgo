@@ -24,6 +24,7 @@ from database.token_db import get_br_symbol, get_oa_symbol, get_symbol, get_toke
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
+    refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
     refuse_smart_order_on_read_failure,
@@ -169,14 +170,15 @@ def get_order_book(auth):
     """Fetch all orders for today (open + history) for UI display."""
     try:
         from datetime import datetime
+
         import pytz
-        
+
         # Get today's date in IST
         ist = pytz.timezone("Asia/Kolkata")
         today_date = datetime.now(ist).date()
-        
+
         all_orders = []
-        
+
         # 1. Fetch open orders
         open_result = get_api_response("/v2/orders", auth, method="GET", params={"state": "open"})
         logger.debug(f"[DeltaExchange] /v2/orders (open) count={len(open_result.get('result', []))}")
@@ -188,7 +190,7 @@ def get_order_book(auth):
         logger.debug(f"[DeltaExchange] /v2/orders/history count={len(hist_result.get('result', []))}")
         if hist_result.get("success"):
             all_orders.extend(hist_result.get("result", []))
-            
+
         # Filter for today's orders only
         today_orders = []
         for order in all_orders:
@@ -202,7 +204,7 @@ def get_order_book(auth):
                         today_orders.append(order)
                 except Exception as e:
                     logger.warning(f"Error parsing date {created_at}: {e}")
-                    
+
         return today_orders
     except Exception as e:
         logger.error(f"[DeltaExchange] Exception in get_order_book: {e}")
@@ -213,12 +215,13 @@ def get_trade_book(auth):
     """Fetch closed / filled orders (fills) for today only."""
     try:
         from datetime import datetime
+
         import pytz
-        
+
         # Get today's date in IST
         ist = pytz.timezone("Asia/Kolkata")
         today_date = datetime.now(ist).date()
-        
+
         result = get_api_response("/v2/fills", auth, method="GET")
         logger.debug(f"[DeltaExchange] /v2/fills count={len(result.get('result', []))}")
         if result.get("success"):
@@ -236,7 +239,7 @@ def get_trade_book(auth):
                     except Exception as e:
                         logger.warning(f"Error parsing date {created_at}: {e}")
             return today_trades
-            
+
         logger.warning(f"[DeltaExchange] get_trade_book unexpected response: {result}")
         return []
     except Exception as e:
@@ -355,15 +358,16 @@ def _position_book_ok(positions_data):
     return isinstance(positions_data, list)
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("deltaexchange", lambda: get_positions(auth, strict=True), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _position_cache.get(
         auth,
-        lambda: read_position_book(
-            "deltaexchange",
-            lambda: get_positions(auth, strict=True),
-            _position_book_ok,
-        ),
+        lambda: _read_positions(auth),
     )
 
 
@@ -700,9 +704,10 @@ def modify_order(data, auth):
 # Close all positions
 # ---------------------------------------------------------------------------
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key, auth):
     """Square off all open positions (derivatives + spot) using market orders."""
-    positions = get_positions(auth)
+    positions = _read_positions(auth)
     if not positions:
         return {"message": "No Open Positions Found"}, 200
 

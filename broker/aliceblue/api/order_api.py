@@ -25,7 +25,7 @@ from utils import runtime
 from utils.broker_backpressure import BrokerBusyError, busy_response
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import (
     POSITION_BOOK_TTL_SECONDS,
     SMART_ORDER_LOCK_WAIT_SECONDS,
@@ -179,8 +179,9 @@ def get_positions(auth, strict=False):
         strict: Read AliceBlue's answer by its published meaning, which the
             smart order needs. "Failed to retrieve the position book" is the
             text of EC919, a read that failed, so it is an error here, the
-            same as the bare code. The Positions page and close all (strict
-            False) keep reading it as an empty book, as they always have.
+            same as the bare code. The smart order and close all pass True.
+            The Positions page (strict False) keeps reading it as an empty
+            book, as it always has.
     """
     response = get_api_response("/open-api/od/v1/positions", auth)
     result = _extract_result(response)
@@ -300,13 +301,16 @@ def _position_book_ok(positions_data):
     return isinstance(positions_data, dict) and "EC920" in str(positions_data.get("emsg", ""))
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("aliceblue", lambda: get_positions(auth, strict=True), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _position_cache.get_or_load(
         auth,
-        lambda: read_position_book(
-            "aliceblue", lambda: get_positions(auth, strict=True), _position_book_ok
-        ),
+        lambda: _read_positions(auth),
     )
 
 
@@ -499,10 +503,11 @@ def place_smartorder_api(data, auth):
 
     # ─── Close all positions ──────────────────────────────────────────────────────
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key, auth):
     AUTH_TOKEN = auth
     # Fetch the current open positions
-    positions_response = get_positions(AUTH_TOKEN)
+    positions_response = _read_positions(AUTH_TOKEN)
 
     if isinstance(positions_response, dict):
         if positions_response.get("stat") == "Not_Ok":

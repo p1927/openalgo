@@ -162,12 +162,14 @@ class PositionReadError(Exception):
     """The broker's position book could not be read, so the position is unknown.
 
     ``str()`` of the error is the sentence shown to the trader. ``detail`` keeps
-    the technical reason for the log.
+    the technical reason for the log, ``reason`` the broker's own message when
+    it sent one.
     """
 
-    def __init__(self, broker: str, detail: str = ""):
+    def __init__(self, broker: str, detail: str = "", reason: str = ""):
         self.broker = broker
         self.detail = detail
+        self.reason = reason
         super().__init__(position_read_failed_message(broker))
 
 
@@ -213,6 +215,16 @@ def _field(response: Any, path: str) -> Any:
             return None
         value = value.get(part)
     return value
+
+
+def _broker_reason(response: Any) -> str:
+    """The broker's short message from a response that was not a success."""
+    if isinstance(response, dict):
+        for path in MESSAGE_FIELDS:
+            value = _field(response, path)
+            if path != "s" and isinstance(value, str) and 0 < len(value) <= _PREVIEW_CHARS:
+                return value
+    return ""
 
 
 def says_no_positions(response: Any, fields: tuple[str, ...] = MESSAGE_FIELDS) -> bool:
@@ -308,7 +320,7 @@ def read_position_book(
 
     detail = _preview(response)
     logger.error(f"{name} position book read failed, no order sent. Response: {detail}")
-    raise PositionReadError(broker, detail)
+    raise PositionReadError(broker, detail, _broker_reason(response))
 
 
 def refuse_smart_order_on_read_failure(func: Callable) -> Callable:
@@ -327,5 +339,24 @@ def refuse_smart_order_on_read_failure(func: Callable) -> Callable:
         except PositionReadError as exc:
             logger.warning(f"Smart order not sent: {exc} Reason: {exc.detail}")
             return None, {"status": "error", "message": str(exc)}, None
+
+    return wrapper
+
+
+def refuse_close_all_on_read_failure(func: Callable) -> Callable:
+    """Turn a PositionReadError inside a broker's close_all_positions into an error.
+
+    A book that could not be read is not a flat account, so close all must not
+    answer "No Open Positions Found" for it.
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except PositionReadError as exc:
+            logger.warning(f"Close all not sent: {exc} Reason: {exc.detail}")
+            said = f" The broker said: {exc.reason}" if exc.reason else ""
+            return {"status": "error", "message": f"{exc}{said}"}, 502
 
     return wrapper

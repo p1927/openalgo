@@ -521,7 +521,7 @@ class TestTradingDecisionsRefuseUnresolvedSizes:
             oa,
             "_get_cached_positions",
             lambda auth: {
-                "status": True,
+                "status": "success",
                 "data": {
                     "net": [
                         {
@@ -585,7 +585,7 @@ class TestCloseAllReportsRefusedExits:
             oa,
             "get_positions",
             lambda auth: {
-                "status": True,
+                "status": "success",
                 "data": {
                     "net": [
                         {

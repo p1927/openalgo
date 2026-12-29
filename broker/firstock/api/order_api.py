@@ -12,7 +12,7 @@ from database.auth_db import get_auth_token
 from database.token_db import get_br_symbol, get_symbol, get_token
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 import threading
 import time
@@ -168,11 +168,16 @@ def _position_book_ok(positions_data):
     return isinstance(positions_data, dict) and positions_data.get("status") == "success"
 
 
+def _read_positions(auth):
+    """Read the book an order is sized from, or raise PositionReadError."""
+    return read_position_book("firstock", lambda: get_positions(auth), _position_book_ok)
+
+
 def _get_cached_positions(auth):
     """Get positions from cache if fresh, otherwise fetch from broker API."""
     return _position_cache.get(
         auth,
-        lambda: read_position_book("firstock", lambda: get_positions(auth), _position_book_ok),
+        lambda: _read_positions(auth),
     )
 
 
@@ -383,6 +388,7 @@ def place_smartorder_api(data, auth):
             return res, response, orderid
 
 
+@refuse_close_all_on_read_failure
 def close_all_positions(current_api_key, auth):
     """
     Close all open positions for the user
@@ -394,22 +400,18 @@ def close_all_positions(current_api_key, auth):
     Returns:
         tuple: (dict with status and message, HTTP status code)
     """
-    positions_response = get_positions(auth)
+    positions_response = _read_positions(auth)
 
     # Initialize counters for summary
     positions_closed = 0
     positions_failed = 0
     error_messages = []
 
-    # Check if the positions data is null or empty
-    if not positions_response or positions_response.get("status") != "success":
-        return {
-            "status": "error",
-            "message": "Failed to fetch positions",
-            "error": positions_response.get("error", {}).get("message", "Unknown error"),
-        }, 400
+    # The read succeeded, so anything but "success" is the empty-book answer.
+    positions = []
+    if positions_response.get("status") == "success":
+        positions = positions_response.get("data", [])
 
-    positions = positions_response.get("data", [])
     if not positions:
         return {"status": "success", "message": "No Open Positions Found"}, 200
 
