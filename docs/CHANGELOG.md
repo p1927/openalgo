@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Repeating a close that is waiting for a price
+
+- **A second close or smart order no longer sends the same quantity again.** A
+  sandbox market order with no usable quote waits for one. Closing again used to
+  place a second order, and both filled, reversing the position.
+
 ### Sandbox DAY orders
 
 - **A resting sandbox order now dies when its exchange closes for the day.** A CNC
