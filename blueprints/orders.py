@@ -1123,6 +1123,7 @@ def approve_pending_order_route(order_id):
     from database.action_center_db import approve_pending_order
     from extensions import socketio
     from services.pending_order_execution_service import (
+        ALREADY_SUBMITTING_MESSAGE,
         ALREADY_SUBMITTING_STATUS,
         RETURNED_TO_PENDING,
         execute_approved_order,
@@ -1144,7 +1145,7 @@ def approve_pending_order_route(order_id):
         # Execute the order
         exec_success, response_data, status_code = execute_approved_order(order_id)
 
-        if not exec_success and status_code == ALREADY_SUBMITTING_STATUS:
+        if not exec_success and response_data.get("message") == ALREADY_SUBMITTING_MESSAGE:
             # The order is already on its way to the broker from another
             # request, which has announced it. Not an execution failure.
             return jsonify(
@@ -1179,11 +1180,14 @@ def approve_pending_order_route(order_id):
                 }
             )
         else:
+            reason = response_data.get("message")
             return jsonify(
                 {
                     "status": "warning",
-                    "message": "Order approved but execution failed",
-                    "error": response_data.get("message"),
+                    # The page shows only ``message``, and a 409 refusal lands in its error path.
+                    "message": "Order approved but execution failed"
+                    + (f": {reason}" if reason else ""),
+                    "error": reason,
                 }
             ), status_code
     else:
@@ -1263,7 +1267,7 @@ def approve_all_pending_orders():
     from database.action_center_db import approve_pending_order, get_pending_orders
     from extensions import socketio
     from services.pending_order_execution_service import (
-        ALREADY_SUBMITTING_STATUS,
+        ALREADY_SUBMITTING_MESSAGE,
         execute_approved_order,
     )
 
@@ -1302,7 +1306,7 @@ def approve_all_pending_orders():
 
         if exec_success:
             executed_count += 1
-        elif gthread and status_code == ALREADY_SUBMITTING_STATUS:
+        elif gthread and response_data.get("message") == ALREADY_SUBMITTING_MESSAGE:
             already_handled.append(order.id)
         else:
             failed_executions.append(
