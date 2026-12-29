@@ -714,7 +714,8 @@ describe('figures as they arrive', () => {
       [leg('EMA Cross', 1, { average_price: 3000, today_realized_pnl: 50 })]
     )
     expect(rows[0].pnl).toBeCloseTo(1.5)
-    expect(rows[0].pnlPercent).toBeCloseTo(5)
+    // The percent is the open part's: 1 over 30, the 0.5 closed earlier apart (D713).
+    expect(rows[0].pnlPercent).toBeCloseTo(100 / 30)
   })
 })
 
@@ -799,6 +800,23 @@ describe('contracts', () => {
   it('keeps the lines and figures of the broker when no share is asked for', () => {
     const rows = brokerRows([SBIN], () => null)
     expect(rows).toMatchObject([{ holder: null, quantity: 150, averagePrice: 811, pnl: 1350 }])
+  })
+})
+
+describe('the percent of a share', () => {
+  it.each([
+    ['long', 100, 810, (10 / 810) * 100],
+    ['short', -100, 830, (10 / 830) * 100],
+  ])('is unrealized over open cost for a %s part, closed rounds apart', (_, quantity, price, expected) => {
+    const legs = [
+      leg('EMA Cross', quantity, { average_price: price, today_realized_pnl: 700 }),
+      leg('RSI Dip', 80),
+    ]
+    const [ema] = rowsOf([{ ...SBIN, quantity: quantity + 80, ltp: 820 }], legs)
+
+    // P&L stays the day's: what was closed earlier is in it, and not in the percent (D713).
+    expect(ema.pnl).toBe(quantity * (820 - price) + 700)
+    expect(ema.pnlPercent).toBeCloseTo(expected, 8)
   })
 })
 
