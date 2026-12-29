@@ -23,6 +23,11 @@ export function chargeMarketForExchange(exchange: string): ChargeMarket {
   return 'US'
 }
 
+/** The symbol for the currency `/api/trade-charges` answered in (`USD` for a US market, else rupees). */
+export function chargeCurrencySymbol(currency?: string): '$' | '₹' {
+  return currency === 'USD' ? '$' : '₹'
+}
+
 export function legsToChargeInput(
   legs: Array<{
     symbol?: string

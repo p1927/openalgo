@@ -1,11 +1,8 @@
-import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
+import { useState } from 'react'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { chargeCurrencySymbol } from '@/lib/tradeCharges'
 import { cn } from '@/lib/utils'
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible'
 
 export type PlanCharges = {
   per_leg?: Array<{
@@ -36,6 +33,7 @@ export type PlanCharges = {
   broker_preset?: string
   broker_display?: string
   charge_source?: string
+  currency?: string
   /** Present for US fee schedule only. */
   estimate_range?: {
     total_charges_low?: number
@@ -73,6 +71,7 @@ export function ChargesBreakdown({
   const entryTotal = planCharges?.total?.total_charges
   const legCount = planCharges?.per_leg?.length ?? 0
   const label = brokerLabel(planCharges)
+  const cur = chargeCurrencySymbol(planCharges?.currency)
 
   return (
     <div
@@ -100,7 +99,8 @@ export function ChargesBreakdown({
           </span>
           {entryTotal !== undefined && (
             <span className="shrink-0 font-semibold tabular-nums text-foreground">
-              ₹{entryTotal.toLocaleString('en-IN')}
+              {cur}
+              {entryTotal.toLocaleString('en-IN')}
             </span>
           )}
         </CollapsibleTrigger>
@@ -123,35 +123,59 @@ export function ChargesBreakdown({
             )}
 
           {!hasData && !isChargesLoading && (
-            <p className="text-muted-foreground">Add legs with prices to compute brokerage &amp; GST.</p>
+            <p className="text-muted-foreground">
+              Add legs with prices to compute brokerage &amp; GST.
+            </p>
           )}
 
           {planCharges?.total && (
             <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 tabular-nums text-foreground">
               {planCharges.total.brokerage !== undefined && (
-                <span>Brokerage: ₹{planCharges.total.brokerage}</span>
+                <span>
+                  Brokerage: {cur}
+                  {planCharges.total.brokerage}
+                </span>
               )}
-              {planCharges.total.stt !== undefined && <span>STT: ₹{planCharges.total.stt}</span>}
+              {planCharges.total.stt !== undefined && (
+                <span>
+                  STT: {cur}
+                  {planCharges.total.stt}
+                </span>
+              )}
               {planCharges.total.exchange !== undefined && (
-                <span>Exchange: ₹{planCharges.total.exchange}</span>
+                <span>
+                  Exchange: {cur}
+                  {planCharges.total.exchange}
+                </span>
               )}
               {planCharges.total.gst !== undefined && (
                 <span className="font-medium text-amber-700 dark:text-amber-400">
-                  GST: ₹{planCharges.total.gst}
+                  GST: {cur}
+                  {planCharges.total.gst}
                 </span>
               )}
               {planCharges.total.stamp !== undefined && (
-                <span>Stamp: ₹{planCharges.total.stamp}</span>
+                <span>
+                  Stamp: {cur}
+                  {planCharges.total.stamp}
+                </span>
               )}
-              {planCharges.total.sebi !== undefined && <span>SEBI: ₹{planCharges.total.sebi}</span>}
+              {planCharges.total.sebi !== undefined && (
+                <span>
+                  SEBI: {cur}
+                  {planCharges.total.sebi}
+                </span>
+              )}
               {planCharges.round_trip_charges !== undefined && (
                 <span className="col-span-2 font-semibold text-amber-600 dark:text-amber-400">
-                  Round-trip: ₹{planCharges.round_trip_charges}
+                  Round-trip: {cur}
+                  {planCharges.round_trip_charges}
                 </span>
               )}
               {planCharges.net_debit_credit !== undefined && (
                 <span className="col-span-2 font-semibold">
-                  Net debit/credit: ₹{planCharges.net_debit_credit}
+                  Net debit/credit: {cur}
+                  {planCharges.net_debit_credit}
                 </span>
               )}
             </div>
@@ -170,7 +194,9 @@ export function ChargesBreakdown({
                   Per transaction ({legCount})
                 </span>
                 <span className="text-[10px] tabular-nums text-muted-foreground">
-                  {entryTotal !== undefined ? `₹${entryTotal.toLocaleString('en-IN')} total` : ''}
+                  {entryTotal !== undefined
+                    ? `${cur}${entryTotal.toLocaleString('en-IN')} total`
+                    : ''}
                 </span>
               </CollapsibleTrigger>
               <CollapsibleContent className="space-y-2 pt-2">
@@ -195,20 +221,42 @@ export function ChargesBreakdown({
                       </div>
                       {leg.total_charges !== undefined && (
                         <span className="shrink-0 font-semibold tabular-nums">
-                          ₹{leg.total_charges}
+                          {cur}
+                          {leg.total_charges}
                         </span>
                       )}
                     </div>
                     <div className="mt-0.5 grid grid-cols-2 gap-x-2 gap-y-0.5 tabular-nums text-muted-foreground">
-                      {leg.brokerage !== undefined && <span>Brokerage ₹{leg.brokerage}</span>}
-                      {leg.stt !== undefined && <span>STT ₹{leg.stt}</span>}
-                      {leg.gst !== undefined && (
-                        <span className="font-medium text-amber-700 dark:text-amber-400">
-                          GST ₹{leg.gst}
+                      {leg.brokerage !== undefined && (
+                        <span>
+                          Brokerage {cur}
+                          {leg.brokerage}
                         </span>
                       )}
-                      {leg.stamp !== undefined && <span>Stamp ₹{leg.stamp}</span>}
-                      {leg.exchange !== undefined && <span>Exchange ₹{leg.exchange}</span>}
+                      {leg.stt !== undefined && (
+                        <span>
+                          STT {cur}
+                          {leg.stt}
+                        </span>
+                      )}
+                      {leg.gst !== undefined && (
+                        <span className="font-medium text-amber-700 dark:text-amber-400">
+                          GST {cur}
+                          {leg.gst}
+                        </span>
+                      )}
+                      {leg.stamp !== undefined && (
+                        <span>
+                          Stamp {cur}
+                          {leg.stamp}
+                        </span>
+                      )}
+                      {leg.exchange !== undefined && (
+                        <span>
+                          Exchange {cur}
+                          {leg.exchange}
+                        </span>
+                      )}
                       {leg.source_note && (
                         <span className="col-span-2 text-[10px] text-muted-foreground">
                           {leg.source_note}

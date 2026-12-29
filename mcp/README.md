@@ -126,7 +126,7 @@ envelope on.
 
 | Variable | Default | Description |
 |---|---|---|
-| `OPENALGO_MCP_READ_ONLY` | `0` | `1` drops every tool that can change broker state or send anything outward. The server then advertises 37 read-only tools and refuses the rest, even if a client asks for them by name. |
+| `OPENALGO_MCP_READ_ONLY` | `0` | `1` drops every tool that can change broker state or send anything outward. The server then advertises only the read-only tools and refuses the rest, even if a client asks for them by name. |
 | `OPENALGO_MCP_TOOLSETS` | all | Comma-separated subset of `orders`, `account`, `marketdata`, `research`, `utility`. Unknown names are ignored and logged. |
 | `OPENALGO_MCP_TRUST_ENVELOPE` | `1` | `0` returns bare tool payloads instead of the trust-boundary envelope described below. |
 
