@@ -169,7 +169,7 @@ def catch_up_mis_squareoff():
     try:
         from database.sandbox_db import SandboxPositions, db_session
         from sandbox.fund_manager import FundManager
-        from sandbox.position_manager import claim_position_for_settlement
+        from sandbox.position_manager import claim_position_for_settlement, tell_strategy_book
         from sandbox.session_boundary import last_session_expiry_utc
 
         session_expiry_str = os.getenv("SESSION_EXPIRY_TIME", "03:00")
@@ -309,6 +309,7 @@ def catch_up_mis_squareoff():
                 FundManager(user_id).stage_unrealized_pnl()  # or funds count it realized and unrealized
 
                 db_session.commit()
+                tell_strategy_book(position, quantity, settlement_price)  # no order event says so
                 logger.info(f"Catch-up: Settled stale MIS position {symbol} for {user_id}")
                 _cancel_resting_closes(position, "SELL" if quantity > 0 else "BUY")
 
