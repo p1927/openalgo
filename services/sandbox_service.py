@@ -391,7 +391,7 @@ def sandbox_close_position(
                 )
 
             closed_count = 0
-            failed_count = 0
+            failed: list[str] = []
 
             # Close each position
             for pos in positions:
@@ -400,28 +400,29 @@ def sandbox_close_position(
                 pos_product = pos.get("product")
 
                 if pos.get("quantity", 0) != 0:
-                    success, _, _ = position_manager.close_position(
+                    success, response, _ = position_manager.close_position(
                         pos_symbol, pos_exchange, pos_product
                     )
                     if success:
                         closed_count += 1
                     else:
-                        failed_count += 1
+                        failed.append(f"{pos_symbol}: {response.get('message', 'not closed')}")
 
             message = f"Closed {closed_count} positions"
-            if failed_count > 0:
-                message += f" (Failed to close {failed_count} positions)"
+            if failed:
+                message += f" (Failed to close {len(failed)} positions). {'; '.join(failed[:20])}"
 
+            # As live: a close all that left something open is not a success (Trade D676).
             return (
-                True,
+                not failed,
                 {
-                    "status": "success",
+                    "status": "error" if failed else "success",
                     "message": message,
                     "closed_positions": closed_count,
-                    "failed_closures": failed_count,
+                    "failed_closures": len(failed),
                     "mode": "analyze",
                 },
-                200,
+                500 if failed else 200,
             )
         else:
             # Close specific position
