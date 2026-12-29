@@ -23,7 +23,7 @@ from services.agent import (
     usage_report,
 )
 from utils.db_sessions import session_cleanup
-from utils.logging import get_logger
+from utils.logging import get_logger, redact_outbound
 
 logger = get_logger(__name__)
 
@@ -153,7 +153,7 @@ class TelegramMessenger:
         address = self._address(method, what)
         if address is None:
             return False
-        response = self._client.post(address, json=payload)
+        response = self._client.post(address, json=redact_outbound(payload))
         if response.status_code != 200:
             logger.warning("Telegram %s answered %s", method, response.status_code)
             return False
@@ -164,7 +164,7 @@ class TelegramMessenger:
         address = self._address(method, "media")
         if address is None:
             return False
-        data = {"chat_id": self.chat_id, "caption": media.alt[:CAPTION_CHARS]}
+        data = {"chat_id": self.chat_id, "caption": redact_outbound(media.alt)[:CAPTION_CHARS]}
         try:
             with media.path.open("rb") as handle:
                 response = self._client.post(
