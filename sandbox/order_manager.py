@@ -254,66 +254,11 @@ class OrderManager:
             # Validate MIS orders - reject if after square-off time but before market open
             # Exception: Allow orders that reduce/close existing positions
             if product == "MIS":
-                from datetime import time as dt_time
-
-                from sandbox.squareoff_manager import SquareOffManager
-
-                som = SquareOffManager()
-                square_off_time = som.square_off_times.get(exchange)
-
-                if square_off_time:
-                    # The replay clock under stock_simulator, else the wall clock.
-                    current_time = expiry_reference_now().time()
-
-                    # Market opens at 9:00 AM IST
-                    market_open_time = dt_time(9, 0)
-
-                    # Check if we're in the blocked period
-                    # Two scenarios:
-                    # 1. After square-off time same day: e.g., 15:20 (after 15:15 square-off)
-                    # 2. Before market open next day: e.g., 02:00 (before 09:00 market open)
-                    is_blocked = False
-                    if current_time >= square_off_time:
-                        # After square-off time - block until next day
-                        is_blocked = True
-                    elif current_time < market_open_time:
-                        # Before market open - still blocked from yesterday
-                        is_blocked = True
-
-                    if is_blocked:
-                        # Check if this order will reduce/close an existing OPEN position
-                        existing_position = (
-                            SandboxPositions.query.filter_by(
-                                user_id=self.user_id,
-                                symbol=symbol,
-                                exchange=exchange,
-                                product=product,
-                            )
-                            .filter(SandboxPositions.quantity != 0)
-                            .first()
-                        )
-
-                        # Allow if reducing existing position
-                        # BUY reduces short position (negative qty), SELL reduces long position (positive qty)
-                        # No more than is held: a bigger one would open the other side.
-                        is_reducing = False
-                        if existing_position and quantity <= abs(existing_position.quantity):
-                            if action == "BUY" and existing_position.quantity < 0:
-                                is_reducing = True  # Covering short
-                            elif action == "SELL" and existing_position.quantity > 0:
-                                is_reducing = True  # Closing long
-
-                        # Block only if opening/increasing position, allow if closing/reducing
-                        if not is_reducing:
-                            return (
-                                False,
-                                {
-                                    "status": "error",
-                                    "message": f"MIS orders cannot be placed after square-off time ({square_off_time.strftime('%H:%M')} IST). Trading resumes at 09:00 AM IST.",
-                                    "mode": "analyze",
-                                },
-                                400,
-                            )
+                refusal = self._mis_after_square_off_refusal(
+                    symbol, exchange, action, quantity, order_data.get("strategy") == "AUTO_SQUARE_OFF"
+                )
+                if refusal:
+                    return False, {"status": "error", "message": refusal, "mode": "analyze"}, 400
 
             # Track validation for CNC SELL orders
             cnc_sell_rejection_reason = None
@@ -705,6 +650,59 @@ class OrderManager:
             if o.action == action and o.orderid != exclude_orderid
         )
 
+    def _mis_after_square_off_refusal(
+        self, symbol, exchange, action, quantity, is_square_off=False, exclude_orderid=None
+    ):
+        """Why ``quantity`` more of an MIS ``action`` cannot be taken now, else None.
+
+        From the square-off time to the next open only an exit is taken, and no more than is held
+        less the exits already waiting: more would open the other side.
+        """
+        from datetime import time as dt_time
+
+        from broker.stock_simulator.api.expiry_reference import expiry_reference_now
+        from sandbox.session_boundary import day_order_lapsed
+        from sandbox.squareoff_manager import SquareOffManager
+
+        square_off_time = SquareOffManager().square_off_times.get(exchange)
+        if not square_off_time:
+            return None
+        # The replay clock under stock_simulator, else the wall clock.
+        now = expiry_reference_now()
+        if dt_time(9, 0) <= now.time() < square_off_time:  # the market's open to the square-off
+            return None
+
+        position = (
+            SandboxPositions.query.filter_by(
+                user_id=self.user_id, symbol=symbol, exchange=exchange, product="MIS"
+            )
+            .filter(SandboxPositions.quantity != 0)
+            .first()
+        )
+        held = position.quantity if position else 0
+        closing = held if action == "SELL" else -held
+        if quantity <= closing:
+            # The square-off's own order goes in place of the resting limit and stop orders its
+            # sweep cancels, so only market orders already on their way count against it.
+            waiting = (
+                self._waiting_quantity(symbol, exchange, action, "MIS", exclude_orderid)
+                if is_square_off
+                else sum(
+                    o.pending_quantity
+                    for o in SandboxOrders.query.filter_by(
+                        user_id=self.user_id, symbol=symbol, exchange=exchange, product="MIS", action=action
+                    ).filter(SandboxOrders.order_status.in_(_PENDING_STATUSES))
+                    if o.orderid != exclude_orderid and not day_order_lapsed(o, now)
+                )
+            )
+            if quantity <= closing - waiting:
+                return None
+        return (
+            f"MIS orders cannot be placed after square-off time ({square_off_time.strftime('%H:%M')} IST). "
+            "Only an exit is taken, no more than is held less the exits already waiting. "
+            "Trading resumes at 09:00 AM IST."
+        )
+
     def _cnc_sell_rejection(self, symbol, exchange, product, quantity, exclude_orderid=None):
         """Why a CNC SELL of `quantity` cannot be accepted (nothing / not enough to sell), else None."""
         existing_position = SandboxPositions.query.filter_by(
@@ -922,6 +920,12 @@ class OrderManager:
             }
             # Only what is still pending is sold or margined again
             quantity = values.get("quantity", order.quantity) - filled
+            if order.product == "MIS" and quantity > order.quantity - filled:
+                refusal = self._mis_after_square_off_refusal(
+                    order.symbol, order.exchange, order.action, quantity, exclude_orderid=order.orderid
+                )
+                if refusal:
+                    return False, {"status": "error", "message": refusal, "mode": "analyze"}, 400
             if order.action == "SELL" and order.product == "CNC" and quantity > order.quantity - filled:
                 reason = self._cnc_sell_rejection(
                     order.symbol, order.exchange, order.product, quantity, order.orderid

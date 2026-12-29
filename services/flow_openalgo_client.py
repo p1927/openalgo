@@ -4,10 +4,27 @@ OpenAlgo Client Wrapper for Flow
 Provides SDK-like interface using internal OpenAlgo services
 """
 
+import functools
 import logging
 from typing import Any
 
+from database.settings_db import analyze_mode_pinned, mode_change_refusal, read_analyze_mode
+
 logger = logging.getLogger(__name__)
+
+
+def _in_the_runs_mode(send):
+    """Refuse an order write once the Sandbox/Live switch has moved since the run started."""
+
+    @functools.wraps(send)
+    def checked(self, *args, **kwargs):
+        refused = mode_change_refusal(self.analyze)
+        if refused:
+            return {"status": "error", "error": refused, "code": 409}
+        with analyze_mode_pinned(self.analyze):
+            return send(self, *args, **kwargs)
+
+    return checked
 
 
 class FlowOpenAlgoClient:
@@ -24,6 +41,9 @@ class FlowOpenAlgoClient:
             api_key: The OpenAlgo API key for authentication
         """
         self.api_key = api_key
+        # Fork (Trade D710): the venue this run started in. A Delay or Wait Until node can
+        # outlast a Sandbox/Live switch, and nothing of the run goes to the other venue.
+        self.analyze = read_analyze_mode()
 
     def _handle_response(
         self, success: bool, response: dict[str, Any], status_code: int
@@ -55,6 +75,7 @@ class FlowOpenAlgoClient:
 
     # --- Order Operations ---
 
+    @_in_the_runs_mode
     def place_order(
         self,
         symbol: str,
@@ -88,6 +109,7 @@ class FlowOpenAlgoClient:
         success, response, status_code = place_order(order_data, api_key=self.api_key)
         return self._handle_response(success, response, status_code)
 
+    @_in_the_runs_mode
     def place_smart_order(
         self,
         symbol: str,
@@ -121,6 +143,7 @@ class FlowOpenAlgoClient:
         success, response, status_code = place_smart_order(order_data, api_key=self.api_key)
         return self._handle_response(success, response, status_code)
 
+    @_in_the_runs_mode
     def modify_order(
         self,
         order_id: str,
@@ -156,6 +179,7 @@ class FlowOpenAlgoClient:
         success, response, status_code = modify_order(order_data, api_key=self.api_key)
         return self._handle_response(success, response, status_code)
 
+    @_in_the_runs_mode
     def cancel_order(self, order_id: str, strategy: str = "flow_workflow") -> dict[str, Any]:
         """Cancel an order by order ID"""
         from services.cancel_order_service import cancel_order
@@ -164,6 +188,7 @@ class FlowOpenAlgoClient:
         success, response, status_code = cancel_order(order_id, api_key=self.api_key)
         return self._handle_response(success, response, status_code)
 
+    @_in_the_runs_mode
     def cancel_all_orders(self) -> dict[str, Any]:
         """Cancel all open orders"""
         from services.cancel_all_order_service import cancel_all_orders
@@ -171,6 +196,7 @@ class FlowOpenAlgoClient:
         success, response, status_code = cancel_all_orders(api_key=self.api_key)
         return self._handle_response(success, response, status_code)
 
+    @_in_the_runs_mode
     def close_all_positions(self) -> dict[str, Any]:
         """Close all open positions (square off all)"""
         from services.close_position_service import close_position
@@ -179,6 +205,7 @@ class FlowOpenAlgoClient:
         success, response, status_code = close_position(api_key=self.api_key)
         return self._handle_response(success, response, status_code)
 
+    @_in_the_runs_mode
     def close_position(
         self, symbol: str, exchange: str, product_type: str = "MIS", strategy: str = "flow_workflow"
     ) -> dict[str, Any]:
@@ -196,6 +223,7 @@ class FlowOpenAlgoClient:
         success, response, status_code = close_position(order_data, api_key=self.api_key)
         return self._handle_response(success, response, status_code)
 
+    @_in_the_runs_mode
     def basket_order(
         self, orders: list[dict[str, Any]], strategy: str = "flow_workflow"
     ) -> dict[str, Any]:
@@ -215,6 +243,7 @@ class FlowOpenAlgoClient:
         success, response, status_code = place_basket_order(basket_data, api_key=self.api_key)
         return self._handle_response(success, response, status_code)
 
+    @_in_the_runs_mode
     def split_order(
         self,
         symbol: str,
@@ -409,6 +438,7 @@ class FlowOpenAlgoClient:
 
     # --- Options Orders ---
 
+    @_in_the_runs_mode
     def options_order(
         self,
         underlying: str,
@@ -464,6 +494,7 @@ class FlowOpenAlgoClient:
         success, response, status_code = place_options_order(order_data, api_key=self.api_key)
         return self._handle_response(success, response, status_code)
 
+    @_in_the_runs_mode
     def options_multi_order(
         self,
         underlying: str,

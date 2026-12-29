@@ -3,10 +3,10 @@ import importlib
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 from database.auth_db import get_auth_token_broker
-from database.settings_db import get_analyze_mode
+from database.settings_db import get_analyze_mode, one_destination
 from events import AnalyzerErrorEvent, BasketCompletedEvent, OrderFailedEvent
 from services.reduce_only_service import send_freeze_safe
 from utils.broker_backpressure import BrokerBusyError
@@ -18,6 +18,7 @@ from utils.constants import (
     VALID_PRODUCT_TYPES,
 )
 from utils.event_bus import bus
+from utils.freeze_slices import partly_sent, unanswered_message
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
 from utils.order_outcome import all_filled, refusal_reason, refused_reply
@@ -253,12 +254,13 @@ def place_single_order(
         else:
             message = refusal_reason(response_data) or "Failed to place order"
             if unanswered:
-                message = UNANSWERED_ORDER_MESSAGE
+                message = unanswered_message(response_data)
             result = {
                 "symbol": order_data["symbol"],
                 "status": "error",
                 "message": message,
                 **unknown_mark(False, 400 if refused else res.status, None),
+                **({"outcome_unknown": True} if partly_sent(response_data) else {}),
             }
             if unanswered:
                 result["outcome_unknown"] = True
@@ -286,6 +288,7 @@ def place_single_order(
         }
 
 
+@one_destination
 def process_basket_order_with_auth(
     basket_data: dict[str, Any], auth_token: str, broker: str, original_data: dict[str, Any]
 ) -> tuple[bool, dict[str, Any], int]:
