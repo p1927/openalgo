@@ -719,6 +719,9 @@ class OrderManager:
             # trigger-pending SL/SL-M orders for their trigger price.
             db_session.refresh(order)
             if order.order_status in ("open", "trigger pending"):
+                from sandbox.replay_range import note_resting
+
+                note_resting(order)
                 try:
                     from sandbox.websocket_execution_engine import (
                         is_websocket_execution_engine_running,

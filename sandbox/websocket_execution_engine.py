@@ -660,6 +660,17 @@ class WebSocketExecutionEngine:
                 except Exception as e:
                     logger.exception(f"Error in health monitor: {e}")
 
+                # Ticks carry only the LTP; the polling fallback sweeps for itself.
+                if not self._fallback_running:
+                    try:
+                        from sandbox import replay_range
+
+                        replay_range.sweep(self._execution_engine)
+                    except Exception as e:
+                        logger.exception(f"Error checking replayed bar ranges: {e}")
+                    finally:
+                        db_session.remove()
+
                 time.sleep(5)  # Check every 5 seconds
 
         monitor_thread = threading.Thread(

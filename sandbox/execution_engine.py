@@ -34,6 +34,7 @@ from database.sandbox_db import (
     db_session,
 )
 from database.token_db import get_symbol_info
+from sandbox import replay_range
 from sandbox.charges import CHARGE_COLUMNS, NO_CHARGES
 from sandbox.replay_pass import end_previous_pass, held_contract_refusal, of_this_pass
 from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
@@ -147,6 +148,12 @@ class ExecutionEngine:
         """
         try:
             end_previous_pass()
+
+            # First, so a level a replayed bar crossed fills before the later LTP is looked at.
+            try:
+                replay_range.sweep(self)
+            except Exception as e:
+                logger.exception(f"Error checking replayed bar ranges: {e}")
 
             # Get all pending orders - "open" (resting in the regular book) and
             # "trigger pending" (SL/SL-M resting in the exchange's Stop-Loss

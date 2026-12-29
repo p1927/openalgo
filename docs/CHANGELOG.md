@@ -8,6 +8,14 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Stops and limits inside a replayed bar
+
+- **During a replay a resting stop or limit now fills when a one-minute bar's
+  high or low reached it**, not only when a quote showed that price. A stop fills
+  at its trigger, or at the bar's open when the bar gapped past it. The bar
+  already forming when the order was placed or changed is not counted, and GTT
+  legs are still checked against quotes only.
+
 ### Sandbox MIS catch-up square-off
 
 - **A MIS position squared off after a restart is now a real fill.** It closes at
