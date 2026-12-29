@@ -11,15 +11,6 @@ logger = get_logger(__name__)
 
 
 
-# Default response format for margin data (OpenAlgo standard format)
-DEFAULT_MARGIN_RESPONSE = {
-    "availablecash": "0.00",
-    "collateral": "0.00",
-    "m2mrealized": "0.00",
-    "m2munrealized": "0.00",
-    "utiliseddebits": "0.00",
-}
-
 # Cash-segment keys within `detailed_avl_balance`. The equity delivery limit is
 # the closest analogue to plain "available cash": option_buy can exceed it
 # because of premium-specific limits, and reporting that as cash would overstate
@@ -69,7 +60,7 @@ def get_margin_data(auth_token):
         auth_token (str): The authorization token for Indmoney API
 
     Returns:
-        dict: Formatted margin data or default values if request fails
+        dict: Formatted margin data, or {} if the read fails (never zero funds)
     """
     logger.info("Getting margin data from Indmoney API")
 
@@ -102,7 +93,7 @@ def get_margin_data(auth_token):
                     "Consider using a headless browser solution or contacting Indmoney for API whitelisting"
                 )
 
-            return DEFAULT_MARGIN_RESPONSE
+            return {}
 
         try:
             # Try to parse the JSON response
@@ -113,13 +104,13 @@ def get_margin_data(auth_token):
             if response_data.get("status") != "success":
                 error_msg = response_data.get("message", "Unknown error")
                 logger.error(f"API returned error: {error_msg}")
-                return DEFAULT_MARGIN_RESPONSE
+                return {}
 
             # Extract the margin data
             data = response_data.get("data", {})
             if not data:
                 logger.error("No data in API response")
-                return DEFAULT_MARGIN_RESPONSE
+                return {}
 
             # Extract values from the response and convert to float
             sod_balance = _as_float(data.get("sod_balance"))
@@ -187,8 +178,8 @@ def get_margin_data(auth_token):
             logger.error(f"Failed to parse API response: {str(parse_err)}")
             if "response" in locals():
                 logger.debug(f"Response content: {response.text[:500]}...")
-            return DEFAULT_MARGIN_RESPONSE
+            return {}
 
     except Exception as e:
         logger.error(f"Unexpected error in get_margin_data: {str(e)}", exc_info=True)
-        return DEFAULT_MARGIN_RESPONSE
+        return {}
