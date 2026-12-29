@@ -29,6 +29,7 @@ import database.auth_db as auth_db
 import utils.session as session_utils
 from database.engine_factory import create_db_engine
 from services.alerts import settings
+from services.alerts.channels import webhook
 from services.alerts.registry import get_channel
 from utils.url_redaction import redact_url_credentials
 
@@ -76,9 +77,8 @@ def store(tmp_path, monkeypatch):
         engine.dispose()
 
 
-@pytest.fixture
-def provider(monkeypatch):
-    """Stand in for Slack and Discord."""
+def _fake_provider(monkeypatch):
+    """Stand in for Slack and Discord, until every post queued for them has been made."""
     state = {"status": 200, "requests": []}
 
     def handle(request):
@@ -88,7 +88,26 @@ def provider(monkeypatch):
     client = httpx.Client(transport=httpx.MockTransport(handle))
     monkeypatch.setattr("utils.httpx_client.get_httpx_client", lambda: client)
     yield state
+    # a post still queued would run after the fake is gone, and reach the real provider
+    deadline = time.monotonic() + 5
+    while any(lane.pending for lane in webhook._lanes.values()) and time.monotonic() < deadline:
+        time.sleep(0.01)
     client.close()
+
+
+@pytest.fixture
+def provider(monkeypatch):
+    yield from _fake_provider(monkeypatch)
+
+
+def test_the_fake_provider_outlives_the_posts_queued_for_it(monkeypatch):
+    fake = _fake_provider(monkeypatch)
+    next(fake)
+    webhook._lane("slack").submit(time.sleep, 0.3)
+
+    next(fake, None)
+
+    assert webhook._lane("slack").pending == 0
 
 
 @pytest.fixture

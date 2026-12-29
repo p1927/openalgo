@@ -33,10 +33,13 @@ def _book(asks=(), bids=()):
 def market(monkeypatch):
     """A clock and a broker depth the test sets."""
     from broker.stock_simulator.api import expiry_reference
-    from sandbox import execution_engine
+    from sandbox import execution_engine, squareoff_manager
 
     state: dict = {"depth": None, "now": datetime(2026, 9, 22, 11, 0, tzinfo=IST)}
-    monkeypatch.setattr(expiry_reference, "expiry_reference_now", lambda: state["now"])
+    # squareoff_manager binds the name at import, so patching the source alone leaves it with
+    # whichever test's clock was live when it was first imported
+    for module in (expiry_reference, squareoff_manager):
+        monkeypatch.setattr(module, "expiry_reference_now", lambda *a: state["now"])
     monkeypatch.setattr(execution_engine.ExecutionEngine, "_fetch_quote", lambda *a: None)
     monkeypatch.setattr(depth_fill, "_fetch_depth", lambda *a: state["depth"])
 
@@ -389,3 +392,25 @@ def test_a_new_replay_pass_can_take_the_same_recorded_book_again(market, monkeyp
         monkeypatch.setattr(execution_engine, "held_contract_refusal", lambda *a: None)
 
         assert _place(quantity=7).filled_quantity == 7
+
+
+def test_a_square_off_with_no_usable_quote_rests_once_instead_of_being_replaced_every_sweep(
+    market, monkeypatch
+):
+    from sandbox.squareoff_manager import SquareOffManager
+
+    market["set"](None)
+    _place(quantity=10)
+    market["now"] = datetime(2026, 9, 22, 15, 16, tzinfo=IST)
+    stale = {**QUOTE, "ltp": 80.0}  # outside its own day range: no recent print
+    monkeypatch.setattr(ExecutionEngine, "_fetch_quote", lambda *a: stale)
+
+    manager = SquareOffManager()
+    manager._check_and_square_off()
+    manager._check_and_square_off()
+
+    exits = SandboxOrders.query.filter_by(user_id=USER, strategy="AUTO_SQUARE_OFF").all()
+    assert [o.order_status for o in exits] == ["open"]
+    assert _tick(_order(exits[0].orderid)).order_status == "complete"
+    assert _position().quantity == 0
+    _assert_margin_consistent()

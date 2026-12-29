@@ -4,6 +4,7 @@ import { fetchCSRFToken } from '@/api/client'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -175,6 +176,18 @@ export function SimulatorReplayPanel() {
               }}
             />
           )}
+          {/* Off: any recorded day. On: the picker holds only the last week, which rotates. */}
+          <div className="mt-2 flex items-center gap-2">
+            <Checkbox
+              id="sim-week-mode"
+              checked={simWeekMode}
+              onCheckedChange={(v) => {
+                simFormDirty.current = true
+                setSimWeekMode(v === true)
+              }}
+            />
+            <Label htmlFor="sim-week-mode">Rotate the last week</Label>
+          </div>
         </div>
         <div>
           <Label htmlFor="sim-speed">Speed (x)</Label>
