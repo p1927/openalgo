@@ -1001,6 +1001,8 @@ def get_option_chain(
         if any(isinstance(q, dict) and q.get("synthetic") for q in quotes_map.values()):
             sim_flag["synthetic"] = True
 
+        from broker.stock_simulator.api.expiry_reference import replay_now
+
         return (
             True,
             {
@@ -1013,7 +1015,7 @@ def get_option_chain(
                 "expiry_ts": expiry_ts,
                 # Lets a client correct for its own clock skew before computing
                 # time to expiry, which otherwise silently biases every Greek.
-                "server_ts": int(datetime.now(UTC).timestamp()),
+                "server_ts": int((replay_now(api_key) or datetime.now(UTC)).timestamp()),
                 "atm_strike": atm_strike,
                 "quotes_included": bool(with_quotes and not quotes_missing),
                 "greeks_included": bool(with_quotes and with_greeks),

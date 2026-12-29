@@ -883,7 +883,9 @@ def within_this_week(expiry: str) -> bool:
         moment = datetime.strptime(expiry, "%d%b%y").date()
     except ValueError:
         return False
-    today = datetime.now(IST).date()
+    from broker.stock_simulator.api.expiry_reference import replay_now
+
+    today = (replay_now() or datetime.now(IST)).date()  # under a replay, the simulator's week
     return today <= moment <= today + timedelta(days=6 - today.weekday())
 
 

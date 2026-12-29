@@ -6,6 +6,7 @@ fixed watchlists: `mytrades` and `simulation`. Single-user, session-authed
 """
 
 import os
+from datetime import UTC, datetime
 
 from flask import Blueprint, jsonify, request
 
@@ -57,7 +58,11 @@ def list_strategies():
             400,
         )
     items = list_portfolio(watchlist)
-    return jsonify({"status": "success", "items": items})
+    from broker.stock_simulator.api.expiry_reference import replay_now
+
+    # The page judges leg expiry on this instant: the simulator's own under a replay.
+    server_ts = int((replay_now() or datetime.now(UTC)).timestamp())
+    return jsonify({"status": "success", "items": items, "server_ts": server_ts})
 
 
 @strategy_portfolio_bp.route("/api/strategy-portfolio/<int:entry_id>", methods=["GET"])
