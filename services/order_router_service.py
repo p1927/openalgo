@@ -1,9 +1,12 @@
 # services/order_router_service.py
 
+import json
 from collections.abc import Callable
+from datetime import date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from database.action_center_db import create_pending_order
+from database.action_center_db import PendingOrder, create_pending_order
 from database.auth_db import get_order_mode, verify_api_key
 from database.order_mode import OrderMode
 from database.settings_db import get_analyze_mode
@@ -122,7 +125,44 @@ def refuse_unless_auto(
     return False, refusal, status
 
 
-def _ping_approval(user_id: str, pending_order_id: int, order: dict[str, Any], api_type: str) -> None:
+#: pending order id -> the IST day it was last re-pinged. A restart forgets it, so it is said once more.
+_reping_day: dict[int, date] = {}
+#: no re-ping before this IST hour: the trader hears it in the morning, not at midnight
+_REPING_FROM_HOUR = 9
+
+
+def _is_stop(order: dict[str, Any]) -> bool:
+    legs = order.get("orders") or [order]
+    return bool(order.get("stop_loss_exit")) or any(
+        str(leg.get("pricetype") or "").upper() in ("SL", "SL-M") for leg in legs
+    )
+
+
+def reping_waiting_stops(now: datetime | None = None) -> None:
+    """Fork (Trade D735): a stop order still waiting for approval pings once on each later IST day.
+    Only a notice: nothing about the order changes. Run on the strategy module's pending-stop job."""
+    now = now or datetime.now(ZoneInfo("Asia/Kolkata"))
+    if now.hour < _REPING_FROM_HOUR:
+        return
+    today = now.date()
+    for row in PendingOrder.query.filter_by(status="pending").all():
+        # Queued today: _ping_approval already said it.
+        if _reping_day.get(row.id) == today or str(row.created_at_ist or "")[:10] >= today.isoformat():
+            continue
+        try:
+            order = json.loads(row.order_data)
+            if not _is_stop(order):
+                continue
+        except (ValueError, AttributeError, TypeError):
+            logger.warning(f"Pending order {row.id} cannot be read, so it is not re-pinged")
+            continue
+        _reping_day[row.id] = today
+        _ping_approval(row.user_id, row.id, order, row.api_type, still=True)
+
+
+def _ping_approval(
+    user_id: str, pending_order_id: int, order: dict[str, Any], api_type: str, still: bool = False
+) -> None:
     """Tell the trader's alert channels an order waits: the Action Center event only reaches an open page."""
     try:
         legs = order.get("orders") or [order]
@@ -130,7 +170,7 @@ def _ping_approval(user_id: str, pending_order_id: int, order: dict[str, Any], a
             username=user_id,
             bot=str(order.get("strategy") or "An API order"),
             kind="approval",
-            subject=f"Order #{pending_order_id} waits for your approval",
+            subject=f"Order #{pending_order_id} {'still waits' if still else 'waits'} for your approval",
             text="; ".join(
                 f"{leg.get('action', '')} {leg.get('quantity', '')} {leg.get('symbol', '')}".strip() for leg in legs
             ) or api_type,

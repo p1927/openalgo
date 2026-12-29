@@ -1,6 +1,7 @@
 import { Minus, Plus } from 'lucide-react'
 import { useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { BareNumberInput } from '@/components/ui/input'
 import {
   Select,
   SelectContent,
@@ -484,8 +485,7 @@ export function ManualLegBuilder({
             >
               <Minus className="size-3.5" />
             </button>
-            <input
-              type="number"
+            <BareNumberInput
               aria-label="Position lot quantity"
               min={1}
               value={lots}

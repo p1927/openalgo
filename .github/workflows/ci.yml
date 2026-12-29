@@ -412,6 +412,9 @@ jobs:
             test/sandbox/test_carried_expiry_day_margin.py \
             test/test_eval_gate_fork_fixes.py \
             test/test_historify_metadata_enrich.py \
+            test/test_strategy_owner_alert.py \
+            test/test_stream_redaction.py \
+            test/test_waiting_stop_reping.py \
             test/test_error_response_redaction.py \
             test/sandbox/test_mis_exit_counts_waiting.py \
             test/test_deferred_orders_keep_mode.py \
@@ -427,6 +430,7 @@ jobs:
             test/test_indmoney_broker_fixes.py \
             test/test_indmoney_funds_failed_read.py \
             test/test_live_exit_freeze_all_brokers.py \
+            test/test_leftover_stops_other_closes.py \
             test/test_live_exit_freeze_slices.py \
             test/test_ui_exit_failure_log.py \
             test/test_live_freeze_slicing.py \
