@@ -159,6 +159,7 @@ def catch_up_mis_squareoff():
                 ) + realized_pnl
                 # DO NOT update today_realized_pnl since this is from a previous day
                 position.today_realized_pnl = Decimal("0.00")
+                FundManager(user_id).stage_unrealized_pnl()  # or funds count it realized and unrealized
 
                 db_session.commit()
                 logger.info(f"Catch-up: Settled stale MIS position {symbol} for {user_id}")
