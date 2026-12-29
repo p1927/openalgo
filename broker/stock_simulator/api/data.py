@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 import pandas as pd
@@ -174,22 +174,15 @@ class BrokerData:
         start = str(start_date)[:10]
         end = str(end_date)[:10]
 
-        # The chart client only knows the real wall-clock date and always
-        # requests a range anchored on it (e.g. "last 30 days from today"),
-        # not the day actually being replayed. The replay catalog's data
-        # root is the same directory the live recorder writes into, so a
-        # real "today" query can come back non-empty with genuine
-        # live-recorded candles even while a different day is armed for
-        # replay — silently showing the chart real-world dates instead of
-        # the simulator's simulated day. Whenever this broker is actually
-        # in replay mode, the active replay window is authoritative: source
-        # the query range from it instead of trusting the caller's dates,
-        # so real-today data in the same catalog can never masquerade as
-        # the requested replay window.
+        # A chart only knows the real wall-clock date, so its "last 30 days" ends after the day being
+        # replayed (and the catalog is also where the live recorder writes real today's candles). Such a
+        # window keeps its length and ends on the simulator's day; a window already in the simulator's
+        # past is served as asked, never swapped for the replay day.
         if self._mode()["mode"] != "live":
-            fallback_start, fallback_end = self._active_replay_window()
-            if fallback_start:
-                start, end = fallback_start, fallback_end
+            sim_day = datetime.fromisoformat(self._client.status()["clock"]["sim_now"]).date()
+            if date.fromisoformat(end) > sim_day:
+                span = date.fromisoformat(end) - date.fromisoformat(start)
+                start, end = (sim_day - span).isoformat(), sim_day.isoformat()
 
         if is_option:
             # Option candles come from the recorded bars in every mode; in a replay they stop at the sim clock.
@@ -213,19 +206,6 @@ class BrokerData:
         if "oi" not in df.columns:
             df["oi"] = 0
         return df
-
-    def _active_replay_window(self) -> tuple[str | None, str | None]:
-        """The replay day(s) actually loaded — the whole rotation week when
-        week-mode is on, else just the single active replay date."""
-        status = self._client.status()
-        week_dates = status.get("week_dates") or []
-        if status.get("week_mode") and week_dates:
-            dates = sorted(week_dates)
-            return dates[0], dates[-1]
-        replay_date = (status.get("clock") or {}).get("replay_date")
-        if replay_date:
-            return replay_date, replay_date
-        return None, None
 
     def _history_options(
         self,

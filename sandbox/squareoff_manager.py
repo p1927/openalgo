@@ -15,11 +15,10 @@ import sys
 from datetime import datetime, time
 from decimal import Decimal
 
-import pytz
-
 # Add parent directory to path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 from database.sandbox_db import SandboxPositions, db_session, get_config
 from sandbox.position_manager import PositionManager
 from utils.logging import get_logger
@@ -31,7 +30,6 @@ class SquareOffManager:
     """Manages automatic square-off of MIS positions"""
 
     def __init__(self):
-        self.ist = pytz.timezone("Asia/Kolkata")
 
         # Load square-off times from config
         self.square_off_times = {
@@ -60,7 +58,8 @@ class SquareOffManager:
         Should be called frequently (e.g., every minute)
         """
         try:
-            now = datetime.now(self.ist)
+            # The broker's own "now": the replay clock under stock_simulator, else the wall clock.
+            now = expiry_reference_now()
             current_time = now.time()
 
             # Step 1: Cancel all open MIS orders past square-off time
@@ -319,7 +318,7 @@ class SquareOffManager:
             if not square_off_time:
                 return None
 
-            now = datetime.now(self.ist)
+            now = expiry_reference_now()
             current_time = now.time()
 
             # Create datetime objects for comparison
@@ -339,7 +338,7 @@ class SquareOffManager:
     def get_square_off_status(self):
         """Get status of square-off times for all exchanges"""
         try:
-            now = datetime.now(self.ist)
+            now = expiry_reference_now()
             current_time = now.time()
 
             status = {}

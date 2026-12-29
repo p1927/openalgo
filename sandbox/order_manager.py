@@ -132,9 +132,10 @@ class OrderManager:
                 square_off_time = som.square_off_times.get(exchange)
 
                 if square_off_time:
-                    ist = pytz.timezone("Asia/Kolkata")
-                    now = datetime.now(ist)
-                    current_time = now.time()
+                    from broker.stock_simulator.api.expiry_reference import expiry_reference_now
+
+                    # The replay clock under stock_simulator, else the wall clock.
+                    current_time = expiry_reference_now().time()
 
                     # Market opens at 9:00 AM IST
                     market_open_time = dt_time(9, 0)
@@ -192,43 +193,7 @@ class OrderManager:
             # CNC (delivery) requires existing positions/holdings, MIS (intraday) allows short selling
             if action == "SELL":
                 if product == "CNC":
-                    # CNC SELL orders require existing long positions or holdings
-                    # Check existing position
-                    existing_position = SandboxPositions.query.filter_by(
-                        user_id=self.user_id, symbol=symbol, exchange=exchange, product=product
-                    ).first()
-
-                    # Check holdings (T+1 settled positions)
-                    from database.sandbox_db import SandboxHoldings
-
-                    existing_holdings = SandboxHoldings.query.filter_by(
-                        user_id=self.user_id, symbol=symbol, exchange=exchange
-                    ).first()
-
-                    # Calculate total available quantity
-                    # SIGNED on purpose. A CNC sell now leaves a negative day
-                    # position until T+1 reduces the holding, so the holding
-                    # still reads at full quantity for the rest of the session.
-                    # Counting only positive positions would let the same shares
-                    # be sold repeatedly: hold 70, sell 10 (position -10, holding
-                    # still 70), and a naive check would offer 70 more.
-                    position_qty = existing_position.quantity if existing_position else 0
-                    holdings_qty = (
-                        existing_holdings.quantity
-                        if existing_holdings and existing_holdings.quantity > 0
-                        else 0
-                    )
-                    total_available = position_qty + holdings_qty
-
-                    if total_available <= 0:
-                        cnc_sell_rejection_reason = f"Cannot sell {symbol} in CNC. No positions or holdings available. CNC (delivery) requires existing shares. Use MIS for intraday short selling."
-                    elif quantity > total_available:
-                        cnc_sell_rejection_reason = f"Cannot sell {quantity} shares of {symbol} in CNC. Only {total_available} shares available (Position: {position_qty}, Holdings: {holdings_qty})"
-                    else:
-                        logger.info(
-                            f"CNC SELL validation passed: {symbol} - Available: {total_available} (Pos: {position_qty}, Hold: {holdings_qty}), Requested: {quantity}"
-                        )
-
+                    cnc_sell_rejection_reason = self._cnc_sell_rejection(symbol, exchange, product, quantity)
                 elif product == "MIS":
                     # MIS allows short selling (negative positions) since it's intraday
                     logger.info(f"MIS SELL order: {symbol} - Short selling allowed for intraday")
@@ -465,12 +430,10 @@ class OrderManager:
                     400,
                 )
 
-            # Calculate required margin using the appropriate price
-            margin_required, margin_msg = self.fund_manager.calculate_margin_required(
-                symbol, exchange, product, quantity, margin_calculation_price, action
+            actual_margin_to_block, margin_msg = self._margin_to_block(
+                symbol, exchange, action, product, quantity, margin_calculation_price
             )
-
-            if margin_required is None:
+            if actual_margin_to_block is None:
                 return (
                     False,
                     {
@@ -481,104 +444,20 @@ class OrderManager:
                     400,
                 )
 
-            # Check if this order will close/reduce/reverse an existing position
-            existing_position = SandboxPositions.query.filter_by(
-                user_id=self.user_id, symbol=symbol, exchange=exchange, product=product
-            ).first()
-
-            # Calculate margin to block based on position impact
-            actual_margin_to_block = margin_required
-
-            if existing_position and existing_position.quantity != 0:
-                # Check if order is opposite to position direction
-                if (existing_position.quantity > 0 and action == "SELL") or (
-                    existing_position.quantity < 0 and action == "BUY"
-                ):
-                    # Opposite direction - will reduce or reverse position
-                    existing_qty = abs(existing_position.quantity)
-                    order_qty = quantity
-
-                    if order_qty <= existing_qty:
-                        # Order will only reduce/close position - no new margin needed
-                        actual_margin_to_block = Decimal("0")
-                        logger.info("Order will reduce position - no margin required")
-                    else:
-                        # Order will reverse position - only block margin for excess quantity
-                        excess_qty = order_qty - existing_qty
-                        actual_margin_to_block, _ = self.fund_manager.calculate_margin_required(
-                            symbol, exchange, product, excess_qty, margin_calculation_price, action
-                        )
-                        logger.info(
-                            f"Order will reverse position - margin for {excess_qty} shares: ₹{actual_margin_to_block}"
-                        )
-
-            # Check margin availability and block margin if needed
-            # Margin is required for:
-            # - All BUY orders (long positions)
-            # - SELL orders for options (selling options requires margin)
-            # - SELL orders for futures (short selling futures requires margin)
-            # - SELL orders for equity in MIS (intraday short selling requires margin)
-            # - SELL orders for equity in NRML (if short selling is allowed)
-            # Note: SELL orders for equity in CNC don't need margin blocking (selling owned shares)
-            should_block_margin = False
-
-            if action == "BUY":
-                # All BUY orders require margin
-                should_block_margin = True
-            elif action == "SELL":
-                if is_option(symbol, exchange):
-                    # Selling options requires margin
-                    should_block_margin = True
-                elif is_future(symbol, exchange):
-                    # Short selling futures requires margin
-                    should_block_margin = True
-                elif product in ["MIS", "NRML"]:
-                    # Intraday/margin short selling of equity requires margin
-                    should_block_margin = True
-                # CNC SELL doesn't need margin (selling owned shares)
-
-            if should_block_margin:
-                if actual_margin_to_block > 0:
-                    # Check and block margin only for new exposure
-                    can_trade, margin_check_msg = self.fund_manager.check_margin_available(
-                        actual_margin_to_block
-                    )
-                    if not can_trade:
-                        return (
-                            False,
-                            {"status": "error", "message": margin_check_msg, "mode": "analyze"},
-                            400,
-                        )
-
-                    # Block margin
-                    success, block_msg = self.fund_manager.block_margin(
-                        actual_margin_to_block, f"Order: {symbol} {action} {quantity}"
-                    )
-                    if not success:
-                        return (
-                            False,
-                            {"status": "error", "message": block_msg, "mode": "analyze"},
-                            400,
-                        )
-                    logger.info(
-                        f"Blocked margin ₹{actual_margin_to_block} for {symbol} {action} {quantity} order"
-                    )
-                else:
-                    logger.info(
-                        f"No margin to block for {symbol} {action} - will reduce existing position"
-                    )
-            else:
-                logger.info(
-                    f"No margin blocking required for {symbol} {action} {product} (CNC SELL of owned shares)"
+            # Check margin availability and block it (new exposure only)
+            if actual_margin_to_block > 0:
+                success, block_msg = self._block_margin(
+                    actual_margin_to_block, f"Order: {symbol} {action} {quantity}"
                 )
-                # Nothing was blocked, so the order must not claim otherwise.
-                # actual_margin_to_block is computed above for every order, but
-                # it is only ever debited when should_block_margin is true.
-                # Recording the notional here would let _update_position copy it
-                # onto the resulting position and later "release" margin that was
-                # never taken -- inventing cash. Harmless while a CNC sell never
-                # created a position; real once one does.
-                actual_margin_to_block = Decimal("0")
+                if not success:
+                    return (
+                        False,
+                        {"status": "error", "message": block_msg, "mode": "analyze"},
+                        400,
+                    )
+                logger.info(
+                    f"Blocked margin ₹{actual_margin_to_block} for {symbol} {action} {quantity} order"
+                )
 
             # Generate unique order ID
             orderid = self._generate_order_id()
@@ -787,6 +666,84 @@ class OrderManager:
                 500,
             )
 
+    def _cnc_sell_rejection(self, symbol, exchange, product, quantity):
+        """Why a CNC SELL of `quantity` cannot be accepted (nothing / not enough to sell), else None."""
+        existing_position = SandboxPositions.query.filter_by(
+            user_id=self.user_id, symbol=symbol, exchange=exchange, product=product
+        ).first()
+        # Check holdings (T+1 settled positions)
+        from database.sandbox_db import SandboxHoldings
+
+        existing_holdings = SandboxHoldings.query.filter_by(
+            user_id=self.user_id, symbol=symbol, exchange=exchange
+        ).first()
+
+        # SIGNED on purpose. A CNC sell now leaves a negative day position until T+1
+        # reduces the holding, so the holding still reads at full quantity for the rest
+        # of the session. Counting only positive positions would let the same shares be
+        # sold repeatedly: hold 70, sell 10 (position -10, holding still 70), and a
+        # naive check would offer 70 more.
+        position_qty = existing_position.quantity if existing_position else 0
+        holdings_qty = (
+            existing_holdings.quantity
+            if existing_holdings and existing_holdings.quantity > 0
+            else 0
+        )
+        total_available = position_qty + holdings_qty
+
+        if total_available <= 0:
+            return f"Cannot sell {symbol} in CNC. No positions or holdings available. CNC (delivery) requires existing shares. Use MIS for intraday short selling."
+        if quantity > total_available:
+            return f"Cannot sell {quantity} shares of {symbol} in CNC. Only {total_available} shares available (Position: {position_qty}, Holdings: {holdings_qty})"
+        logger.info(
+            f"CNC SELL validation passed: {symbol} - Available: {total_available} (Pos: {position_qty}, Hold: {holdings_qty}), Requested: {quantity}"
+        )
+        return None
+
+    def _margin_to_block(self, symbol, exchange, action, product, quantity, price):
+        """(margin an order must reserve, None), or (None, reason) when it cannot be priced. Only new
+        exposure is reserved: nothing for the part that reduces an open position, and nothing for a CNC
+        SELL of owned shares (so the order never claims margin that was not taken)."""
+        margin_required, margin_msg = self.fund_manager.calculate_margin_required(
+            symbol, exchange, product, quantity, price, action
+        )
+        if margin_required is None:
+            return None, margin_msg
+
+        if (
+            action == "SELL"
+            and product == "CNC"
+            and not is_option(symbol, exchange)
+            and not is_future(symbol, exchange)
+        ):
+            return Decimal("0"), None
+
+        existing_position = SandboxPositions.query.filter_by(
+            user_id=self.user_id, symbol=symbol, exchange=exchange, product=product
+        ).first()
+        if existing_position and existing_position.quantity != 0:
+            # Check if order is opposite to position direction
+            if (existing_position.quantity > 0 and action == "SELL") or (
+                existing_position.quantity < 0 and action == "BUY"
+            ):
+                existing_qty = abs(existing_position.quantity)
+                if quantity <= existing_qty:
+                    logger.info("Order will reduce position - no margin required")
+                    return Decimal("0"), None
+                # Order will reverse position - only block margin for excess quantity
+                excess_qty = quantity - existing_qty
+                return self.fund_manager.calculate_margin_required(
+                    symbol, exchange, product, excess_qty, price, action
+                )
+        return margin_required, None
+
+    def _block_margin(self, amount, description):
+        """Block `amount` if the account has it: (True, message) or (False, reason)."""
+        can_trade, message = self.fund_manager.check_margin_available(amount)
+        if not can_trade:
+            return False, message
+        return self.fund_manager.block_margin(amount, description)
+
     def modify_order(self, orderid, new_data):
         """
         Modify an existing open order
@@ -824,14 +781,21 @@ class OrderManager:
                     400,
                 )
 
-            # Update order parameters
+            # Validate the new parameters before anything is changed
+            quantity, price, trigger_price = order.quantity, order.price, order.trigger_price
             if "quantity" in new_data:
-                new_quantity = int(new_data["quantity"])
+                quantity = int(new_data["quantity"])
+                if quantity <= 0:
+                    return (
+                        False,
+                        {"status": "error", "message": "Quantity must be positive", "mode": "analyze"},
+                        400,
+                    )
                 # Validate lot size (from cache)
                 symbol_obj = get_symbol_info(order.symbol, order.exchange)
                 if symbol_obj and order.exchange in ["NFO", "BFO", "CDS", "BCD", "MCX", "NCDEX", "CRYPTO"]:
                     lot_size = symbol_obj.lotsize or 1
-                    if new_quantity % lot_size != 0:
+                    if quantity % lot_size != 0:
                         return (
                             False,
                             {
@@ -841,8 +805,6 @@ class OrderManager:
                             },
                             400,
                         )
-                order.quantity = new_quantity
-                order.pending_quantity = new_quantity
 
             # Only accept the fields that apply to this order's price_type:
             #   MARKET -> none, LIMIT -> price, SL -> price+trigger, SL-M -> trigger
@@ -860,7 +822,7 @@ class OrderManager:
                         },
                         400,
                     )
-                order.price = Decimal(str(new_data["price"]))
+                price = Decimal(str(new_data["price"]))
 
             if "trigger_price" in new_data and new_data["trigger_price"]:
                 if not allows_trigger:
@@ -873,7 +835,42 @@ class OrderManager:
                         },
                         400,
                     )
-                order.trigger_price = Decimal(str(new_data["trigger_price"]))
+                trigger_price = Decimal(str(new_data["trigger_price"]))
+
+            if order.action == "SELL" and order.product == "CNC" and quantity > order.quantity:
+                reason = self._cnc_sell_rejection(order.symbol, order.exchange, order.product, quantity)
+                if reason:
+                    return False, {"status": "error", "message": reason, "mode": "analyze"}, 400
+
+            # Re-reserve margin for the new size / price, on the basis placement used: trigger for
+            # SL/SL-M, else the order's price. A row with no recorded margin keeps the legacy path.
+            if order.margin_blocked is not None and (quantity, price, trigger_price) != (
+                order.quantity, order.price, order.trigger_price
+            ):
+                basis = trigger_price if allows_trigger else price
+                margin, message = self._margin_to_block(
+                    order.symbol, order.exchange, order.action, order.product, quantity, basis
+                )
+                if margin is None:
+                    return (
+                        False,
+                        {"status": "error", "message": f"Unable to calculate margin: {message}", "mode": "analyze"},
+                        400,
+                    )
+                extra = margin - order.margin_blocked
+                if extra > 0:
+                    success, message = self._block_margin(extra, f"Order modified: {orderid}")
+                    if not success:
+                        return False, {"status": "error", "message": message, "mode": "analyze"}, 400
+                elif extra < 0:
+                    self.fund_manager.release_margin(-extra, 0, f"Order modified: {orderid}")
+                order.margin_blocked = margin
+
+            if quantity != order.quantity:
+                order.quantity = quantity
+                order.pending_quantity = quantity
+            order.price = price
+            order.trigger_price = trigger_price
 
             order.update_timestamp = datetime.now(pytz.timezone("Asia/Kolkata"))
 

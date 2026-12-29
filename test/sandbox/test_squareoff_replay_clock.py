@@ -1,0 +1,40 @@
+"""MIS square-off and the MIS order block follow the broker's own clock (the replay clock under stock_simulator)."""
+
+from datetime import datetime
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from sandbox import squareoff_manager as so
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+@pytest.mark.parametrize("sim_time, due", [((10, 0), False), ((15, 16), True)])
+def test_square_off_reads_the_replay_clock(monkeypatch, sim_time, due):
+    now = datetime(2026, 3, 2, *sim_time, tzinfo=IST)
+    monkeypatch.setattr(so, "expiry_reference_now", lambda *a: now)
+    status = so.SquareOffManager().get_square_off_status()["NFO"]
+    assert status["current_time"] == now.strftime("%H:%M")
+    assert status["is_past_square_off"] is due
+
+
+def test_square_off_closes_only_when_the_replay_clock_is_past(monkeypatch):
+    position = SimpleNamespace(exchange="NFO", symbol="X")
+    query = SimpleNamespace(filter=lambda *a: SimpleNamespace(all=lambda: [position]))
+    monkeypatch.setattr(so, "SandboxPositions", SimpleNamespace(
+        query=SimpleNamespace(filter_by=lambda **k: query), quantity=0))
+    monkeypatch.setattr("sandbox.position_manager.cleanup_expired_contracts", lambda: None)
+    som = so.SquareOffManager()
+    monkeypatch.setattr(som, "_cancel_open_mis_orders", lambda t: 0)
+    monkeypatch.setattr(som, "_cancel_expired_contract_orders", lambda: 0)
+    closed = []
+    monkeypatch.setattr(som, "_square_off_positions", closed.extend)
+
+    monkeypatch.setattr(so, "expiry_reference_now", lambda *a: datetime(2026, 3, 2, 10, 0, tzinfo=IST))
+    som.check_and_square_off()
+    assert closed == []
+    monkeypatch.setattr(so, "expiry_reference_now", lambda *a: datetime(2026, 3, 2, 15, 20, tzinfo=IST))
+    som.check_and_square_off()
+    assert closed == [position]

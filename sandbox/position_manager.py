@@ -244,11 +244,41 @@ def is_contract_expired_now(expiry_date, exchange, now=None):
     return now.time() >= close_time
 
 
+def _simulator_index_intrinsic(symbol):
+    """An index option's final settlement under stock_simulator, as the exchange does it: intrinsic value on
+    the underlying's close of the expiry day. None for another broker, a non-index contract, or an expiry
+    whose close the store does not hold (the caller then settles at the last LTP, which nothing refreshes
+    for a position nobody looked at)."""
+    from utils.stock_simulator_session import forces_sandbox_routing
+
+    if not forces_sandbox_routing():
+        return None
+    from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
+
+    ensure_trade_integrations_path()
+    from trade_integrations.stock_simulator.lot_sizes import LOT_UNDERLYINGS
+    from trade_integrations.stock_simulator.master_contract import parse_openalgo_option_symbol
+    from trade_integrations.stock_simulator.quotes import close_on
+
+    parsed = parse_openalgo_option_symbol(symbol)
+    if parsed is None or parsed["base"] not in LOT_UNDERLYINGS:
+        return None
+    try:
+        close = close_on(parsed["base"], parsed["expiry"])
+    except LookupError as exc:
+        logger.warning(f"No settlement close for {symbol}: {exc}")
+        return None
+    sign = 1 if parsed["option_type"] == "CE" else -1
+    return Decimal(str(max(0.0, round(sign * (close - parsed["strike"]), 2))))
+
+
 def get_expiry_settlement_price(position):
     """Settlement price for an expired position, per sandbox config.
 
     Options (``option_expiry_settlement`` config):
-      - ``ltp`` (default): last stored LTP. Near expiry an option's LTP
+      - ``ltp`` (default): under stock_simulator, an index option settles at
+        intrinsic value on the underlying's close (`_simulator_index_intrinsic`).
+        Otherwise the last stored LTP. Near expiry an option's LTP
         converges to intrinsic value, so this lands close to the real
         exchange settlement -- an ITM option keeps its value instead of
         being zeroed. Falls back to 0 when no LTP was ever stored.
@@ -256,13 +286,16 @@ def get_expiry_settlement_price(position):
 
     Futures: last stored LTP, falling back to average price (unchanged).
     """
-    from decimal import Decimal
-
     symbol = position.symbol
     is_option = symbol.endswith("CE") or symbol.endswith("PE")
     ltp = Decimal(str(position.ltp)) if position.ltp else Decimal("0")
 
     if is_option:
+        if get_config("option_expiry_settlement", "ltp") == "ltp":
+            intrinsic = _simulator_index_intrinsic(symbol)
+            if intrinsic is not None:
+                logger.info(f"Option {symbol} expired - settling at intrinsic: {intrinsic}")
+                return intrinsic
         if get_config("option_expiry_settlement", "ltp") == "ltp" and ltp > 0:
             logger.info(f"Option {symbol} expired - settling at last LTP: {ltp}")
             return ltp
