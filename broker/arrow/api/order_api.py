@@ -14,6 +14,7 @@ from database.token_db import get_br_symbol, get_oa_symbol
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
+    carries_book,
     refuse_close_all_on_read_failure,
     PositionReadError,
     read_position_book,
@@ -118,7 +119,7 @@ def _position_book_ok(positions_data):
         return False
     status = positions_data.get("status")
     if status == "success":
-        return True
+        return carries_book(positions_data, "data")
     return status is None and isinstance(positions_data.get("data"), list)
 
 

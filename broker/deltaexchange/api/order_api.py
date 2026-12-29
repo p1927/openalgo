@@ -251,7 +251,7 @@ def get_trade_book(auth):
 # Positions / holdings
 # ---------------------------------------------------------------------------
 
-def get_positions(auth, strict=False):
+def get_positions(auth):
     """
     Fetch all open positions — both derivatives (margined) and spot (wallet).
 
@@ -260,9 +260,8 @@ def get_positions(auth, strict=False):
     a non-zero balance are synthesised into position-like dicts so they
     appear in the OpenAlgo position book alongside derivative positions.
 
-    A half that cannot be read is logged and left out, which is right for the
-    position book. The smart order passes strict=True, because a missing half
-    reads as flat there: it then raises PositionReadError instead.
+    A half that cannot be read raises PositionReadError, because a missing half
+    reads as flat.
     """
     positions = []
     failures = []
@@ -271,8 +270,8 @@ def get_positions(auth, strict=False):
     try:
         result = get_api_response("/v2/positions/margined", auth, method="GET")
         logger.debug(f"[DeltaExchange] /v2/positions/margined count={len(result.get('result', []))}")
-        if result.get("success"):
-            positions.extend(result.get("result", []))
+        if result.get("success") and isinstance(result.get("result"), list):
+            positions.extend(result["result"])
         else:
             logger.warning(f"[DeltaExchange] get_positions/margined unexpected: {result}")
             failures.append(f"positions/margined: {str(result)[:200]}")
@@ -284,8 +283,8 @@ def get_positions(auth, strict=False):
     try:
         wallet_result = get_api_response("/v2/wallet/balances", auth, method="GET")
         logger.debug(f"[DeltaExchange] /v2/wallet/balances count={len(wallet_result.get('result', []))}")
-        if wallet_result.get("success"):
-            for asset in wallet_result.get("result", []):
+        if wallet_result.get("success") and isinstance(wallet_result.get("result"), list):
+            for asset in wallet_result["result"]:
                 if not isinstance(asset, dict):
                     continue
                 symbol = asset.get("asset_symbol", "") or asset.get("symbol", "")
@@ -315,7 +314,7 @@ def get_positions(auth, strict=False):
         logger.error(f"[DeltaExchange] Exception fetching spot wallet positions: {e}")
         failures.append(f"wallet/balances: {e}")
 
-    if strict and failures:
+    if failures:
         raise PositionReadError("deltaexchange", "; ".join(failures))
 
     return positions
@@ -354,13 +353,13 @@ def _get_symbol_lock(symbol, exchange, product):
 
 
 def _position_book_ok(positions_data):
-    """get_positions(strict=True) returns a list, or raises when a read failed."""
+    """get_positions returns a list, or raises when a read failed."""
     return isinstance(positions_data, list)
 
 
 def _read_positions(auth):
     """Read the book an order is sized from, or raise PositionReadError."""
-    return read_position_book("deltaexchange", lambda: get_positions(auth, strict=True), _position_book_ok)
+    return read_position_book("deltaexchange", lambda: get_positions(auth), _position_book_ok)
 
 
 def _get_cached_positions(auth):

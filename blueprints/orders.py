@@ -537,41 +537,23 @@ def export_positions():
             logger.warning(f"No auth token found for user {login_username}")
             return redirect(url_for("auth.logout"))
 
-        # Check if in analyze mode and route accordingly
+        # One read path for Live and Sandbox: the position book service
         if get_analyze_mode():
-            # Get API key for sandbox mode
             api_key = get_api_key_for_tradingview(login_username)
-            if api_key:
-                success, response, status_code = get_positionbook(api_key=api_key)
-                if not success:
-                    logger.error("Failed to get positions data in analyze mode")
-                    return "Error getting positions data", 500
-                positions_data = response.get("data", [])
-            else:
+            if not api_key:
                 logger.error("No API key found for analyze mode")
                 return "API key required for analyze mode", 400
+            success, response, status_code = get_positionbook(api_key=api_key)
         else:
-            # Use live broker
             if not broker:
                 logger.error("Broker not set in session")
                 return "Broker not set in session", 400
+            success, response, status_code = get_positionbook(auth_token=auth_token, broker=broker)
 
-            api_funcs = dynamic_import(broker, "api.order_api", ["get_positions"])
-            mapping_funcs = dynamic_import(
-                broker, "mapping.order_data", ["map_position_data", "transform_positions_data"]
-            )
-
-            if not api_funcs or not mapping_funcs:
-                logger.error(f"Error loading broker-specific modules for {broker}")
-                return "Error loading broker-specific modules", 500
-
-            positions_data = api_funcs["get_positions"](auth_token)
-            if "status" in positions_data and positions_data["status"] == "error":
-                logger.error("Error in positions data response")
-                return redirect(url_for("auth.logout"))
-
-            positions_data = mapping_funcs["map_position_data"](positions_data)
-            positions_data = mapping_funcs["transform_positions_data"](positions_data)
+        if not success:
+            logger.error(f"Failed to export positions: {response.get('message')}")
+            return response.get("message", "Error getting positions data"), 500
+        positions_data = response.get("data", [])
 
         csv_data = generate_positions_csv(positions_data)
         return Response(

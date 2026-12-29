@@ -4,7 +4,13 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from database.auth_db import get_auth_token_broker
 from services.broker_busy import BrokerBusyError, broker_busy_result
 from utils.logging import get_logger
-from utils.position_read import PositionBookUnreadable, says_no_positions
+from utils.position_read import (
+    PositionBookUnreadable,
+    PositionReadError,
+    positions_unreadable_message,
+    read_position_book,
+    says_no_positions,
+)
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -70,6 +76,7 @@ def import_broker_module(broker_name: str) -> dict[str, Any] | None:
         mapping_module = importlib.import_module(f"broker.{broker_name}.mapping.order_data")
         return {
             "get_positions": api_module.get_positions,
+            "position_book_ok": getattr(api_module, "_position_book_ok", None),
             "map_position_data": mapping_module.map_position_data,
             "transform_positions_data": mapping_module.transform_positions_data,
         }
@@ -141,8 +148,24 @@ def get_positionbook_with_auth(
                 500,
             )
 
+        # A reply that is not the broker's book (a 200 carrying {} or a
+        # maintenance notice) must not be shown as a flat account. Checked after
+        # mapping, so a plugin's own PositionBookUnreadable sentence wins.
+        book = positions_data
+
+        def require_book():
+            if broker_funcs["position_book_ok"]:
+                read_position_book(broker, lambda: book, broker_funcs["position_book_ok"])
+
         # Transform data using mapping functions
-        positions_data = broker_funcs["map_position_data"](positions_data)
+        try:
+            positions_data = broker_funcs["map_position_data"](positions_data)
+        except (PositionBookUnreadable, ValueError):
+            raise  # the plugin's own sentence (XTS raises ValueError)
+        except Exception:
+            require_book()  # junk the mapper choked on
+            raise
+        require_book()
         positions_data = broker_funcs["transform_positions_data"](positions_data)
 
         # Format numeric values to 2 decimal places
@@ -153,6 +176,8 @@ def get_positionbook_with_auth(
         # Raised only under the gthread worker, when the broker's rate limit
         # would have kept this request waiting too long.
         return broker_busy_result(e, "Positions request")
+    except PositionReadError:
+        return False, {"status": "error", "message": positions_unreadable_message(broker)}, 500
     except PositionBookUnreadable as e:
         return False, {"status": "error", "message": str(e)}, 500
     except Exception as e:
