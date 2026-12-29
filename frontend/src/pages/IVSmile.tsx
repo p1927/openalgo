@@ -33,6 +33,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import Plot from '@/lib/Plot2D'
 import {
@@ -124,7 +125,10 @@ export default function IVSmile() {
     }
   }, [selectedExchange, defaultUnderlyings])
 
+  const replayDayChanges = useReplayDayChanges()
+
   // Fetch expiries when underlying changes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: replayDayChanges re-runs the fetch
   useEffect(() => {
     if (!selectedUnderlying) return
     setExpiries([])
@@ -153,7 +157,7 @@ export default function IVSmile() {
     return () => {
       cancelled = true
     }
-  }, [selectedUnderlying, selectedExchange])
+  }, [selectedUnderlying, selectedExchange, replayDayChanges])
 
   // Fetch IV Smile data
   const fetchIVSmileData = useCallback(async () => {

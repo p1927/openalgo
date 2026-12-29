@@ -30,6 +30,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { openInterestInLots } from '@/lib/openInterestLots'
 import Plot from '@/lib/Plot2D'
@@ -152,7 +153,10 @@ export default function OIRange() {
     }
   }, [selectedExchange, exchangeDefaults])
 
+  const replayDayChanges = useReplayDayChanges()
+
   // Fetch expiries when underlying changes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: replayDayChanges re-runs the fetch
   useEffect(() => {
     if (!selectedUnderlying) return
     setExpiries([])
@@ -183,7 +187,7 @@ export default function OIRange() {
     return () => {
       cancelled = true
     }
-  }, [selectedUnderlying, selectedExchange])
+  }, [selectedUnderlying, selectedExchange, replayDayChanges])
 
   // Fetch OI data - uses requestIdRef to discard stale responses
   const fetchOIData = useCallback(async () => {

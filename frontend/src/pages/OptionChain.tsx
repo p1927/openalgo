@@ -156,7 +156,7 @@ export default function OptionChain() {
     capabilities?.broker_name === 'stock_simulator' ||
     (simStatusAvailable && simStatus?.mode === 'replay')
   const chainPollInterval = isSimulatorReplay ? 1000 : 30000
-  const replayDayChanges = useReplayDayChanges(simStatus)
+  const replayDayChanges = useReplayDayChanges()
 
   useEffect(() => {
     if (!isLoaded) {

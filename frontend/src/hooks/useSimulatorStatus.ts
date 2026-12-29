@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { API_BASE_URL } from '@/api/basePath'
+import { useBrokerStore } from '@/stores/brokerStore'
 
 export interface SimulatorClock {
   replay_date?: string
@@ -78,7 +79,9 @@ export function useSimulatorStatus(options: UseSimulatorStatusOptions = {}) {
 
 /** Bumps when the replayed day moves to another one, so a page holding that day's expiry list
  * loads it again. The first status seen is not a change. */
-export function useReplayDayChanges(status: SimulatorStatus | null): number {
+export function useReplayDayChanges(): number {
+  const enabled = useBrokerStore((s) => s.capabilities?.broker_name === 'stock_simulator')
+  const { status } = useSimulatorStatus({ pollMs: 5000, enabled })
   const [changes, setChanges] = useState(0)
   const seen = useRef('')
   const day = status?.mode === 'replay' ? String(status.clock?.replay_date ?? '') : ''
