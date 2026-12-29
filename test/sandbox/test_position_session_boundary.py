@@ -153,3 +153,27 @@ def test_order_book_keeps_a_resting_order_from_an_earlier_session():
     finally:
         SandboxOrders.query.filter_by(user_id=TEST_USER).delete()
         db_session.commit()
+
+
+def test_marking_a_position_keeps_its_last_fill_time(positions_around_boundary, monkeypatch):
+    """The catch-up square-off finds a left-over MIS by updated_at: showing its price must not move it."""
+    from database.sandbox_db import SandboxPositions
+    from sandbox.position_manager import PositionManager
+
+    boundary = positions_around_boundary
+    quote = {"ltp": 105}
+    monkeypatch.setattr(PositionManager, "_fetch_quote", lambda *a: quote)
+    monkeypatch.setattr(PositionManager, "_fetch_quotes_from_websocket", lambda *a: {})
+    monkeypatch.setattr(
+        PositionManager,
+        "_fetch_quotes_batch",
+        lambda self, symbols: {s: quote for s in symbols},
+    )
+    manager = PositionManager(TEST_USER)
+    assert manager.get_open_positions(update_mtm=True)[0]
+    manager.get_position_for_symbol("SBTEST3", "NSE", "NRML")
+
+    rows = SandboxPositions.query.filter_by(user_id=TEST_USER).populate_existing().all()
+    stale = {row.symbol: row for row in rows if row.symbol in ("SBTEST2", "SBTEST3")}
+    assert {float(row.ltp) for row in stale.values()} == {105.0}
+    assert {row.updated_at for row in stale.values()} == {boundary - timedelta(minutes=30)}

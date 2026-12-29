@@ -920,6 +920,8 @@ class PositionManager:
                         position.pnl_percent = self._calculate_pnl_percent(
                             position.average_price, ltp, position.quantity
                         )
+                        # A price is not a fill: the catch-up and the session filter read updated_at
+                        position.updated_at = SandboxPositions.updated_at
 
             db_session.commit()
 
@@ -963,6 +965,7 @@ class PositionManager:
                     position.pnl_percent = self._calculate_pnl_percent(
                         position.average_price, ltp, position.quantity
                     )
+                    position.updated_at = SandboxPositions.updated_at  # a price is not a fill
                     db_session.commit()
 
         except Exception as e:
