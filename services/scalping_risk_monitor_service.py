@@ -61,9 +61,11 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from datetime import date, datetime
 from enum import Enum, auto
 from functools import partial
 from typing import NamedTuple
+from zoneinfo import ZoneInfo
 
 from database.settings_db import analyze_mode_pinned
 from events.scalping_events import StopExitEvent
@@ -87,6 +89,7 @@ from utils.order_outcome import OrderOutcome, Outcome
 
 logger = get_logger(__name__)
 
+IST = ZoneInfo("Asia/Kolkata")
 FEED_WAITS_SEC = (5.0, 10.0, 30.0, 60.0)  # between looks for missing prices, the last one repeats
 CONNECT_EVERY = 30  # of the looks nobody asked for, the ones that connect though logged out
 QUIET_SEC = 120.0  # after this long without trouble, the waits start small again
@@ -620,6 +623,8 @@ class ScalpingRiskMonitor:
         #: The stops of the mode that is off, by (slkey, mode), and their symbols.
         self._resting: dict[tuple[str, str | None], dict] = {}
         self._resting_syms: set[str] = set()
+        #: The IST day each resting Live stop was last told, by slkey.
+        self._told_resting: dict[str, date] = {}
         atexit.register(self.stop)
 
     # ------------------------------------------------------------------ lifecycle
@@ -801,7 +806,26 @@ class ScalpingRiskMonitor:
         rows = get_active_sl_states()
         self._watched_mode = mode
         self._resting_syms = _symkeys(r for r in rows if r.get("mode") != mode)
+        if mode == "analyze":
+            self._tell_resting_live(rows)
         return [r for r in rows if r.get("mode") == mode]
+
+    def _tell_resting_live(self, rows: list[dict]) -> None:
+        """A Live stop does nothing in Analyze mode, over real money: tell it once per IST day."""
+        today = datetime.now(IST).date()
+        for row in rows:
+            key = _slkey(row["symbol"], row["exchange"], row["product"])
+            if row.get("mode") != "live" or self._told_resting.get(key) == today:
+                continue
+            self._told_resting[key] = today
+            self._notify(
+                self._new_run(key, row),
+                "error",
+                f"OpenAlgo is in Analyze mode, so the stop on {row['symbol']} of your Live "
+                "position does nothing. If that position is still open, switch back to Live, "
+                "or close it or set a stop at your broker.",
+                urgent=True,
+            )
 
     def _keep_known(self, before: dict[str, dict]) -> None:
         """Put back the state of every stop whose row says nothing new. Takes the lock held.

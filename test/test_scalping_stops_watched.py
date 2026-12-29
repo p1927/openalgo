@@ -1179,3 +1179,21 @@ def test_the_client_of_the_old_key_is_used_until_the_new_one_is_there(desk, monk
 
     assert desk.feed.symbols == {LIVE, SANDBOX}
     assert desk.exits_at(SANDBOX, 80.0)
+
+
+def test_a_live_stop_that_rests_in_analyze_mode_is_told_once_a_day(desk, monkeypatch):
+    heard = []
+    monkeypatch.setattr(desk.monitor, "_username", lambda: "trader")
+    monkeypatch.setattr(mod.bus, "publish", heard.append)
+    desk.save(LIVE, "live")
+    desk.save(SANDBOX, "analyze")
+    desk.start()
+    assert not heard  # a paper stop resting while Live holds no money
+
+    for analyze in [True, False, True]:
+        desk.switch(analyze)
+        desk.settle()
+
+    (alert,) = heard
+    assert (alert.symbol, alert.mode, alert.needs_trader) == (LIVE, "live", True)
+    assert "Analyze mode" in alert.text
