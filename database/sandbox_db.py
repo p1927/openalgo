@@ -98,7 +98,7 @@ class SandboxOrders(Base):
     # with no marker and recovery would re-arm a GTT that had already fired.
     # Unique, so replaying the same claim cannot create a second child order.
     gtt_leg_id = Column(Integer, nullable=True, unique=True, index=True)
-    # The explicit replay run that created this row (sandbox/replay_pass.py); NULL = the user's.
+    # The replay pass that made this row (sandbox/replay_pass.py); NULL = live market time.
     replay_run_id = Column(String(50), nullable=True)
 
     order_timestamp = Column(DateTime, nullable=False, default=func.now())
@@ -182,7 +182,7 @@ class SandboxPositions(Base):
     # Margin tracking - stores exact margin blocked for this position
     # This prevents margin release bugs when execution price differs from order placement price
     margin_blocked = Column(DECIMAL(15, 2), default=0.00)  # Total margin blocked for this position
-    # The explicit replay run that created this row (sandbox/replay_pass.py); NULL = the user's.
+    # The replay pass that made this row (sandbox/replay_pass.py); NULL = live market time.
     replay_run_id = Column(String(50), nullable=True)
 
     # Timestamps
@@ -214,6 +214,9 @@ class SandboxHoldings(Base):
 
     # Settlement tracking
     settlement_date = Column(Date, nullable=False)  # Date when position was settled to holdings
+
+    # The replay pass that made this row (sandbox/replay_pass.py); NULL = live market time.
+    replay_run_id = Column(String(50), nullable=True)
 
     # Timestamps
     created_at = Column(DateTime, nullable=False, default=func.now())
@@ -342,7 +345,7 @@ class SandboxGTT(Base):
     # Snapshot of the instrument's LTP at the time the GTT was placed. Kept for
     # broker parity (Kite's /gtt/triggers echoes it back) and monitor diagnostics.
     last_price = Column(DECIMAL(10, 2), nullable=False)
-    # The explicit replay run that created this row (sandbox/replay_pass.py); NULL = the user's.
+    # The replay pass that made this row (sandbox/replay_pass.py); NULL = live market time.
     replay_run_id = Column(String(50), nullable=True)
 
     # active -> triggered | cancelled | expired | rejected
@@ -569,12 +572,12 @@ def _migrate_add_order_gtt_leg_id():
 
 
 def _migrate_add_replay_run_id():
-    """Add replay_run_id to databases created without it. Existing rows stay NULL: the user's."""
+    """Add replay_run_id to databases created without it. Existing rows stay NULL: live, the user's."""
     from sqlalchemy import text
 
     try:
         with engine.connect() as conn:
-            for table in ("sandbox_orders", "sandbox_positions", "sandbox_gtt"):
+            for table in ("sandbox_orders", "sandbox_positions", "sandbox_gtt", "sandbox_holdings"):
                 existing = {row[1] for row in conn.execute(text(f"PRAGMA table_info({table})"))}
                 if not existing or "replay_run_id" in existing:
                     continue

@@ -114,6 +114,7 @@ The current v1 surface contains **77 method/path pairs**. A resource with both G
 |---|---|---|
 | POST | `/orderstatus` | [Order status](./order-information/orderstatus.md) |
 | POST | `/pendingorderstatus` | [Pending order status](./order-information/pendingorderstatus.md) |
+| POST | `/withdrawpendingorder` | [Withdraw a pending order](./order-information/pendingorderstatus.md#withdraw) |
 | POST | `/openposition` | [Open position](./order-information/openposition.md) |
 | POST | `/funds` | [Funds](./account-services/funds.md) |
 | POST | `/margin` | [Margin](./account-services/margin.md) |

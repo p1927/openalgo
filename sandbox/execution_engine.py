@@ -35,7 +35,7 @@ from database.sandbox_db import (
 )
 from database.token_db import get_symbol_info
 from sandbox.charges import CHARGE_COLUMNS, NO_CHARGES
-from sandbox.replay_pass import end_previous_pass, of_this_pass
+from sandbox.replay_pass import end_previous_pass, held_contract_refusal, of_this_pass
 from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.logging import get_logger
@@ -731,7 +731,11 @@ class ExecutionEngine:
             if run_id is not None:
                 db_session.refresh(order)
                 if not of_this_pass(order, run_id):
-                    return  # the user's order rests while a replay they started runs
+                    return  # the user's order rests while a replay runs
+                if held_contract_refusal(
+                    run_id, order.user_id, order.symbol, order.exchange, order.product
+                ):
+                    return  # rested since before the user came to hold it: it waits
         except Exception:
             db_session.rollback()
             logger.exception(f"Replay pass check failed; order {order.orderid} stays pending")
@@ -773,6 +777,8 @@ class ExecutionEngine:
                     "decided; re-evaluating on the next price"
                 )
                 return
+            if run_id is None:
+                order.replay_run_id = None  # filled in live market time: a live row from here
 
             # Under the claim, so the margin move commits with the fill or not at all. A check
             # that fails to run leaves the order pending for the next price.

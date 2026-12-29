@@ -1,18 +1,20 @@
-"""What a replay the user started may touch in the sandbox (stock_simulator only; Trade D-row
-"replay owns only what it created").
+"""What each replay may touch in the sandbox (stock_simulator only; Trade D632).
 
-Every order, GTT and position carries ``replay_run_id``: the simulator's run id
-(``(window, epoch)``, ADD stock_simulator) when an **explicit** replay created it, else NULL.
-Live market time and the automatic market-closed fallback replay both leave it NULL, and a NULL
-row is the user's: it is never cancelled or sold here.
+Every order, GTT, position and holding carries ``replay_run_id``, the pass that made it:
 
-- ``end_previous_pass()`` cancels resting orders and GTTs, and closes positions, whose stamp is
-  not the explicit run now replaying (wrap, re-arm, disarm, fallback, market open alike). Closed
-  at the last price the sandbox saw; the flat row stays so books show the close.
-- While an explicit replay runs, the user's rows are not filled, triggered, squared off or
-  repriced by it (``of_this_pass``), and it may not trade a contract the user holds
-  (``held_contract_refusal``).
-- Holdings carry no stamp: T+1 settlement never moves a stamped position into them.
+- NULL: live market time. The user's.
+- ``FALLBACK``: the automatic market-closed replay. The user's too, and in live time it behaves
+  like any NULL row.
+- the simulator's run id (``(window, epoch)``, ADD stock_simulator): an **explicit** replay.
+
+Only the last is ever cancelled or sold here. ``end_previous_pass()`` cancels the resting orders and
+GTTs, and closes the positions, of an explicit run other than the current one (wrap, re-arm, disarm,
+fallback, market open alike), at the last price the sandbox saw; the flat row stays so books show
+the close.
+
+While a replay runs, explicit or fallback, only its own rows are filled, triggered, squared off or
+repriced (``of_this_pass``), and it may not trade into what it may not touch
+(``held_contract_refusal``). A fill in live time makes the row a live one.
 
 Called by everything that places, fills, reads or squares off the book.
 
@@ -24,6 +26,8 @@ from __future__ import annotations
 
 import threading
 from decimal import Decimal
+
+from sqlalchemy import or_
 
 from database.sandbox_db import (
     SandboxGTT,
@@ -40,11 +44,23 @@ logger = get_logger(__name__)
 
 _lock = threading.Lock()
 
+#: The stamp of the automatic market-closed replay.
+FALLBACK = "fallback"
+
+
+def is_explicit(stamp: str | None) -> bool:
+    return stamp not in (None, FALLBACK)
+
+
+def _users(model):
+    """Rows the user made, in live time or under the fallback."""
+    return or_(model.replay_run_id.is_(None), model.replay_run_id == FALLBACK)
+
 
 def _current_run_id() -> str | None:
-    """The run id of the explicit replay; None in live, in the market-closed fallback, with the
-    replay stopped, or when the simulator is not the broker. Raises when it cannot be asked: an
-    order of unknown pass must not fill."""
+    """The pass now running: None in live time (or when the simulator is not the broker), FALLBACK
+    while the market is closed and nothing is armed (stopped included), else the explicit replay's
+    run id. Raises when it cannot be asked: an order of unknown pass must not fill."""
     if not forces_sandbox_routing():
         return None
     from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
@@ -54,8 +70,10 @@ def _current_run_id() -> str | None:
     from trade_integrations.stock_simulator.sim_runs import simulation_run_id
 
     status = simulator_status()
-    if status.get("reason") != "explicit":
+    if status.get("mode") == "live":
         return None
+    if status.get("reason") != "explicit":
+        return FALLBACK
     run_id = simulation_run_id(status)
     if not run_id:
         raise RuntimeError("an explicit replay reports no run id")
@@ -63,7 +81,7 @@ def _current_run_id() -> str | None:
 
 
 def of_this_pass(row, run_id: str | None) -> bool:
-    """May the market at ``run_id`` fill, square off or reprice this order or position?"""
+    """May the market of pass ``run_id`` fill, square off or reprice this row? Live time: any."""
     return run_id is None or row.replay_run_id == run_id
 
 
@@ -71,16 +89,28 @@ def of_current_pass(row) -> bool:
     return of_this_pass(row, _current_run_id())
 
 
-def held_contract_refusal(user_id: str, symbol: str, exchange: str) -> str | None:
-    """Why a replay may not trade this contract: the user holds it from outside the replay."""
+def held_contract_refusal(
+    run_id: str | None, user_id: str, symbol: str, exchange: str, product: str
+) -> str | None:
+    """Why the replay of pass ``run_id`` may not trade this: the fill would change a row it must
+    leave alone. An explicit replay keeps off the whole contract; the fallback off what was made in
+    live time and the order would net into (the same product, or for CNC the holding)."""
+    if run_id is None:
+        return None
     contract = {"user_id": user_id, "symbol": symbol, "exchange": exchange}
-    held = (
-        SandboxPositions.query.filter_by(**contract, replay_run_id=None)
-        .filter(SandboxPositions.quantity != 0)
-        .first()
-        or SandboxHoldings.query.filter_by(**contract).filter(SandboxHoldings.quantity != 0).first()
-    )
-    if held is None:
+    positions = SandboxPositions.query.filter_by(**contract).filter(SandboxPositions.quantity != 0)
+    holdings = SandboxHoldings.query.filter_by(**contract).filter(SandboxHoldings.quantity != 0)
+    if run_id == FALLBACK:
+        held = positions.filter_by(product=product, replay_run_id=None).first() or (
+            product == "CNC" and holdings.filter_by(replay_run_id=None).first()
+        )
+        if not held:
+            return None
+        return (
+            f"You hold {symbol} from live market time, so the market-closed replay cannot trade it. "
+            "Trade it when the market opens."
+        )
+    if not (positions.filter(_users(SandboxPositions)).first() or holdings.first()):
         return None
     return (
         f"You already hold {symbol} from outside this replay, so the replay cannot trade it. "
@@ -89,7 +119,7 @@ def held_contract_refusal(user_id: str, symbol: str, exchange: str) -> str | Non
 
 
 def _stale(model, run_id, criterion):
-    query = model.query.filter(model.replay_run_id.isnot(None), criterion)
+    query = model.query.filter(~_users(model), criterion)
     if run_id is not None:
         query = query.filter(model.replay_run_id != run_id)
     return query.all()
@@ -115,7 +145,7 @@ def gtt_stamp(leg_id: int) -> str | None:
 
 def end_previous_pass() -> str | None:
     """Cancel and close what an explicit replay pass other than the current one left behind.
-    Returns the current explicit run id (None when no explicit replay is running)."""
+    Returns the pass now running (``_current_run_id``)."""
     run_id = _current_run_id()
     if not any(_stale_rows(run_id)):
         return run_id

@@ -45,6 +45,7 @@ from .options_order import api as options_order_ns
 from .orderbook import api as orderbook_ns
 from .orderstatus import api as orderstatus_ns
 from .pending_order_status import api as pending_order_status_ns  # fork-only
+from .pending_order_status import withdraw_api as withdraw_pending_order_ns  # fork-only
 from .ping import api as ping_ns
 from .place_gtt_order import api as place_gtt_order_ns
 from .place_order import api as place_order_ns
@@ -94,6 +95,7 @@ api.add_namespace(basket_order_ns, path="/basketorder")
 api.add_namespace(split_order_ns, path="/splitorder")
 api.add_namespace(orderstatus_ns, path="/orderstatus")
 api.add_namespace(pending_order_status_ns, path="/pendingorderstatus")  # fork-only
+api.add_namespace(withdraw_pending_order_ns, path="/withdrawpendingorder")  # fork-only
 api.add_namespace(openposition_ns, path="/openposition")
 api.add_namespace(ticker_ns, path="/ticker")
 api.add_namespace(symbol_ns, path="/symbol")

@@ -147,10 +147,9 @@ class OrderManager:
             run_id = end_previous_pass()
             leg_id = order_data.get("gtt_leg_id")
             replay_run_id = gtt_stamp(leg_id) if leg_id else run_id
-            if replay_run_id is not None:
-                refusal = held_contract_refusal(self.user_id, symbol, exchange)
-                if refusal:
-                    return False, {"status": "error", "message": refusal, "mode": "analyze"}, 400
+            refusal = held_contract_refusal(replay_run_id, self.user_id, symbol, exchange, product)
+            if refusal:
+                return False, {"status": "error", "message": refusal, "mode": "analyze"}, 400
 
             # Get symbol info for lot size validation (from cache)
             symbol_obj = get_symbol_info(symbol, exchange)
