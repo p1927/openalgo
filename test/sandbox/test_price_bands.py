@@ -148,3 +148,16 @@ def test_a_websocket_tick_without_bands_takes_them_from_the_quote(market):
     order = _placed()
     WebSocketExecutionEngine()._check_and_execute_order(order.orderid, Decimal("110"))
     assert _order(order.orderid).order_status == "open"
+
+
+def test_a_stop_market_triggered_at_a_locked_circuit_goes_out_when_it_unlocks(market):
+    """The exchange made it a market order; the price recovering past the trigger does not undo that."""
+    market["quote"] = {"ltp": 100.0, **{"upper_circuit": 110.0, "lower_circuit": 90.0}}
+    _placed("BUY")
+    stop = _placed("SELL", price_type="SL-M", trigger_price=95.0)
+    ExecutionEngine()._process_order(stop, {**AT_UPPER, "ltp": 90.0, "bid": 0, "ask": 90.0})
+    assert _order(stop.orderid).order_status == "open"
+
+    ExecutionEngine()._process_order(_order(stop.orderid), {"ltp": 100.0, "bid": 99.0, "ask": 101.0})
+
+    assert _order(stop.orderid).order_status == "complete"
