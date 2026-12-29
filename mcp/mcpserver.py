@@ -1740,10 +1740,10 @@ def analyzer_status() -> str:
 @openalgo_tool('orders', title="Toggle Analyzer Mode", destructive=True)
 def analyzer_toggle(mode: bool) -> str:
     """
-    Toggle the analyzer mode between analyze (simulated) and live trading.
+    Switch to analyze (simulated) mode. Switching to live is refused over the API.
 
     Args:
-        mode: True for analyze mode (simulated), False for live mode
+        mode: True for analyze mode (simulated). False is refused: go live in the OpenAlgo UI.
 
     Returns:
         JSON with updated analyzer status:
@@ -1752,7 +1752,6 @@ def analyzer_toggle(mode: bool) -> str:
 
     Example:
         analyzer_toggle(True)  # Switch to analyze mode (simulated responses)
-        analyzer_toggle(False) # Switch to live trading mode
     """
     try:
         response = client.analyzertoggle(mode=mode)
