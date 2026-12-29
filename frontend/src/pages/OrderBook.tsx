@@ -834,6 +834,11 @@ export default function OrderBook() {
                       </TableCell>
                       <TableCell className="max-md:order-[11]">
                         <Badge variant={tone ?? 'status-unknown'}>{statusLabel}</Badge>
+                        {order.rejection_reason && (
+                          <p className="text-text-2 mt-1 max-w-56 whitespace-normal text-xs">
+                            {order.rejection_reason}
+                          </p>
+                        )}
                       </TableCell>
                       <TableCell
                         className={cn(
