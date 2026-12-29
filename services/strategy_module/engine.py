@@ -33,6 +33,7 @@ from datetime import datetime
 from typing import Any
 
 from database import strategy_module_db as store
+from services.reduce_only_service import book_cover, option_group, uncovered_increase
 from services.strategy_module import (
     broker_binding,
     order_dispatch,
@@ -1026,9 +1027,9 @@ def _may_cover(long: dict[str, Any], short: dict[str, Any]) -> bool:
         return False
     kinds = []
     for name in (str(long.get("symbol") or ""), symbol):
-        option, future = _OPTION_SYMBOL.match(name), _FUTURE_SYMBOL.match(name)
+        option, future = option_group(name, ""), _FUTURE_SYMBOL.match(name)
         if option:
-            kinds.append((option[1], option[2]))
+            kinds.append((option[0], option[2]))
         elif future:
             kinds.append((future[1], "FUT"))
         else:
@@ -1037,7 +1038,6 @@ def _may_cover(long: dict[str, Any], short: dict[str, Any]) -> bool:
     return held == owed and (cover == owes or {cover, owes} == {"CE", "FUT"})
 
 
-_OPTION_SYMBOL = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}[\d.]+(CE|PE)$")
 #: (run_id, leg_id, stopping) of hedges already reported as held: a leg's stop fires again on every
 #: tick and a pending stop is retried every few seconds.
 _held_hedges: dict[tuple[int, str, bool], object] = {}  # the value: the IST day it was last said
@@ -1047,21 +1047,16 @@ _ACCOUNT_REREAD_S = 5.0
 _account_holds = LockedTTLCache(maxsize=512, ttl=_ACCOUNT_REREAD_S)
 
 
-def _cover_group(leg: dict[str, Any]) -> tuple[str, str, str] | None:
-    match = _OPTION_SYMBOL.match(str(leg.get("symbol") or ""))
-    return (str(leg.get("exchange")), match[1], match[2]) if match else None
-
-
 def _sale_uncovers(run_id: int, sold: dict[str, Any]) -> bool:
     """Fork (Trade D712): whether selling the long ``sold`` leaves a short option of this run with less cover (same
     underlying and CE/PE, any expiry or strike, as D703 counts it)."""
-    group = _cover_group(sold)
+    group = option_group(sold.get("symbol"), sold.get("exchange"))
     if group is None:
         return False
     short = cover = 0
     for leg_id, leg in ((state.get_run_state(run_id) or {}).get("legs") or {}).items():
         for held, superseded in ((leg, False), (leg.get("superseded") or {}, True)):
-            if _cover_group(held) != group:
+            if option_group(held.get("symbol"), held.get("exchange")) != group:
                 continue
             if (
                 not superseded
@@ -1080,7 +1075,7 @@ def _sale_uncovers(run_id: int, sold: dict[str, Any]) -> bool:
             ):
                 cover += quantity
     quantity = int(sold.get("qty") or sold.get("quantity") or 0)
-    return max(0, short - cover) > max(0, short - cover - quantity)
+    return uncovered_increase(short, cover + quantity, quantity) > 0
 
 
 def _account_uncovers(
@@ -1088,28 +1083,22 @@ def _account_uncovers(
 ) -> str | None:
     """Why selling the long ``sold`` would leave the account with more uncovered short, or None (Trade D712, counted
     over the position book as D703 counts it: per underlying, exchange and CE/PE). An unreadable book holds."""
-    group = _cover_group(sold)
+    group = option_group(sold.get("symbol"), sold.get("exchange"))
     if group is None:
         return None
     try:
         ok, response = order_dispatch.fetch_positions(mode, api_key, binding)
         if not ok:
             raise ValueError(str(response.get("message") or "position book not read"))
-        net: dict[tuple[str, str], float] = {}
-        for row in response["data"]:
-            if _cover_group(row) == group:
-                key = (str(row.get("symbol")), str(row.get("product")))
-                net[key] = net.get(key, 0.0) + float(row["quantity"])
+        short, cover = book_cover(response["data"], group)
     except Exception:
         logger.exception("Could not read the positions to check a hedge sale")
         return (
             "the account's positions could not be read, so it may be covering a short. "
             "It is checked again the next time the exit fires; check your positions"
         )
-    short = sum(-q for q in net.values() if q < 0)
-    cover = sum(q for q in net.values() if q > 0)
     quantity = int(sold.get("qty") or sold.get("quantity") or 0)
-    if max(0.0, short - (cover - quantity)) <= max(0.0, short - cover):
+    if uncovered_increase(short, cover, quantity) <= 1e-9:
         return None
     return (
         f"the account holds {short:g} short and {cover:g} long {group[1]} of {group[2]}, so selling it would "
