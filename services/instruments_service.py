@@ -2,6 +2,7 @@ import csv
 from io import StringIO
 from typing import Any, Dict, List, Tuple
 
+from broker.stock_simulator.api.listed import only_listed
 from database.auth_db import verify_api_key
 from database.symbol import SymToken, db_session
 from utils.logging import get_logger
@@ -45,7 +46,7 @@ def get_instruments(
             logger.info("Fetching all instruments from all exchanges")
 
         # Execute query
-        results = query.all()
+        results = only_listed(query.all())
 
         if not results:
             logger.info("No instruments found" + (f" for exchange: {exchange}" if exchange else ""))
