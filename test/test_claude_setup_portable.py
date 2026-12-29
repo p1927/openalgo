@@ -56,5 +56,7 @@ def test_every_hook_is_one_command_line():
 
 def test_claude_md_never_tells_claude_to_run_a_denied_restore():
     claude_md = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-    line = next(text for text in claude_md.splitlines() if "git checkout -- frontend/dist" in text)
-    assert "ask the person" in line
+    # The fork ignores frontend/dist, so CLAUDE.md need not name the restore at all;
+    # any line that does must ask first.
+    lines = [text for text in claude_md.splitlines() if "git checkout -- frontend/dist" in text]
+    assert all("ask the person" in line for line in lines)
