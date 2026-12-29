@@ -37,6 +37,7 @@ from test_position_read_failure import SPECS, TOKEN
 import blueprints.scalping as scalping
 import extensions
 import services.scalping_risk_monitor_service as monitor_module
+from broker.stock_simulator.api import expiry_reference
 from database import scalping_db
 from events.scalping_events import StopExitEvent
 from services import (
@@ -618,6 +619,9 @@ def use_database(monkeypatch: pytest.MonkeyPatch, engine: Engine) -> Any:
 
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> BrokerQueueClock:
+    # An entry cached under the virtual clock would outlive it, and every later
+    # "today" in this process would be decades off.
+    monkeypatch.setattr(expiry_reference, "_NOW_CACHE", {})
     return BrokerQueueClock(monkeypatch)
 
 
