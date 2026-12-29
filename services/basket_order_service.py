@@ -116,6 +116,26 @@ def validate_order(order_data: dict[str, Any]) -> tuple[bool, str | None]:
     return True, None
 
 
+#: exchanges where a SELL can open a short that the basket's BUY legs were there to cover
+_DERIVATIVE_EXCHANGES = ("NFO", "BFO", "CDS", "BCD", "MCX", "NCO", "NCDEX")
+_WITHHELD = (
+    "Not sent: a buy in this basket was not accepted, and selling without it could leave an uncovered short. "
+    "Check the buy, then send the sell again if you still want it."
+)
+
+
+def _hedge_not_accepted(buys: list[dict[str, Any]], results: list[dict[str, Any]]) -> bool:
+    """Whether any derivative BUY of the basket is not confirmed accepted (refused, or its reply lost)."""
+    wanted = [o.get("symbol") for o in buys if o.get("exchange") in _DERIVATIVE_EXCHANGES]
+    accepted = [r.get("symbol") for r in results if r.get("status") == "success"]
+    return any(accepted.count(symbol) < wanted.count(symbol) for symbol in wanted)
+
+
+def _withheld_row(order: dict[str, Any]) -> dict[str, Any]:
+    return {"symbol": order.get("symbol", "Unknown"), "exchange": order.get("exchange", ""),
+            "status": "error", "message": _WITHHELD}
+
+
 def refused_by(status: Any) -> bool:
     """True only for a 4xx answer (a timeout excepted): anything else that is not a success may
     have been placed, so its result row says ``outcome_unknown``."""
@@ -282,6 +302,13 @@ def process_basket_order_with_auth(
             logger.debug(f"Multiquotes pre-fetch failed, falling back to per-order fetch: {e}")
 
         for i, order in enumerate(sorted_orders):
+            if (
+                i >= len(buy_orders)
+                and order.get("exchange") in _DERIVATIVE_EXCHANGES
+                and _hedge_not_accepted(buy_orders, analyze_results)
+            ):
+                analyze_results.append(_withheld_row(order))
+                continue
             # Create order data with common fields from basket order
             order_with_auth = order.copy()
             order_with_auth["apikey"] = api_key
@@ -390,28 +417,38 @@ def process_basket_order_with_auth(
         for order in sorted_orders
     ]
 
-    # Place orders concurrently in batches of 10 with 1s delay between batches
+    # Place orders concurrently in batches of 10 with 1s delay between batches. Every BUY is
+    # answered before the first SELL goes out: a short must not reach the broker ahead of,
+    # or without, the leg that covers it.
     BATCH_SIZE = 10
     results = []
+    bought = len(buy_orders)
 
-    for batch_start in range(0, total_orders, BATCH_SIZE):
-        if batch_start > 0:
-            time.sleep(1.0)  # Rate limit delay between batches
+    for phase_start, phase_end in ((0, bought), (bought, total_orders)):
+        phase = orders_with_auth[phase_start:phase_end]
+        if phase_start == bought and _hedge_not_accepted(buy_orders, results):
+            results += [_withheld_row(o) for o in phase if o.get("exchange") in _DERIVATIVE_EXCHANGES]
+            phase = [o for o in phase if o.get("exchange") not in _DERIVATIVE_EXCHANGES]
 
-        batch = orders_with_auth[batch_start : batch_start + BATCH_SIZE]
+        for batch_start in range(0, len(phase), BATCH_SIZE):
+            if batch_start > 0 or (phase_start and bought):
+                time.sleep(1.0)  # Rate limit delay between batches
 
-        with ThreadPoolExecutor(max_workers=len(batch)) as executor:
-            future_to_order = {
-                executor.submit(
-                    place_single_order, order_data, broker_module, auth_token, total_orders, batch_start + idx
-                ): order_data
-                for idx, order_data in enumerate(batch)
-            }
+            batch = phase[batch_start : batch_start + BATCH_SIZE]
 
-            for future in as_completed(future_to_order):
-                result = future.result()
-                if result:
-                    results.append(result)
+            with ThreadPoolExecutor(max_workers=len(batch)) as executor:
+                future_to_order = {
+                    executor.submit(
+                        place_single_order, order_data, broker_module, auth_token, total_orders,
+                        phase_start + batch_start + idx,
+                    ): order_data
+                    for idx, order_data in enumerate(batch)
+                }
+
+                for future in as_completed(future_to_order):
+                    result = future.result()
+                    if result:
+                        results.append(result)
 
     # Log the basket order results
     response_data = {"status": "success", "results": results}
