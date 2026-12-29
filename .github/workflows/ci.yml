@@ -253,6 +253,7 @@ jobs:
             test/test_agent_connector_modules.py \
             test/test_migrate_agent_mcp_connectors.py \
             test/test_attribution_names.py \
+            test/test_outbound_chat_redaction.py \
             test/test_agent_vault.py \
             test/test_agent_compaction.py \
             test/test_agent_chat_deleted_mid_turn.py \
