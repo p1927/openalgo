@@ -599,6 +599,8 @@ class PlaceGTTOrderSchema(Schema):
     stoploss = fields.Float(missing=None, allow_none=True)
     target = fields.Float(missing=None, allow_none=True)
     expires_at = fields.Str(missing=None, allow_none=True)
+    # A Sandbox screen's assertion: refused (409) rather than placed live, as on placeorder.
+    require_analyze = fields.Bool()
 
     @pre_load
     def coerce_empty_to_none(self, data, **kwargs):

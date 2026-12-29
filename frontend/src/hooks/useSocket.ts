@@ -52,6 +52,7 @@ interface AnalyzerUpdateData {
     status: string
     message?: string
     orderid?: string
+    trigger_id?: string
     canceled_orders?: string[]
     action?: string
     quantity?: number
@@ -317,7 +318,10 @@ export function useSocket() {
         }
       }
 
-      if (data.response.status === 'error') {
+      if (apiType === 'placegttorder' && data.response.status === 'success') {
+        // A resting trigger, not an order: nothing has been placed yet.
+        showToast.gttPlaced(symbol, data.response.trigger_id ?? '', 'analyzer')
+      } else if (data.response.status === 'error') {
         showToast.refusal(symbol, data.response.message ?? '', 'analyzer', message)
       } else if (message) {
         showCategoryToast(type, message, 'analyzer')

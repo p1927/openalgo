@@ -112,6 +112,16 @@ const refusal = (
 }
 
 /**
+ * Say a GTT was placed. The reply to the press and the Sandbox socket event
+ * both say it, so the trigger id is the toast's id.
+ */
+const gttPlaced = (symbol: string, triggerId: string, category: keyof AlertCategories) => {
+  show('success', `GTT placed for ${symbol}. ID: ${triggerId}`, category, {
+    id: `gtt:${triggerId}`,
+  })
+}
+
+/**
  * Show a dynamic toast based on type
  */
 const dynamic = (
@@ -129,6 +139,7 @@ export const showToast = {
   warning,
   leftover,
   refusal,
+  gttPlaced,
   info,
   dismissAll,
   dynamic,
