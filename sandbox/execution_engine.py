@@ -37,6 +37,7 @@ from database.token_db import get_symbol_info
 from sandbox import replay_range
 from sandbox.charges import CHARGE_COLUMNS, NO_CHARGES
 from sandbox.replay_pass import end_previous_pass, held_contract_refusal, of_this_pass
+from sandbox.session_boundary import day_order_lapsed
 from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.logging import get_logger
@@ -746,6 +747,16 @@ class ExecutionEngine:
                     run_id, order.user_id, order.symbol, order.exchange, order.product
                 ):
                     return  # rested since before the user came to hold it: it waits
+            # Its day closed before a sweep reached it (the app was down): it does not fill
+            # ponytail: judged at the clock's now, so a level a replayed bar crossed just before the
+            # close but swept after it is cancelled too; pass the bar's instant here to fill those.
+            from broker.stock_simulator.api.expiry_reference import expiry_reference_now
+
+            if day_order_lapsed(order, expiry_reference_now()):
+                from sandbox.order_manager import OrderManager
+
+                OrderManager(order.user_id).cancel_order(order.orderid)
+                return
         except Exception:
             db_session.rollback()
             logger.exception(f"Replay pass check failed; order {order.orderid} stays pending")

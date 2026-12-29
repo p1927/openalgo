@@ -8,6 +8,15 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Sandbox DAY orders
+
+- **A resting sandbox order now dies when its exchange closes for the day.** A CNC
+  or NRML limit or stop order used to stay open and could fill days later. An
+  order placed after the close belongs to the next trading day. Under a replay
+  the replay's clock decides. Use a GTT for an order that should last longer.
+  Upgrades add one column (`upgrade/migrate_broker_timestamp.py`, also run at
+  startup).
+
 ### Index freeze limits from 30 November 2026
 
 - **BANKNIFTY is 600 and FINNIFTY 1,200** (NSE's F&O contract file).
