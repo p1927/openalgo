@@ -37,7 +37,9 @@ export function SimulatorReplayPanel() {
   useEffect(() => {
     if (!simStatus || simFormDirty.current) return
     const clock = simStatus.clock || {}
-    if (clock.replay_date) setSimDate(String(clock.replay_date))
+    // A stopped simulator's clock has no date: offer the day it was on, not a blank Apply refuses.
+    const day = clock.replay_date ?? simStatus.listing_window?.replay_date
+    if (day) setSimDate(String(day))
     if (clock.speed != null) setSimSpeed(String(clock.speed))
     if (typeof clock.stepped === 'boolean') setSimEvalMode(clock.stepped ? 'stepped' : 'continuous')
     // Else the box reads unchecked while the running replay wraps, and the next Apply turns repeat off.
