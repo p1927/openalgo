@@ -836,7 +836,9 @@ export default function Scalping() {
         }
       } catch (e) {
         setLastLatencyMs(Math.round(performance.now() - t0))
-        const handledGlobally = s.appMode === 'analyzer' && !!(e as { response?: unknown }).response
+        // A 409 refusal (mode switched to live) publishes no analyzer event: say it here.
+        const status = (e as { response?: { status?: number } }).response?.status
+        const handledGlobally = s.appMode === 'analyzer' && status !== undefined && status !== 409
         if (!handledGlobally) showToast.error(apiErrorMessage(e), 'orders')
       }
     },
