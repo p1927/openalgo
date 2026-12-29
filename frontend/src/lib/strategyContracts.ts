@@ -35,8 +35,13 @@ export interface ListedOptionChainResponse extends OptionChainResponse {
   exchange: string
 }
 
+const MONTH_CODES = 'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split(' ')
+
 export function normalizeExpiryCode(expiry: string): string {
   if (!expiry) return ''
+  // ISO `YYYY-MM-DD` is how a hub trade plan spells an expiry.
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(expiry)
+  if (iso) return `${iso[3]}${MONTH_CODES[Number(iso[2]) - 1]}${iso[1].slice(2)}`
   const parts = expiry.split('-')
   if (parts.length === 3) {
     return `${parts[0]}${parts[1].toUpperCase()}${parts[2].slice(-2)}`
