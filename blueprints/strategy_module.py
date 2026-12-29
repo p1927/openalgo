@@ -1647,7 +1647,7 @@ def close_one_leg(sid, leg_id):
 @check_session_validity
 @_api_limit
 def resolve_lost_order(sid, order_id):
-    """Settle an order whose broker reply was lost (Trade D714).
+    """Settle an order whose broker reply was lost (Trade D715).
 
     Body: ``{"outcome": "filled"|"not_sent", "broker_order_id"?, "average_price"?,
     "confirm_earlier_day"?}``. Nothing is ever sent to the broker.

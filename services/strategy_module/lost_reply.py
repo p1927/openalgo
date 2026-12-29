@@ -1,4 +1,4 @@
-"""The owner settles an order whose broker reply was lost (Trade D714).
+"""The owner settles an order whose broker reply was lost (Trade D715).
 
 Such a row stays "pending" with no broker order id and is never re-sent, so
 only a person who has looked at the broker can close it. The broker stays the
