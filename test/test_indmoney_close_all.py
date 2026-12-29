@@ -89,3 +89,25 @@ def test_every_order_accepted_is_success_and_an_empty_book_is_nothing_to_do(brok
     broker.books = {("equity", "intraday"): [_row("SBIN", 10)]}
 
     assert oa.close_all_positions("key", AUTH)[1] == 200
+
+
+def test_cancel_all_keeps_going_past_an_unusable_cancel_reply(monkeypatch):
+    book = [{"id": "EQ-1", "status": "PENDING"}, {"id": "EQ-2", "status": "PENDING"}]
+    monkeypatch.setattr(oa, "get_order_book", lambda auth: book)
+
+    def cancel(orderid, auth):
+        if orderid == "EQ-1":
+            raise ValueError("<html>502</html>")  # json.loads on a gateway page
+        return {"status": "success"}, 200
+
+    monkeypatch.setattr(oa, "cancel_order", cancel)
+
+    assert oa.cancel_all_orders_api({}, AUTH) == (["EQ-2"], ["EQ-1"])
+
+
+@pytest.mark.parametrize("reply", [ERROR, None])
+def test_cancel_all_with_an_unread_order_book_is_not_a_success(monkeypatch, reply):
+    monkeypatch.setattr(oa, "get_order_book", lambda auth: reply)
+
+    with pytest.raises(RuntimeError, match="order book not read"):
+        oa.cancel_all_orders_api({}, AUTH)

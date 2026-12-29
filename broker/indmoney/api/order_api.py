@@ -133,6 +133,8 @@ def get_order_book(auth):
             logger.warning("get_api_response returned None, returning empty list")
             return []
         return result
+    except BrokerBusyError:
+        raise  # never sent: [] would read as "no orders" (cancel all would do nothing and say so)
     except Exception as e:
         logger.error(f"Exception in get_order_book: {e}")
         return []
@@ -1096,8 +1098,9 @@ def cancel_all_orders_api(data, auth):
     AUTH_TOKEN = auth
     order_book_response = get_order_book(AUTH_TOKEN)
     logger.debug(f"Order book for cancel all: {order_book_response}")
-    if order_book_response is None:
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+    if not isinstance(order_book_response, list):
+        # An error reply is a failed read, never "no open orders" (the service answers 500).
+        raise RuntimeError(f"IndMoney order book not read: {str(order_book_response)[:200]}")
 
     # Filter orders that are still open or trigger-pending (cancellable).
     # Covers all live-order statuses per Indmoney docs (QUEUED, O-PENDING,
@@ -1115,7 +1118,13 @@ def cancel_all_orders_api(data, auth):
     # Cancel the filtered orders
     for order in orders_to_cancel:
         orderid = order["id"]
-        cancel_response, status_code = cancel_order(orderid, AUTH_TOKEN)
+        try:
+            cancel_response, status_code = cancel_order(orderid, AUTH_TOKEN)
+        except Exception:
+            # e.g. an HTML 502 body or a timeout: the remaining orders must still be cancelled
+            logger.exception(f"Cancel of order {orderid} got no usable answer")
+            failed_cancellations.append(orderid)
+            continue
         if status_code == 200:
             canceled_orders.append(orderid)
         else:
