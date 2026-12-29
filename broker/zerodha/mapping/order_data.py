@@ -144,6 +144,10 @@ def transform_order_data(orders):
             "order_status": order_status,
             "timestamp": order.get("order_timestamp", ""),
         }
+        # Without it the reduce-only proof reads a cancelled order as traded whole and holds
+        # back the next stop. Cancelled rows only: an open row still counts whole there.
+        if order_status == "cancelled":
+            transformed_order["filled_quantity"] = order.get("filled_quantity")
 
         transformed_orders.append(transformed_order)
 
