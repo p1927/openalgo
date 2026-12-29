@@ -14,7 +14,7 @@ import test_agent_inbox as inbox_tests
 import test_agent_routines as routine_tests
 
 from blueprints import agent as agent_routes
-from database import agent_db
+from database import agent_db, settings_db
 from services.agent import (
     compaction,
     dashboard_text,
@@ -38,6 +38,12 @@ turns = inbox_tests.turns
 wait_until = check_back_tests.wait_until
 items = inbox_tests.items
 frame = inbox_tests.frame
+
+
+@pytest.fixture(autouse=True)
+def _settings_table() -> None:
+    """A turn reads the analyzer mode; without its table the run is treated as live."""
+    settings_db.init_db()
 
 
 @pytest.fixture

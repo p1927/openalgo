@@ -233,6 +233,8 @@ class BasketOrderSchema(IdempotencyKeyMixin, Schema):
     # Neither is trusted: services/reduce_only_service.py proves it against the live position.
     stop_loss_exit = fields.Bool()
     reduce_only = fields.Bool()
+    # Fork (absent by default): send only if the whole basket is proven to close, in every order mode.
+    require_reduce_only = fields.Bool()
     # Fork: display only. Shown on the Action Center row of a queued basket; never read by order handling.
     warning = fields.Str()
 

@@ -115,7 +115,7 @@ python-engineio==4.13.5
 python-multipart==0.0.32
 python-socketio==5.16.4
 python-telegram-bot==22.8
-stockstats>=0.6.8
+stockstats==0.6.17
 wars==0.1.4
 pytz==2026.3.post1
 PyYAML==6.0.3
@@ -183,8 +183,8 @@ SecretStorage==3.5.0; sys_platform == "linux"
 # Without this, every recorder-cache lookup from this process silently fails and falls
 # through to a live INDmoney call -- see
 # .claude/backlog/items/2026-08-21-stock-simulator-channel-live-data.md's "driver mismatch"
-# section. Same version spec as the root pyproject.toml's psycopg[binary]>=3.1.
-psycopg[binary]>=3.1
+# section. Pinned; the root pyproject.toml asks for psycopg[binary]>=3.1.
+psycopg[binary]==3.3.11
 
 # Options analytics used by trade_integrations' options-research prediction path
 # (get_options_trade_plan -> fetch_options_research_report). Without these, this
@@ -192,7 +192,7 @@ psycopg[binary]>=3.1
 # live autonomous agent turn -- see
 # .claude/backlog/items/2026-08-27-openalgo-venv-missing-qfinindia.md. Same version
 # specs as the root pyproject.toml's `options` extras group.
-qfinindia>=0.3.2
-optionlab>=1.3.2
-finworth>=0.7.0
-opengreeks>=0.2.0
+qfinindia==0.3.2
+optionlab==1.10.0
+finworth==0.8.0
+opengreeks==0.2.0

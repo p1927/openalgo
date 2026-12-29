@@ -93,16 +93,12 @@ def _count_strikes_lookup(hit: bool) -> None:
         _CACHE_STATS["hits" if hit else "misses"] += 1
 
 
-#: Cache keys whose strikes are the simulator's contracts: {key: {strike: symbol}}, gated per call on the sim instant.
-_SIM_STRIKES: dict[tuple[str, str, str, str], dict[float, str]] = {}
-
-
-def _listed_strikes(key: tuple[str, str, str, str], strikes: list[float]) -> list[float]:
-    symbols = _SIM_STRIKES.get(key)
-    if not symbols:
-        return strikes
-    hidden = unlisted_symbols(sorted(symbols.values()))
-    return [s for s in strikes if symbols.get(s) not in hidden]
+def _listed_strikes(strikes: tuple[float, ...], simulated: dict[float, str]) -> list[float]:
+    """``strikes`` without the simulator's contracts not listed at the sim instant."""
+    if not simulated:
+        return list(strikes)
+    hidden = unlisted_symbols(sorted(simulated.values()))
+    return [s for s in strikes if simulated.get(s) not in hidden]
 
 
 def get_strikes_cache_stats() -> dict:
@@ -131,7 +127,6 @@ def clear_strikes_cache():
     with _CACHE_STATS_LOCK:
         for key in _CACHE_STATS:
             _CACHE_STATS[key] = 0
-    _SIM_STRIKES.clear()
     logger.info("Strikes cache cleared")
 
 
@@ -583,7 +578,7 @@ def find_option_in_database(option_symbol: str, exchange: str) -> dict[str, Any]
 
 def _query_available_strikes(
     base_symbol: str, expiry_date: str, option_type: str, exchange: str
-) -> list:
+) -> tuple[list, dict[float, str]]:
     """Read the sorted strikes for one underlying, expiry and type from SymToken."""
     # Convert expiry from DDMMMYY to DD-MMM-YY format used in database
     # e.g., "28OCT25" -> "28-OCT-25"
@@ -605,7 +600,7 @@ def _query_available_strikes(
             .order_by(SymToken.strike)
             .all()
         )
-        return [r.strike for r in results if r.strike is not None and r.strike > 0]
+        return [r.strike for r in results if r.strike is not None and r.strike > 0], {}
 
     # Construct symbol pattern: BASE + EXPIRY (without hyphens) + % wildcard
     # e.g., "NIFTY" + "18NOV25" + "%" = "NIFTY18NOV25%"
@@ -626,10 +621,8 @@ def _query_available_strikes(
         .order_by(SymToken.strike)
         .all()
     )
-    _SIM_STRIKES[(base_symbol.upper(), expiry_date.upper(), option_type.upper(), exchange.upper())] = {
-        r.strike: r.symbol for r in results if is_simulator_option(r.symbol, r.token)
-    }
-    return [result.strike for result in results if result.strike is not None]
+    simulated = {r.strike: r.symbol for r in results if is_simulator_option(r.symbol, r.token)}
+    return [result.strike for result in results if result.strike is not None], simulated
 
 
 def get_available_strikes(
@@ -666,17 +659,23 @@ def get_available_strikes(
 
         loaded = False
 
+        # (strikes, {strike: symbol} of those that are simulator contracts)
         def _load() -> tuple:
             nonlocal loaded
             loaded = True
             logger.debug(
                 f"Cache MISS: Querying database for {base_symbol} {expiry_date} {option_type}"
             )
-            return tuple(_query_available_strikes(base_symbol, expiry_date, option_type, exchange))
+            found, simulated = _query_available_strikes(
+                base_symbol, expiry_date, option_type, exchange
+            )
+            return tuple(found), simulated
 
         # One atomic read; the query runs outside the lock, and an empty
         # result is handed back without being stored.
-        strikes = _STRIKES_CACHE.get_or_load(cache_key, _load, should_cache=bool)
+        strikes, simulated = _STRIKES_CACHE.get_or_load(
+            cache_key, _load, should_cache=lambda loaded_value: bool(loaded_value[0])
+        )
         _count_strikes_lookup(hit=not loaded)
 
         if not loaded:
@@ -694,7 +693,7 @@ def get_available_strikes(
                 f"{option_type} on {exchange}; not cached, so the next lookup reads it again"
             )
 
-        return _listed_strikes(cache_key, list(strikes))
+        return _listed_strikes(strikes, simulated)
 
     except Exception as e:
         logger.exception(f"Error fetching available strikes: {e}")
