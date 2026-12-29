@@ -11,6 +11,7 @@ price that touched it.
 
 from __future__ import annotations
 
+import heapq
 from datetime import datetime
 from decimal import Decimal
 
@@ -121,6 +122,7 @@ def _book(price: Decimal) -> tuple[float, float]:
 def sweep(engine) -> None:
     """Fill or trigger the resting orders whose level traded inside a replayed bar."""
     from sandbox.replay_pass import end_previous_pass, of_this_pass
+    from sandbox.squareoff_manager import SquareOffManager
 
     run_id = end_previous_pass()
     orders = SandboxOrders.query.filter(
@@ -137,7 +139,23 @@ def sweep(engine) -> None:
         _since.pop(orderid, None)
 
     bars_by_symbol: dict[tuple[str, str], list[dict]] = {}
-    for order in orders:
+    cuts = SquareOffManager().square_off_times
+    queue: list[tuple[float, int, SandboxOrders, dict]] = []
+
+    def queue_next(turn: int, order, since: float) -> None:
+        """Queue the first bar after `since` whose range reaches the order."""
+        cut = cuts.get(order.exchange) if order.product == "MIS" else None
+        for bar in bars_by_symbol[order.symbol, order.exchange]:
+            start = bar["timestamp"]
+            if not since < start <= now:  # before it rested, or not replayed yet
+                continue
+            if cut and datetime.fromtimestamp(start, IST).time() >= cut:
+                return  # squared off by then: the square-off job cancels the order
+            if _touch(order, bar) is not None:
+                heapq.heappush(queue, (start, turn, order, bar))
+                return
+
+    for turn, order in enumerate(orders):
         if not of_this_pass(order, run_id):
             continue  # the user's order rests while a replay runs
         terms, since = _since.get(order.orderid, (None, now))
@@ -147,18 +165,20 @@ def sweep(engine) -> None:
         contract = (order.symbol, order.exchange)
         if contract not in bars_by_symbol:
             bars_by_symbol[contract] = _bars(*contract)
-        for bar in bars_by_symbol[contract]:
-            if not since < bar["timestamp"] <= now:  # before it rested, or not replayed yet
-                continue
-            price = _touch(order, bar)
-            if price is None:
-                continue
-            waiting = order.order_status
-            bid, ask = _book(price)
-            engine._process_order(order, {"ltp": price, "bid": bid, "ask": ask})
-            db_session.refresh(order)
-            if order.order_status not in ("open", "trigger pending"):
-                break
-            if order.order_status != waiting:  # an SL released: its limit waits for later bars
-                _since[order.orderid] = (_terms(order), bar["timestamp"])
-                since = bar["timestamp"]
+        queue_next(turn, order, since)
+
+    while queue:  # by bar time: two levels met between looks fill in the order they traded
+        start, turn, order, bar = heapq.heappop(queue)
+        db_session.refresh(order)
+        waiting = order.order_status
+        if waiting not in ("open", "trigger pending"):
+            continue
+        price = _touch(order, bar)
+        bid, ask = _book(price)
+        engine._process_order(order, {"ltp": price, "bid": bid, "ask": ask})
+        db_session.refresh(order)
+        if order.order_status not in ("open", "trigger pending"):
+            continue
+        if order.order_status != waiting:  # an SL released: its limit waits for later bars
+            _since[order.orderid] = (_terms(order), start)
+        queue_next(turn, order, start)
