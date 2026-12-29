@@ -651,12 +651,6 @@ class ExecutionEngine:
         except Exception as e:
             logger.exception(f"Error processing trigger-pending order {order.orderid}: {e}")
 
-    def _execute_order(self, order, execution_price):
-        """Fill an order. One lock across the margin check and the position update: two fills
-        must not both count on the same position."""
-        with self._position_lock:
-            self._fill_order(order, execution_price)
-
     def _true_up_margin(self, order):
         """An order reserves margin for the position as it stood at placement. A stop or target
         whose position is gone by the time it fills opens new exposure, so reserve for what this
@@ -716,7 +710,7 @@ class ExecutionEngine:
         db_session.refresh(order)
         self._publish_order_update_event(order, order_status="rejected", rejection_reason=reason)
 
-    def _fill_order(self, order, execution_price):
+    def _execute_order(self, order, execution_price):
         """
         Execute an order - create trade, update positions, release/adjust margin
 
@@ -725,6 +719,7 @@ class ExecutionEngine:
         left alone instead of being filled a second time.
         """
         fill_committed = False
+        locked = False
         try:
             logger.info(
                 f"Executing order {order.orderid}: {order.symbol} {order.action} {order.quantity} @ {execution_price}"
@@ -734,6 +729,10 @@ class ExecutionEngine:
             tradeid = self._generate_trade_id()
 
             evaluated_terms = _order_terms(order)
+            # Held from the claim to the position update: the margin check below reads the
+            # position, so a second fill must not start before this one has written it.
+            self._position_lock.acquire()
+            locked = True
             if not claim_order_fill(
                 order, execution_price, datetime.now(pytz.timezone("Asia/Kolkata"))
             ):
@@ -882,6 +881,9 @@ class ExecutionEngine:
             self._publish_order_update_event(
                 order, order_status="rejected", rejection_reason=rejection_reason
             )
+        finally:
+            if locked:
+                self._position_lock.release()
 
     @staticmethod
     def _charges_for_fill(order, execution_price):

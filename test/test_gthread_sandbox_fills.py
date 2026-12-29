@@ -20,6 +20,7 @@ from datetime import datetime as RealDatetime
 from decimal import Decimal
 
 import pytest
+import pytz
 from test_gthread_sandbox_support import (
     CAPITAL,
     funds_of,
@@ -46,6 +47,11 @@ def _allow_mis_orders(monkeypatch):
             return tz.localize(fixed) if tz else fixed
 
     monkeypatch.setattr(order_manager, "datetime", MarketHoursDatetime)
+    # The fork's MIS order block reads the replay-aware clock; freeze that one too.
+    monkeypatch.setattr(
+        "broker.stock_simulator.api.expiry_reference.expiry_reference_now",
+        lambda api_key=None: MarketHoursDatetime.now(pytz.timezone("Asia/Kolkata")),
+    )
 
 
 @pytest.fixture(autouse=True)
