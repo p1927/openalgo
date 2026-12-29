@@ -358,3 +358,27 @@ def test_outside_gthread_an_already_handled_order_fails_as_before(client, broker
     assert response.status_code == 400
     assert response.get_json() == {"status": "error", "message": "Failed to approve order"}
     assert broker == []
+
+
+def test_a_refused_exit_is_a_failure_not_another_screens_order(
+    client, broker, emitted, monkeypatch, gthread
+):
+    """The reduce-only refusal also answers 409: it must not read as "already being sent"."""
+    import services.reduce_only_service as reduce_only
+
+    monkeypatch.setattr(reduce_only, "send_reduce_only", lambda *a, **k: ("gone", None))
+    single = _pending(reduce_only=True)
+
+    response = client.post(f"/action-center/approve/{single}")
+
+    assert response.status_code == 409
+    assert "Exit not sent: gone" in response.get_json()["message"]
+    assert [a[1]["order_id"] for a, _k in emitted if a[0] == "pending_order_updated"] == [single]
+
+    queued = _pending(reduce_only=True)
+    body = client.post("/action-center/approve-all").get_json()
+
+    assert body["failed_executions"] == [{"order_id": queued, "error": "Exit not sent: gone"}]
+    assert body["already_handled"] == []
+    assert body["status"] == "error"
+    assert broker == []
