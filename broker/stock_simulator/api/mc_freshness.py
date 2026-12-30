@@ -15,11 +15,31 @@ To remove stock_simulator support: delete this file and the
 ``if broker == "stock_simulator":`` call site in auth_utils.py.
 """
 
+from datetime import datetime, timedelta
+
 from database.master_contract_status_db import get_status
 
 
-def listing_window() -> tuple[str, str]:
-    """``(replay_date, window_end)`` of the replay the stock_simulator service is armed with.
+def next_refresh_at(now: datetime) -> datetime:
+    """Just after the next market open, ``now`` IST-aware. A contract built before the open lists the
+    market-closed window; the open turns the simulator live, and only a rebuild then lists today's."""
+    from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
+
+    ensure_trade_integrations_path()
+    from nautilus_openalgo_bridge.market_hours import is_real_nse_market_open
+    from trade_integrations.stock_simulator.sim_clock import session_bounds
+
+    for ahead in range(15):
+        day = now.date() + timedelta(days=ahead)
+        opens = session_bounds(day.isoformat())[0].astimezone(now.tzinfo)
+        due = opens + timedelta(seconds=30)  # safely inside the session when the mode is read
+        if due > now and is_real_nse_market_open(now=due):  # skips holidays and weekends
+            return due
+    raise RuntimeError(f"no NSE session within 15 days of {now.date()}")
+
+
+def listing_window() -> tuple[str, str, bool]:
+    """``(replay_date, window_end, live)`` of what the stock_simulator service lists now.
 
     The one source for the master contract's days. This process's own ``load_sim_config()`` knows
     nothing of a replay armed on the service, so it listed the latest week whatever was armed.
@@ -29,8 +49,9 @@ def listing_window() -> tuple[str, str]:
     ensure_trade_integrations_path()
     from trade_integrations.stock_simulator.client import StockSimulatorClient
 
-    window = StockSimulatorClient().status()["listing_window"]
-    return window["replay_date"], window["window_end"]
+    status = StockSimulatorClient().status()
+    window = status["listing_window"]
+    return window["replay_date"], window["window_end"], status.get("mode") == "live"
 
 
 def should_download_stock_simulator_contract() -> tuple[bool, str]:
@@ -58,14 +79,15 @@ def should_download_stock_simulator_contract() -> tuple[bool, str]:
     from trade_integrations.stock_simulator.config import load_sim_config
     from trade_integrations.stock_simulator.master_contract import mc_cache_fingerprint
 
-    replay_date, window_end = listing_window()
+    replay_date, window_end, live = listing_window()
     wanted = mc_cache_fingerprint(
-        replay_date=replay_date, data_root=load_sim_config().data_root, window_end=window_end
+        replay_date=replay_date, data_root=load_sim_config().data_root, window_end=window_end, live=live
     )
     if stats.get("replay_date") != wanted["replay_date"]:
         return True, f"Simulator replay date changed to {wanted['replay_date']}"
     for key, label in (
         ("window_end", "replay window end"),
+        ("live", "live contracts"),
         ("underlyings", "underlying universe"),
         ("max_expiries", "max expiries"),
         ("equities", "recorded equities"),

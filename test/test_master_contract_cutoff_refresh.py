@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import threading
 import types
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 import pytz
@@ -164,6 +164,20 @@ def test_a_crypto_broker_is_never_due(monkeypatch):
     assert (
         auth_utils.cutoff_refresh_due_at(crypto, now=UTC.localize(datetime(2026, 12, 1, 1))) is None
     )
+
+
+@pytest.mark.parametrize(
+    ("now", "due"),
+    [
+        (ist(7, 0), ist(9, 15)),  # built before the open: its market-closed window must not reach the session
+        (ist(10, 0), IST.localize(datetime(2026, 12, 2, 9, 15))),
+        (IST.localize(datetime(2026, 12, 4, 16, 0)), IST.localize(datetime(2026, 12, 7, 9, 15))),  # over a weekend
+    ],
+)
+def test_the_simulator_contract_is_due_at_the_next_market_open(monkeypatch, now, due):
+    last_download_at(monkeypatch, IST.localize(datetime(2026, 11, 30, 20, 0)))
+    got = auth_utils.cutoff_refresh_due_at("stock_simulator", now=now)
+    assert got is not None and due < got <= due + timedelta(minutes=1)
 
 
 @pytest.fixture
@@ -318,3 +332,26 @@ def test_a_finished_download_schedules_the_refresh(monkeypatch):
 
     assert auth_utils._download_master_contract("kotak") == "done"
     assert scheduled == ["kotak"]
+
+
+@pytest.mark.parametrize(("outcome", "again"), [("fresh", True), ("started", True), ("not logged in", False)])
+def test_the_simulator_refresh_recurs_every_session(monkeypatch, outcome, again):
+    scheduled = []
+    monkeypatch.setattr(auth_utils, "run_cutoff_refresh", lambda b: outcome)
+    monkeypatch.setattr(auth_utils, "schedule_cutoff_refresh", scheduled.append)
+
+    auth_utils._await_cutoff_refresh("stock_simulator", ist(7, 0))  # already past: runs at once
+
+    assert scheduled == (["stock_simulator"] if again else [])
+
+
+@pytest.mark.parametrize("already_loaded", [True, False])
+def test_a_login_keeping_a_saved_simulator_contract_waits_for_the_open(monkeypatch, login_paths, already_loaded):
+    scheduled = []
+    monkeypatch.setattr(auth_utils, "should_download_master_contract", lambda b: (False, "matches"))
+    monkeypatch.setattr(auth_utils, "symbols_already_loaded", lambda b: already_loaded)
+    monkeypatch.setattr(auth_utils, "schedule_cutoff_refresh", scheduled.append)
+
+    auth_utils.start_master_contract_for_login("stock_simulator")
+
+    assert scheduled == ["stock_simulator"]
