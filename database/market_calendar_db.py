@@ -249,8 +249,10 @@ def add_published_sessions() -> None:
                         {HolidayExchange.start_time: start, HolidayExchange.end_time: end},
                         synchronize_session=False,
                     )
+        # even with nothing changed: the UPDATE above opened a write transaction, and left open it
+        # locks this database for every later writer (logins included)
+        db_session.commit()
         if changed:
-            db_session.commit()
             clear_market_calendar_cache()
             logger.info(f"Market Calendar DB: added or corrected {changed} published NSE day(s)")
     except Exception as e:

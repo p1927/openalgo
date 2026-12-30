@@ -1,6 +1,7 @@
 """Trade fork: the NSE sessions published in Trade's calendar file are in this calendar too, so paper
 trades the special sessions a replay trades."""
 
+import sqlite3
 from datetime import date, datetime
 
 import pytest
@@ -64,3 +65,10 @@ def test_a_session_an_admin_edited_is_left_alone_on_the_next_start(seeded):
     calendar.clear_market_calendar_cache()
     assert _hours(date(2025, 10, 21)) == ("13:45", "15:00")
     assert calendar.Holiday.query.count() == rows
+
+
+def test_a_second_start_leaves_no_write_lock(seeded, tmp_path):
+    calendar.init_db()
+    with sqlite3.connect(tmp_path / "calendar.db", timeout=0.1) as other:
+        other.execute("BEGIN IMMEDIATE")
+        other.rollback()
