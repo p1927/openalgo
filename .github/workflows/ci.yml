@@ -473,6 +473,7 @@ jobs:
             test/test_flow_workflow_validator.py \
             test/test_multileg_hedge_adversarial.py \
             test/test_signal_and_account_hedge_holds.py \
+            test/test_one_uncovered_count.py \
             test/test_tradebook_order_time.py \
             test/test_paytm_tradebook_value.py \
             test/test_replay_mis_booking_instant.py \
