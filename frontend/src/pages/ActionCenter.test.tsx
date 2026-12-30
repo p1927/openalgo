@@ -86,6 +86,7 @@ function respondWith(rows: Row[]) {
         statistics: {
           total_pending: rows.filter((r) => r.status === 'pending').length,
           total_approved: rows.filter((r) => r.status === 'approved').length,
+          total_unconfirmed: 0,
           total_rejected: 0,
           total_buy_orders: rows.length,
           total_sell_orders: 0,

@@ -320,6 +320,17 @@ class TestActionCenterService:
         assert "total_buy_orders" in stats, "Should have buy orders count"
         assert "total_sell_orders" in stats, "Should have sell orders count"
 
+    def test_approved_counts_only_what_was_placed(self):
+        from services.action_center_service import calculate_action_center_stats
+
+        words = ["open", "complete", "trigger pending", "partial", "blocked", "no_orders",
+                 "rejected", "cancelled", "submitting", "weird", None, "no_action"]
+        stats = calculate_action_center_stats(
+            [{"status": "approved", "broker_status": word} for word in words]
+        )
+
+        assert (stats["total_approved"], stats["total_unconfirmed"]) == (3, 8)
+
 
 class TestISTTimestamps:
     """Test IST timestamp functionality"""
