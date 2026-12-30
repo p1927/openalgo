@@ -278,7 +278,7 @@ Uses APScheduler with SQLAlchemy job store for persistence.
 | daily | time: "09:15" | Every day at time |
 | weekly | time, days: [1,3,5] | Selected weekdays |
 | interval | value: 5, unit: "minutes" | Every N units |
-| once | executeAt: ISO datetime | One-time |
+| once | executeAt: date (run at `time`) or ISO datetime, IST | One-time; a past time is refused |
 
 ### Cron Examples
 

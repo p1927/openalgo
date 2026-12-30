@@ -8,6 +8,25 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: an unexplained holding no longer proves a cancel filled nothing
+
+- **A cancel with no filled quantity and no trade is read as zero only when the
+  position book equals what the open runs hold**; a holding no run owns, or a
+  sibling run's, can no longer hide a fill and get the exit sent twice.
+
+### Scheduled runs: stops and one-time runs happen when set
+
+- **A one-time Flow runs at its chosen IST time**, not at midnight, and a time
+  that has passed is refused.
+- **A Python or OpenScript strategy whose scheduled stop did not run is stopped**,
+  and is not restarted after a restart of the server.
+- **A strategy waiting for master contracts is not started** after the trader
+  pressed Stop, or after its stop time.
+- **A Chartink square-off still runs when the scheduler wakes late** (up to five
+  minutes), and a square-off time already passed at restart is logged.
+- **The Flow editor shows "Only during market hours" off** for a schedule node
+  that the scheduler does not gate.
+
 ### Strategies: a failed scheduled start is on the Events tab
 
 - **A scheduled start that fails before a run exists** now writes why to the

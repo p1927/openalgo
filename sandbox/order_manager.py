@@ -28,6 +28,7 @@ from database.sandbox_db import SandboxOrders, SandboxPositions, SandboxTrades, 
 from database.symbol import SymToken
 from database.token_db import get_symbol_info
 from sandbox import price_bands
+from sandbox.book_day import booking_instant
 from sandbox.book_day import replay_day, stamped_on
 from sandbox.fund_manager import FundManager
 from sandbox.position_locks import holds_position_lock
@@ -502,7 +503,7 @@ class OrderManager:
                     # ordering again. Rejections are audited via the order's own
                     # strategy/rejection_reason instead.
                     order_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
-                    broker_timestamp=expiry_reference_now().astimezone(IST),
+                    broker_timestamp=booking_instant() or expiry_reference_now().astimezone(IST),
                 )
 
                 db_session.add(order)
@@ -566,7 +567,7 @@ class OrderManager:
                     actual_margin_to_block if actual_margin_to_block > 0 else null()
                 ),
                 gtt_leg_id=order_data.get("gtt_leg_id"),
-                broker_timestamp=expiry_reference_now().astimezone(IST),
+                broker_timestamp=booking_instant() or expiry_reference_now().astimezone(IST),
                 order_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
             )
 

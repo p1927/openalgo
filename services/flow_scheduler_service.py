@@ -68,6 +68,22 @@ def _next_aligned_start(value: int, unit: str) -> datetime:
     return start
 
 
+def _once_run_at(execute_at: str, time_str: str) -> datetime:
+    """The IST instant of a one-time run.
+
+    The editor stores a date and a separate time; a hand written or imported workflow may carry
+    both in ``executeAt``.
+    """
+    try:
+        run_at = datetime.fromisoformat(execute_at.replace("Z", "+00:00"))
+        if len(execute_at) == len("YYYY-MM-DD"):
+            hour, minute = map(int, time_str.split(":"))
+            run_at = run_at.replace(hour=hour, minute=minute)
+    except ValueError as e:
+        raise ValueError(f"Invalid datetime format: {execute_at} {time_str}") from e
+    return run_at if run_at.tzinfo else IST.localize(run_at)
+
+
 class FlowScheduler:
     """Singleton scheduler for Flow workflows"""
 
@@ -242,13 +258,13 @@ class FlowScheduler:
             )
 
         elif schedule_type == "once" and execute_at:
-            try:
-                execute_datetime = datetime.fromisoformat(execute_at.replace("Z", "+00:00"))
-                trigger = DateTrigger(run_date=execute_datetime)
-                logger.info(f"Creating one-time trigger: {execute_datetime}")
-            except ValueError as e:
-                logger.error(f"Invalid execute_at datetime: {execute_at} - {e}")
-                raise ValueError(f"Invalid datetime format: {execute_at}") from e
+            run_at = _once_run_at(execute_at, time_str)
+            # A past time never fires, except within the misfire grace, where a restart that
+            # rebuilds a job which has just run would run it a second time.
+            if run_at <= datetime.now(IST):
+                raise ValueError(f"The run time {run_at:%Y-%m-%d %H:%M} IST has already passed")
+            trigger = DateTrigger(run_date=run_at)
+            logger.info(f"Creating one-time trigger: {run_at}")
 
         elif schedule_type == "daily":
             try:

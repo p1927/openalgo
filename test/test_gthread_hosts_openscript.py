@@ -483,7 +483,7 @@ def test_restore_schedules_is_single_flight(stores, host, monkeypatch):
     monkeypatch.setattr(runner, "_RESTORED", False)
     calls = []
 
-    def slow_restore_runs():
+    def slow_restore_runs(skip=None):
         calls.append(1)
         time.sleep(0.2)
         return 0, 0
