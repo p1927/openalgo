@@ -19,6 +19,27 @@ from utils.session import check_session_validity
 logger = get_logger(__name__)
 
 
+def of_the_live_day(positions, trades):
+    """Fork (Trade D749): in live time an ended replay's result is not today's P&L. Its flat rows carry
+    ``replay_run_id``, and its fills the replayed day as ``broker_timestamp``. Under a replay
+    (``trading_day`` on the rows, or the replay clock set) everything is that replay's: nothing is left out.
+    """
+    from sandbox.book_day import replay_day
+
+    if replay_day() is not None:
+        return positions, trades
+    positions = [
+        p for p in positions if not (p.get("replay_run_id") and not float(p.get("quantity") or 0))
+    ]
+    trades = [
+        t
+        for t in trades
+        if not t.get("broker_timestamp")
+        or str(t["broker_timestamp"])[:10] == str(t.get("timestamp"))[:10]
+    ]
+    return positions, trades
+
+
 def parse_trade_timestamp(timestamp_str, fallback_date=None):
     """
     Safely parse trade timestamp from various broker formats.
@@ -260,6 +281,7 @@ def get_pnl_data():
 
             if success and "data" in positions_response:
                 positions_data = positions_response.get("data", [])
+                positions_data, trades = of_the_live_day(positions_data, trades)
 
                 # Store current positions for reference
                 logger.info(f"Number of positions: {len(positions_data) if positions_data else 0}")

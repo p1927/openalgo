@@ -999,3 +999,47 @@ def test_the_login_catch_up_leaves_an_explicit_replays_mis_position(market):
 
     assert (_position().quantity, _position().today_realized_pnl) == (10, Decimal("5.00"))
     assert ok and [p["quantity"] for p in response["data"]] == [10]
+
+
+def _tracked_mtm(monkeypatch):
+    """The P&L tracker's answer over this sandbox's own books (no price history)."""
+    import inspect
+
+    import flask
+
+    import services.positionbook_service as positionbook_service
+    from blueprints import pnltracker
+
+    monkeypatch.setattr(pnltracker, "get_auth_token", lambda name: "token")
+    monkeypatch.setattr(pnltracker, "get_api_key_for_tradingview", lambda name: "key")
+    monkeypatch.setattr(pnltracker, "get_tradebook", lambda **kw: PositionManager(USER).get_tradebook())
+    monkeypatch.setattr(
+        positionbook_service,
+        "get_positionbook",
+        lambda **kw: PositionManager(USER).get_open_positions(update_mtm=False),
+    )
+    monkeypatch.setattr(pnltracker, "get_history", lambda **kw: (False, {}, 500))
+    app = flask.Flask(__name__)
+    app.secret_key = "test"
+    with app.test_request_context():
+        flask.session.update(broker="stock_simulator", user=USER)
+        response, status = inspect.unwrap(pnltracker.get_pnl_data)()
+    assert status == 200
+    return response.get_json()["data"]
+
+
+def test_the_pnl_tracker_shows_nothing_of_an_ended_replay(market, replayed, monkeypatch):
+    market.run = RUN
+    replayed(ONE)
+    assert market.buy()[0]
+    market.ltp = 90
+    assert market.buy(action="SELL")[0]
+    _stamp_fills(ONE)
+    assert _tracked_mtm(monkeypatch)["current_mtm"] == -100  # on the clock: the replay's day
+
+    market.run = None
+    replayed(None)
+    replay_pass.end_previous_pass()
+
+    data = _tracked_mtm(monkeypatch)
+    assert (data["current_mtm"], data["min_mtm"], data["max_mtm"]) == (0, 0, 0)
