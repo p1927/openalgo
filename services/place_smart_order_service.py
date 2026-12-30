@@ -21,7 +21,7 @@ from utils.constants import (
 from utils.event_bus import bus
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
-from utils.order_outcome import refused_reply
+from utils.order_outcome import refusal_reason, refused_reply
 from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
@@ -341,11 +341,7 @@ def place_smart_order_with_auth(
         _name_leftovers(order_response_data, order_data, api_key, auth_token, broker, analyze)
         return True, order_response_data, 200
     else:
-        message = (
-            response_data.get("message", "Failed to place smart order")
-            if isinstance(response_data, dict)
-            else "Failed to place smart order"
-        )
+        message = refusal_reason(response_data) or "Failed to place smart order"
         # A partly sent exit already says what went and what may have; that must not be replaced.
         partial = {
             key: response_data[key]

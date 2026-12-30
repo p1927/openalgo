@@ -224,19 +224,21 @@ def refusal_reason(response_data: Any) -> str:
     if not isinstance(response_data, dict):
         return ""
     error = response_data.get("error")
-    return str(
-        response_data.get("message")
-        or (error.get("msg") if isinstance(error, dict) else error)
-        or ""
-    )
+    said = response_data.get("message") or (error.get("msg") if isinstance(error, dict) else error)
+    # Noren puts it in "emsg", XTS in "description": read the reply as judge() does.
+    return str(said or _reason(response_data))
 
 
 def refused_reply(response_data: Any, order_id: Any) -> bool:
-    """Fork (Trade D676): a broker can answer HTTP 200 and still refuse the order."""
+    """Fork (Trade D676): a broker can answer HTTP 200 and still refuse the order.
+
+    Each broker says so in its own envelope (``stat: Not_Ok``, ``s: error``,
+    ``type: error``), so this reads it the way :func:`judge` does.
+    """
     return (
         not order_id
         and isinstance(response_data, dict)
-        and response_data.get("status") in ("error", "failure")
+        and _failed_node(response_data) is not None
     )
 
 
