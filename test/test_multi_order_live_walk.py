@@ -145,7 +145,7 @@ def test_a_multi_order_sell_waits_for_every_slice_of_the_buy_back(short_book, sp
 def test_the_later_slices_of_an_exit_are_not_called_leftovers():
     response = {"results": [{"orderid": "id1", "orderids": ["id1", "id2"]}]}
 
-    assert reduce_only._sent_ids(response) == {"id1", "id2"}
+    assert reduce_only.sent_ids(response) == {"id1", "id2"}
 
 
 def test_an_approved_sliced_order_records_every_slice_id(monkeypatch):
