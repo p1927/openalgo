@@ -9,6 +9,7 @@ out as ``charges.total``, ``charges.brokerage``, ``charges.taxes`` and
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -248,7 +249,12 @@ def test_the_exchange_levy_is_listed_apart_and_not_charged_twice():
     assert D(str(other["transaction"])) + D(str(other["ipft"])) == paid.exchange_charges
 
 
-def test_an_exchange_with_no_levy_reports_none():
+def test_an_exchange_with_no_levy_reports_none(monkeypatch):
+    # The BSE rate is dated: hold the day before the 2027-01-01 cut.
+    monkeypatch.setattr(
+        "broker.stock_simulator.api.expiry_reference.expiry_reference_date",
+        lambda _key: date(2026, 12, 31),
+    )
     other = charges(exchange="BSE")["charges"]["other_charges"]
 
     assert other["ipft"] == 0.0
