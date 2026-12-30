@@ -8,6 +8,13 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Sandbox strategies: a replay's end closes their legs too
+
+- **A Sandbox strategy run no longer keeps a leg its replay already closed.** Its
+  stop or square-off sent an exit for a position that was gone, opening a new one
+  the other way. The leg now ends at the price the replay closed it, shown as an
+  `exit_replay_end` order. Live runs are unchanged.
+
 ### Close All: one at a time, and no long sold over any short
 
 - **Scalping's Close All and Close All no longer run beside each other** in

@@ -1,0 +1,202 @@
+"""A Sandbox strategy run does not outlive the replay positions it holds (services/strategy_module/replay_end.py).
+
+The end of a replay closes the pass's positions with no order. Before this, the run kept the leg
+open and its stop sent an exit for a position that was gone, opening a new one the other way.
+"""
+
+from decimal import Decimal
+
+import pytest
+
+# restx_api first: see the note in test_strategy_module_order_dispatch.py.
+import restx_api  # noqa: F401
+from database import strategy_module_db as store
+from database.sandbox_db import (
+    SandboxFunds,
+    SandboxOrders,
+    SandboxPositions,
+    SandboxTrades,
+    db_session,
+    init_db,
+)
+from sandbox import replay_pass
+from sandbox.execution_engine import ExecutionEngine
+from sandbox.fund_manager import FundManager
+from sandbox.order_manager import OrderManager
+from services.strategy_module import engine, order_dispatch, state
+
+USER = "replay-strategy-user"
+RUN = "sim_a_e1"
+
+
+def _wipe():
+    for model in (SandboxOrders, SandboxTrades, SandboxFunds, SandboxPositions):
+        model.query.filter_by(user_id=USER).delete()
+    db_session.commit()
+    for row in store.list_strategies(USER):
+        for run in store.list_runs(row["id"]):
+            state.clear_run_state(run["id"])
+        store.set_strategy_status(row["id"], "stopped", None)
+        store.delete_strategy(row["id"], USER)
+    store.clear_strategy_module_cache()
+
+
+@pytest.fixture
+def market(monkeypatch):
+    """``market.run`` is the replay pass (None: live time)."""
+
+    class Market:
+        run = None
+
+        def quote(self, *args, **kwargs):
+            return {"ltp": 100, "bid": 0, "ask": 0, "high": 100, "low": 100}
+
+    m = Market()
+    monkeypatch.setattr(replay_pass, "_current_run_id", lambda: m.run)
+    monkeypatch.setattr(ExecutionEngine, "_fetch_quote", m.quote)
+    monkeypatch.setattr(
+        ExecutionEngine, "_fetch_quotes_batch", lambda self, s: {k: m.quote() for k in s}
+    )
+    init_db()
+    store.init_db()
+    _wipe()
+    FundManager(USER).initialize_funds()
+    yield m
+    _wipe()
+
+
+def _run_holding_a_leg(kind: str, mode: str = "sandbox") -> tuple[int, int]:
+    """A run whose one leg was bought 10 at 100 by the current pass."""
+    ok, response, _ = OrderManager(USER).place_order(
+        {
+            "symbol": "ZEEL",
+            "exchange": "NSE",
+            "action": "BUY",
+            "quantity": 10,
+            "price_type": "MARKET",
+            "product": "CNC",
+        },
+        prefetched_quote={"ltp": 100, "bid": 0, "ask": 0, "high": 100, "low": 100},
+    )
+    assert ok, response
+    created, error = store.create_strategy(
+        USER,
+        {
+            "name": f"Replay end {kind} {mode}",
+            "strategy_kind": kind,
+            "underlying": "NIFTY",
+            "underlying_exchange": "NSE_INDEX",
+            "universe_tab": "weekly_monthly",
+            "product": "CNC",
+            "legs": [{"id": 1, "segment": "cash", "position": "B", "qty": 10}],
+        },
+    )
+    assert error is None, error
+    run_id = store.create_run(created["id"], mode, "zerodha").id
+    store.set_strategy_status(created["id"], "running", run_id)
+    row_id = store.record_order(
+        run_id,
+        1,
+        "entry",
+        {
+            "symbol": "ZEEL",
+            "exchange": "NSE",
+            "action": "BUY",
+            "qty": 10,
+            "product": "CNC",
+            "broker_order_id": response["orderid"],
+            "status": "complete",
+        },
+    ).id
+    state.init_run_state(
+        run_id,
+        created["id"],
+        [{"leg_id": 1, "position": "B", "symbol": "ZEEL", "exchange": "NSE", "quantity": 10}],
+    )
+    with state.run_state(run_id) as run:
+        run["legs"]["1"].update(
+            entry_order_id=row_id, entry_status="complete", entry_avg=100.0, status="open", qty=10
+        )
+    return created["id"], run_id
+
+
+def _end_the_pass(market, price: str) -> None:
+    position = SandboxPositions.query.filter_by(user_id=USER, symbol="ZEEL").one()
+    position.ltp = Decimal(price)
+    db_session.commit()
+    market.run = None
+    replay_pass.end_previous_pass()
+
+
+def _exit_rows(run_id: int) -> list[tuple]:
+    return [
+        (row["kind"], row["action"], row["qty"], row["status"], row["avg_fill_price"])
+        for row in store.list_orders(run_id)
+        if row["kind"] != "entry"
+    ]
+
+
+def test_a_batch_run_ends_with_its_replay_and_its_stop_sends_nothing(market):
+    market.run = RUN
+    _strategy_id, run_id = _run_holding_a_leg("batch")
+
+    _end_the_pass(market, "110")
+
+    run = store.get_run(run_id)
+    assert run.stopped_at is not None
+    assert float(run.pnl_realized) == 100.0
+    assert state.get_run_state(run_id) is None
+    assert _exit_rows(run_id) == [("exit_replay_end", "SELL", 10, "complete", 110.0)]
+    assert engine.stop_run(run_id, USER) == {"ok": False, "error": "Run is not active"}
+    assert SandboxOrders.query.filter_by(user_id=USER).count() == 1  # the entry alone
+
+
+def test_a_signal_run_stays_open_and_flat(market):
+    market.run = RUN
+    _strategy_id, run_id = _run_holding_a_leg("signal")
+
+    _end_the_pass(market, "90")
+
+    assert store.get_run(run_id).stopped_at is None
+    leg = state.get_run_state(run_id)["legs"]["1"]
+    assert (leg["status"], leg["qty"], leg["realized_pnl"]) == ("closed", 0, -100.0)
+    replay_pass.end_previous_pass()  # a second look books nothing twice
+    assert len(_exit_rows(run_id)) == 1
+
+
+def test_a_stop_that_finds_the_pass_over_sends_no_exit(market):
+    market.run = RUN
+    _strategy_id, run_id = _run_holding_a_leg("batch")
+    market.run = None  # over, and nothing has read the sandbox since
+
+    result = engine.stop_run(run_id, USER)
+
+    assert result["ok"], result
+    assert store.get_run(run_id).stopped_at is not None
+    assert SandboxOrders.query.filter_by(user_id=USER).count() == 1
+
+
+def test_a_run_of_the_running_pass_or_of_live_time_keeps_its_leg(market):
+    for market.run, later in ((RUN, RUN), (None, None)):
+        _strategy_id, run_id = _run_holding_a_leg("signal")
+        market.run = later
+        replay_pass.end_previous_pass()
+        assert state.get_run_state(run_id)["legs"]["1"]["status"] == "open"
+        assert _exit_rows(run_id) == []
+        _wipe()
+        FundManager(USER).initialize_funds()
+
+
+def test_a_live_run_keeps_its_leg_when_the_sandbox_closes_the_same_contract(market, monkeypatch):
+    """The sandbox's close says nothing about a position held at the broker, and nothing is sent."""
+    sent = []
+    monkeypatch.setattr(order_dispatch, "_dispatch_live", lambda *a, **k: sent.append(a))
+    market.run = RUN
+    _strategy_id, run_id = _run_holding_a_leg("signal", mode="live")
+
+    _end_the_pass(market, "110")
+
+    assert SandboxPositions.query.filter_by(user_id=USER, symbol="ZEEL").one().quantity == 0
+    assert state.get_run_state(run_id)["legs"]["1"]["status"] == "open"
+    assert _exit_rows(run_id) == []
+    assert sent == []

@@ -10,7 +10,8 @@ Every order, GTT, position and holding carries ``replay_run_id``, the pass that 
 Only the last is ever cancelled or sold here. ``end_previous_pass()`` cancels the resting orders and
 GTTs, and closes the positions, of an explicit run other than the current one (wrap, re-arm, disarm,
 fallback, market open alike), at the last price the sandbox saw; the flat row stays so books show
-the close, and a ``REPLAYEND-`` trade row (no charges) records it in the Trade Book.
+the close, and a ``REPLAYEND-`` trade row (no charges) records it in the Trade Book. A Sandbox
+strategy run holding it ends that leg (``services/strategy_module/replay_end.py``).
 
 While a replay runs, explicit or fallback, only its own rows are filled, triggered, squared off or
 repriced (``of_this_pass``), and it may not trade into what it may not touch
@@ -173,6 +174,10 @@ def end_previous_pass() -> str | None:
         _cancel_resting(orders, gtts)
         for position in positions:
             _close(position)
+    # Outside the locks: a Sandbox strategy run holding one of them is told, as it got no fill.
+    from services.strategy_module import replay_end
+
+    replay_end.settle(run_id)
     return run_id
 
 
