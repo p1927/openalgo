@@ -192,6 +192,7 @@ export default function OITracker() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: must fire only when selectedExpiry changes; adding fetchOIData would refire on underlying/exchange changes mid-switch and issue a stale request with mixed params
   useEffect(() => {
     if (selectedExpiry) {
+      setOiData(null)
       fetchOIData()
     }
     // react-doctor-disable-next-line react-doctor/exhaustive-deps -- fires on a new expiry only: fetchOIData changes with the exchange and underlying first, and firing then would request a stale expiry for the new pair

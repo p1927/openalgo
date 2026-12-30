@@ -219,6 +219,15 @@ def test_chart():
 def get_pnl_data():
     """Get intraday PnL data."""
     try:
+        # Symbols whose price history could not be read: a total without them is not the day's P&L.
+        unpriced: set[str] = set()
+
+        def priced_history(**kwargs):
+            success, response, code = get_history(**kwargs)
+            if not (success and response.get("data")):
+                unpriced.add(kwargs["symbol"])
+            return success, response, code
+
         broker = session.get("broker")
         if not broker:
             logger.error("Broker not set in session")
@@ -403,6 +412,7 @@ def get_pnl_data():
                 symbol_trades[symbol_key].append(trade)
             except Exception as e:
                 logger.exception(f"Error processing trade: {e}, trade: {trade}")
+                unpriced.add(symbol)
                 continue
 
         # Process each symbol's trades
@@ -513,7 +523,7 @@ def get_pnl_data():
                 history_rate_limiter.wait()
                 logger.debug(f"Fetching historical data for {symbol} on {exchange}")
 
-                success, hist_response, _ = get_history(
+                success, hist_response, _ = priced_history(
                     symbol=symbol,
                     exchange=exchange,
                     interval="1m",
@@ -656,6 +666,7 @@ def get_pnl_data():
 
             except Exception as e:
                 logger.exception(f"Error processing trades for {symbol}: {e}")
+                unpriced.add(symbol)
                 continue
 
         # Process carry-forward positions (open positions from previous days not in today's trades,
@@ -681,7 +692,7 @@ def get_pnl_data():
                 if qty != 0 and pos_key not in symbol_trades:
                     try:
                         history_rate_limiter.wait()
-                        success, hist_response, _ = get_history(
+                        success, hist_response, _ = priced_history(
                             symbol=symbol,
                             exchange=exchange,
                             interval="1m",
@@ -738,6 +749,7 @@ def get_pnl_data():
                         logger.exception(
                             f"Error processing carry-forward position {symbol}: {e}"
                         )
+                        unpriced.add(symbol)
                         continue
 
                 # Case 2: Closed carry-forward position (exit-only trades today, no entry trade)
@@ -780,7 +792,7 @@ def get_pnl_data():
 
                     try:
                         history_rate_limiter.wait()
-                        success, hist_response, _ = get_history(
+                        success, hist_response, _ = priced_history(
                             symbol=symbol,
                             exchange=exchange,
                             interval="1m",
@@ -877,6 +889,7 @@ def get_pnl_data():
                         logger.exception(
                             f"Error processing carry-forward closed position {symbol}: {e}"
                         )
+                        unpriced.add(symbol)
                         continue
 
         # If we have no portfolio data but have positions, fetch historical data for positions
@@ -907,7 +920,7 @@ def get_pnl_data():
                     logger.debug(f"Fetching historical data for position {symbol} on {exchange}")
 
                     # Get historical data for this position
-                    success, hist_response, _ = get_history(
+                    success, hist_response, _ = priced_history(
                         symbol=symbol,
                         exchange=exchange,
                         interval="1m",
@@ -970,6 +983,7 @@ def get_pnl_data():
 
                 except Exception as e:
                     logger.exception(f"Error processing position for {symbol}: {e}")
+                    unpriced.add(symbol)
                     continue
 
             # If we still couldn't get any historical data, create a simple flat line
@@ -1024,6 +1038,13 @@ def get_pnl_data():
             portfolio_pnl["Total_PnL"] = portfolio_pnl.sum(axis=1)
         else:
             # No data at all
+            if unpriced:
+                return jsonify(
+                    {
+                        "status": "error",
+                        "message": "P&L unavailable: no price history for " + ", ".join(sorted(unpriced)),
+                    }
+                ), 502
             return jsonify(
                 {
                     "status": "success",
@@ -1039,6 +1060,14 @@ def get_pnl_data():
                     },
                 }
             ), 200
+
+        if unpriced:
+            return jsonify(
+                {
+                    "status": "error",
+                    "message": "P&L unavailable: no price history for " + ", ".join(sorted(unpriced)),
+                }
+            ), 502
 
         # Calculate drawdown
         portfolio_pnl["Peak"] = portfolio_pnl["Total_PnL"].cummax()
