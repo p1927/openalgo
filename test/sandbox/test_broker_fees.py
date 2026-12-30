@@ -84,6 +84,25 @@ def test_only_the_square_off_pays_the_auto_square_off_fee(clock, hour, fee):
     assert exit_.gst - entry.gst == fee * Decimal("0.18")
 
 
+def test_a_short_special_session_is_squared_off_before_its_close(clock, monkeypatch):
+    from sandbox import squareoff_manager
+
+    day = clock["now"].replace(hour=10, minute=0)
+    window = {
+        "is_special": True,
+        "start_ms": day.timestamp() * 1000,
+        "end_ms": day.replace(hour=12, minute=30).timestamp() * 1000,
+    }
+    monkeypatch.setattr(squareoff_manager, "get_effective_session_window", lambda *a: window)
+    _place("BUY", 10, "MIS")
+    clock["now"] = day.replace(hour=12, minute=20)  # before the configured 15:15
+
+    ok, response, _ = PositionManager(USER).close_position("ZEEL", "NSE", "MIS")
+
+    assert ok, response
+    assert _last_trade().brokerage == Decimal("51.00")
+
+
 def test_dp_fee_once_per_scrip_per_day_and_never_on_shares_bought_today(clock):
     db_session.add(
         SandboxHoldings(

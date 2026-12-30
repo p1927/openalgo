@@ -1095,9 +1095,9 @@ class ExecutionEngine:
         if order.product == "MIS" and order.strategy == "AUTO_SQUARE_OFF":
             from sandbox.squareoff_manager import SquareOffManager
 
-            due = SquareOffManager().square_off_times.get(order.exchange)
             placed = order.broker_timestamp or order.order_timestamp
-            if due and placed and placed.time() >= due:
+            due = placed and SquareOffManager().cutoff(order.exchange, placed.date())
+            if due and placed.time() >= due:
                 return AUTO_SQUARE_OFF_FEE
         if order.product == "CNC" and order.action == "SELL":
             key = dict(user_id=order.user_id, symbol=order.symbol, exchange=order.exchange)
