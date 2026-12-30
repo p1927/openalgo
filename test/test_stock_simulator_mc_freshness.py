@@ -20,6 +20,7 @@ def _stats(replay_date="2026-10-08", window_end="2026-10-08", **over):
     stats = {
         "replay_date": replay_date,
         "window_end": window_end,
+        "live": False,
         "underlyings": ["NIFTY", "BANKNIFTY", "SENSEX"],
         "max_expiries": 12,
         "equities": ["INFY", "TCS"],
