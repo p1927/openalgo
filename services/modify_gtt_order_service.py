@@ -92,6 +92,11 @@ def modify_gtt_order_with_auth(
             ))
         return success, response, status_code
 
+    # The same read that routed it: a Sandbox screen's change never reaches the broker.
+    if order_data.get("require_analyze"):
+        message = "The platform is now in Live mode, so this Sandbox GTT change was not sent."
+        return False, {"status": "error", "message": message}, 409
+
     broker_module = import_broker_gtt_module(broker)
     if broker_module is None:
         message = f"GTT orders are not supported for broker '{broker}' yet"

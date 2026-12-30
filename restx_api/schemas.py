@@ -666,6 +666,8 @@ class ModifyGTTOrderSchema(IdempotencyKeyMixin, Schema):
     )
     stoploss = fields.Float(missing=None, allow_none=True)
     target = fields.Float(missing=None, allow_none=True)
+    # Refused (409) rather than modified live, as on placegttorder.
+    require_analyze = fields.Bool()
 
     @pre_load
     def coerce_empty_to_none(self, data, **kwargs):
