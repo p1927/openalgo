@@ -44,6 +44,8 @@ export interface MarketData {
   }
   /** The tick comes from a replay, not the market: it is current whatever the wall clock says. */
   simulated?: boolean
+  /** Replay only: `ltp` is an earlier session's close, shown but not a price to compute from. */
+  stale?: boolean
 }
 
 export interface SymbolData {
@@ -98,6 +100,7 @@ interface QuotesApiData {
   bid?: number
   ask?: number
   oi?: number
+  stale?: boolean
 }
 
 interface MultiQuotesResult {
@@ -589,6 +592,7 @@ export class MarketDataManager {
             depth: marketDataPayload.depth ?? newData.depth,
             // Never carried over: a tick without the flag (a real broker's) is not a replay tick
             simulated: marketDataPayload.simulated,
+            stale: marketDataPayload.stale,
           })
 
           const updatedSymbolData: SymbolData = {
@@ -824,6 +828,7 @@ export class MarketDataManager {
             volume: result.data.volume ?? newData.volume,
             bid_price: result.data.bid ?? newData.bid_price,
             ask_price: result.data.ask ?? newData.ask_price,
+            stale: result.data.stale,
           })
 
           const updatedSymbolData: SymbolData = {
