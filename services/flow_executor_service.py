@@ -4653,10 +4653,8 @@ def execute_node_chain(
             executor.log(f"Stopping this branch: {node_type} node failed ({message})", "error")
             # Fork (Trade D809): the stops behind it still run, for what actually filled.
             try:
-                report = run_later_stops(
-                    node, result, nodes, edge_map, executor, context,
-                    (*BRANCHING_NODE_TYPES, *GATE_NODE_TYPES),
-                )
+                graph = (nodes, edge_map, (*BRANCHING_NODE_TYPES, *GATE_NODE_TYPES))
+                report = run_later_stops(node, result, graph, executor, context)
             except Exception as exc:
                 logger.exception("Later stops could not be run")
                 report = f"The stops wired after this node were NOT placed ({exc}); check the position."

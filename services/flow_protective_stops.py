@@ -8,9 +8,10 @@ can never open or enlarge a position. No entry is sent again and no other order 
 """
 
 import time
+from typing import Any
 
 from database.settings_db import analyze_mode_pinned
-from services.flow_openalgo_client import _may_be_sent
+from services.flow_openalgo_client import FlowOpenAlgoClient, _may_be_sent
 from utils.logging import get_logger
 from utils.order_outcome import FILL_WAITS_S
 
@@ -37,7 +38,7 @@ _OPPOSITE = {"BUY": "SELL", "SELL": "BUY"}
 _FINISHED = ("complete", "rejected", "cancelled")
 
 
-def _size(value) -> float:
+def _size(value: Any) -> float:
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -50,16 +51,18 @@ def _qty(number: float) -> int | float:
 
 
 def _later_nodes(
-    node_id: str, nodes: dict, edge_map: dict, branching: frozenset
+    node_id: str, nodes: dict, edge_map: dict, branching: tuple[str, ...]
 ) -> tuple[list, list]:
     """``(reachable, behind_a_condition)``, nearest first. A condition is not evaluated here, so
     nothing past one runs."""
-    reachable, behind, seen = [], [], {node_id}
+    reachable: list[dict] = []
+    behind: list[dict] = []
+    seen = {node_id}
     queue = [(node_id, False)]
     while queue:
         current, conditional = queue.pop(0)
         for edge in edge_map.get(current, []):
-            node = nodes.get(edge.get("target"))
+            node = nodes.get(str(edge.get("target")))
             if node is None or node["id"] in seen:
                 continue
             seen.add(node["id"])
@@ -82,7 +85,7 @@ def _order_ids(result: dict) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(ids)), lost
 
 
-def _read_order(client, order_id: str) -> dict:
+def _read_order(client: FlowOpenAlgoClient, order_id: str) -> dict:
     """The order's book row once finished, else the last one read, {} when never read."""
     row: dict = {}
     for pause in FILL_WAITS_S:
@@ -99,7 +102,7 @@ def _read_order(client, order_id: str) -> dict:
     return row
 
 
-def _fills(client, ids: list[str]) -> tuple[dict, list[str]]:
+def _fills(client: FlowOpenAlgoClient, ids: list[str]) -> tuple[dict, list[str]]:
     """``({(symbol, exchange, product, entry side): filled}, notes on what is not filled)``."""
     fills: dict = {}
     notes = []
@@ -138,13 +141,13 @@ class _StopsOnly:
     """Stands in for the run's client while a later node runs: only a stop on a filled leg of the
     failed node goes out, sized to that fill and proven to reduce the position."""
 
-    def __init__(self, client, fills: dict):
+    def __init__(self, client: FlowOpenAlgoClient, fills: dict):
         self.client = client
         self.fills = fills
         self.sent = False
         self.notes: list[str] = []
 
-    def __getattr__(self, name):  # value nodes read through the real client
+    def __getattr__(self, name: str) -> Any:  # value nodes read through the real client
         if name.startswith("get_"):
             return getattr(self.client, name)
         raise AttributeError(name)
@@ -153,23 +156,17 @@ class _StopsOnly:
         self.notes.append(note)
         return {"status": "error", "error": note}
 
-    def place_order(
-        self,
-        *,
-        symbol,
-        exchange,
-        action,
-        quantity,
-        price_type="MARKET",
-        product_type="MIS",
-        price=0,
-        trigger_price=0,
-        strategy="flow_workflow",
-        **_,
-    ) -> dict:
+    def place_order(self, **asked: Any) -> dict:
+        """The client's ``place_order``, keyword arguments as the node methods pass them."""
         from database.auth_db import verify_api_key
         from services.reduce_only_service import hedge_uncovered_by, send_reduce_only
 
+        symbol, action = asked["symbol"], asked["action"]
+        exchange, quantity = asked["exchange"], asked["quantity"]
+        price_type = asked.get("price_type", "MARKET")
+        product_type = asked.get("product_type", "MIS")
+        price, trigger_price = asked.get("price", 0), asked.get("trigger_price", 0)
+        strategy = asked.get("strategy", "flow_workflow")
         symbol, action = str(symbol).upper(), str(action).upper()
         exchange, product = str(exchange).upper(), str(product_type).upper()
         if str(price_type).upper() not in ("SL", "SL-M"):
@@ -181,7 +178,7 @@ class _StopsOnly:
         api_key = self.client.api_key
         if action == "SELL":
             held = hedge_uncovered_by(
-                symbol, exchange, product, api_key, None, None, self.client.analyze
+                symbol, exchange, product, api_key, None, None, bool(self.client.analyze)
             )
             if held:
                 return self._refuse(f"SELL stop on {symbol} not sent: it covers a short you hold")
@@ -195,7 +192,7 @@ class _StopsOnly:
         }
         answer: dict = {}
 
-        def send(_analyze):
+        def send(_analyze: bool) -> tuple[bool, dict, int]:
             answer.update(
                 self.client.place_order(
                     symbol=symbol,
@@ -248,11 +245,11 @@ class _StopsOnly:
         self.notes.append(f"{action} stop {state}")
         return answer
 
-    def split_order(self, *, split_size=0, **order) -> dict:
+    def split_order(self, *, split_size: int = 0, **order: Any) -> dict:
         # one order: the reduce-only proof slices an exit above the freeze quantity itself
         return self.place_order(**order)
 
-    def basket_order(self, orders, strategy="flow_workflow") -> dict:
+    def basket_order(self, orders: list[dict], strategy: str = "flow_workflow") -> dict:
         results = [
             self.place_order(
                 symbol=o["symbol"],
@@ -271,13 +268,44 @@ class _StopsOnly:
         return {"status": "success" if ok else "error", "results": results}
 
 
+def _run_node(later: dict, gate: _StopsOnly, executor: Any, context: Any) -> list[str]:
+    """Run one later node as a stop or value node; what was not run, in words."""
+    kind, data = str(later.get("type")), later.get("data", {})
+    name = f"later {kind} node {later['id']}"
+    method = _VALUE_NODES.get(kind) or (_STOP_NODES.get(kind) if gate.fills else None)
+    if method is None:
+        return [f"{name} not run"] if kind in _ORDER_NODES else []
+    unresolved = executor.unresolved_order_fields(data) if kind in _STOP_NODES else []
+    if unresolved:
+        return [f"{name} not run: unresolved {unresolved}"]
+    notes = []
+    gate.sent = False
+    client, executor.client = executor.client, gate
+    try:
+        outcome = getattr(executor, method)(data)
+        failed = kind in _STOP_NODES and outcome.get("status") == "error"
+        if failed and not outcome.get("results"):
+            why = outcome.get("message") or outcome.get("error")
+            if why not in gate.notes:
+                notes.append(f"{name} not run: {why}")
+    except Exception as exc:  # noqa: BLE001 - one bad node must not cost the next stop
+        logger.exception("Protective node failed")
+        notes.append(f"{name} failed: {exc}")
+    finally:
+        executor.client = client
+    if gate.sent:
+        context.sent_stop_nodes.add(later["id"])
+    return notes
+
+
 def run_later_stops(
-    node: dict, result: dict, nodes: list, edge_map: dict, executor, context, branching
+    node: dict, result: dict, graph: tuple[list, dict, tuple], executor: Any, context: Any
 ) -> str:
-    """Run the stops behind the failed order node ``node``. Returns what to tell the user, "" when
-    there is nothing to say."""
+    """Run the stops behind the failed order node ``node``. ``graph`` is ``(nodes, edge_map,
+    branching node types)``. Returns what to tell the user, "" when there is nothing to say."""
     if node.get("type") not in _SENDS_ORDERS:
         return ""
+    nodes, edge_map, branching = graph
     reachable, behind = _later_nodes(node["id"], {n["id"]: n for n in nodes}, edge_map, branching)
     if not any(n.get("type") in _ORDER_NODES for n in reachable + behind):
         return ""
@@ -286,40 +314,11 @@ def run_later_stops(
         if not _may_be_sent(result):
             return ""
         return "No later stop was placed: whether this order filled is unknown; check the position."
-    client = executor.client
-    fills, notes = _fills(client, ids)
+    fills, notes = _fills(executor.client, ids)
     notes += [f"{leg}: no clear answer, fill UNKNOWN, no stop placed for it" for leg in lost]
-    gate = _StopsOnly(client, fills)
+    gate = _StopsOnly(executor.client, fills)
     for later in reachable:
-        kind, data = later.get("type"), later.get("data", {})
-        method = _VALUE_NODES.get(kind) or (_STOP_NODES.get(kind) if fills else None)
-        if method is None:
-            if kind in _ORDER_NODES:
-                notes.append(f"later {kind} node {later['id']} not run")
-            continue
-        unresolved = executor.unresolved_order_fields(data) if kind in _STOP_NODES else []
-        if unresolved:
-            notes.append(f"later {kind} node {later['id']} not run: unresolved {unresolved}")
-            continue
-        gate.sent = False
-        executor.client = gate
-        try:
-            outcome = getattr(executor, method)(data)
-            if (
-                kind in _STOP_NODES
-                and outcome.get("status") == "error"
-                and not outcome.get("results")
-            ):
-                why = outcome.get("message") or outcome.get("error")
-                if why not in gate.notes:
-                    notes.append(f"later {kind} node {later['id']} not run: {why}")
-        except Exception as exc:
-            logger.exception("Protective node failed")
-            notes.append(f"later {kind} node {later['id']} failed: {exc}")
-        finally:
-            executor.client = client
-        if gate.sent:
-            context.sent_stop_nodes.add(later["id"])
+        notes += _run_node(later, gate, executor, context)
     notes += [
         f"later {n.get('type')} node {n['id']} not run: it is behind a condition"
         for n in behind

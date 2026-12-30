@@ -436,6 +436,7 @@ jobs:
           uv run pytest \
             test/test_multileg_hedge_guard.py \
             test/test_flow_partial_legs.py \
+            test/test_flow_protective_stops.py \
             test/test_multileg_hedge_adversarial.py \
             test/test_signal_and_account_hedge_holds.py \
             test/test_tradebook_order_time.py \

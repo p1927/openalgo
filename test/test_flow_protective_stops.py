@@ -81,7 +81,7 @@ def _run(
         *later,
     ]
     wires = edges or [("a", n["id"]) for n in later]
-    edge_map = {}
+    edge_map: dict[str, list[dict]] = {}
     for source, target in wires:
         edge_map.setdefault(source, []).append({"source": source, "target": target})
     context = flow.WorkflowContext()
