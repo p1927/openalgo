@@ -1537,3 +1537,47 @@ def test_a_refused_exit_is_not_resent_and_relogged_on_every_tick(api_key):
     assert dispatch.call_count == 2  # at once, and the one immediate retry
     assert kinds.count("leg_sl_hit") == 1
     assert state.get_run_state(run_id)["legs"]["1"]["status"] == "open"
+
+
+def test_close_leg_says_the_run_is_still_running_and_that_a_lost_exit_may_be_live(api_key):
+    # Trade 2026-12-30: "run stopped" for a running run, and "Exit refused" for a lost reply.
+    legs = [dict(_config()["legs"][0], id=i) for i in (1, 2)]
+    sid = _make(_config(legs=legs))
+    replies = iter(
+        [
+            DispatchResult(ok=True, broker_order_id="SB-1", response={}),
+            DispatchResult(ok=False, unknown=True, error="timeout"),  # leg 2's entry
+            DispatchResult(ok=False, unknown=True, error="timeout"),  # leg 1's exit
+        ]
+    )
+    run_id = _start(
+        sid, dispatch=lambda **kw: next(replies), resolved=[_resolved(), _resolved()]
+    ).run_id
+    order_events.apply_order_snapshot(
+        "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    )
+    with patch.object(engine.order_dispatch, "dispatch_order", side_effect=lambda **kw: next(replies)):
+        lost = engine.close_leg(run_id, 1, USER)
+    assert "may be at the broker" in lost["error"]
+    assert "refused" not in lost["error"].lower()
+
+    def filled(**kw):
+        return DispatchResult(ok=True, broker_order_id="EXIT-2", response={})
+
+    state.release_order_exit(
+        run_id, 1, state.get_run_state(run_id)["legs"]["1"]["exit_order_id"], None
+    )
+    with (
+        patch.object(engine.order_dispatch, "dispatch_order", side_effect=filled),
+        patch.object(
+            engine,
+            "_replay_order_update",
+            lambda oid: order_events.apply_order_snapshot(
+                oid, {"order_status": "complete", "filled_quantity": 75, "average_price": 90.0}
+            ),
+        ),
+    ):
+        closed = engine.close_leg(run_id, 1, USER)
+
+    assert (closed["ok"], closed["run_stopped"]) == (True, False)
+    assert "still running" in closed["warning"]
