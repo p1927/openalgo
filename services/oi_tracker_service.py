@@ -122,8 +122,8 @@ def _get_nearest_futures_price(
 def _futures_ltp(symbol: str, exchange: str, api_key: str) -> float | None:
     logger.info(f"Fetching futures price for {symbol} on {exchange}")
     success, quote_response, _ = get_quotes(symbol=symbol, exchange=exchange, api_key=api_key)
-    if success and "data" in quote_response:
-        return quote_response["data"].get("ltp")
+    if success and "data" in quote_response and not quote_response["data"].get("stale"):
+        return quote_response["data"].get("ltp")  # an old (stale) price is not the futures price now
     return None
 
 

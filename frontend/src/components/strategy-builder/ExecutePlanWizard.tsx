@@ -129,12 +129,7 @@ export function ExecutePlanWizard({
 
   // Hub plans execute as LIMIT at the tick-snapped touch price (D548). A leg with no
   // usable touch price blocks the order: it is never sent as MARKET instead.
-  // The touch price is the leg's current market price, never the premium the plan was saved with.
-  const touchLegs = useMemo(
-    () => activeLegs.map((l) => (l.segment === 'OPTION' ? { ...l, price: l.marketPrice ?? 0 } : l)),
-    [activeLegs]
-  )
-  const basketRows = useMemo(() => touchLegs.map(rowFromLeg), [touchLegs])
+  const basketRows = useMemo(() => activeLegs.map(rowFromLeg), [activeLegs])
   const missingTouchPrice = planKind !== 'stock' && hasInvalidLimitPrice(basketRows, 'LIMIT')
 
   // What handleExecute sends: the legs as LIMIT, a stock order as the plan says (MARKET by default).
@@ -369,9 +364,10 @@ export function ExecutePlanWizard({
               <div className="rounded-lg border bg-muted/30 p-3">
                 <div className="font-semibold">Legs ({activeLegs.length})</div>
                 <ul className="mt-2 space-y-1 text-xs">
-                  {touchLegs.map((l) => (
+                  {activeLegs.map((l) => (
                     <li key={l.id}>
-                      {l.side} {l.lots}×{l.lotSize} {l.symbol} @ ₹{l.price || 'no current price'}
+                      {l.side} {l.lots}×{l.lotSize} {l.symbol} @ ₹
+                      {rowFromLeg(l).price || 'no current price'}
                     </li>
                   ))}
                 </ul>
@@ -395,7 +391,8 @@ export function ExecutePlanWizard({
                     {charges.total?.total_charges ?? '—'}
                   </span>
                   <span>
-                    Net debit/credit: {chargeCurrencySymbol(charges.currency)}
+                    Net debit/credit at the plan&apos;s prices:{' '}
+                    {chargeCurrencySymbol(charges.currency)}
                     {charges.net_debit_credit ?? '—'}
                   </span>
                   <span>
@@ -405,7 +402,9 @@ export function ExecutePlanWizard({
                   {netPnl && (
                     <>
                       <span>Net max profit: ₹{netPnl.net_max_profit ?? '—'}</span>
-                      <span>Net max loss: ₹{netPnl.net_max_loss ?? '—'}</span>
+                      <span>
+                        Net max loss at the plan&apos;s prices: ₹{netPnl.net_max_loss ?? '—'}
+                      </span>
                     </>
                   )}
                 </div>

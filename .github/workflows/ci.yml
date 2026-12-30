@@ -246,6 +246,7 @@ jobs:
             test/test_eval_cache.py \
             test/test_eval_cache_inventory.py \
             test/test_option_tools_without_current_prices.py \
+            test/test_option_screens_show_only_current.py \
             test/test_eval_cache_correctness.py \
             test/test_eval_views.py \
             test/test_eval_math.py \

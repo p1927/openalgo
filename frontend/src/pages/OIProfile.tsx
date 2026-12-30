@@ -246,6 +246,7 @@ export default function OIProfile() {
 
   useEffect(() => {
     if (selectedExpiry) {
+      setProfileData(null)
       fetchProfileData()
     }
   }, [selectedExpiry, fetchProfileData])

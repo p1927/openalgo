@@ -1243,8 +1243,9 @@ export default function StrategyBuilder() {
         action: leg.side,
         quantity: String(leg.lots * leg.lotSize),
         product: 'NRML',
-        pricetype: leg.price > 0 ? 'LIMIT' : 'MARKET',
-        price: leg.price > 0 ? String(leg.price) : '0',
+        // At market, as the plan wizard asks: a saved or entry premium would misprice the margin.
+        pricetype: 'MARKET',
+        price: '0',
       }))
     )
   }, [legs, selectedExchange])
