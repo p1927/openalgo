@@ -127,7 +127,7 @@ export default function ViewChartinkStrategy() {
     if (!strategy) return
     try {
       setToggling(true)
-      const response = await chartinkApi.toggleStrategy(strategy.id)
+      const response = await chartinkApi.toggleStrategy(strategy.id, !strategy.is_active)
       if (response.status === 'success') {
         setStrategy({ ...strategy, is_active: response.data?.is_active ?? !strategy.is_active })
         showToast.success(

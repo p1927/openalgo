@@ -365,12 +365,16 @@ class FlowPriceMonitor:
 
         elif condition == "crossing_up":
             if last_price is None:
-                return current_price > target
+                # Fork (Trade): an every-time alert has crossed nothing on its first tick, so a
+                # restart or re-activation beyond the level sends nothing.
+                return alert.trigger != "every_time" and current_price > target
             return last_price <= target and current_price > target
 
         elif condition == "crossing_down":
             if last_price is None:
-                return current_price < target
+                # Fork (Trade): an every-time alert has crossed nothing on its first tick, so a
+                # restart or re-activation beyond the level sends nothing.
+                return alert.trigger != "every_time" and current_price < target
             return last_price >= target and current_price < target
 
         elif condition in ["entering_channel", "inside_channel"]:
@@ -548,13 +552,11 @@ class FlowPriceMonitor:
 
             deactivate_workflow(workflow_id)
             logger.info(
-                f"One-shot price alert for workflow {workflow_id} consumed; "
-                "workflow deactivated."
+                f"One-shot price alert for workflow {workflow_id} consumed; workflow deactivated."
             )
         except Exception:
             logger.exception(
-                f"Could not deactivate workflow {workflow_id} after its one-shot "
-                "price alert fired"
+                f"Could not deactivate workflow {workflow_id} after its one-shot price alert fired"
             )
 
     @staticmethod
@@ -680,6 +682,7 @@ def restore_price_alerts() -> int:
 
 # Singleton instance
 flow_price_monitor = FlowPriceMonitor()
+
 
 # Release the poll thread and the worker pool on the way out. Without this the
 # monitor's file descriptors were held until the process was killed.

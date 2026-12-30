@@ -1,7 +1,14 @@
 import { Download, RefreshCw, Wallet } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tradingApi } from '@/api/trading'
-import { BookBand, FeedTag, StaleNotice, StatCell, StatStrip } from '@/components/books-a/BookParts'
+import {
+  BookBand,
+  FeedTag,
+  OldTotals,
+  StaleNotice,
+  StatCell,
+  StatStrip,
+} from '@/components/books-a/BookParts'
 import {
   BookPhoneFooter,
   BookPhoneRow,
@@ -87,6 +94,7 @@ export default function Holdings() {
   const {
     data: enhancedHoldings,
     isLive,
+    isQuiet,
     isPaused,
   } = useLivePrice(holdings, {
     enabled: holdings.length > 0,
@@ -477,7 +485,7 @@ export default function Holdings() {
       <BookBand
         title="Investor Summary"
         description="View your holdings portfolio"
-        tag={<FeedTag isLive={isLive} isPaused={isPaused} />}
+        tag={<FeedTag isLive={isLive} isPaused={isPaused} isQuiet={isQuiet} />}
         actions={
           <>
             <Button
@@ -532,6 +540,7 @@ export default function Holdings() {
           size="pair"
         />
       </StatStrip>
+      {error && stats && <OldTotals />}
 
       {/* Holdings Table */}
       <div aria-busy={isLoading || undefined} className="bg-surface">

@@ -609,7 +609,7 @@ configured symbol on a 1-second tick.
 | `price` | number | - | Target price. For channel modes, see `priceLower`/`priceUpper`. |
 | `priceLower` | number | - | Used by `entering_channel` / `inside_channel` / etc. (advanced). |
 | `priceUpper` | number | - | |
-| `trigger` | `"once"` \| `"every_time"` | `"once"` | Whether to re-fire after first match. |
+| `trigger` | `"once"` \| `"every_time"` | `"once"` | Whether to re-fire after first match. An `every_time` crossing alert needs a tick on the other side first: the first tick after activation or a restart is not a crossing. |
 | `expiration` | `"none"` \| `"1h"` \| `"4h"` \| `"1d"` \| `"1w"` | `"none"` | Auto-disable after this duration. |
 | `playSound` | boolean | `true` | UI-only. |
 | `message` | string | - | Optional custom message. |
