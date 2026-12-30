@@ -425,7 +425,7 @@ def _recover_run(run_id: int) -> RecoveredRun:
         # leave a strategy reading as running while holding nothing, which is
         # exactly the state engine._finalise exists to prevent, and no tick
         # would ever arrive to close it.
-        stop_reason = stop_requested_reason or "manual"
+        stop_reason = stop_requested_reason or store.flat_stop_reason(run_id)
         pending_stop = stop_requested_reason is not None
         finalised = _finalise(
             run_id,

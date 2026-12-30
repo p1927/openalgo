@@ -8,6 +8,10 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: a run ended by a leg's stop or target says so
+
+- The run's stop reason is `leg_sl`, `leg_target`, `leg_trail` or `expiry` instead of `manual`.
+
 ### Fixed: an expired broker session no longer reads as a price of zero or a sent order
 
 - Quotes, depth and history answered with nothing but zeros after the broker refused the token now say "log in again".
