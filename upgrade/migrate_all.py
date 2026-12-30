@@ -55,6 +55,12 @@ PROJECT_ROOT = os.path.dirname(UPGRADE_DIR)
 # runs it when they have decided they no longer need the data:
 #   cd upgrade && uv run migrate_drop_legacy_strategy.py --status
 #   cd upgrade && uv run migrate_drop_legacy_strategy.py
+#
+# upgrade/scrub_stored_credentials.py is absent too: it overwrites stored records
+# (credentials in old error rows) with no backup, so the operator runs it, after
+# reading its dry run:
+#   uv run upgrade/scrub_stored_credentials.py
+#   uv run upgrade/scrub_stored_credentials.py --apply
 MIGRATIONS = [
     # Legacy migrations (for users upgrading from older versions)
     ("add_feed_token.py", "Feed Token Support"),
