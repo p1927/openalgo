@@ -21,6 +21,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 from database.sandbox_db import SandboxPositions, db_session, get_config
+from sandbox.book_day import last_fill_at
 from sandbox.position_manager import PositionManager, resting_market_orders
 from sandbox.replay_pass import of_this_pass
 from sandbox.session_boundary import LAPSED_REASON, day_order_lapsed
@@ -49,6 +50,13 @@ def _resting_exits(position) -> list:
     action = "SELL" if position.quantity > 0 else "BUY"
     orders = resting_market_orders(position.user_id, position.symbol, position.exchange, position.product)
     return [o for o in orders if o.action == action]
+
+
+def _carried(position, now) -> bool:
+    """Fork (Trade): a replay's MIS row last filled on an earlier day missed that day's square-off.
+    ``_last_checked`` says so only to the process that saw that day; the last fill says it after a restart."""
+    last = last_fill_at(position)
+    return last is not None and last.date() < now.date()
 
 
 def _exit_waiting(position) -> bool:
@@ -177,7 +185,11 @@ class SquareOffManager:
                         continue  # not this replay's: its clock does not square it off
                     if _exit_waiting(position):
                         continue  # already sent; it rests until a usable quote or the session's close
-                    if position.id in self._overdue.get(run_id, ()) or self._due(exchange, now):
+                    if (
+                        position.id in self._overdue.get(run_id, ())
+                        or self._due(exchange, now)
+                        or (run_id is not None and _carried(position, now))
+                    ):
                         positions_to_close.append(position)
             else:
                 logger.debug("No MIS positions to square-off")

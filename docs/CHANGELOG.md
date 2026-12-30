@@ -24,6 +24,8 @@ fix, live in [docs/releases](releases/).
   pressed Stop, or after its stop time.
 - **A Chartink square-off still runs when the scheduler wakes late** (up to five
   minutes), and a square-off time already passed at restart is logged.
+- **The Flow editor shows "Only during market hours" off** for a schedule node
+  that the scheduler does not gate.
 
 ### Strategies: a failed scheduled start is on the Events tab
 
