@@ -353,3 +353,27 @@ describe('a contract traded by strategies and from pages, on random books', () =
     }
   })
 })
+
+describe("an ended replay's closed row", () => {
+  it('is listed but no part of the total', () => {
+    const row = { exchange: 'NFO', product: 'NRML', average_price: 0, pnlpercent: 0 } as const
+    const positions: Position[] = [
+      { ...row, symbol: CONTRACT.symbol, quantity: 0, pnl: -50 },
+      { ...row, symbol: 'NIFTY29DEC2625000CE', quantity: 0, pnl: -100, ended_replay: true },
+    ]
+    const { result } = renderHook(() =>
+      usePositionRows({
+        positions,
+        quotes: new Map(),
+        strategies: { state: 'loading' } as never,
+        grouping: 'none',
+        filters: { strategy: [], product: [], direction: [], exchange: [] },
+        sortColumn: null,
+        sortDirection: 'asc',
+      })
+    )
+    expect(result.current.rows).toHaveLength(2)
+    expect(result.current.stats.totalPnl).toBe(-50)
+    expect(result.current.groups[0].totalPnl).toBe(-50)
+  })
+})

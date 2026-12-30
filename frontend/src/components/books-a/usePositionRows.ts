@@ -86,9 +86,14 @@ function groupName(key: string, grouping: GroupingType): string {
   return key === UNREAD ? 'Reading the strategy' : holderName(key)
 }
 
-/** The sum of the rows' P&L, or null when one of them is not known. */
+/** The sum of the rows' P&L, or null when one of them is not known. An ended replay's row is
+ * listed but is no part of the live day's total. */
 const totalOf = (rows: PositionRow[]) =>
-  knownTotal(rows.map((row) => (row.pnl === null ? null : row.pnl || 0)))
+  knownTotal(
+    rows
+      .filter((row) => !row.position.ended_replay)
+      .map((row) => (row.pnl === null ? null : row.pnl || 0))
+  )
 
 function groupOf(key: string, rows: PositionRow[], grouping: GroupingType): PositionGroup {
   const totalPnl = totalOf(rows)

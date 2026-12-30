@@ -931,6 +931,9 @@ def test_a_position_force_closed_at_pass_end_is_booked_to_the_day_it_was_traded(
     assert [
         (r["trading_day"], r["today_realized_pnl"], len(r["trades"])) for r in response["other_days"]
     ] == ([] if then is None else [(ONE.isoformat(), -100.0, 2)])
+    if then is None:  # listed in live time, but no part of the live day's totals
+        assert response["data"][0]["ended_replay"] is True and response["data"][0]["pnl"] == -100.0
+        assert (response["total_pnl"], response["total_today_realized_pnl"]) == (0.0, 0.0)
 
 
 def test_a_position_carried_into_a_later_day_of_its_pass_is_booked_to_that_day(market, replayed):

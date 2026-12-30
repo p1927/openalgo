@@ -631,6 +631,9 @@ export default function Positions() {
                                   exchange={position.exchange}
                                   className="font-mono font-medium"
                                 />
+                                {position.ended_replay && (
+                                  <span className="ml-2 text-xs text-text-3">ended replay</span>
+                                )}
                               </TableCell>
                               <TableCell>
                                 <Badge variant="secondary" className="font-mono">
@@ -792,16 +795,21 @@ export default function Positions() {
                     <BookPhoneRow
                       key={rowKey}
                       symbol={
-                        <ChartSymbolLink
-                          symbol={position.symbol}
-                          exchange={position.exchange}
-                          // A 44 tap target without a taller row: a
-                          // positioned ::after reaches 12 above and below
-                          // and paints over the figures line, while the
-                          // focus ring keeps to the symbol. A long contract
-                          // name wraps rather than running under the P&L.
-                          className="relative min-w-0 font-mono [overflow-wrap:anywhere] after:absolute after:inset-x-0 after:-inset-y-3"
-                        />
+                        <>
+                          <ChartSymbolLink
+                            symbol={position.symbol}
+                            exchange={position.exchange}
+                            // A 44 tap target without a taller row: a
+                            // positioned ::after reaches 12 above and below
+                            // and paints over the figures line, while the
+                            // focus ring keeps to the symbol. A long contract
+                            // name wraps rather than running under the P&L.
+                            className="relative min-w-0 font-mono [overflow-wrap:anywhere] after:absolute after:inset-x-0 after:-inset-y-3"
+                          />
+                          {position.ended_replay && (
+                            <span className="ml-2 text-xs text-text-3">ended replay</span>
+                          )}
+                        </>
                       }
                       tags={isCrypto ? [position.exchange] : [position.exchange, position.product]}
                       owner={

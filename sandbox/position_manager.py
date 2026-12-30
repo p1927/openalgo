@@ -822,8 +822,14 @@ class PositionManager:
                     # Closed position - only today's realized matters
                     position_total_pnl_today = today_realized
 
-                total_today_realized_pnl += today_realized
-                total_pnl_today += position_total_pnl_today
+                # A replay's flat row in live time (disarmed) is listed as the close, but its
+                # result is the replay's: no total of the live day includes it (D749)
+                ended_replay = (
+                    day is None and not position.quantity and is_explicit(position.replay_run_id)
+                )
+                if not ended_replay:
+                    total_today_realized_pnl += today_realized
+                    total_pnl_today += position_total_pnl_today
 
                 # P&L% is the open position's own: unrealized over what it cost. What earlier
                 # rounds of the day booked stays in pnl, not in this percentage.
@@ -868,6 +874,7 @@ class PositionManager:
                         else None,
                         "total_pnl_today": float(position_total_pnl_today),
                         "lot_size": pos_cv,  # contract_value multiplier (e.g. 0.01 for ETHUSD.P)
+                        **({"ended_replay": True} if ended_replay else {}),
                         # The replayed day these figures are of; absent in live time
                         **({"trading_day": day.isoformat()} if day else {}),
                     }
