@@ -10,6 +10,8 @@ import pytest
 from broker.stock_simulator.api import expiry_reference
 from database.sandbox_db import (
     SandboxFunds,
+    SandboxGTT,
+    SandboxGTTLeg,
     SandboxOrders,
     SandboxPositions,
     SandboxTrades,
@@ -32,12 +34,20 @@ def om(monkeypatch):
     info = SimpleNamespace(strike=24000.0, lotsize=LOT, contract_value=1.0)
     for module in (om_mod, fm_mod, ee):
         monkeypatch.setattr(module, "get_symbol_info", lambda s, e: info)
-    for model in (SandboxOrders, SandboxPositions, SandboxFunds, SandboxTrades):
-        model.query.filter_by(user_id=USER).delete()
-    db_session.commit()
+    _wipe()
     manager = om_mod.OrderManager(USER)
     manager.fund_manager.initialize_funds()
-    return manager
+    yield manager
+    _wipe()  # a GTT left active is quoted by every later test's engine
+
+
+def _wipe():
+    db_session.rollback()
+    ids = db_session.query(SandboxGTT.gtt_id).filter_by(user_id=USER)
+    SandboxGTTLeg.query.filter(SandboxGTTLeg.gtt_id.in_(ids)).delete(synchronize_session=False)
+    for model in (SandboxGTT, SandboxOrders, SandboxPositions, SandboxFunds, SandboxTrades):
+        model.query.filter_by(user_id=USER).delete()
+    db_session.commit()
 
 
 def _place(om, symbol, action, quantity, ltp):
