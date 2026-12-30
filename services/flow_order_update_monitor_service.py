@@ -235,23 +235,26 @@ class FlowOrderUpdateMonitor:
                         t for t in watch.run_starts if now - t < _RUNS_WINDOW_SECONDS
                     ]
                     if len(watch.run_starts) >= _MAX_RUNS:
-                        runaway.append(watch)
+                        runaway.append((watch, event))
                         continue
                     watch.run_starts.append(now)
                 watch.triggered = True  # atomic claim under the lock
                 claimed.append(watch)
-        for watch in runaway:
-            self._stop_runaway(watch)
+        for watch, skipped in runaway:
+            self._stop_runaway(watch, skipped)
         for watch in claimed:
             self._fire(watch, event)
 
-    def _stop_runaway(self, watch: OrderUpdateWatch) -> None:
+    def _stop_runaway(self, watch: OrderUpdateWatch, skipped) -> None:
         """Drop a watch that keeps firing, deactivate its workflow and say why."""
         self._retire_one_shot(watch)
         text = (
             f"Workflow {watch.workflow_id} was deactivated: its order trigger started "
             f"{_MAX_RUNS} runs within {_RUNS_WINDOW_SECONDS // 60} minutes, which looks like it "
-            "is re-firing on its own orders. Check the order book, then activate it again."
+            "is re-firing on its own orders. "
+            f"Order {skipped.orderid} ({skipped.symbol}) did not run it, and later fills will "
+            "not either, so they have no stop from it. Check the order book and positions, set "
+            "any missing stop yourself, then activate it again."
         )
         logger.error(text)
         try:
