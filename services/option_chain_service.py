@@ -984,11 +984,14 @@ def get_option_chain(
             )
 
         warnings = [fastpath_partial_warning] if fastpath_partial_warning else []
+        # ATM and Greeks come off this price: an index with no recent bar prices them off an old spot.
+        if underlying_data.get("stale") and "stale_spot" not in sim_quality_flags:
+            sim_quality_flags.append("stale_spot")
         if sim_quality_flags:
             warnings.append(f"simulator chain quality: {', '.join(sim_quality_flags)}; prices are not current")
         stale_legs = sum(1 for q in quotes_map.values() if isinstance(q, dict) and q.get("stale"))
         if stale_legs:
-            warnings.append(f"{stale_legs} leg(s) show an earlier session's close (marked stale), not a current price")
+            warnings.append(f"{stale_legs} leg(s) show an old price (marked stale), not a current one")
         # Quotes were asked for and none came back (the multiquote call failed, or every row errored): the zero prices
         # above are placeholders, not prices. Said in the response, never `quotes_included` with no warning.
         quotes_missing = bool(with_quotes and symbols_to_fetch and not quotes_map)
@@ -1003,6 +1006,14 @@ def get_option_chain(
         sim_flag = {"simulated": any(declared_sim)} if declared_sim else {}
         if any(isinstance(q, dict) and q.get("synthetic") for q in quotes_map.values()):
             sim_flag["synthetic"] = True
+        # A replay has strikes its tape does not hold: their 0 price and OI are absences, said once.
+        unpriced = sum(
+            1 for row in chain for side in ("ce", "pe") if row[side] and not row[side]["ltp"]
+        )
+        if sim_flag.get("simulated") and unpriced and not quotes_missing:
+            warnings.append(
+                f"{unpriced} listed option(s) have no recorded price: their 0 price and OI are missing from totals"
+            )
 
         from broker.stock_simulator.api.expiry_reference import replay_now
 

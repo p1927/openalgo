@@ -308,10 +308,10 @@ def get_custom_straddle_simulation(
                 total_pnl = cumulative_realized + day_realized + unrealized
 
                 # Current ATM straddle for display
-                atm_ce = strike_data[atm]["ce"].get(ts, 0) or 0
-                atm_pe = strike_data[atm]["pe"].get(ts, 0) or 0
-
-                synthetic_future = round(atm + atm_ce - atm_pe, 2) if atm_ce and atm_pe else round(spot, 2)
+                # A candle a leg does not have is no price (never 0, never the spot in its place).
+                atm_ce = strike_data[atm]["ce"].get(ts)
+                atm_pe = strike_data[atm]["pe"].get(ts)
+                both = atm_ce is not None and atm_pe is not None
 
                 pnl_series.append({
                     "time": int(ts.timestamp()),
@@ -319,11 +319,13 @@ def get_custom_straddle_simulation(
                     "spot": round(spot, 2),
                     "atm_strike": atm,
                     "entry_strike": entry_strike,
-                    "ce_price": round(atm_ce, 2),
-                    "pe_price": round(atm_pe, 2),
-                    "straddle": round(atm_ce + atm_pe, 2),
-                    "synthetic_future": synthetic_future,
+                    "ce_price": None if atm_ce is None else round(atm_ce, 2),
+                    "pe_price": None if atm_pe is None else round(atm_pe, 2),
+                    "straddle": round(atm_ce + atm_pe, 2) if both else None,
+                    "synthetic_future": round(atm + atm_ce - atm_pe, 2) if both else None,
                     "adjustments": total_adjustments + day_adjustments,
+                    # A held leg has no candle here: the P&L is the last one both legs priced.
+                    **({"pnl_carried": True} if cur_ce is None or cur_pe is None else {}),
                 })
 
                 # ── EXIT at last candle ──
@@ -342,9 +344,9 @@ def get_custom_straddle_simulation(
                         "time": int(ts.timestamp()),
                         "type": "EXIT",
                         "strike": entry_strike,
-                        "ce_price": round(exit_ce or 0, 2),
-                        "pe_price": round(exit_pe or 0, 2),
-                        "straddle": round((exit_ce or 0) + (exit_pe or 0), 2),
+                        "ce_price": None if exit_ce is None else round(exit_ce, 2),
+                        "pe_price": None if exit_pe is None else round(exit_pe, 2),
+                        "straddle": None if exit_ce is None or exit_pe is None else round(exit_ce + exit_pe, 2),
                         "spot": round(spot, 2),
                         "leg_pnl": round(leg_pnl, 2),
                         "cumulative_pnl": round(
