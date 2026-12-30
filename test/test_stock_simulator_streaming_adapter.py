@@ -266,3 +266,17 @@ def test_a_new_subscriber_gets_the_current_quote_even_when_the_price_has_not_mov
     adapter.subscribe("NIFTY", "NSE_INDEX", mode=2)  # a second client, replay clock paused
     adapter._publish_quote("NIFTY", "NSE_INDEX", _quote(), is_live=False)
     assert len(adapter.published) == 2
+
+
+def test_dropping_an_adapter_whose_init_never_ran_leaves_the_others_context_alone(monkeypatch):
+    """`__del__` runs for an instance that never initialised: nothing to release, nothing to count down."""
+    from websocket_proxy.base_adapter import BaseBrokerWebSocketAdapter as Base
+
+    monkeypatch.setattr(Base, "_instance_count", 1)  # one other, live adapter
+    context = object()
+    monkeypatch.setattr(Base, "_shared_context", context)
+
+    Stock_simulatorWebSocketAdapter.__new__(Stock_simulatorWebSocketAdapter).cleanup_zmq()
+
+    assert Base._instance_count == 1
+    assert Base._shared_context is context

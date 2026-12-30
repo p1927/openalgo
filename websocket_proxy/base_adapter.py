@@ -291,6 +291,10 @@ class BaseBrokerWebSocketAdapter(ABC):
             return
         self._zmq_cleaned_up = True
 
+        # __del__ also runs for an instance whose __init__ never did: it owns nothing and was never counted.
+        if not hasattr(self, "logger"):
+            return
+
         # Skip cleanup if using shared ZMQ (managed by ConnectionPool)
         if hasattr(self, "_uses_shared_zmq") and self._uses_shared_zmq:
             self.logger.debug("Skipping ZMQ cleanup - using shared publisher")
