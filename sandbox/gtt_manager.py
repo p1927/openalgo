@@ -44,7 +44,12 @@ from sandbox.fund_manager import FundManager
 from sandbox.order_manager import OrderManager
 from sandbox.position_locks import try_position_lock
 from sandbox.position_manager import expired_contract_refusal
-from sandbox.replay_pass import end_previous_pass, held_contract_refusal
+from sandbox.replay_pass import (
+    end_previous_pass,
+    held_contract_refusal,
+    is_explicit,
+    of_current_pass,
+)
 from utils.logging import get_logger
 from utils.symbol_utils import is_future, is_option
 
@@ -1502,15 +1507,24 @@ def get_active_legs() -> list:
         return []
 
 
+def _past_expiry(gtt) -> bool:
+    """Is this GTT's own ``expires_at`` behind it? An explicit replay's GTT lapses by the replay clock while its
+    pass runs (Trade D745; another pass's is cancelled by ``end_previous_pass``); any other by the wall clock."""
+    if not is_explicit(gtt.replay_run_id):
+        return gtt.expires_at < _now()
+    from broker.stock_simulator.api.expiry_reference import expiry_reference_now
+
+    return of_current_pass(gtt) and gtt.expires_at < expiry_reference_now().astimezone(IST).replace(tzinfo=None)
+
+
 def expire_due_gtts() -> int:
     """Flip past-expiry active GTTs to ``expired`` and release their margin."""
     expired = 0
     try:
-        due = SandboxGTT.query.filter(
-            SandboxGTT.gtt_status == "active",
-            SandboxGTT.expires_at.isnot(None),
-            SandboxGTT.expires_at < _now(),
+        live = SandboxGTT.query.filter(
+            SandboxGTT.gtt_status == "active", SandboxGTT.expires_at.isnot(None)
         ).all()
+        due = [gtt for gtt in live if _past_expiry(gtt)]
         for gtt in due:
             released = Decimal(str(gtt.margin_blocked or 0))
 
