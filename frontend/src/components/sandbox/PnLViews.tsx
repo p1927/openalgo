@@ -4,6 +4,7 @@ import { SideTag } from '@/components/trading/dock/cells'
 import { Badge } from '@/components/ui/badge'
 import { CodeTag } from '@/components/ui/data-parts'
 import { EmptyState } from '@/components/ui/empty-state'
+import { StaleMark } from '@/components/ui/stale-mark'
 import {
   Table,
   TableBody,
@@ -12,6 +13,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { useStaleContracts } from '@/hooks/useLivePrice'
 import type { Money } from '@/lib/sandboxCharges'
 import { cn } from '@/lib/utils'
 import { type DailyPnL, getPnLColor, type Holding, type Position, type Trade } from './pnlTypes'
@@ -206,6 +208,7 @@ export function DailyView({ rows, money, phone }: ViewProps<DailyPnL>) {
 }
 
 export function PositionsView({ rows, money, phone }: ViewProps<Position>) {
+  const isStale = useStaleContracts(rows ?? [])
   return rows && rows.length > 0 ? (
     phone ? (
       <ul>
@@ -237,7 +240,15 @@ export function PositionsView({ rows, money, phone }: ViewProps<Position>) {
                 ),
               },
               { label: 'Avg Price', value: money(pos.average_price) },
-              { label: 'LTP', value: money(pos.ltp) },
+              {
+                label: 'LTP',
+                value: (
+                  <>
+                    {money(pos.ltp)}
+                    <StaleMark stale={isStale(pos.symbol, pos.exchange)} />
+                  </>
+                ),
+              },
               {
                 label: "Today's P&L",
                 value: money(pos.today_realized_pnl),
@@ -277,7 +288,10 @@ export function PositionsView({ rows, money, phone }: ViewProps<Position>) {
               </TableCell>
               <TableCell className="text-right">{pos.quantity}</TableCell>
               <TableCell className="text-right">{money(pos.average_price)}</TableCell>
-              <TableCell className="text-right">{money(pos.ltp)}</TableCell>
+              <TableCell className="text-right">
+                {money(pos.ltp)}
+                <StaleMark stale={isStale(pos.symbol, pos.exchange)} />
+              </TableCell>
               <TableCell className={cn('text-right', getPnLColor(pos.today_realized_pnl))}>
                 {money(pos.today_realized_pnl)}
               </TableCell>
@@ -304,6 +318,7 @@ export function PositionsView({ rows, money, phone }: ViewProps<Position>) {
 }
 
 export function HoldingsView({ rows, money, phone }: ViewProps<Holding>) {
+  const isStale = useStaleContracts(rows ?? [])
   return rows && rows.length > 0 ? (
     phone ? (
       <ul>
@@ -331,7 +346,15 @@ export function HoldingsView({ rows, money, phone }: ViewProps<Holding>) {
                 className: getPnLColor(holding.pnl_percent),
               },
               { label: 'Avg Price', value: money(holding.average_price) },
-              { label: 'LTP', value: money(holding.ltp) },
+              {
+                label: 'LTP',
+                value: (
+                  <>
+                    {money(holding.ltp)}
+                    <StaleMark stale={isStale(holding.symbol, holding.exchange)} />
+                  </>
+                ),
+              },
               { label: 'Settlement Date', value: holding.settlement_date },
             ]}
           />
@@ -361,7 +384,10 @@ export function HoldingsView({ rows, money, phone }: ViewProps<Holding>) {
               </TableCell>
               <TableCell className="text-right">{holding.quantity}</TableCell>
               <TableCell className="text-right">{money(holding.average_price)}</TableCell>
-              <TableCell className="text-right">{money(holding.ltp)}</TableCell>
+              <TableCell className="text-right">
+                {money(holding.ltp)}
+                <StaleMark stale={isStale(holding.symbol, holding.exchange)} />
+              </TableCell>
               <TableCell className={cn('text-right', getPnLColor(holding.unrealized_pnl))}>
                 {money(holding.unrealized_pnl)}
               </TableCell>

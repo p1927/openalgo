@@ -15,6 +15,7 @@ from broker.nubra.mapping.order_data import (
     resolve_position,
 )
 from broker.nubra.mapping.transform_data import (
+    map_order_delivery_type,
     reverse_map_product_type,
     transform_data,
     transform_modify_order_data,
@@ -23,7 +24,7 @@ from database.token_db import get_token
 from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import PositionReadError, refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 
@@ -300,12 +301,22 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
         pos_symbol, pos_exchange = resolve_position(position)
         pos_producttype = reverse_map_product_type(position.get("deliveryType", ""))
 
+        # Compared as the deliveryType an order would carry: Nubra has no NRML,
+        # so an NRML order opens a CNC row.
         if (
             pos_exchange == exchange
-            and pos_producttype == producttype
+            and map_order_delivery_type(pos_producttype) == map_order_delivery_type(producttype)
             and pos_symbol == tradingsymbol
         ):
-            net_qty = str(position_net_qty(position))
+            quantity = position.get("netQty")
+            if quantity is None:
+                quantity = position.get("netQuantity")
+            try:
+                net_qty = str(int(float(0 if quantity is None else quantity)))
+            except (TypeError, ValueError) as exc:
+                raise PositionReadError(
+                    "nubra", f"net quantity {quantity!r} of {exchange}:{tradingsymbol}"
+                ) from exc
             break
 
     return net_qty

@@ -14,6 +14,7 @@ import type { QuotesData } from '@/api/trading'
 
 export interface TickView {
   ltp?: number
+  stale?: boolean
   change?: number
   change_percent?: number
   open?: number
@@ -43,6 +44,8 @@ export function mergeTick(
 
   return {
     ltp,
+    // Said by whichever source gave the price
+    stale: (wsFresh && wsData?.ltp != null) || mq?.ltp == null ? wsData?.stale : mq.stale,
     open: pick(wsData?.open, mq?.open),
     high: pick(wsData?.high, mq?.high),
     low: pick(wsData?.low, mq?.low),

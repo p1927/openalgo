@@ -43,7 +43,7 @@ from typing import Any
 import pytz
 
 from database import strategy_module_db as store
-from services.strategy_module import broker_binding, order_dispatch, session, state
+from services.strategy_module import broker_binding, order_dispatch, replay_end, session, state
 from services.strategy_module.symbol_resolver import DERIVATIVE_EXCHANGES
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
@@ -428,6 +428,9 @@ def handle_signal(
     run_id, error = _day_run(strategy)
     if error or not run_id:
         return SignalResult(ok=False, leg_id=resolved_leg_id, error=error or "No run")
+
+    # Fork: a leg whose replay is over is not held, so this signal opens or finds nothing.
+    replay_end.end_gone_legs(run_id)
 
     if action in _IS_ENTRY:
         run_row = store.get_run(run_id)

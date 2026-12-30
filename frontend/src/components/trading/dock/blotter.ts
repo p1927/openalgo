@@ -31,6 +31,7 @@ export interface DockOrder {
 }
 
 export interface DockPosition {
+  stale?: boolean // set by useLivePrice: `ltp` is an old replay price
   symbol: string
   exchange: string
   product: string

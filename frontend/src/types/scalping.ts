@@ -150,6 +150,7 @@ export interface ScalpingPositionRow {
   side: 'BUY' | 'SELL' | '-'
   netQty: number
   ltp: number
+  stale?: boolean // old replay price; P&L is still marked on it (D671)
   sl: number | null
   target: number | null // take-profit price (null = none)
   trailingStep: number | null // trailing step when TSL enabled (null = off)

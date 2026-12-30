@@ -57,6 +57,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Skeleton } from '@/components/ui/skeleton'
+import { StaleMark } from '@/components/ui/stale-mark'
 import {
   Table,
   TableBody,
@@ -676,7 +677,10 @@ export default function Positions() {
                               </TableCell>
                               <TableCell className="text-right font-mono">
                                 {position.ltp !== undefined ? (
-                                  formatCurrency(position.ltp)
+                                  <>
+                                    {formatCurrency(position.ltp)}
+                                    <StaleMark stale={position.stale} />
+                                  </>
                                 ) : (
                                   <Unknown why="The last price is not known" />
                                 )}
@@ -841,7 +845,10 @@ export default function Positions() {
                             label="LTP"
                             value={
                               position.ltp !== undefined ? (
-                                formatCurrency(position.ltp)
+                                <>
+                                  {formatCurrency(position.ltp)}
+                                  <StaleMark stale={position.stale} />
+                                </>
                               ) : (
                                 <Unknown why="The last price is not known" />
                               )

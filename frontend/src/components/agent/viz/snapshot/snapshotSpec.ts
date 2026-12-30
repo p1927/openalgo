@@ -128,6 +128,8 @@ export interface QuoteValues {
   bid?: number
   ask?: number
   oi?: number
+  /** Replay only: `ltp` was an old price when read (D752). */
+  stale?: boolean
 }
 
 /** Read a quote object, or `null` when it is not one. */
@@ -144,6 +146,7 @@ export function readQuoteValues(value: unknown): QuoteValues | null {
     bid: nonZero(row.bid),
     ask: nonZero(row.ask),
     oi: nonZero(row.oi),
+    stale: row.stale === true || undefined,
   }
 }
 
@@ -330,6 +333,8 @@ export interface PositionRow {
   quantity?: number
   average?: number
   ltp?: number
+  /** Replay only: `ltp` was an old price when read (D752). */
+  stale?: boolean
   pnl?: number
 }
 
@@ -348,6 +353,7 @@ export function readPositions(snapshot: Snapshot): Book<PositionRow> | null {
         quantity: amount(row.quantity),
         average: nonZero(row.average_price),
         ltp: nonZero(row.ltp),
+        stale: row.stale === true || undefined,
         pnl: amount(row.pnl),
       }
     },
@@ -385,6 +391,7 @@ export function readHoldings(snapshot: Snapshot): HoldingsData | null {
         quantity: amount(row.quantity),
         average: nonZero(row.average_price),
         ltp: nonZero(row.ltp),
+        stale: row.stale === true || undefined,
         pnl: amount(row.pnl),
         pnlPercent: amount(row.pnlpercent),
       }
