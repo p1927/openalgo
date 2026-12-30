@@ -21,7 +21,8 @@ logger = get_logger(__name__)
 #: The key that holds the rows in each book's answer; the others are the data itself.
 _ROW_KEYS = ("holdings", "orders")
 
-_BOOKS_EMPTY_WORDS = ("no holding",)
+#: EC916 and EC920 are AliceBlue's "no orders" and "no positions" codes.
+_BOOKS_EMPTY_WORDS = ("no holding", "ec916", "ec920")
 
 
 def _unread_message(broker: str, book: str) -> str:
@@ -58,6 +59,13 @@ def _says_empty(body: bytes) -> bool:
         return True
     text = str(reply).lower()
     return any(words in text for words in _BOOKS_EMPTY_WORDS)
+
+
+def unread_book_message(broker: str, book: str, replies: list[bytes]) -> str | None:
+    """Fork (Trade): what to say when a book that came back empty was not read."""
+    if any(not _says_empty(body) for body in replies):
+        return _unread_message(broker, book)
+    return None
 
 
 def _funds_failure_reason(funds_data):
