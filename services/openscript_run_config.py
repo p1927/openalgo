@@ -65,6 +65,7 @@ from typing import Any
 import pytz
 
 from services.openscript_deployment import deployment_id, is_deployment_id, new_token
+from utils.atomic_write import set_aside_unreadable
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -253,10 +254,12 @@ def all_run_configs() -> dict[str, dict]:
         stored = json.loads(text)
     except ValueError:
         logger.exception("The OpenScript run settings at %s do not read as JSON", CONFIG_FILE)
+        set_aside_unreadable(CONFIG_FILE)
         return {}
 
     if not isinstance(stored, dict):
         logger.error("The OpenScript run settings at %s are not a set of deployments", CONFIG_FILE)
+        set_aside_unreadable(CONFIG_FILE)
         return {}
 
     out: dict[str, dict] = {}
