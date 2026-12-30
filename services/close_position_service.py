@@ -87,6 +87,10 @@ def _name_stops_after_failure(
         error["message"] = f"{str(error['message']).rstrip('.')}. {found['warning']}"
 
 
+#: What the smart order answers when the position it was asked to close is not there.
+_NOTHING_HELD = ("Positions Already Matched", "No action needed", "No OpenPosition Found")
+
+
 def _close_one(
     position_data: dict[str, Any], auth_token: str, broker: str, original_data: dict[str, Any], analyze: bool
 ) -> tuple[bool, dict[str, Any], int]:
@@ -126,7 +130,16 @@ def _close_one(
         "trigger_price": "0",
         "disclosed_quantity": "0",
     }
-    return place_smart_order_with_auth(order_data, auth_token, broker, original_data)
+    success, response, status_code = place_smart_order_with_auth(
+        order_data, auth_token, broker, original_data
+    )
+    message = str(response.get("message", ""))
+    if success and any(text in message for text in _NOTHING_HELD):
+        return False, {
+            "status": "error",
+            "message": f"No open {product} position in {symbol} was found: nothing was closed.",
+        }, 409
+    return success, response, status_code
 
 
 def close_position_with_auth(
@@ -221,7 +234,7 @@ def close_position_with_auth(
     if position_data.get("require_analyze") and not analyze:
         return False, {"status": "error", "message": "Order mode is now LIVE; this close-all was sent as paper. Nothing was sent."}, 409
 
-    if position_data.get("symbol") or position_data.get("exchange"):
+    if any(position_data.get(key) for key in ("symbol", "exchange", "product", "product_type")):
         return _close_one(position_data, auth_token, broker, original_data, analyze)
 
     broker_module = import_broker_module(broker)
