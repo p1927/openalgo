@@ -1234,7 +1234,7 @@ def _gone_hold(
     *,
     reread: bool,
 ) -> str | None:
-    """Why exiting this leg would open a position: it was closed outside the run (Trade D768)."""
+    """Why exiting this leg would open a position: it was closed outside the run (Trade D771)."""
     key = ("gone", run_id, str(leg["leg_id"]))
     reason = None if reread else _account_holds.get(key)
     if reason:
@@ -1260,7 +1260,7 @@ def _end_closed_outside_legs(
     api_key: str,
     binding: order_dispatch.BrokerBinding | None,
 ) -> None:
-    """End, with no order, each leg the position book lists but has nothing of (Trade D768). Only
+    """End, with no order, each leg the position book lists but has nothing of (Trade D771). Only
     for a stop or close someone asked for: a tick rule only holds, as the book can lag a fill."""
     for leg_id in leg_ids:
         leg = ((state.get_run_state(run_id) or {}).get("legs") or {}).get(str(leg_id))
@@ -1294,7 +1294,7 @@ def sale_hold(
     reread: bool = True,
 ) -> str | None:
     """Why ``leg`` may not be exited now, or None: a MIS position the broker has likely squared off
-    already, one the account no longer holds (Trade D768), or (Fork, Trade D712, D714) a long that covers a short. The hedge rules never hold a buy-back.
+    already, one the account no longer holds (Trade D771), or (Fork, Trade D712, D714) a long that covers a short. The hedge rules never hold a buy-back.
 
     A stopping run is judged on its own shorts alone, so a whole-run square-off and the kill switch are
     never held by another run's positions. ``reread=False`` (a stop firing tick after tick) repeats a
