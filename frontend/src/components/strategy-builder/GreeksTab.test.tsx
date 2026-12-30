@@ -192,3 +192,23 @@ describe('a deep in-the-money leg in the last minutes before expiry', () => {
     expect(screen.getByTestId('net-delta')).toHaveTextContent('150.00')
   })
 })
+
+describe('GreeksTab totals are of what is still held', () => {
+  it('leaves a closed leg out of the totals', () => {
+    const closed = optionLeg({ id: 'gone', exitPrice: 120 })
+    const greeks = { ...OPTION_GREEKS, gone: { ...OPTION_GREEKS.call, legId: 'gone' } }
+
+    expect(aggregatePositionGreeks([optionLeg(), closed], greeks).delta).toBe(100)
+  })
+
+  it('gives no total when a held leg has no Greek, rather than a partial one', () => {
+    const unpriced = optionLeg({ id: 'far' })
+
+    expect(aggregatePositionGreeks([optionLeg(), unpriced], OPTION_GREEKS)).toEqual({
+      delta: null,
+      theta: null,
+      gamma: null,
+      vega: null,
+    })
+  })
+})

@@ -10,7 +10,10 @@ Those marks are stored (``sandbox_replay_marks``), so a restart does not lose wh
 A step or a restart can carry the clock into a later day, so the bars are read from the oldest mark on. An
 order is judged only up to its own session's close, and what an earlier day's bar fills is booked to that day.
 
-# ponytail: the bar already forming when the order is placed, modified or first seen is left to the LTP.
+A stop is also judged on the bar it was placed (or modified) in: when in that minute the range traded is
+unknown, so it is taken as after placement (Trade D797, pessimistic by design). A limit is not.
+
+# ponytail: the placing bar is one minute; a 5-minute archive bar older than that is left to the LTP.
 """
 
 from __future__ import annotations
@@ -22,10 +25,10 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytz
-
 from sqlalchemy import delete, insert, select
 
-from database.sandbox_db import SandboxOrders, SandboxReplayMark, db_session, engine as sandbox_engine
+from database.sandbox_db import SandboxOrders, SandboxReplayMark, db_session
+from database.sandbox_db import engine as sandbox_engine
 from utils.logging import get_logger
 from utils.stock_simulator_session import forces_sandbox_routing
 
@@ -35,6 +38,7 @@ IST = pytz.timezone("Asia/Kolkata")
 
 #: orderid, or "gtt:<leg id>" -> (terms, replay epoch from which bars may fill it)
 _since: dict[str, tuple[str, float]] = {}
+_PLACING_BAR = 60  # seconds: how far before its mark a stop's bar may start
 _restored = False  # the stored marks have been read by this process
 _MARKS = SandboxReplayMark.__table__
 
@@ -203,6 +207,21 @@ def _crossed(level, rising: bool, bar) -> Decimal | None:
     return min(level, open_) if low <= level else None
 
 
+def _rank(at_open: bool, is_stop: bool) -> tuple[bool, bool]:
+    """Which of the levels one bar holds goes first. The path inside a bar is unknown: a level the bar opened
+    past traded first, then a stop goes before a target, so the worse exit is the one taken."""
+    return not at_open, not is_stop
+
+
+def _order_rank(order, bar) -> tuple[bool, bool]:
+    buy, open_ = order.action == "BUY", Decimal(str(bar["open"]))
+    triggering = order.order_status == "trigger pending" or order.price_type == "SL-M"
+    level = order.trigger_price if triggering else order.price
+    # a trigger waits for the price to come to it from the other side than a limit does
+    at_open = open_ >= level if buy == triggering else open_ <= level
+    return _rank(at_open, order.price_type in ("SL", "SL-M"))  # a released SL limit is still the stop
+
+
 def _book(price: Decimal) -> tuple[float, float]:
     """(bid, ask) around a touched price, by the replay quote's one rule."""
     from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
@@ -268,14 +287,13 @@ def _sweep(engine) -> None:
     _forget(_since.keys() - pending)
 
     bars_by_symbol: dict[tuple[str, str], list[dict]] = {}
-    cuts = SquareOffManager().square_off_times
+    square_off = SquareOffManager()
     marked = [since for _terms_, since in _since.values() if since <= now]
     since_day = datetime.fromtimestamp(min(marked), IST).date() if marked else None
-    queue: list[tuple[float, int, SandboxOrders, dict]] = []
+    queue: list[tuple[float, tuple, int, SandboxOrders, dict]] = []  # bar time, _rank, table order
 
     def queue_next(turn: int, order, since: float) -> None:
         """Queue the first bar after `since` whose range reaches the order."""
-        cut = cuts.get(order.exchange) if order.product == "MIS" else None
         for bar in bars_by_symbol[order.symbol, order.exchange]:
             start = bar["timestamp"]
             if not since < start <= now:  # before it rested, or not replayed yet
@@ -283,12 +301,13 @@ def _sweep(engine) -> None:
             at = datetime.fromtimestamp(start, IST)
             if day_order_lapsed(order, at):
                 return  # its session closed before this bar
+            cut = square_off.cutoff(order.exchange, at.date()) if order.product == "MIS" else None
             if cut and at.time() >= cut:
                 if at.date() < datetime.fromtimestamp(now, IST).date():
                     continue
                 return  # squared off by then: the square-off job cancels the order
             if _touch(order, bar) is not None:
-                heapq.heappush(queue, (start, turn, order, bar))
+                heapq.heappush(queue, (start, _order_rank(order, bar), turn, order, bar))
                 return
 
     for turn, order in enumerate(orders):
@@ -301,7 +320,7 @@ def _sweep(engine) -> None:
         contract = (order.symbol, order.exchange)
         if contract not in bars_by_symbol:
             bars_by_symbol[contract] = _bars(*contract, since_day)
-        queue_next(turn, order, since)
+        queue_next(turn, order, since - _PLACING_BAR if order.order_status == "trigger pending" else since)
 
     gtts: dict[str, list] = {}
     for leg, gtt in legs:
@@ -310,11 +329,11 @@ def _sweep(engine) -> None:
     for turn, rows in enumerate(gtts.values(), start=len(orders)):
         touch = _first_gtt_touch(rows, now, bars_by_symbol, since_day)
         if touch is not None:
-            start, leg_id, price = touch
-            heapq.heappush(queue, (start, turn, None, (leg_id, price)))
+            start, rank, leg_id, price = touch
+            heapq.heappush(queue, (start, rank, turn, None, (leg_id, price)))
 
     while queue:  # by bar time: two levels met between looks fill in the order they traded
-        start, turn, order, bar = heapq.heappop(queue)
+        start, _, turn, order, bar = heapq.heappop(queue)
         if order is None:  # a GTT leg: fire it, then its child waits like any order
             with booking_at(_earlier_day(start, now)):
                 child = _fire_leg(*bar, start)
@@ -345,11 +364,10 @@ def _earlier_day(start: float, now: float) -> datetime | None:
 
 
 def _first_gtt_touch(rows: list, now: float, bars_by_symbol: dict, since_day: date | None) -> tuple | None:
-    """(bar time, leg id, price) of the leg of one GTT whose trigger a replayed bar reached first.
+    """(bar time, rank, leg id, price) of the leg of one GTT whose trigger a replayed bar reached first.
 
     Bar by bar, so an OCO's stop and target take the one that traded earlier. When one bar holds
-    both, a leg the bar opened past goes first, then the one that fills worse (a SELL's lower
-    trigger, a BUY's upper one).
+    both, ``_rank`` picks (a SELL's stop is its lower trigger, a BUY's its upper one).
     """
     resting = []
     for leg, gtt in rows:
@@ -368,17 +386,17 @@ def _first_gtt_touch(rows: list, now: float, bars_by_symbol: dict, since_day: da
     for bar in bars_by_symbol[contract]:
         touched = []
         for leg, _gtt, since in resting:
-            if not since < bar["timestamp"] <= now:
-                continue
             rising = leg.trigger_direction == "above"
+            is_stop = rising == (leg.action == "BUY")
+            if not (since - _PLACING_BAR if is_stop else since) < bar["timestamp"] <= now:
+                continue
             price = _crossed(leg.trigger_price, rising, bar)
             if price is not None:
                 gapped = price != leg.trigger_price
-                is_stop = rising == (leg.action == "BUY")
-                touched.append((not gapped, not is_stop, leg.id, price))
+                touched.append((_rank(gapped, is_stop), leg.id, price))
         if touched:
-            _gap, _target, leg_id, price = min(touched)
-            return bar["timestamp"], leg_id, price
+            rank, leg_id, price = min(touched)
+            return bar["timestamp"], rank, leg_id, price
     return None
 
 

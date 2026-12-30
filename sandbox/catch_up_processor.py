@@ -27,7 +27,7 @@ IST = pytz.timezone("Asia/Kolkata")
 _catch_up_lock = threading.Lock()
 
 
-def _missed_square_off(position, square_off_time):
+def _missed_square_off(position, squareoff_manager):
     """When the missed square-off was due (naive IST) and the last 1m close before it.
 
     The session is that of the position's last fill. The price is None when it cannot be read: an
@@ -54,7 +54,7 @@ def _missed_square_off(position, square_off_time):
         day = last_fill.trade_timestamp.date()  # stored as IST wall time
     else:
         day = pytz.utc.localize(position.updated_at).astimezone(IST).date()  # database clock
-    due = datetime.combine(day, square_off_time)
+    due = datetime.combine(day, squareoff_manager.cutoff(position.exchange, day))
 
     if position.replay_run_id is not None:
         return due, None
@@ -165,9 +165,12 @@ def _cancel_resting_closes(position, action, keep=()):
             )
 
 
-def catch_up_mis_squareoff():
+def catch_up_mis_squareoff(only_priced=False):
     """
-    Check and square-off any MIS positions from previous days
+    Check and square-off any MIS positions from previous days.
+
+    ``only_priced`` (the square-off sweep, Trade): leave a position whose square-off price cannot be
+    read yet, for a later look or the login catch-up, instead of closing it at the last price seen.
     MIS positions are intraday and should NEVER carry overnight
     Called after master contract download completes
 
@@ -252,9 +255,9 @@ def catch_up_mis_squareoff():
 
             try:
                 # Read before the claim: no broker call while the write lock is held.
-                when, missed_price = _missed_square_off(
-                    position, squareoff_manager.square_off_times[position.exchange]
-                )
+                when, missed_price = _missed_square_off(position, squareoff_manager)
+                if only_priced and not missed_price:
+                    continue
 
                 # Claim the row first: a second catch-up (another device's
                 # login) or a fill may be acting on it too. The boundary test
@@ -402,7 +405,6 @@ def stage_daily_pnl_reset(before=None):
     from sqlalchemy import or_
 
     from database.sandbox_db import SandboxFunds, SandboxPositions
-
     from sandbox.replay_pass import FALLBACK
 
     funds, positions = SandboxFunds.query, SandboxPositions.query
@@ -508,16 +510,18 @@ def catch_up_daily_pnl_snapshot():
     try:
         from datetime import date, timedelta
 
-        from sqlalchemy import func
+        from sqlalchemy import func, or_
 
         from database.sandbox_db import (
             SandboxDailyPnL,
+            SandboxDayFigures,
             SandboxFunds,
-            SandboxHoldings,
-            SandboxPositions,
+            SandboxOrders,
             SandboxTrades,
             db_session,
         )
+        from sandbox.book_day import mark_account
+        from sandbox.replay_pass import FALLBACK
 
         today = date.today()
         yesterday = today - timedelta(days=1)
@@ -547,15 +551,13 @@ def catch_up_daily_pnl_snapshot():
                 logger.debug(f"Catch-up: Yesterday's snapshot already exists for user {user_id}")
                 continue
 
-            # Calculate yesterday's P&L from available data
-            # Since we don't have exact yesterday's values, use what we can reconstruct:
-            # - All-time realized - today's realized = yesterday's (approximate)
-            all_time_realized = Decimal(str(funds.realized_pnl or 0))
-            today_realized = Decimal(str(funds.today_realized_pnl or 0))
-
-            # Yesterday's realized = All-time - Today's
-            # This is approximate but better than nothing
-            yesterday_realized = all_time_realized - today_realized
+            # Each booking is also added to its session day's own row (sandbox/book_day.py)
+            figures = (
+                SandboxDayFigures.query.filter_by(user_id=user_id, day=yesterday)
+                .populate_existing()
+                .first()
+            )
+            yesterday_realized = Decimal(str(figures.realized_pnl if figures else 0))
 
             # For unrealized, we can't know yesterday's values accurately
             # So we'll set them to 0 (positions may have changed)
@@ -568,7 +570,13 @@ def catch_up_daily_pnl_snapshot():
             yesterday_charges = Decimal(
                 str(
                     db_session.query(func.coalesce(func.sum(SandboxTrades.total_charges), 0))
+                    .outerjoin(SandboxOrders, SandboxOrders.orderid == SandboxTrades.orderid)
                     .filter(
+                        # an explicit replay's fills are not the live day's (D749)
+                        or_(
+                            SandboxOrders.replay_run_id.is_(None),
+                            SandboxOrders.replay_run_id == FALLBACK,
+                        ),
                         SandboxTrades.user_id == user_id,
                         SandboxTrades.trade_timestamp >= day_start,
                         SandboxTrades.trade_timestamp < day_start + timedelta(days=1),
@@ -580,7 +588,7 @@ def catch_up_daily_pnl_snapshot():
 
             # Only create snapshot if there was some activity. A day of buying
             # only realizes nothing and still paid charges.
-            if yesterday_realized != 0 or all_time_realized != 0 or yesterday_charges != 0:
+            if yesterday_realized != 0 or funds.realized_pnl or yesterday_charges != 0:
                 snapshot = SandboxDailyPnL(
                     user_id=user_id,
                     date=yesterday,
@@ -591,7 +599,7 @@ def catch_up_daily_pnl_snapshot():
                     charges=yesterday_charges,
                     available_balance=funds.available_balance,
                     used_margin=funds.used_margin,
-                    portfolio_value=funds.available_balance + funds.used_margin,
+                    portfolio_value=mark_account(funds)[3],
                 )
                 db_session.add(snapshot)
                 logger.info(

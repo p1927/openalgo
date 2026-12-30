@@ -825,8 +825,12 @@ export function PayoffChart({
     )
   }, [payoff.samples, scenario.spot])
 
-  const formatLimit = (value: number) =>
-    Number.isFinite(value) ? formatCurrency(value) : value > 0 ? 'Unlimited' : 'Unlimited loss'
+  // NaN is a figure that could not be worked out (a leg with no entry price), not a loss.
+  const formatLimit = (value: number) => {
+    if (Number.isNaN(value)) return '--'
+    if (Number.isFinite(value)) return formatCurrency(value)
+    return value > 0 ? 'Unlimited' : 'Unlimited loss'
+  }
   const currentLabel = formatHorizon(scenario.daysElapsed)
 
   const handlePlotHover = useCallback(
@@ -950,7 +954,9 @@ export function PayoffChart({
                       ? ` (${summaryBreakevens.length} of ${payoff.breakevens.length} shown)`
                       : ''
                   }`
-                : 'None in range'}
+                : Number.isNaN(payoff.maxLoss)
+                  ? '--'
+                  : 'None in range'}
             </dd>
           </div>
         </dl>

@@ -20,10 +20,14 @@ from database.sandbox_db import (
     SandboxDailyPnL,
     SandboxDayFigures,
     SandboxFunds,
+    SandboxFundsDay,
+    SandboxHoldings,
+    SandboxPositions,
     SandboxTrades,
     db_session,
 )
 from sandbox import replay_range
+from sandbox.replay_pass import is_explicit
 from services.strategy_module.session import IST, session_day
 
 ZERO = Decimal("0.00")
@@ -61,6 +65,53 @@ def stamped_on(broker_stamp, wall_stamp, day: date):
     return func.date(func.coalesce(broker_stamp, wall_stamp)) == day.isoformat()
 
 
+def mark_account(funds, live=True) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """(positions unrealized, holdings unrealized, P&L of holding sales not yet settled, portfolio
+    value) for a funds row. Value = cash + margin + holdings at cost + all three P&L figures.
+
+    A holding sold today is a negative CNC row until T+1: its P&L is already fixed, so it is taken
+    out of both unrealized figures. The third figure counts only sales of this live session.
+    ``live``: leave an explicit replay's positions out, as the live day's history does (D749).
+    """
+    mine = {"user_id": funds.user_id}
+    positions = (
+        SandboxPositions.query.filter_by(**mine).filter(SandboxPositions.quantity != 0).all()
+    )
+    if live:
+        positions = [p for p in positions if not is_explicit(p.replay_run_id)]
+    holdings = {
+        (h.symbol, h.exchange): h
+        for h in SandboxHoldings.query.filter_by(**mine).filter(SandboxHoldings.quantity != 0)
+    }
+    unrealized = sum((Decimal(str(p.pnl or 0)) for p in positions), ZERO)
+    held = sum((Decimal(str(h.pnl or 0)) for h in holdings.values()), ZERO)
+    cost = sum((h.quantity * h.average_price for h in holdings.values()), ZERO)
+    sold_today = sold_earlier = ZERO
+    for p in positions:
+        h = holdings.get((p.symbol, p.exchange))
+        if p.product != "CNC" or p.quantity >= 0 or h is None:
+            continue
+        sold = min(-p.quantity, h.quantity)
+        profit = ((p.average_price - h.average_price) * sold).quantize(ZERO)
+        unrealized -= Decimal(str(p.pnl or 0))
+        held -= (Decimal(str(h.pnl or 0)) * sold / h.quantity).quantize(ZERO)
+        last = _last_trade(p)
+        if last is None or session_day(last.trade_timestamp) == live_session_day():
+            sold_today += profit
+        else:
+            sold_earlier += profit
+    value = (
+        funds.available_balance
+        + funds.used_margin
+        + cost
+        + unrealized
+        + held
+        + sold_today
+        + sold_earlier
+    ).quantize(ZERO)
+    return unrealized, held, sold_today, value
+
+
 def daily_pnl_records(user_id: str, limit: int | None = None) -> list[SandboxDailyPnL]:
     """The dated P&L history, newest first: the live snapshots, or under a replay the replayed days
     up to the one on the clock. Those are unsaved rows built from the day figures: realized and
@@ -72,7 +123,7 @@ def daily_pnl_records(user_id: str, limit: int | None = None) -> list[SandboxDai
         )
         return query.limit(limit).all()
     funds = SandboxFunds.query.filter_by(user_id=user_id).first()
-    held = (funds.available_balance + funds.used_margin) if funds else ZERO
+    held = mark_account(funds, live=False)[3] if funds else ZERO
     query = SandboxDayFigures.query.filter(
         SandboxDayFigures.user_id == user_id, SandboxDayFigures.day <= day
     ).order_by(SandboxDayFigures.day.desc())
@@ -94,10 +145,19 @@ def daily_pnl_records(user_id: str, limit: int | None = None) -> list[SandboxDai
 def record_day_figures(
     user_id: str, realized: Decimal, charges: Decimal, replayed: date | None
 ) -> None:
-    """Add a booking to its trading day (``replayed``, else the live session); the caller commits."""
+    """Add a booking to its trading day (``replayed``, else the live session); the caller commits.
+    A live one also dates the funds row's today_* columns."""
     if not realized and not charges:
         return
-    day = replayed or session_day(datetime.now(IST))
+    if not replayed:
+        day = live_session_day()
+        dated = db_session.execute(
+            update(SandboxFundsDay).where(SandboxFundsDay.user_id == user_id).values(day=day),
+            execution_options={"synchronize_session": False},
+        )
+        if not dated.rowcount:
+            db_session.execute(insert(SandboxFundsDay).values(user_id=user_id, day=day))
+    day = replayed or live_session_day()
     # Statements, not a flush: the caller's half-built fill stays pending until its commit.
     # The funds write before this holds the write lock, so no other writer adds the row in between.
     table = SandboxDayFigures
@@ -113,11 +173,27 @@ def record_day_figures(
         )
 
 
+def live_session_day() -> date:
+    return session_day(datetime.now(IST))
+
+
+def figures_day(user_id: str) -> date | None:
+    """The session the funds row's today_* columns were last booked in."""
+    return db_session.query(SandboxFundsDay.day).filter(SandboxFundsDay.user_id == user_id).scalar()
+
+
+def live_today_figures(funds) -> tuple[Decimal, Decimal]:
+    """(realized P&L, charges) of the live session: zero when the row's figures are an earlier one's."""
+    if figures_day(funds.user_id) not in (None, live_session_day()):
+        return ZERO, ZERO
+    return Decimal(str(funds.today_realized_pnl or 0)), Decimal(str(funds.today_charges or 0))
+
+
 def today_figures(funds) -> tuple[Decimal, Decimal]:
     """(realized P&L, charges) of the books' today, for a funds row."""
     day = replay_day()
     if day is None:
-        return Decimal(str(funds.today_realized_pnl or 0)), Decimal(str(funds.today_charges or 0))
+        return live_today_figures(funds)
     row = (
         SandboxDayFigures.query.filter_by(user_id=funds.user_id, day=day)
         .populate_existing()
@@ -137,7 +213,13 @@ def of_another_day(position, day: date | None) -> bool:
 
 def last_fill_at(position) -> datetime | None:
     """When the row was last filled, by the broker's clock."""
-    last = (
+    last = _last_trade(position)
+    # both stamps are stored as IST wall time
+    return (last.broker_timestamp or last.trade_timestamp) if last else None
+
+
+def _last_trade(position):
+    return (
         SandboxTrades.query.filter_by(
             user_id=position.user_id,
             symbol=position.symbol,
@@ -147,11 +229,16 @@ def last_fill_at(position) -> datetime | None:
         .order_by(SandboxTrades.id.desc())
         .first()
     )
-    # both stamps are stored as IST wall time
-    return (last.broker_timestamp or last.trade_timestamp) if last else None
 
 
 def roll_position_day(position) -> None:
-    """Call before a fill's trade row is added: a new replay day starts the row's figure at zero."""
-    if of_another_day(position, replay_day()):
+    """Call before a fill's trade row is added: a new day (live session or replay day) starts the row's
+    figure at zero, whether or not the reset job or a positionbook read got there first."""
+    day = replay_day()
+    if day is None:
+        last = _last_trade(position)  # live: the wall clock's session, not a replay stamp
+        stale = last is not None and session_day(last.trade_timestamp) != live_session_day()
+    else:
+        stale = of_another_day(position, day)
+    if stale:
         position.today_realized_pnl = ZERO

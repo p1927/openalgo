@@ -14,6 +14,19 @@ fix, live in [docs/releases](releases/).
   Behind a reverse proxy on a port other than 80 or 443 without https, set
   `HOST_SERVER` to the address you open, or send `Host $http_host` from the proxy.
 
+### Fixed: Strategy Builder, Portfolio and the agent payoff describe only what is still held
+
+- Positional Greeks leave closed legs out, and show "--" when a held leg has no Greek instead of a partial sum.
+- A held leg with no entry price hides max profit, max loss, breakevens and totals, and says why. An expired leg
+  that was not closed is named.
+- The P&L tab and Strategy Portfolio no longer count an unquoted leg as zero: the total says how many legs it leaves
+  out.
+- "Margin Req." shows "--" when a held leg cannot be sent to the broker's margin calculation, instead of the margin
+  of the other legs.
+- A leg closed at a price of 0 is charged as closed.
+- The agent's payoff of open positions draws the quantity held (not rounded to whole lots) and leaves off, and names,
+  a leg with no price.
+
 ### Fixed: the weekly security scan can now fail
 
 - A high-severity bandit finding, a pip-audit advisory or an npm advisory fails the weekly run; all three still upload

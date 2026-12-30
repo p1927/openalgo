@@ -27,7 +27,7 @@ from utils.event_bus import bus
 from utils.freeze_slices import partly_sent, unanswered_message
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
-from utils.order_outcome import all_filled, refusal_reason, refused_reply
+from utils.order_outcome import all_filled, leg_accepted, refusal_reason, refused_reply
 from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
@@ -132,13 +132,6 @@ _WITHHELD = (
     "Not sent: a buy in this order was not confirmed filled, and selling without it could leave an "
     "uncovered short. Check the buy, then send the sell again if you still want it."
 )
-
-
-def leg_accepted(row: dict[str, Any]) -> bool:
-    """A result row the broker confirmed: success, with an order id."""
-    return bool(
-        row.get("status") == "success" and row.get("orderid") and not row.get("outcome_unknown")
-    )
 
 
 def _hedge_not_accepted(buys: list[dict[str, Any]], results: list[dict[str, Any]]) -> bool:

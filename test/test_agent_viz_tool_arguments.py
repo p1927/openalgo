@@ -255,6 +255,49 @@ class TestLegSideAndLots:
         assert "Leg 2" in notices[0]
 
 
+class TestOpenPositionsOnThePayoff:
+    def kit(self, monkeypatch, rows, quotes):
+        def contract(_call, symbol, exchange, _where):
+            return {
+                "symbol": symbol,
+                "exchange": exchange,
+                "lotSize": 65,
+                "base": "NIFTY",
+                "underlying_exchange": "NSE_INDEX",
+                "segment": "OPTION",
+                "strike": 24000.0,
+                "option_type": "CE",
+                "expiry": "",
+            }
+
+        def call(fn, **_kw):
+            if fn is option_viz.get_positionbook:
+                return {"data": rows}
+            return {"results": quotes}
+
+        monkeypatch.setattr(option_viz, "resolve_contract", contract)
+        kit = object.__new__(OptionVizToolkit)
+        kit.service_call = call
+        return kit
+
+    def test_a_quantity_that_is_not_whole_lots_is_charted_as_held(self, monkeypatch):
+        rows = [{"symbol": "NIFTY05JAN2724000CE", "exchange": "NFO", "quantity": -100}]
+        [leg] = self.kit(monkeypatch, rows, [])._position_legs([])
+        assert leg["lots"] * leg["lotSize"] == 100
+
+    def test_a_leg_with_no_price_is_left_off_and_said(self, monkeypatch):
+        symbol = "NIFTY05JAN2724000CE"
+        kit = self.kit(
+            monkeypatch,
+            [{"symbol": symbol, "exchange": "NFO", "quantity": -65, "average_price": 0}],
+            [{"symbol": symbol, "exchange": "NFO", "data": {"ltp": 0}}],
+        )
+        notices: list[str] = []
+        priced, _spot, _forward, _iv = kit._price_legs(kit._position_legs([]), notices)
+        assert priced == []
+        assert "could not be priced" in notices[0]
+
+
 # ---------------------------------------------------------------------------
 # 3. Expiry spellings
 # ---------------------------------------------------------------------------

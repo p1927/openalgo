@@ -1044,6 +1044,11 @@
    "crosses_processes": false
   },
   {
+   "id": "sandbox/gtt_manager.py:_told_refused",
+   "role": "throttle",
+   "why": "The day each refused GTT trigger was last told."
+  },
+  {
    "id": "sandbox/replay_pass.py:_last_seen",
    "role": "state",
    "why": "Last instant of each replay run's clock seen by this process, to book an ended pass's close to its day (Trade D749)."
@@ -2056,6 +2061,11 @@
    "id": "services/strategy_module/engine.py:_held_hedges",
    "role": "throttle",
    "why": "The day each held hedge was last reported."
+  },
+  {
+   "id": "services/strategy_module/engine.py:_sent_exits",
+   "role": "state",
+   "why": "Exits this process sent that the position book may not show yet. The record itself, not a copy."
   },
   {
    "id": "services/strategy_module/engine.py:_unactionable_day",

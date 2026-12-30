@@ -254,7 +254,12 @@ def adapter():
     instance._setup_market_cache()
     instance._setup_connection_management()
     instance.running = True
-    return instance
+    yield instance
+    # A close the test drives arms a real reconnect timer: it would read the token and log
+    # after the run's output had closed.
+    instance.running = False
+    if instance._reconnect_timer:
+        instance._reconnect_timer.cancel()
 
 
 class TestAdapterLockIsNotHeldAcrossBlockingCalls:

@@ -1,7 +1,7 @@
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
 from utils.position_read import says_no_positions
-from utils.trade_time import noren_trade_time
+from utils.trade_time import noren_fill, noren_trade_time
 
 logger = get_logger(__name__)
 
@@ -210,8 +210,9 @@ def transform_tradebook_data(tradebook_data):
     """Convert normalized TradeBook rows into the OpenAlgo common tradebook shape."""
     transformed_data = []
     for trade in tradebook_data:
-        avg_price = round(float(trade.get("avgprc", 0)), 2)
-        quantity = int(float(trade.get("qty", 0)))
+        fill_quantity, fill_price = noren_fill(trade)
+        avg_price = round(float(fill_price), 2)
+        quantity = int(float(fill_quantity))
         trade_value = round(avg_price * quantity, 2)
 
         timestamp, order_time = noren_trade_time(trade)
