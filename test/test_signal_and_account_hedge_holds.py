@@ -500,7 +500,7 @@ def test_a_lagging_book_does_not_let_two_exits_close_the_same_quantity(
     assert broker.sent == [("BUY", SHORT)] * (1 if hand_closed else 2)
 
 
-def test_an_expired_exit_still_counts_through_one_sent_after_it(broker, monkeypatch):
+def test_an_expired_filled_exit_still_counts_through_a_later_one(broker, monkeypatch):
     """Trade D771: the later exit read a book that did not show the earlier one, so it keeps counting it."""
     broker.fill_at_once = True
     runs = []
@@ -625,6 +625,42 @@ def test_an_exit_already_sent_does_not_hold_a_position_entered_after_it(broker):
         broker.push()
 
 
+def test_an_exit_sent_on_an_unreadable_book_still_counts(broker, monkeypatch):
+    """Trade D771: the next exit reads a book that does not show it yet."""
+    first, second, third = _short_runs(broker, "first", "second", "third")
+    broker.others = [_other(SHORT, 130)]  # two of the three were bought back by hand
+    _, stale = broker.positions("sandbox", "k")
+
+    broker.readable = False
+    assert _stop_fires(first)["ok"]
+    monkeypatch.setattr(order_dispatch, "fetch_positions", lambda *a: (True, stale))
+
+    assert _stop_fires(second)["held_back"]
+    assert _stop_fires(third)["held_back"]
+    assert broker.sent == [("BUY", SHORT)]
+
+
+def test_a_leg_entered_again_keeps_its_earlier_exit_counted(broker, monkeypatch):
+    """Trade D771: its second exit must not replace the count of its first."""
+    first, second = _short_runs(broker, "first", "second")
+    broker.others = [_other(SHORT, 65)]  # one of the two was bought back by hand
+    broker.fill_at_once = True
+    assert _stop_fires(first)["ok"]
+    broker.push()
+    assert _signal(first[0]["id"], "short_entry", 2).ok
+    broker.push()
+    _, book = broker.positions("sandbox", "k")
+    # The book shows the new entry but not yet the first buy-back.
+    stale = {"data": [*book["data"], _other(SHORT, -65)]}
+    monkeypatch.setattr(order_dispatch, "fetch_positions", lambda *a: (True, stale))
+    assert _stop_fires(first)["ok"]
+    broker.push()
+    broker.sent.clear()
+
+    assert _stop_fires(second)["held_back"]
+    assert broker.sent == []
+
+
 @pytest.mark.parametrize("product", ["NRML", "CNC"])
 @pytest.mark.parametrize("settled", [False, True])
 def test_a_cash_leg_stop_is_not_held_as_closed_outside(broker, product, settled):
@@ -669,3 +705,62 @@ def test_a_held_long_does_not_say_there_is_no_short_to_buy_back(broker):
     [out] = engine._exit_legs(_run_id(sid), strategy, [1], "exit_sl", "sandbox", "k", USER)
 
     assert out["held_back"] and "offsets it, or it was closed outside" in out["error"]
+
+
+def _proof(broker, monkeypatch, entry, sale, sale_order="M1", **entry_extra):
+    """D771's proof for a long bought today, against a trade book with these two times."""
+    broker.fill_at_once = True
+    sid = _long_only(broker)
+    run_id = _run_id(sid)
+    row = {"symbol": LONG, "exchange": "NFO", "product": "NRML", "quantity": 65}
+    rows = [
+        {**row, "orderid": "H1", "action": "BUY", "timestamp": entry, **entry_extra},
+        {**row, "orderid": sale_order, "action": "SELL", "timestamp": sale},
+    ]
+    monkeypatch.setattr(order_dispatch, "fetch_tradebook", lambda *a: (True, {"data": rows}))
+    leg = state.get_run_state(run_id)["legs"]["1"]
+    return engine._closed_outside_in_trades(run_id, leg, "sandbox", "k", None)
+
+
+@pytest.mark.parametrize(
+    "entry, sale, proven",
+    [
+        ("10:05:00", "10:20:00", True),
+        ("9:20:00", "10:05:00", True),
+        ("30-Dec-2026 10:05:00", "30-Dec-2026 10:20:00", True),
+        ("2026-12-30T10:05:00Z", "2026-12-30T10:20:00.5Z", True),
+        ("10:05:00", "9:20:00", False),  # an unpadded hour sorts after "10" as text
+        ("2026-12-30 10:05:00", "30-12-2026 09:00:00", False),  # two formats in one book
+        ("2026-12-30 10:05:00", "Invalid date format", False),  # fivepaisa's fallback
+        ("10:05:00", "02:20:00 PM", False),
+        ("2026-12-30", "2026-12-30", False),  # a date and no time
+    ],
+)
+def test_a_hand_close_is_proven_only_by_times_that_can_be_ordered(
+    broker, monkeypatch, entry, sale, proven
+):
+    assert _proof(broker, monkeypatch, entry, sale) is proven
+
+
+def test_an_order_time_does_not_prove_a_hand_close(broker, monkeypatch):
+    """The entry order was made at 10:00; a sale at 10:01 may still be before its fill."""
+    assert _proof(broker, monkeypatch, "10:00:00", "10:01:00", order_time=True) is False
+
+
+def test_a_failed_order_lookup_does_not_make_a_strategy_order_a_hand_order(broker, monkeypatch):
+    real = store.db_session.query
+
+    def query(*entities):
+        found = real(*entities)
+        filter_by = found.filter_by
+
+        def failing(**criteria):
+            if "broker_order_id" in criteria:
+                raise RuntimeError("database is locked")
+            return filter_by(**criteria)
+
+        found.filter_by = failing
+        return found
+
+    monkeypatch.setattr(store.db_session, "query", query)
+    assert _proof(broker, monkeypatch, "10:05:00", "10:20:00") is False
