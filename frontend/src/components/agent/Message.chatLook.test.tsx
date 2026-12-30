@@ -37,7 +37,7 @@ describe('tool calls in a chat', () => {
     expect(screen.queryByText('Reasoning')).toBeNull()
     expect(screen.queryByText(/Get funds/)).toBeNull()
     expect(screen.getByTestId('failed-action')).toHaveTextContent(
-      'Place order did not go through. Margin is short by 1,200.'
+      'Place order was not confirmed. Margin is short by 1,200.'
     )
   })
 
@@ -69,7 +69,7 @@ describe('tool calls in a chat', () => {
     render(<Message message={turn} showToolCalls={false} />)
 
     expect(screen.getByTestId('failed-action')).toHaveTextContent(
-      'did not go through. It returned an error.'
+      'was not confirmed. It returned an error.'
     )
   })
 

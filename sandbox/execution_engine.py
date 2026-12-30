@@ -49,6 +49,7 @@ from sandbox.replay_pass import (
 from sandbox.session_boundary import LAPSED_REASON, day_order_lapsed
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.logging import get_logger
+from utils.symbol_utils import is_option
 
 logger = get_logger(__name__)
 
@@ -731,11 +732,12 @@ class ExecutionEngine:
         db_session.commit()
         self._publish_order_update_event(order, order_status="open")
 
-    def _true_up_margin(self, order, pending=None):
+    def _true_up_margin(self, order, pending=None, fill_price=None):
         """An order reserves margin for the position as it stood at placement. A stop or target
         whose position is gone by the time it fills opens new exposure, so reserve for what this
         fill opens now (and give back what it no longer needs). Staged: it commits with the fill.
-        Returns why it cannot, else None.
+        A long option is paid for in full, so it holds the premium at ``fill_price``, not at the
+        LTP, limit or trigger it was reserved on. Returns why it cannot, else None.
         """
         from sandbox.order_manager import OrderManager
 
@@ -753,6 +755,8 @@ class ExecutionEngine:
         if held is not None and held == 0:
             return None
         basis = order.trigger_price if order.price_type in ("SL", "SL-M") else order.price
+        if fill_price and order.action == "BUY" and is_option(order.symbol, order.exchange):
+            basis = fill_price
         needed, message = manager._margin_to_block(
             order.symbol, order.exchange, order.action, order.product,
             order.quantity if pending is None else pending, basis, order.orderid,
@@ -909,7 +913,7 @@ class ExecutionEngine:
             # Under the claim, so the margin move commits with the fill or not at all. A check
             # that fails to run leaves the order pending for the next price.
             try:
-                refusal = self._true_up_margin(order, pending)
+                refusal = self._true_up_margin(order, pending, execution_price)
             except Exception:
                 db_session.rollback()
                 logger.exception(f"Margin check failed for order {order.orderid}; it stays pending")

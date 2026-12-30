@@ -97,7 +97,7 @@ class OrderSchema(IdempotencyKeyMixin, Schema):
         return _coerce_quantity_to_int(data)
 
 
-class SmartOrderSchema(Schema):
+class SmartOrderSchema(IdempotencyKeyMixin, Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     strategy = fields.Str(required=True)
     exchange = fields.Str(required=True, validate=validate.OneOf(VALID_EXCHANGES))
@@ -131,7 +131,7 @@ class SmartOrderSchema(Schema):
         return _coerce_quantity_to_int(_coerce_quantity_to_int(data), "position_size")
 
 
-class ModifyOrderSchema(Schema):
+class ModifyOrderSchema(IdempotencyKeyMixin, Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     strategy = fields.Str(required=True)
     exchange = fields.Str(required=True, validate=validate.OneOf(VALID_EXCHANGES))
@@ -162,7 +162,7 @@ class ModifyOrderSchema(Schema):
         return _coerce_quantity_to_int(data)
 
 
-class CancelOrderSchema(Schema):
+class CancelOrderSchema(IdempotencyKeyMixin, Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     strategy = fields.Str(required=True)
     orderid = fields.Str(required=True)
@@ -170,12 +170,12 @@ class CancelOrderSchema(Schema):
     require_analyze = fields.Bool(load_default=False)
 
 
-class ClosePositionSchema(Schema):
+class ClosePositionSchema(IdempotencyKeyMixin, Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     strategy = fields.Str(required=True)
 
 
-class CancelAllOrderSchema(Schema):
+class CancelAllOrderSchema(IdempotencyKeyMixin, Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     strategy = fields.Str(required=True)
 
@@ -244,7 +244,7 @@ class BasketOrderSchema(IdempotencyKeyMixin, Schema):
     expires_at = fields.Str()
 
 
-class SplitOrderSchema(Schema):
+class SplitOrderSchema(IdempotencyKeyMixin, Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     strategy = fields.Str(required=True)
     exchange = fields.Str(required=True, validate=validate.OneOf(VALID_EXCHANGES))
@@ -279,7 +279,7 @@ class SplitOrderSchema(Schema):
         return _coerce_quantity_to_int(data)
 
 
-class OptionsOrderSchema(Schema):
+class OptionsOrderSchema(IdempotencyKeyMixin, Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     strategy = fields.Str(required=True)
     underlying = fields.Str(
@@ -378,7 +378,7 @@ class OptionsMultiOrderLegSchema(Schema):
             raise ValidationError("A leg needs one of offset, strike or symbol.", "offset")
 
 
-class OptionsMultiOrderSchema(Schema):
+class OptionsMultiOrderSchema(IdempotencyKeyMixin, Schema):
     """Schema for options multi-order with multiple legs sharing common underlying"""
 
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
@@ -549,7 +549,7 @@ def _validate_gtt_place_request(data):
     return data
 
 
-class PlaceGTTOrderSchema(Schema):
+class PlaceGTTOrderSchema(IdempotencyKeyMixin, Schema):
     """Schema for placing a GTT in the flat shape.
 
     Required fields (all GTTs): apikey, strategy, trigger_type ('SINGLE' or
@@ -620,7 +620,7 @@ class PlaceGTTOrderSchema(Schema):
         return _validate_gtt_place_request(data)
 
 
-class ModifyGTTOrderSchema(Schema):
+class ModifyGTTOrderSchema(IdempotencyKeyMixin, Schema):
     """Schema for modifying an active GTT in the flat shape.
 
     Same fields as :class:`PlaceGTTOrderSchema`, plus ``trigger_id``. Modify
@@ -678,7 +678,7 @@ class ModifyGTTOrderSchema(Schema):
         return _validate_gtt_place_request(data)
 
 
-class CancelGTTOrderSchema(Schema):
+class CancelGTTOrderSchema(IdempotencyKeyMixin, Schema):
     """Schema for cancelling an active GTT."""
 
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))

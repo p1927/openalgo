@@ -342,7 +342,7 @@ def test_approve_all_without_contention_reads_as_before(client, broker):
     body = response.get_json()
 
     assert body["status"] == "success"
-    assert body["message"] == "Successfully approved and executed all 2 orders"
+    assert body["message"] == "Approved and sent all 2 orders"
     # This process is the development server: the response has main's shape.
     assert "already_handled" not in body
     assert len(broker) == 2
@@ -446,6 +446,7 @@ def test_a_later_approve_all_holds_the_sell_while_an_earlier_buy_is_unfilled(
         "orderid": "GT-1",
         "symbol": "NIFTY30DEC3024500CE",
         "action": "BUY",
+        "quantity": 100000,  # a real order book states it, and it covers what was queued
         "order_status": status,
     }
     monkeypatch.setattr("blueprints.orders.get_api_key_for_tradingview", lambda user: "k")

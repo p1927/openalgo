@@ -1,6 +1,9 @@
 """A fill whose position update fails leaves no trade, no position change and no reserved margin."""
 
+from datetime import datetime
 from decimal import Decimal
+
+import pytest
 
 from database.sandbox_db import (
     SandboxFunds,
@@ -10,9 +13,21 @@ from database.sandbox_db import (
     db_session,
 )
 from sandbox import execution_engine as ee
+from sandbox import session_boundary
 from sandbox.fund_manager import FundManager
 
 USER = "failed-fill-user"
+
+
+@pytest.fixture(autouse=True)
+def open_market(monkeypatch):
+    """The fills here happen in market hours, whatever the hour this runs at."""
+    monkeypatch.setattr(session_boundary, "market_closed", lambda *a: False)
+
+
+def _placed_now():
+    """IST, as the order path stamps a row; the column default is UTC, which reads as placed 5.5 h ago and lapses."""
+    return datetime.now(session_boundary.IST).replace(tzinfo=None)
 
 
 def _wipe():
@@ -35,7 +50,7 @@ def test_failed_position_update_rolls_the_whole_fill_back(monkeypatch):
         order = SandboxOrders(
             orderid="failed-fill-1", user_id=USER, symbol="ZEEL", exchange="NSE", action="SELL",
             quantity=5, price=Decimal("110"), price_type="LIMIT", product="MIS",
-            order_status="open", filled_quantity=0, pending_quantity=5, margin_blocked=Decimal("0"),
+            order_status="open", filled_quantity=0, pending_quantity=5, order_timestamp=_placed_now(), margin_blocked=Decimal("0"),
         )
         db_session.add(order)
         db_session.commit()
@@ -68,7 +83,7 @@ def test_an_error_after_the_fill_committed_leaves_it_complete(monkeypatch):
         order = SandboxOrders(
             orderid="failed-fill-2", user_id=USER, symbol="ZEEL", exchange="NSE", action="BUY",
             quantity=5, price=Decimal("100"), price_type="LIMIT", product="MIS",
-            order_status="open", filled_quantity=0, pending_quantity=5, margin_blocked=Decimal("500"),
+            order_status="open", filled_quantity=0, pending_quantity=5, order_timestamp=_placed_now(), margin_blocked=Decimal("500"),
         )
         db_session.add(order)
         db_session.commit()
@@ -101,7 +116,7 @@ def test_a_refused_margin_release_still_books_the_realized_pnl():
         order = SandboxOrders(
             orderid="failed-fill-3", user_id=USER, symbol="ZEEL", exchange="NSE", action="SELL",
             quantity=5, price=Decimal("110"), price_type="LIMIT", product="MIS",
-            order_status="open", filled_quantity=0, pending_quantity=5, margin_blocked=Decimal("0"),
+            order_status="open", filled_quantity=0, pending_quantity=5, order_timestamp=_placed_now(), margin_blocked=Decimal("0"),
         )
         db_session.add(order)
         db_session.commit()

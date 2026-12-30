@@ -664,3 +664,49 @@ def test_a_change_that_changes_nothing_is_not_written(quiet):
     commands.clear(RUN)
 
     assert not (quiet / "commands.json").exists()
+
+
+# ---------------------------------------------------------------------------
+# Semi-Auto: an order queued for approval is not one this run can follow
+# ---------------------------------------------------------------------------
+
+
+class _SemiAuto(_Broker):
+    """The platform queues every order for the trader and gives no order id."""
+
+    def placeorder(self, **order):
+        self.placed.append(order)
+        return {"status": "success", "mode": "semi_auto", "pending_order_id": 12}
+
+
+def test_a_queued_close_is_not_sent_again_by_a_second_stop(capsys):
+    child = _child_program()
+    broker = _SemiAuto("complete")
+    session = _closing_session(child, broker)
+
+    assert session.flatten(wait_seconds=1.0) is False
+    assert session.flatten(wait_seconds=1.0) is False
+
+    assert len(broker.placed) == 1, "a second close queued would reverse the position"
+    assert "#12" in capsys.readouterr().out
+
+
+def test_a_queued_entry_stops_the_run_and_is_not_tracked_as_sent():
+    child = _child_program()
+    broker = _SemiAuto("complete")
+    session = _closing_session(child, broker)
+    session._open, session._orders, session.stopping = set(), {}, False
+    intent = SimpleNamespace(
+        intent_id=9,
+        kind="place",
+        side="buy",
+        qty=1,
+        qty_type="units",
+        placement=SimpleNamespace(order_type="market", limit=None, trigger=None, tag=""),
+    )
+
+    assert session._route(intent, quantity=1) is False
+
+    assert session.stopping is True, "the next bar would queue another entry"
+    assert session._open == set() and session._orders == {}
+    assert [frame.status for frame in session.ledger.frames] == ["rejected"]

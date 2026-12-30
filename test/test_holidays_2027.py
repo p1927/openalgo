@@ -82,6 +82,8 @@ def empty(tmp_path, monkeypatch):
     session = scoped_session(sessionmaker(autocommit=False, autoflush=False, bind=engine))
     monkeypatch.setattr(mc, "engine", engine)
     monkeypatch.setattr(mc, "db_session", session)
+    # These pin OpenAlgo's own shipped calendar; Trade's published days are test_published_sessions's.
+    monkeypatch.setattr(mc, "add_published_sessions", lambda: None)
     previous_query = mc.Base.__dict__["query"]
     mc.Base.query = session.query_property()
     trading_calendar._HOLIDAY_CACHE.clear()

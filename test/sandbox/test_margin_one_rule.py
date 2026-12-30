@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from broker.stock_simulator.api import margin_api  # noqa: E402
 from sandbox import fund_manager as fm_mod  # noqa: E402
+from sandbox.margin_rule import exchange_floor  # noqa: E402
 
 LOT = 75
 STRIKE = 24000.0
@@ -43,9 +44,18 @@ def sandbox_config(monkeypatch):
     monkeypatch.setattr(fm_mod, "get_symbol_info", lambda s, e: SYMS.get((s, e)))
 
 
-def leg(symbol="NIFTY28MAR2424000CE", action="BUY", qty=LOT, price=100, product="NRML", exchange="NFO"):
-    return {"symbol": symbol, "exchange": exchange, "action": action, "quantity": str(qty),
-            "product": product, "pricetype": "LIMIT", "price": str(price)}
+def leg(
+    symbol="NIFTY28MAR2424000CE", action="BUY", qty=LOT, price=100, product="NRML", exchange="NFO"
+):
+    return {
+        "symbol": symbol,
+        "exchange": exchange,
+        "action": action,
+        "quantity": str(qty),
+        "product": product,
+        "pricetype": "LIMIT",
+        "price": str(price),
+    }
 
 
 def estimate(*legs):
@@ -64,8 +74,8 @@ def test_long_option_is_premium():
 
 
 def test_short_option_is_strike_notional_not_premium():
-    # 24000 x 75 / 16 = 112,500 (about 1 lakh), not the 7,500 premium the old rule blocked
-    assert total(leg(action="SELL")) == 112500.0
+    # premium 7,500 + (9.3% + 2%) of (24000 x 75 + 7,500), not the 6.25% the old rule blocked
+    assert total(leg(action="SELL")) == 211747.5
 
 
 def test_buy_and_sell_same_strike_differ_put_and_call_agree():
@@ -74,16 +84,16 @@ def test_buy_and_sell_same_strike_differ_put_and_call_agree():
 
 
 def test_deep_otm_short_premium_does_not_shrink_the_margin():
-    assert total(leg(action="SELL", price=2)) == total(leg(action="SELL", price=300))
+    assert total(leg(action="SELL", price=2)) >= 0.113 * STRIKE * LOT
 
 
 def test_short_option_never_below_premium():
-    assert total(leg(action="SELL", price=5000)) == 5000 * LOT  # premium above strike/16 per unit
+    assert total(leg(action="SELL", price=5000)) > 5000 * LOT + 0.113 * STRIKE * LOT
 
 
 def test_futures_same_both_sides_and_equity_mis():
-    assert total(leg("NIFTY28MAR24FUT", "BUY", price=24000)) == 24000 * LOT / 10
-    assert total(leg("NIFTY28MAR24FUT", "SELL", price=24000)) == 24000 * LOT / 10
+    assert total(leg("NIFTY28MAR24FUT", "BUY", price=24000)) == 203400.0  # 11.3%
+    assert total(leg("NIFTY28MAR24FUT", "SELL", price=24000)) == 203400.0
     assert total(leg("RELIANCE", "BUY", 10, 1500, "MIS", "NSE")) == 3000
 
 
@@ -93,12 +103,32 @@ def test_lot_size_multiplication_is_linear():
 
 
 def test_basket_is_the_sum_of_its_legs():
-    assert total(leg(action="SELL"), leg(action="BUY")) == 112500.0 + 7500.0
+    assert total(leg(action="SELL"), leg(action="BUY")) == 211747.5 + 7500.0
 
 
-def test_tuning_the_key_changes_the_short_margin():
-    CFG["option_sell_notional_leverage"] = "8"
-    assert total(leg(action="SELL")) == 225000.0
+def test_the_key_can_raise_the_short_margin_but_not_lower_it():
+    CFG["option_sell_notional_leverage"] = "4"
+    assert total(leg(action="SELL")) == 450000.0
+    CFG["option_sell_notional_leverage"] = CFG["futures_leverage"] = "50"
+    assert total(leg(action="SELL")) == 211747.5
+    assert total(leg("NIFTY28MAR24FUT", "BUY", price=24000)) == 203400.0
+
+
+@pytest.mark.parametrize(
+    "symbol, exchange, option, rate",
+    [
+        ("NIFTY28MAR2424000CE", "NFO", True, "0.113"),
+        ("SENSEX28MAR2480000PE", "BFO", True, "0.113"),
+        ("NIFTY28MAR24FUT", "NFO", False, "0.113"),
+        ("NIFTY26DEC9924000CE", "NFO", True, "0.227"),  # over 9 months to expiry
+        ("NIFTYODDCE", "NFO", True, "0.177"),  # not readable as an index: the higher stock rate
+        ("M&M28MAR24FUT", "NFO", False, "0.177"),
+        ("BAJAJ-AUTO28MAR249000CE", "NFO", True, "0.177"),
+        ("GOLD05APR24FUT", "MCX", False, "0"),
+    ],
+)
+def test_published_exchange_floor(symbol, exchange, option, rate):
+    assert exchange_floor(symbol, exchange, option) == Decimal(rate)
 
 
 @pytest.mark.parametrize("price", ["0", "nan", "inf", "-5", "abc", None])

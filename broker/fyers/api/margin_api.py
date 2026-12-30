@@ -32,7 +32,8 @@ def calculate_margin_api(positions, auth):
     # Transform positions to Fyers format
     transformed_positions = transform_margin_positions(positions)
 
-    if not transformed_positions:
+    # a leg that could not be mapped is not left out: the rest is not the basket's margin
+    if not transformed_positions or len(transformed_positions) != len(positions):
         error_response = {
             "status": "error",
             "message": "No valid positions to calculate margin. Check if symbols are valid.",

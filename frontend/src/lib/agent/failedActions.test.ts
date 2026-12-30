@@ -24,9 +24,9 @@ describe('failed actions', () => {
         { id: 'c', name: 'close_position', writes: true, ok: false, failed: true },
       ])
     ).toEqual([
-      { id: 'a', text: 'Place order did not go through. Margin is short by 1,200.' },
-      { id: 'b', text: 'Cancel order did not go through. Margin is short by 1,200.' },
-      { id: 'c', text: 'Close position did not go through. It returned an error.' },
+      { id: 'a', text: 'Place order was not confirmed. Margin is short by 1,200.' },
+      { id: 'b', text: 'Cancel order was not confirmed. Margin is short by 1,200.' },
+      { id: 'c', text: 'Close position was not confirmed. It returned an error.' },
     ])
   })
 
@@ -55,7 +55,7 @@ describe('failed actions', () => {
     const failed = failedActions([{ id: 'a', name, writes: true, ok: true, failed: true }])
 
     expect(failed).toHaveLength(1)
-    expect(failed[0].text).toMatch(/did not go through\. It returned an error\.$/)
+    expect(failed[0].text).toMatch(/was not confirmed\. It returned an error\.$/)
   })
 
   it('leaves out calls that went through and reads that failed', () => {
