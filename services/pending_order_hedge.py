@@ -24,6 +24,8 @@ def derivative_legs(order: PendingOrder) -> tuple[dict, list[dict]]:
     try:
         data = json.loads(order.order_data)
         legs = data.get("orders") or data.get("legs") or [data]
+        if order.api_type == "smartorder" and order.status == "pending":
+            legs = [_smart_side(leg, data, order.user_id) for leg in legs]
         return data, [
             leg
             for leg in legs
@@ -32,6 +34,25 @@ def derivative_legs(order: PendingOrder) -> tuple[dict, list[dict]]:
         ]
     except (TypeError, ValueError, AttributeError):
         return {}, []
+
+
+def _smart_side(leg: dict, data: dict, user_id: str) -> dict:
+    """A waiting smart order as SELL when it would sell: it trades toward ``position_size``,
+    whatever ``action`` says. Never relabelled a BUY. Unread positions read as a sell.
+
+    ponytail: orders still working at the broker are not counted into the position."""
+    if leg.get("exchange") not in _DERIVATIVE_EXCHANGES or _side(leg) == "SELL":
+        return leg
+    try:
+        from services.reduce_only_service import _held, _positions, _text
+
+        key = (_text(leg.get(k)) for k in ("symbol", "exchange", "product"))
+        held = _held(_positions(*_venue(data, user_id)), *key)
+        if float(leg.get("position_size") or 0) >= held:
+            return leg
+    except Exception:
+        logger.exception("Could not read which side a queued smart order trades")
+    return {**leg, "action": "SELL"}
 
 
 def _side(leg: dict) -> str:
