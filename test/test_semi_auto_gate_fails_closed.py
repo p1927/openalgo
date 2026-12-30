@@ -16,16 +16,20 @@ class _BrokenQuery:
 
 
 def test_semi_auto_api_analyzer_toggle_is_blocked():
+    """The mode is read for the key's owner, never for the key itself. Switching to Analyze is
+    the direction only the Semi-Auto block refuses, and the message tells it from a bad key."""
     with patch.object(
         analyzer_service, "get_auth_token_broker", return_value=("token", "broker")
-    ), patch("database.auth_db.verify_api_key", return_value="u1"), patch(
-        "database.auth_db.get_order_mode",
+    ), patch.object(order_router_service, "verify_api_key", return_value="u1"), patch.object(
+        order_router_service,
+        "get_order_mode",
         side_effect=lambda user_id: OrderMode.SEMI_AUTO if user_id == "u1" else OrderMode.AUTO,
     ), patch.object(analyzer_service, "toggle_analyzer_mode_with_auth") as toggle, patch.object(
         analyzer_service.log_executor, "submit"
     ):
-        ok, _, status = analyzer_service.toggle_analyzer_mode({"mode": False}, api_key="key")
+        ok, body, status = analyzer_service.toggle_analyzer_mode({"mode": True}, api_key="key")
     assert (ok, status) == (False, 403)
+    assert body["message"] == analyzer_service.ANALYZER_TOGGLE_SEMI_AUTO_MESSAGE
     toggle.assert_not_called()
 
 
