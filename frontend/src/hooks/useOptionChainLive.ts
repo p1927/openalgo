@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useFeedQuiet } from '@/hooks/useFeedQuiet'
 import type { SymbolData } from '@/lib/MarketDataManager'
 import {
   chainGreeks,
@@ -405,6 +406,9 @@ export function useOptionChainLive(
 
   // Determine streaming status
   const isStreaming = enabled && isWsConnected && isWsAuthenticated && wsSymbols.length > 0
+  const silent = useFeedQuiet(currentWsData)
+  /** Subscribed, but no price over the socket lately: the chain is only as new as the last poll. */
+  const isQuiet = isStreaming && silent
   const isPaused = isPollingPaused || isWsPaused
 
   // Combined last update (use LTP update if more recent)
@@ -420,6 +424,7 @@ export function useOptionChainLive(
     isLoading,
     isConnected: isPollingConnected,
     isStreaming,
+    isQuiet,
     isPaused,
     error,
     lastUpdate,

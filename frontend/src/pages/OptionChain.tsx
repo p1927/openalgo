@@ -202,6 +202,7 @@ export default function OptionChain() {
     data,
     isConnected,
     isStreaming,
+    isQuiet,
     isPaused,
     error,
     lastUpdate,
@@ -804,7 +805,7 @@ export default function OptionChain() {
                     variant={
                       isPaused
                         ? 'status-off'
-                        : isStreaming
+                        : isStreaming && !isQuiet
                           ? 'status-done'
                           : isConnected
                             ? 'status-working'
@@ -814,11 +815,13 @@ export default function OptionChain() {
                   >
                     {isPaused
                       ? 'Paused'
-                      : isStreaming
-                        ? `Streaming ${streamingSymbols} symbols`
-                        : isConnected
-                          ? 'Polling'
-                          : 'Disconnected'}
+                      : isQuiet
+                        ? 'No new prices'
+                        : isStreaming
+                          ? `Streaming ${streamingSymbols} symbols`
+                          : isConnected
+                            ? 'Polling'
+                            : 'Disconnected'}
                   </Badge>
                 </div>
                 {isSimulatorReplay && simClock?.sim_now ? (

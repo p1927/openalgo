@@ -32,6 +32,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { useFeedQuiet } from '@/hooks/useFeedQuiet'
 import { useFeedWord } from '@/hooks/useFeedWord'
 import { markStale } from '@/hooks/useLivePrice'
 import { useMarketData } from '@/hooks/useMarketData'
@@ -1034,10 +1035,13 @@ export default function Scalping() {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [handleKeyDown])
 
+  const feedQuiet = useFeedQuiet(marketData)
   const wsBadge = isFallbackMode
     ? { label: 'Polling (REST)', variant: 'secondary' as const }
     : isAuthenticated
-      ? { label: feedWord, variant: 'default' as const }
+      ? feedQuiet
+        ? { label: 'No new prices', variant: 'secondary' as const }
+        : { label: feedWord, variant: 'default' as const }
       : isConnected
         ? { label: 'Connecting…', variant: 'secondary' as const }
         : { label: 'Disconnected', variant: 'destructive' as const }
