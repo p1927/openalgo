@@ -399,18 +399,19 @@ def sandbox_close_position(
                 pos_symbol = pos.get("symbol")
                 pos_exchange = pos.get("exchange")
                 pos_product = pos.get("product")
+                if not pos.get("quantity", 0):  # a flat row holds nothing to sell or to keep
+                    continue
                 if position_manager.short_covered_by(pos_symbol, pos_exchange):
                     failed.append(hedge_held_message(pos_symbol))
                     continue
 
-                if pos.get("quantity", 0) != 0:
-                    success, response, _ = position_manager.close_position(
-                        pos_symbol, pos_exchange, pos_product
-                    )
-                    if success:
-                        closed_count += 1
-                    else:
-                        failed.append(f"{pos_symbol}: {response.get('message', 'not closed')}")
+                success, response, _ = position_manager.close_position(
+                    pos_symbol, pos_exchange, pos_product
+                )
+                if success:
+                    closed_count += 1
+                else:
+                    failed.append(f"{pos_symbol}: {response.get('message', 'not closed')}")
 
             message = f"Closed {closed_count} positions"
             if failed:

@@ -76,6 +76,21 @@ def test_paper_close_all_keeps_the_hedge_until_the_short_is_bought_back(monkeypa
     assert ("not sold" in response["message"]) is (buy_back != "filled")
 
 
+def test_paper_close_all_counts_no_failure_for_a_flat_row_of_a_held_hedge(monkeypatch):
+    class WithFlatRow(Positions):
+        def get_open_positions(self):
+            _ok, body, status = super().get_open_positions()
+            body["data"].append({"symbol": LONG, "exchange": "NFO", "product": "NRML", "quantity": 0})
+            return True, body, status
+
+    monkeypatch.setattr(sandbox_service, "PositionManager", WithFlatRow)
+    monkeypatch.setattr(sandbox_service, "get_user_id_from_apikey", lambda _key: "trader")
+
+    _ok, response, _ = sandbox_service.sandbox_close_position({}, "key", {})
+
+    assert response["failed_closures"] == 2  # the refused short and its hedge, once each
+
+
 @pytest.mark.parametrize(("buy_back", "sent"), BUY_BACKS)
 def test_mis_square_off_keeps_the_hedge_until_the_short_is_bought_back(monkeypatch, buy_back, sent):
     Positions.buy_back = buy_back
