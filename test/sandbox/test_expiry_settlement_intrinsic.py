@@ -63,7 +63,7 @@ def test_a_settlement_left_to_the_replay_releases_its_claim(monkeypatch):
     """The claim UPDATE holds SQLite's write lock until the session is rolled back."""
     rolled = []
     monkeypatch.setattr(pm, "claim_position_for_settlement", lambda *args: True)
-    monkeypatch.setattr("sandbox.replay_pass.may_settle_expired", lambda position: False)
+    monkeypatch.setattr("sandbox.replay_pass.may_settle_expired", lambda position, run_id: False)
     monkeypatch.setattr(pm.db_session, "rollback", lambda: rolled.append(True))
     assert pm.settle_expired_position(SimpleNamespace(symbol="ZEEL", quantity=1)) is False
     assert rolled
