@@ -1370,7 +1370,7 @@ def get_session_status():
 
     # If session claims to be logged in with broker, validate the auth token exists
     if session.get("logged_in") and session.get("broker"):
-        from database.auth_db import get_api_key_for_tradingview, get_auth_token
+        from database.auth_db import ApiKeyUnreadable, get_api_key_for_tradingview, get_auth_token
 
         auth_token = get_auth_token(session.get("user"))
         if auth_token is None:
@@ -1399,8 +1399,11 @@ def get_session_status():
                 }
             ), 200
 
-        # Get API key for the user
-        api_key = get_api_key_for_tradingview(session.get("user"))
+        # Get API key for the user. An unreadable one must not sign the page out.
+        try:
+            api_key = get_api_key_for_tradingview(session.get("user"))
+        except ApiKeyUnreadable:
+            api_key = None
 
         # Include active session count
         from database.auth_db import get_active_sessions

@@ -17,7 +17,7 @@ from flask import (
 from flask.typing import ResponseReturnValue
 
 from database.auth_db import (
-    get_api_key,
+    ApiKeyUnreadable,
     get_api_key_for_tradingview,
     get_order_mode,
     update_order_mode,
@@ -95,7 +95,15 @@ def manage_api_key() -> ResponseReturnValue:
     if request.method == "GET":
         login_username = session["user"]
         # Get the decrypted API key if it exists
-        api_key = get_api_key_for_tradingview(login_username)
+        try:
+            api_key = get_api_key_for_tradingview(login_username)
+        except ApiKeyUnreadable:
+            # Never "no key": the page would offer to generate one over a working key.
+            if request.headers.get("Accept") == "application/json":
+                return jsonify({"error": "Your API key could not be read."}), 503
+            api_key = None
+            if not (FRONTEND_DIST / "index.html").exists():
+                return "Your API key could not be read. Reload the page to try again.", 503
         has_api_key = api_key is not None
         mode = get_order_mode(login_username) if has_api_key else OrderMode.UNKNOWN
         # None when there is no key or its mode could not be read, never a guessed mode.

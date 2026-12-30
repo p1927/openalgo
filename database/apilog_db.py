@@ -12,7 +12,7 @@ from sqlalchemy.orm import scoped_session, sessionmaker
 from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import func
 
-from utils.logging import get_logger
+from utils.logging import get_logger, redact_stored
 
 logger = get_logger(__name__)
 
@@ -94,8 +94,8 @@ def async_log_order(api_type, request_data, response_data):
     """
     try:
         # Serialize JSON data for storage, without the API key (M-2)
-        request_json = json.dumps(_without_api_key(request_data))
-        response_json = json.dumps(response_data)
+        request_json = json.dumps(redact_stored(_without_api_key(request_data)))
+        response_json = json.dumps(redact_stored(response_data))
 
         # Get current time in IST
         ist = pytz.timezone("Asia/Kolkata")

@@ -20,6 +20,7 @@ from sqlalchemy.orm import scoped_session, sessionmaker
 from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import func
 
+from database.redacted_columns import RedactedText
 from database.settings_db import get_security_settings
 from utils.keyed_locks import KeyedLocks
 from utils.thread_safe_cache import MISSING, LockedTTLCache
@@ -84,7 +85,7 @@ class TrafficLog(LogBase):
     status_code = Column(Integer, nullable=False)
     duration_ms = Column(Float, nullable=False)
     host = Column(String(500))
-    error = Column(String(500))
+    error = Column(RedactedText(500))
     user_id = Column(Integer)  # No foreign key since it's a separate database
 
     # Performance indexes for common query patterns
