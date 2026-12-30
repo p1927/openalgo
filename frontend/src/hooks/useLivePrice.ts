@@ -324,6 +324,41 @@ export function useLivePrice<T extends PriceableItem>(
 }
 
 /**
+ * Which of these contracts' prices are old (D752), for a row whose price comes from a source that
+ * carries no flag: the strategy book, the engine's leg frame, the sandbox P&L. Only the flag is
+ * taken; the row keeps its own price.
+ */
+export function useStaleContracts(
+  contracts: ReadonlyArray<{ symbol?: string | null; exchange?: string | null }>,
+  enabled = true
+): (symbol: string, exchange: string) => boolean {
+  const key = [
+    ...new Set(
+      contracts.flatMap((c) => (c.symbol && c.exchange ? [`${c.exchange}:${c.symbol}`] : []))
+    ),
+  ]
+    .sort()
+    .join(',')
+  // Stable while the set of contracts is: a new array each live frame would refetch every frame.
+  const items = useMemo<PriceableItem[]>(
+    () =>
+      key
+        ? key.split(',').map((one) => {
+            const at = one.indexOf(':')
+            return { exchange: one.slice(0, at), symbol: one.slice(at + 1) }
+          })
+        : [],
+    [key]
+  )
+  const { data } = useLivePrice(items, { enabled: enabled && items.length > 0 })
+  return useCallback(
+    (symbol: string, exchange: string) =>
+      data.some((d) => d.symbol === symbol && d.exchange === exchange && !!d.stale),
+    [data]
+  )
+}
+
+/**
  * Calculate aggregated stats from items with live price data
  */
 export function calculateLiveStats<T extends PriceableItem>(

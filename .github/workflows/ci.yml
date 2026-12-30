@@ -475,6 +475,7 @@ jobs:
             test/sandbox/test_order_timestamp_session_boundary.py \
             test/sandbox/test_replay_range.py \
             test/sandbox/test_replay_strategy_run_end.py \
+            test/test_live_status_read_under_analyzer.py \
             test/sandbox/test_session_expiry_timezone.py \
             test/sandbox/test_squareoff_replay_clock.py \
             test/sandbox/test_triggered_sl_limit.py \

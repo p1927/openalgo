@@ -924,6 +924,7 @@ export function merged(seed: Seed | null, live: MarketData | undefined) {
   }
   return {
     ltp,
+    stale: nonZero(live?.ltp) !== undefined && !!live?.stale, // old replay price (D752)
     prevClose,
     change,
     changePercent,

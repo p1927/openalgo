@@ -325,6 +325,8 @@ export default function WebSocketTest({ depthLevel = 5 }: WebSocketTestProps) {
               change: marketData.change ?? newData.change,
               change_percent: marketData.change_percent ?? newData.change_percent,
               timestamp: marketData.timestamp ?? newData.timestamp,
+              // Never carried over: a tick without the flag is current
+              stale: marketData.stale,
             })
 
             if (mode === 3 && marketData.depth) {

@@ -4,6 +4,7 @@ import type { QuotesData } from '@/api/trading'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/page-loader'
+import { StaleMark } from '@/components/ui/stale-mark'
 import { TableCell, TableHead, TableRow } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
 import { RULE } from './bookStyles'
@@ -232,7 +233,13 @@ export function MarketData({
       {quotes ? (
         <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-4 sm:gap-y-3">
           {[
-            ['LTP', formatCurrency(quotes.ltp)],
+            [
+              'LTP',
+              <span key="ltp">
+                {formatCurrency(quotes.ltp)}
+                <StaleMark stale={quotes.stale} />
+              </span>,
+            ],
             ['Bid', formatCurrency(quotes.bid)],
             ['Ask', formatCurrency(quotes.ask)],
             ['Prev Close', formatCurrency(quotes.prev_close)],
@@ -242,7 +249,7 @@ export function MarketData({
             ['Volume', quotes.volume.toLocaleString('en-IN')],
           ].map(([label, value]) => (
             <div
-              key={label}
+              key={String(label)}
               className="flex items-baseline justify-between gap-2 sm:flex-col sm:justify-start sm:gap-0.5"
             >
               <dt className="text-text-2 text-xs">{label}</dt>

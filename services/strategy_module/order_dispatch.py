@@ -480,6 +480,28 @@ def fetch_positions(
     return ok, response
 
 
+def fetch_tradebook(
+    mode: str, api_key: str, binding: BrokerBinding | None = None
+) -> tuple[bool, Any]:
+    """The trade book of the run's own pipe, as ``(ok, response)``; ``binding`` as for ``fetch_positions``."""
+    if mode == "sandbox":
+        from services.sandbox_service import sandbox_get_tradebook
+
+        ok, response, _status = sandbox_get_tradebook(api_key, {"apikey": api_key})
+        return ok, response
+
+    auth_token, broker, error = (
+        resolve_bound_auth(api_key, binding) if binding else resolve_live_auth(api_key)
+    )
+    if error:
+        return False, {"status": "error", "message": error}
+
+    from services.tradebook_service import get_tradebook_with_auth
+
+    ok, response, _status = get_tradebook_with_auth(auth_token, broker, None)
+    return ok, response
+
+
 def fetch_order_status(
     *,
     mode: str,

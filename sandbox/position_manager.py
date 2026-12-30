@@ -488,6 +488,10 @@ def settle_expired_position(position) -> bool:
         return False
     db_session.commit()
     tell_strategy_book(position, quantity, price)
+    # A strategy run holding it would keep the leg open: no order, so no fill reaches it.
+    from services.strategy_module import replay_end
+
+    replay_end.end_expired(position.user_id, symbol, position.exchange, position.product, float(price))
 
     logger.info(f"Expired position {symbol} settled for user {position.user_id}")
     _notify_position_feed_closed(position.user_id, symbol, position.exchange)

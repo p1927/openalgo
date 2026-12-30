@@ -8,6 +8,54 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: fills no longer depend on a pushed order update
+
+- **A running strategy now reads its working orders from the broker** every 15
+  seconds, so a fill or rejection that was never pushed (no update stream, a
+  dropped frame, a restart) still arms or releases the stop. An order whose
+  status cannot be read is reported as unconfirmed.
+
+### Strategy stops on a replay
+
+- **A stale replay price no longer fires a strategy's stop or target.** The
+  exit it raised could not fill; the next real price is judged instead.
+
+### Strategies: a cancel with no filled quantity
+
+- **A cancelled order whose broker states no filled quantity is no longer read as
+  unfilled.** The trade book and the position book must show what traded; until
+  they do, nothing is re-sent and a critical event says so.
+
+### Telegram: alerts that must arrive
+
+- **A needs-you or stop-exit alert is saved before it is sent and retried every
+  minute for a day.** It waited for some later alert to get through, was dropped
+  after an hour, and one being sent during a restart was lost.
+
+
+### Strategies: no new entry after Stop
+
+- **A stop or kill switch during a start now stops the remaining entries.** Legs
+  not yet sent are recorded as not sent.
+
+### Sandbox: a strategy run ends the legs expiry settled
+
+- **A Sandbox strategy run no longer stays open on a contract that expired**:
+  settlement ends the leg at the settlement price, with no order.
+
+### Closing one holding OpenAlgo cannot close
+
+- **A close of one position that finds nothing, while positions show it open,
+  now says so** and to close it in the broker's app (MTF, BTST and similar
+  holdings). It said no position was found.
+
+### Live strategies: order status with the analyzer on
+
+- **A Live strategy run reads its own orders at the broker while the analyzer is
+  on.** The read was refused with "API key required for sandbox mode", so fills
+  were not reconciled.
+
+
 ### Live Close All and stops: no double exits, no stripped hedge
 
 - **A second Close All no longer sends the same exits again** while positions
