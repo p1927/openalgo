@@ -183,6 +183,7 @@ _REFUSED_TOKEN_PHRASES = (
     "invalid session",
     "invalid access token",
     "invalid_authentication",
+    "could not authenticate",  # Fyers, code -16
 )
 #: HTTP statuses that refuse a token whatever the body says.
 _REFUSED_TOKEN_STATUSES = frozenset({401, 440})
@@ -210,6 +211,27 @@ def watch_for_refused_token() -> Iterator[list[str]]:
         yield refused
     finally:
         _watch.refused = previous
+        if previous is not None:  # an outer watch sees what an inner one saw
+            previous.extend(refused)
+
+
+@contextmanager
+def watch_for_unreadable_replies() -> Iterator[list[bytes]]:
+    """Fork (Trade D762): collect replies in this thread that cannot be a broker's book.
+
+    A 403, a 5xx, or a body that is not JSON. A caller that got nothing back
+    asks here whether "nothing" was the broker's answer.
+
+    Yields:
+        list[bytes]: The leading bytes of each such reply. Never log them.
+    """
+    previous = getattr(_watch, "unreadable", None)
+    unreadable: list[bytes] = []
+    _watch.unreadable = unreadable
+    try:
+        yield unreadable
+    finally:
+        _watch.unreadable = previous
 
 
 class _ReplayStream(httpx.SyncByteStream):
@@ -281,6 +303,15 @@ def _refused_token_reason(response: httpx.Response) -> str | None:
 
 def _note_refused_token(response: httpx.Response) -> None:
     """Response hook: record a token refusal for a watch in this thread."""
+    unreadable = getattr(_watch, "unreadable", None)
+    if unreadable is not None and response.status_code != 204:
+        body = _leading_body(response)
+        if body is not None and (
+            response.status_code == 403
+            or response.status_code >= 500
+            or not body.lstrip().startswith((b"{", b"["))
+        ):
+            unreadable.append(body)
     refused = getattr(_watch, "refused", None)
     if refused is None:
         return

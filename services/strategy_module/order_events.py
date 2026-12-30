@@ -508,13 +508,52 @@ def _exit_owner_still_held(
         return False
 
 
+def position_and_ledger(
+    row: Any, exchange: str, product: str, mode: str, api_key: str, binding: Any
+) -> tuple[float, int] | None:
+    """The position book's net of the row's contract, and what the open runs of this mode hold of it.
+
+    Both signed (long positive). None when the position book cannot be read.
+    """
+    from services.strategy_module import engine, state
+
+    ok, positions = engine.order_dispatch.fetch_positions(mode, api_key, binding)
+    if not ok:
+        return None
+    net = sum(
+        float(p["quantity"])
+        for p in positions["data"]
+        if (p.get("symbol"), p.get("exchange"), p.get("product")) == (row.symbol, exchange, product)
+    )
+    ledger = 0
+    # Every open run of this mode, as D690 subtracts the other holders: a sibling run's
+    # quantity must not stand in for what this order traded.
+    legs = [
+        leg
+        for open_run in [int(r.id) for r in store.list_open_runs() if r.mode == mode]
+        for leg in ((state.get_run_state(open_run) or {}).get("legs") or {}).values()
+    ]
+    for leg in legs:
+        if (leg.get("symbol"), leg.get("exchange")) != (row.symbol, exchange):
+            continue
+        filled = leg.get("entry_status") == "complete" or leg.get("entry_filled_qty")
+        sides = [leg] if leg.get("status") == "open" and filled else []
+        # A flip's outgoing side stays on the leg (no symbol or status of its own) until it is out.
+        if leg.get("superseded"):
+            sides.append(leg["superseded"])
+        for held in sides:
+            quantity = int(held.get("qty") or 0)
+            ledger += quantity if held.get("position") == "B" else -quantity
+    return net, ledger
+
+
 def _proven_fill(row: Any) -> int | None:
     """What a cancelled order with no stated filled quantity traded, or None when unproven.
 
     The order's trades in the trade book; with none, zero only when the position book equals what
     the open runs hold apart from this order (Trade D690).
     """
-    from services.strategy_module import engine, state
+    from services.strategy_module import engine
 
     try:
         run = store.get_run(row.run_id)
@@ -538,32 +577,10 @@ def _proven_fill(row: Any) -> int | None:
         if traded > 0:
             return min(int(traded), int(row.qty))
 
-        ok, positions = engine.order_dispatch.fetch_positions(mode, api_key, binding)
-        if not ok:
+        held = position_and_ledger(row, exchange, product, mode, api_key, binding)
+        if held is None:
             return None
-        net = sum(
-            float(p["quantity"])
-            for p in positions["data"]
-            if (p.get("symbol"), p.get("exchange"), p.get("product"))
-            == (row.symbol, exchange, product)
-        )
-        ledger = 0
-        # Every open run of this mode, as D690 subtracts the other holders: a sibling run's
-        # quantity must not stand in for what this order traded.
-        legs = [
-            leg
-            for open_run in [int(r.id) for r in store.list_open_runs() if r.mode == mode]
-            for leg in ((state.get_run_state(open_run) or {}).get("legs") or {}).values()
-        ]
-        for leg in legs:
-            for held in (leg, leg.get("superseded") or {}):
-                if (held.get("symbol"), held.get("exchange")) != (row.symbol, exchange):
-                    continue
-                filled = held.get("entry_status") == "complete" or held.get("entry_filled_qty")
-                if held.get("status") != "open" or not filled:
-                    continue
-                quantity = int(held.get("qty") or 0)
-                ledger += quantity if held.get("position") == "B" else -quantity
+        net, ledger = held
         # Equality, not "at least": a holding no run owns hides a fill, so it proves nothing.
         return 0 if net == ledger else None
     except Exception:
@@ -591,7 +608,8 @@ def _report_unknown_fill(
         (
             f"Order {order_id} ({action} {qty} {symbol}) was cancelled, but the broker states no "
             "filled quantity and the trade and position books do not show what traded. It is kept "
-            "as working and nothing is re-sent. Check it in the broker's app."
+            "as working and nothing is re-sent. Check the filled quantity of this order in the "
+            "broker's app, then press Resolve on it in the Orders tab."
         ),
         run_id=run_id,
         leg_id=leg_id,

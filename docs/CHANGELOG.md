@@ -38,6 +38,16 @@ fix, live in [docs/releases](releases/).
   a signal entry with a lost reply says the order may be at the broker, and a
   stop waiting on such an order says to Resolve it.
 
+### Strategies: settle a cancelled order by hand
+
+- **A too-high filled quantity is refused:** the position book must show what the strategies would
+  hold. If it shows more, settling needs you to say you hold the difference outside them.
+
+- **A cancelled order whose filled quantity the broker does not state** can now be
+  Resolved in the Orders tab: check the order in the broker's app and enter what
+  filled (0 to the order quantity). A figure the trade or position book
+  contradicts is refused. Nothing is sent by resolving.
+
 ### Strategies: Close leg says what really happened
 
 - **Closing the last open leg no longer reports the run stopped** while another
