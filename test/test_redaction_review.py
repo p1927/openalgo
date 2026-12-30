@@ -107,3 +107,60 @@ def test_redaction_of_a_large_body_is_fast():
     started = time.perf_counter()
     redact_text(text)
     assert time.perf_counter() - started < 5
+
+
+# D742: the residual gaps of the D741 review.
+@pytest.mark.parametrize("text", [
+    f'{{"api\\u005fkey": "{S}"}}',
+    f'{{\\"pass\\u0077ord\\": \\"{S}\\"}}',
+    f"password=abcdef,{S}",
+    f"DB_PASSWORD=ab,{S}&x=1",
+    f"curl -u user:{S} https://h/x",
+    f'curl -sS --user "user:my pass {S}" https://h',
+    f"curl -suuser:{S} https://h",
+    f"Command '['curl', '-u', 'user:{S}']' returned 22",
+    f"X-Auth: {S}",
+    f"X-Auth-Key: {S}",
+    f"{{'X-Auth': '{S}'}}",
+    f"[('x-auth', '{S}')]",
+])
+def test_residual_gap_is_masked(text):
+    out = redact_text(text)
+    assert S not in out, out
+    assert redact_text(out) == out
+
+
+def test_short_password_with_a_comma_is_masked_whole():
+    assert "cd" not in redact_text("password=ab,cd")
+
+
+@pytest.mark.parametrize("text", [
+    "Cookie: header missing",
+    "password: incorrect,try again",
+    "git log -u HEAD:src/app.py",
+    "docker run -u 1000:1000 img",
+    "curl -s https://h/x",
+    "x-auth: required",
+])
+def test_residual_gap_fix_keeps_text(text):
+    assert redact_text(text) == text
+
+
+def test_a_field_after_a_comma_stays():
+    assert "user=alice" in redact_text("password=hunter2x,user=alice")
+
+
+def test_flashed_error_text_is_redacted_before_it_reaches_the_cookie():
+    from flask import Flask, flash, message_flashed, session
+
+    from utils.logging import redact_flash
+
+    app = Flask(__name__)
+    app.secret_key = "test"
+    message_flashed.connect(redact_flash, app)
+    with app.test_request_context():
+        flash(f"Error reading file: api_key={S}", "error")
+        flash("Strategy file not found", "error")
+        flashed = session["_flashes"]
+    assert S not in str(flashed)
+    assert flashed[1] == ("error", "Strategy file not found")

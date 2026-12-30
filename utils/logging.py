@@ -11,6 +11,7 @@ from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 from typing import Optional
 
+from flask import session
 from werkzeug.wsgi import ClosingIterator
 
 from utils import real_threading as _real_threading
@@ -125,12 +126,28 @@ _BARE_VALUE = (
     r"|\b(?:mpin|totp|checksum))\s*=\s*)(?P<value>(?!\*\*\*|\[redacted\]|<redacted>)[^\s'\",;&{}\[\]()<>]{4,})"
 )
 _TUPLE_VALUE = (  # ('x-api-key', 'value'), a header list
-    r"(?P<prefix>[\"'][\w\-]*(?:api[_-]?key|secret|token|password|authorization|cookie)[\"']\s*,\s*b?"
+    r"(?P<prefix>[\"'][\w\-]*(?:api[_-]?key|secret|token|password|authorization|cookie|x-auth(?:-key)?)[\"']\s*,\s*b?"
     r"(?P<quote>[\"']))(?P<value>(?=[^\"'\r\n]*\d)[^\"'\r\n]{12,})(?=(?P=quote))"
 )
 _ENCODED_QUERY = (  # ...%3Fapi_key%3Dvalue%26...
     r"(?P<prefix>(?:%3F|%26|%23|[?&])(?:api[_-]?(?:key|secret)|access_token|auth_token|refresh_token|request_token"
     r"|client_secret|token|secret|password|auth_code|enctoken)%3D)(?P<value>(?:(?!%26|%23)[^\s&#'\"<>]){4,})"
+)
+#: A letter, digit, `_` or `-` written as a unicode escape, as a key name in raw JSON may be (D742).
+_NAME_ESCAPE = re.compile(r"\\+u00(2d|5f|3\d|4[1-9a-f]|5[0-9a]|6[1-9a-f]|7[0-9a])", re.IGNORECASE)
+_COMMA_CHAR = r"(?:(?!&[\w.\-%]*=)[^\s'\",;{}\[\]()<>])"
+_COMMA_VALUE = (  # password=ab,cd: a comma not followed by `name=` or a space belongs to the password
+    r"(?P<prefix>(?:password|passwd|passphrase)\s*[=:]\s*)(?P<value>(?!\*\*\*|\[redacted\]|<redacted>)"
+    + _COMMA_CHAR + r"+(?:,(?![\w.\-]*[=:])" + _COMMA_CHAR + r"+)+)"
+)
+_CURL_USER = (  # curl -u user:password, as typed or as an argv list
+    r"(?P<prefix>(?<=[\s'\"])(?:-[a-z]{0,6}u|--(?:proxy-)?user)(?:['\"]\s*,\s*|\s*=\s*|\s*)\\*(?P<quote>['\"])?"
+    r"[^\s:'\"\\]{1,128}:)(?!\*\*\*|\[redacted\]|<redacted>)(?P<value>(?(quote)(?:(?!(?P=quote))[^\r\n\\])+|[^\s'\"\\]+))"
+)
+_X_AUTH = (  # X-Auth: value, X-Auth-Key: value
+    r"(?P<prefix>(?<![a-z0-9])x[_-]auth(?:[_-]key)?(?:\\*[\"'])?\s*[:=]\s*(?:b(?=[\"']))?(?:\\*[\"'])?"
+    r"(?:(?:bearer|basic|token)\s+)?)(?P<value>(?!\*\*\*|\[redacted\]|<redacted>|(?:bearer|basic|token)\s)"
+    r"[^\s'\",;{}\[\]()<>\\]{4,})"
 )
 _ECHOED_KEY = (  # a provider quoting the key back: "detected your API key as X", "Invalid api key 'X'"
     r"(?P<prefix>\b(?:api[ _-]?(?:key|secret)|access[ _-]?token)(?:\s+(?:as|is|provided))?\s*:?\s+[\"']?)"
@@ -185,6 +202,17 @@ def _mask_value(match: re.Match) -> str:
     return match[0] if _is_prose(match, match["value"]) else match["prefix"] + "[REDACTED]"
 
 
+def _mask_comma(match: re.Match) -> str:
+    first = match["value"].split(",")[0].rstrip(".:!?").lower()
+    return match[0] if first in _STATUS_WORDS else match["prefix"] + "[REDACTED]"
+
+
+def _mask_curl(match: re.Match) -> str:
+    # Only on a curl command: `git log -u HEAD:path` and `docker run -u uid:gid` use the same flag.
+    near = match.string[max(0, match.start() - 500) : match.start()]
+    return match["prefix"] + "[REDACTED]" if "curl" in near.lower() else match[0]
+
+
 # Sensitive patterns to filter out.
 #
 # The patterns must match the forms the codebase actually emits, not just
@@ -216,6 +244,9 @@ SENSITIVE_PATTERNS = [
         r"(?!\[REDACTED\]|<redacted>)[^\s'\",;}\]\\]+",
         r"\1[REDACTED]",
     ),
+    (_CURL_USER, _mask_curl),
+    (_COMMA_VALUE, _mask_comma),
+    (_X_AUTH, _mask_value),
     (_QUOTED_VALUE, _mask_quoted),
     (_BARE_VALUE, _mask_value),
     (_TUPLE_VALUE, _mask_value),
@@ -361,7 +392,7 @@ def add_redactor(redactor: Callable[[str], str]) -> None:
 
 def redact_text(text: str) -> str:
     """Apply every sensitive pattern to a piece of text."""
-    text = redact_url_credentials(text)
+    text = redact_url_credentials(_NAME_ESCAPE.sub(lambda m: chr(int(m[1], 16)), text))
     for pattern, replacement in SENSITIVE_PATTERNS:
         text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
     for redactor in tuple(_EXTRA_REDACTORS):
@@ -371,6 +402,17 @@ def redact_text(text: str) -> str:
 
 #: The fields of a chat app's payload a person reads. Ids, tokens of buttons and URLs stay as they are.
 _OUTBOUND_TEXT_KEYS = frozenset({"text", "caption", "content", "description", "alt_txt"})
+
+
+def redact_flash(sender, message, category, **_extra) -> None:
+    """``flask.message_flashed``: a flashed message is stored in the session cookie, which
+    :func:`redact_error_response` does not see."""
+    flashed = session.get("_flashes")
+    if flashed and isinstance(message, str):
+        masked = redact_text(message)
+        if masked != message:
+            flashed[-1] = (category, masked)
+            session["_flashes"] = flashed
 
 
 def redact_outbound(payload):
