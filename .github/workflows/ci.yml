@@ -527,6 +527,7 @@ jobs:
             test/test_atomic_write.py \
             test/test_atomic_write_inplace_fallback.py \
             test/test_openscript_damaged_state.py \
+            test/test_empty_store_check.py \
             test/test_basket_require_analyze.py \
             test/test_bot_config_unread.py \
             test/test_broker_credentials.py \
