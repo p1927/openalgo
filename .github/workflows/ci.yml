@@ -516,6 +516,7 @@ jobs:
             test/test_option_chain_simulator_fastpath_partial.py \
             test/test_pending_order_expiry.py \
             test/test_pending_order_status.py \
+            test/test_pending_order_decision_race.py \
             test/test_portfolio_ledger_restx.py \
             test/test_portfolio_ledger_routes.py \
             test/test_portfolio_ledger_service.py \
