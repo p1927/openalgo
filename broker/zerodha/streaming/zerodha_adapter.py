@@ -579,6 +579,8 @@ class ZerodhaWebSocketAdapter(BaseBrokerWebSocketAdapter):
             fields["ltt"] = ltt
         if exchange_ts is not None:
             fields["exchange_timestamp"] = exchange_ts
+            # When the exchange saw this price (not when we received it): what a consumer judges staleness by.
+            fields["observed_at"] = exchange_ts
         return fields
 
     def _ltp_fanout_tick(self, transformed_tick: dict, symbol: str, data_exchange: str) -> dict:
@@ -590,8 +592,9 @@ class ZerodhaWebSocketAdapter(BaseBrokerWebSocketAdapter):
             "ltp": transformed_tick.get("ltp", 0),
             "timestamp": transformed_tick.get("timestamp", int(time.time() * 1000)),
         }
-        if "ltt" in transformed_tick:
-            ltp_tick["ltt"] = transformed_tick["ltt"]
+        for key in ("ltt", "observed_at"):
+            if key in transformed_tick:
+                ltp_tick[key] = transformed_tick[key]
         return ltp_tick
 
     def _transform_tick(self, tick: dict) -> dict | None:

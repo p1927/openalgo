@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Zerodha and Fyers streaming ticks state the exchange's time as `observed_at`
+
+A consumer can tell how old a price is from the exchange's own time, never from when it was received. A packet that
+carries none has no `observed_at`. Zerodha sends a time only in its full packet (Quote and Depth subscriptions, and the
+price copy made from them), not in LTP mode.
+
 ### Fixed: an order update that states no filled quantity no longer says 0
 
 - `order_update` messages (WebSocket and Socket.IO) leave `filled_quantity`, and a `pending_quantity` that

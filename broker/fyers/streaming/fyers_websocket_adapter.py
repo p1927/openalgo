@@ -1221,6 +1221,9 @@ class FyersWebSocketAdapter(BaseBrokerWebSocketAdapter):
                 "token": fyers_data.get("token", ""),
                 "timestamp": fyers_data.get("timestamp", int(time.time())),
             }
+            # Fyers' exchange feed time (epoch seconds): when the price was observed. Absent, or 0, stays absent.
+            if fyers_data.get("exchange_time"):
+                openalgo_data["observed_at"] = int(fyers_data["exchange_time"])
 
             # Add data based on mode
             if mode == 1:  # LTP
@@ -1249,7 +1252,9 @@ class FyersWebSocketAdapter(BaseBrokerWebSocketAdapter):
                     f"Mapped Quote data: ltp={ltp}, open={open_price}, high={high_price}, low={low_price}, close={close_price}"
                 )
 
-                # Return the already mapped data (no additional processing needed)
+                # Return the already mapped data, plus the observation time above
+                if "observed_at" in openalgo_data:
+                    return {**fyers_data, "observed_at": openalgo_data["observed_at"]}
                 return fyers_data
             elif mode == 3:  # Depth
                 openalgo_data.update(

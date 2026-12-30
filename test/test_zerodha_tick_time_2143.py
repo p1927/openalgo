@@ -133,6 +133,7 @@ def test_quote_tick_carries_trade_time_and_oi(adapter, parser):
     [quote] = _published(adapter, "_QUOTE")
     assert quote["ltt"] == LAST_TRADE_TIME * 1000
     assert quote["exchange_timestamp"] == EXCHANGE_TS * 1000
+    assert quote["observed_at"] == EXCHANGE_TS * 1000  # when the exchange saw the price
     assert quote["oi"] == OI
     assert "depth" not in quote
     # Nobody subscribed depth, so none is published.
@@ -149,6 +150,7 @@ def test_depth_and_ltp_fan_out_carry_trade_time(adapter, parser):
     assert depth["ltt"] == LAST_TRADE_TIME * 1000
     assert len(depth["depth"]["buy"]) == 5
     assert ltp["ltt"] == LAST_TRADE_TIME * 1000
+    assert ltp["observed_at"] == EXCHANGE_TS * 1000
     assert _published(adapter, "_QUOTE") == []
 
 
@@ -162,6 +164,7 @@ def test_packet_without_time_has_no_ltt(adapter, parser, packet):
     for _topic, data in adapter.published:
         assert "ltt" not in data
         assert "exchange_timestamp" not in data
+        assert "observed_at" not in data  # never the receive time
         # The receive time stays available as timestamp.
         assert data["timestamp"] > 0
 

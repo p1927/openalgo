@@ -547,3 +547,14 @@ def test_tbt_release_keeps_the_quote_a_5_level_depth_still_reads(tbt):
     tbt.send(_snapshot(SF_ID, SF, QUOTE_FIELDS, BASE))
     tbt.outer.unsubscribe(TBT_SYM, EXCH, 3)
     assert tbt.ad.get_latest_quote(EXCH, SYM) is not None
+
+
+@pytest.mark.parametrize("mode", [1, 2], ids=["ltp", "quote"])
+def test_a_tick_states_when_the_exchange_fed_it_and_never_the_receive_time(mode):
+    adapter = object.__new__(_Outer)
+    adapter.logger = get_logger("test_fyers_quote_feed")
+    tick = {"symbol": "NSE:SBIN", "ltp": 801.5}
+    timed = adapter._map_fyers_to_openalgo({**tick, "exchange_time": 1793170001}, mode)
+    assert timed["observed_at"] == 1793170001
+    for unknown in (tick, {**tick, "exchange_time": 0}):
+        assert "observed_at" not in adapter._map_fyers_to_openalgo(dict(unknown), mode)
