@@ -491,10 +491,10 @@ def check_kit_strategy(tree, strategy_part, block, report: Report) -> None:
         report.add("FAIL", f"INTERVAL = {found.get('INTERVAL')!r} is not one the kit runs.")
     if found.get("SIDES") not in (None, "long", "short", "both"):
         report.add("FAIL", 'SIDES must be "long", "short" or "both".')
-    if product == "CNC" and exchange in FNO:
-        report.add("FAIL", f"PRODUCT CNC is for NSE/BSE delivery; {exchange} uses NRML or MIS.")
+    if product == "CNC":
+        report.add("FAIL", "PRODUCT CNC is not supported: the kit cannot see delivery holdings.")
     if product == "NRML" and exchange in CASH:
-        report.add("FAIL", f"PRODUCT NRML is for F&O; {exchange} equity uses CNC or MIS.")
+        report.add("FAIL", f"PRODUCT NRML is for F&O; {exchange} equity uses MIS.")
     if exchange in INDICES and not custom:
         report.add(
             "FAIL",

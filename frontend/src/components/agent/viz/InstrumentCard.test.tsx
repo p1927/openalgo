@@ -40,6 +40,9 @@ const harness = vi.hoisted(() => ({
   charts: [] as Array<Record<string, unknown>>,
 }))
 
+const replay = vi.hoisted(() => ({ simNow: undefined as string | undefined }))
+vi.mock('@/hooks/useSimulatorStatus', () => ({ useReplaySimNow: () => replay.simNow }))
+
 vi.mock('@/hooks/useLiveQuote', () => ({
   useLiveQuote: () => ({
     data: harness.live.data,
@@ -165,9 +168,23 @@ beforeEach(() => {
   harness.live.isLive = false
   harness.marketOpen = false
   harness.charts.length = 0
+  replay.simNow = undefined
 })
 
 describe('InstrumentCard', () => {
+  it('does not call the market closed while a replay is running', () => {
+    replay.simNow = '2026-06-30T11:00:00+05:30'
+    render(
+      <InstrumentCard
+        spec={{ ...QUOTE_ONLY, as_of: '2026-06-30T11:00:00+05:30' }}
+        source="quotes_service"
+      />
+    )
+
+    expect(screen.queryByText(/Market closed/)).toBeNull()
+    expect(screen.getByText(/Not ticking/)).toBeInTheDocument()
+  })
+
   it('renders a card from the quote alone', () => {
     render(<InstrumentCard spec={QUOTE_ONLY} title="RELIANCE NSE" source="quotes_service" />)
 

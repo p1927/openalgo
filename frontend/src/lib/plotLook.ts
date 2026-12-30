@@ -224,13 +224,13 @@ const CRORE = 1e7
  * a tick is the whole number with Indian grouping.
  */
 export function lakhCroreTicks(
-  values: readonly number[],
+  values: readonly (number | null)[],
   count = 4
 ): Partial<PlotlyTypes.LayoutAxis> {
   let low = 0
   let high = 0
   for (const v of values) {
-    if (!Number.isFinite(v)) continue
+    if (v === null || !Number.isFinite(v)) continue
     if (v < low) low = v
     if (v > high) high = v
   }

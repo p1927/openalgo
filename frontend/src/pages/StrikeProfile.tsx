@@ -2,6 +2,7 @@ import { Check, ChevronsUpDown, Copy } from 'lucide-react'
 import type * as PlotlyTypes from 'plotly.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type StrikeProfileResponse, strikeProfileApi } from '@/api/strike-profile'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   AutoToggle,
   ChartMessage,
@@ -500,8 +501,8 @@ function ProfilePane({
                       const tip = [
                         `${formatStrike(strikes[i])} ${c.heading.dte} (${c.heading.date})`,
                         `Net ${label}: ${formatExposure(v, true)} Cr`,
-                        `Call ${label}: ${formatExposure(metric === 'gex' ? (cell?.ce_gex ?? 0) : (cell?.ce_dex ?? 0), true)} Cr, OI ${formatIndian(cell?.ce_oi ?? 0, 0)}`,
-                        `Put ${label}: ${formatExposure(metric === 'gex' ? (cell?.pe_gex ?? 0) : (cell?.pe_dex ?? 0), true)} Cr, OI ${formatIndian(cell?.pe_oi ?? 0, 0)}`,
+                        `Call ${label}: ${formatExposure(metric === 'gex' ? (cell?.ce_gex ?? 0) : (cell?.ce_dex ?? 0), true)} Cr, OI ${formatIndian(cell?.ce_oi, 0) || 'unknown'}`,
+                        `Put ${label}: ${formatExposure(metric === 'gex' ? (cell?.pe_gex ?? 0) : (cell?.pe_dex ?? 0), true)} Cr, OI ${formatIndian(cell?.pe_oi, 0) || 'unknown'}`,
                         cell?.unpriced ? 'Some open interest could not be priced' : '',
                       ]
                         .filter(Boolean)
@@ -888,6 +889,8 @@ export default function StrikeProfile() {
           {isLoading ? 'Loading...' : 'Refresh'}
         </Button>
       </ToolBand>
+
+      <DataWarnings warnings={data?.warnings} />
 
       {/* What was loaded, and what the figures are */}
       <div className={`flex flex-col gap-1 border-b border-line py-2 ${INSET} ${RULE}`}>

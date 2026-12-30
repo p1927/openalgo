@@ -50,15 +50,14 @@ def test_order_book_is_an_error_when_neither_half_answers(monkeypatch):
     assert order_api.get_order_book("token")["status"] == "error"
 
 
-def test_order_book_keeps_the_half_that_was_read(monkeypatch):
+def test_order_book_with_one_half_unread_is_an_error(monkeypatch):
+    """Fork (Trade): half a book hides resting orders."""
     _order_book_replies(
         monkeypatch,
         {"pending": EXPIRED, "completed": _book({"oms_order_id": "7"})},
     )
 
-    book = order_api.get_order_book("token")
-
-    assert book == {"status": "success", "data": {"orders": [{"oms_order_id": "7"}]}}
+    assert order_api.get_order_book("token")["status"] == "error"
 
 
 def test_an_empty_order_book_is_still_a_success(monkeypatch):

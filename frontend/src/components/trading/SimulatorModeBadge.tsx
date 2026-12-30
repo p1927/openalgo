@@ -1,4 +1,4 @@
-import { useSimulatorStatus } from '@/hooks/useSimulatorStatus'
+import { formatSimNow, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
 import { useBrokerStore } from '@/stores/brokerStore'
 
 /** LIVE / REPLAY badge for the stock_simulator broker, sharing the same
@@ -44,6 +44,10 @@ export function SimulatorModeBadge() {
     )
   }
 
+  // An explicit replay names its day on the clock, not at the top level.
+  const day = status.replay_date ?? status.clock?.replay_date
+  const time = /^\d{4}-\d{2}-\d{2} (\d{2}:\d{2})/.exec(formatSimNow(status.clock?.sim_now))?.[1]
+
   const title =
     status.reason === 'market_closed_fallback'
       ? 'Market is closed — showing the most recently recorded day'
@@ -55,7 +59,13 @@ export function SimulatorModeBadge() {
       className="flex items-center gap-1.5 rounded border border-amber-600/40 bg-amber-600/10 px-2 py-0.5 text-xs font-medium text-amber-500"
     >
       <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-      REPLAY{status.replay_date ? ` — ${status.replay_date}` : ''}
+      REPLAY
+      {day ? (
+        <span className="hidden xl:inline">
+          — {day}
+          {time ? ` ${time}` : ''}
+        </span>
+      ) : null}
     </span>
   )
 }

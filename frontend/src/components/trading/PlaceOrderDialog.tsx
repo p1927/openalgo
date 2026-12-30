@@ -269,6 +269,8 @@ export interface PlaceOrderDialogProps {
    * open unseen and take focus. Null or absent means body, as before.
    */
   container?: HTMLElement | null
+  /** The ticket was opened to close `quantity` of a holding, on the `action` side. */
+  closes?: boolean
   onSuccess?: (orderId: string) => void
   onError?: (error: string) => void
 }
@@ -335,6 +337,7 @@ export function PlaceOrderDialog({
   strategy = 'OptionChain',
   place,
   container,
+  closes = false,
   onSuccess,
   onError,
 }: PlaceOrderDialogProps) {
@@ -595,11 +598,18 @@ export function PlaceOrderDialog({
           }
         }
         // Note: orderid is at root level, not in data field
-        return (await tradingApi.placeOrder({
-          apikey: apiKey as string,
-          strategy,
-          ...order,
-        })) as { status: string; mode?: string; message?: string; orderid?: string }
+        const body = { apikey: apiKey as string, strategy, ...order }
+        // A ticket turned to the other side, or raised past the holding, no longer only closes.
+        const stillCloses =
+          closes && order.action === initialAction && order.quantity <= (initialQuantity ?? 0)
+        return (await (stillCloses
+          ? tradingApi.placeOrder(body, true)
+          : tradingApi.placeOrder(body))) as {
+          status: string
+          mode?: string
+          message?: string
+          orderid?: string
+        }
       },
       'Order placement failed',
       report

@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from services.flow_openalgo_client import FlowOpenAlgoClient, get_flow_client
+from services.risk.models import is_price
 from utils.env_config import env_int
 from utils.logging import get_logger
 
@@ -51,6 +52,8 @@ class PriceAlert:
     expiration: str = "none"
     # Fork (Trade D763): the last quote failure said aloud, so it is said once, not every poll.
     failure: str = ""
+    # Fork (Trade): re-registered after a restart and not priced yet.
+    restored: bool = False
 
 
 class FlowPriceMonitor:
@@ -135,6 +138,7 @@ class FlowPriceMonitor:
         api_key: str | None = None,
         trigger: str = "once",
         expiration: str = "none",
+        restored: bool = False,
     ) -> bool:
         """Add a price alert for a workflow"""
         condition = self.normalize_condition(condition)
@@ -150,6 +154,7 @@ class FlowPriceMonitor:
             api_key=api_key,
             trigger=str(trigger or "once").strip().lower(),
             expiration=str(expiration or "none").strip().lower(),
+            restored=restored,
         )
 
         with self._alerts_lock:
@@ -309,12 +314,15 @@ class FlowPriceMonitor:
                 return
             alert.failure = ""
 
-            data = result.get("data", {})
-            current_price = float(data.get("ltp", 0) if data else 0)
-
-            # An old price (Trade D671, a replay with no print) is not a level reached.
-            if current_price <= 0 or data.get("stale"):
+            data = result.get("data") or {}
+            # Fork (Trade): NaN passed a "<= 0" test and then read as outside every channel.
+            if not is_price(data.get("ltp")) or data.get("stale"):
                 return
+            current_price = float(data["ltp"])
+
+            if alert.restored:
+                alert.restored = False
+                self._say_if_passed(alert, current_price)
 
             condition_met = self._evaluate_condition(alert, current_price)
 
@@ -330,6 +338,7 @@ class FlowPriceMonitor:
                     f"(price: {current_price}, target: {alert.target_price})"
                 )
 
+                before = alert.last_price
                 if alert.trigger == "every_time":
                     # Keep watching; record the price so an edge-triggered
                     # crossing needs a fresh cross rather than re-firing.
@@ -340,12 +349,59 @@ class FlowPriceMonitor:
                 # worker and lost: submit() usually keeps the GIL, so the alert
                 # was gone before the pool thread read it and the run was
                 # dropped as "no longer registered".
-                self._trigger_workflow(alert, current_price)
+                self._trigger_workflow(alert, current_price, before)
             else:
                 alert.last_price = current_price
 
         except Exception as e:
             logger.exception(f"Error checking price for {alert.symbol}: {e}")
+
+    def _say_if_passed(self, alert: PriceAlert, price: float) -> None:
+        """Fork (Trade): an every-time change alert sends nothing on its first tick, so a level
+        passed while the server was down is not acted on. Say so; the order stays the trader's."""
+        condition = self.normalize_condition(alert.condition)
+        lower = alert.price_lower or alert.target_price
+        upper = alert.price_upper or alert.target_price
+        passed = {
+            "crossing_up": price > alert.target_price,
+            "crossing_down": price < alert.target_price,
+            "entering_channel": lower <= price <= upper,
+            "exiting_channel": price < lower or price > upper,
+        }.get(condition)
+        if alert.trigger != "every_time" or not passed:
+            return
+        text = (
+            f"Workflow {alert.workflow_id}: {alert.symbol} is at {price}, already past its "
+            f"{condition.replace('_', ' ')} level. If that happened while the server was down, "
+            "the workflow did not run and will not until the price crosses again. Check the "
+            "position and act yourself if needed."
+        )
+        logger.warning(text)
+        try:
+            from database.auth_db import verify_api_key
+            from events.agent_events import NeedsYouEvent
+            from utils.event_bus import bus
+
+            bus.publish(
+                NeedsYouEvent(
+                    username=verify_api_key(alert.api_key),
+                    bot="OpenAlgo",
+                    kind="engine",
+                    origin="engine",
+                    subject="A Flow price alert may have missed its level",
+                    text=text,
+                )
+            )
+        except Exception:
+            logger.exception("The alert channels were not told: %s", text)
+
+    @staticmethod
+    def _edge(alert: PriceAlert, met: bool, was: bool) -> bool:
+        """Fork (Trade): an every-time crossing, entering or exiting alert fires on the change,
+        not on every poll while the price sits there. A first tick is no change."""
+        if alert.trigger != "every_time":
+            return met
+        return met and not was and alert.last_price is not None
 
     def _evaluate_condition(self, alert: PriceAlert, current_price: float) -> bool:
         """Evaluate if the price condition is met"""
@@ -362,27 +418,41 @@ class FlowPriceMonitor:
             return current_price < target
 
         elif condition == "crossing":
-            return abs(current_price - target) <= tolerance
+            met = abs(current_price - target) <= tolerance
+            was = last_price is not None and abs(last_price - target) <= last_price * 0.001
+            return self._edge(alert, met, was)
 
         elif condition == "crossing_up":
             if last_price is None:
-                return current_price > target
+                # Fork (Trade): an every-time alert has crossed nothing on its first tick, so a
+                # restart or re-activation beyond the level sends nothing.
+                return alert.trigger != "every_time" and current_price > target
             return last_price <= target and current_price > target
 
         elif condition == "crossing_down":
             if last_price is None:
-                return current_price < target
+                # Fork (Trade): an every-time alert has crossed nothing on its first tick, so a
+                # restart or re-activation beyond the level sends nothing.
+                return alert.trigger != "every_time" and current_price < target
             return last_price >= target and current_price < target
 
         elif condition in ["entering_channel", "inside_channel"]:
             lower = alert.price_lower or target
             upper = alert.price_upper or target
-            return lower <= current_price <= upper
+            met = lower <= current_price <= upper
+            if condition == "inside_channel":
+                return met
+            was = last_price is not None and lower <= last_price <= upper
+            return self._edge(alert, met, was)
 
         elif condition in ["exiting_channel", "outside_channel"]:
             lower = alert.price_lower or target
             upper = alert.price_upper or target
-            return current_price < lower or current_price > upper
+            met = current_price < lower or current_price > upper
+            if condition == "outside_channel":
+                return met
+            was = last_price is not None and not lower <= last_price <= upper
+            return self._edge(alert, met, was)
 
         elif condition == "moving_up":
             if last_price is None:
@@ -414,7 +484,9 @@ class FlowPriceMonitor:
         )
         return False
 
-    def _trigger_workflow(self, alert: PriceAlert, trigger_price: float):
+    def _trigger_workflow(
+        self, alert: PriceAlert, trigger_price: float, price_before: float | None = None
+    ):
         """Queue one execution for this alert, at most one at a time.
 
         Coalesced deliberately. The pool's queue is unbounded, so an every_time
@@ -478,6 +550,9 @@ class FlowPriceMonitor:
                 # `already_running` means this event never reached the graph.
                 # Anything else did run, whatever the broker made of it.
                 executed = not result.get("already_running")
+                if not executed and not one_shot:
+                    # Nothing was sent: the change is still to be acted on at the next poll.
+                    alert.last_price = price_before
 
             except Exception as e:
                 logger.exception(f"Failed to execute workflow {workflow_id}: {e}")
@@ -549,13 +624,11 @@ class FlowPriceMonitor:
 
             deactivate_workflow(workflow_id)
             logger.info(
-                f"One-shot price alert for workflow {workflow_id} consumed; "
-                "workflow deactivated."
+                f"One-shot price alert for workflow {workflow_id} consumed; workflow deactivated."
             )
         except Exception:
             logger.exception(
-                f"Could not deactivate workflow {workflow_id} after its one-shot "
-                "price alert fired"
+                f"Could not deactivate workflow {workflow_id} after its one-shot price alert fired"
             )
 
     @staticmethod
@@ -668,6 +741,7 @@ def restore_price_alerts() -> int:
                 api_key=api_key,
                 trigger=data.get("trigger", "once"),
                 expiration=data.get("expiration", "none"),
+                restored=True,
             )
             restored += 1
         except (TypeError, ValueError) as e:
@@ -681,6 +755,7 @@ def restore_price_alerts() -> int:
 
 # Singleton instance
 flow_price_monitor = FlowPriceMonitor()
+
 
 # Release the poll thread and the worker pool on the way out. Without this the
 # monitor's file descriptors were held until the process was killed.

@@ -10,8 +10,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from services.oi_tracker_service import _get_nearest_futures_price
-from services.oi_units import contract_expiry, oi_unit, oi_units
-from services.option_chain_service import _forward_from_chain, get_option_chain, priced_ltp
+from services.oi_units import contract_expiry, oi_unit, oi_units, side_oi
+from services.option_chain_service import (
+    _forward_from_chain,
+    chain_warnings,
+    get_option_chain,
+    priced_ltp,
+)
 from services.option_greeks_service import calculate_greeks
 from utils.logging import get_logger
 
@@ -85,23 +90,26 @@ def get_gex_data(
             ce = item.get("ce")
             pe = item.get("pe")
 
-            ce_oi = 0
-            pe_oi = 0
+            ce_oi = ce.get("oi") if ce else 0
+            pe_oi = pe.get("oi") if pe else 0
             ce_gex: float = 0
             pe_gex: float = 0
             ce_gamma = 0
             pe_gamma = 0
             current_lotsize = 1
+            ce_oi_unpriced = pe_oi_unpriced = False
 
             # Process CE
             if ce and ce.get("symbol"):
-                ce_oi = ce.get("oi", 0) or 0
                 ce_ltp = priced_ltp(ce)
+                # open interest with no current price has an exposure nobody can work out, not zero
+                if ce_oi and not ce_ltp > 0:
+                    ce_oi_unpriced = True
                 current_lotsize = ce.get("lotsize", 1) or 1
                 if lot_size is None:
                     lot_size = current_lotsize
 
-                if ce_ltp > 0 and ce_oi > 0:
+                if ce_ltp > 0 and ce_oi:
                     try:
                         ok, greeks_resp, _ = calculate_greeks(
                             option_symbol=ce["symbol"],
@@ -124,13 +132,15 @@ def get_gex_data(
 
             # Process PE
             if pe and pe.get("symbol"):
-                pe_oi = pe.get("oi", 0) or 0
                 pe_ltp = priced_ltp(pe)
+                # open interest with no current price has an exposure nobody can work out, not zero
+                if pe_oi and not pe_ltp > 0:
+                    pe_oi_unpriced = True
                 current_lotsize = pe.get("lotsize", 1) or 1
                 if lot_size is None:
                     lot_size = current_lotsize
 
-                if pe_ltp > 0 and pe_oi > 0:
+                if pe_ltp > 0 and pe_oi:
                     try:
                         ok, greeks_resp, _ = calculate_greeks(
                             option_symbol=pe["symbol"],
@@ -151,7 +161,10 @@ def get_gex_data(
                     except Exception as e:
                         logger.warning(f"Failed to calculate greeks for PE {pe.get('symbol')}: {e}")
 
-            net_gex = ce_gex - pe_gex
+            # Exposure with unknown open interest is unknown, and so is a net missing a side.
+            ce_gex = None if ce_oi is None or ce_oi_unpriced else round(ce_gex, 2)
+            pe_gex = None if pe_oi is None or pe_oi_unpriced else round(pe_gex, 2)
+            net_gex = None if ce_gex is None or pe_gex is None else round(ce_gex - pe_gex, 2)
 
             gex_chain.append(
                 {
@@ -160,9 +173,9 @@ def get_gex_data(
                     "pe_oi": pe_oi,
                     "ce_gamma": round(ce_gamma, 6),
                     "pe_gamma": round(pe_gamma, 6),
-                    "ce_gex": round(ce_gex, 2),
-                    "pe_gex": round(pe_gex, 2),
-                    "net_gex": round(net_gex, 2),
+                    "ce_gex": ce_gex,
+                    "pe_gex": pe_gex,
+                    "net_gex": net_gex,
                 }
             )
 
@@ -174,13 +187,25 @@ def get_gex_data(
             api_key=api_key,
         )
 
-        # Compute totals
-        total_ce_oi = sum(item["ce_oi"] for item in gex_chain)
-        total_pe_oi = sum(item["pe_oi"] for item in gex_chain)
-        total_ce_gex = sum(item["ce_gex"] for item in gex_chain)
-        total_pe_gex = sum(item["pe_gex"] for item in gex_chain)
-        total_net_gex = sum(item["net_gex"] for item in gex_chain)
-        pcr_oi = round(total_pe_oi / total_ce_oi, 2) if total_ce_oi > 0 else None
+        # Compute totals over the legs that have a figure; missing_oi_legs says how many have none
+        total_ce_oi = side_oi(item.get("ce") for item in full_chain)
+        total_pe_oi = side_oi(item.get("pe") for item in full_chain)
+        missing_oi_legs = sum(item[key] is None for item in gex_chain for key in ("ce_oi", "pe_oi"))
+
+        def _sum_known(key: str) -> float | None:
+            known = [item[key] for item in gex_chain if item[key] is not None]
+            return round(sum(known), 2) if known else None
+
+        total_ce_gex = _sum_known("ce_gex")
+        total_pe_gex = _sum_known("pe_gex")
+        total_net_gex = (
+            None
+            if total_ce_gex is None or total_pe_gex is None
+            else round(total_ce_gex - total_pe_gex, 2)
+        )
+        pcr_oi = (
+            round(total_pe_oi / total_ce_oi, 2) if total_ce_oi and total_pe_oi is not None else None
+        )
 
         return (
             True,
@@ -196,10 +221,12 @@ def get_gex_data(
                 "pcr_oi": pcr_oi,
                 "total_ce_oi": total_ce_oi,
                 "total_pe_oi": total_pe_oi,
-                "total_ce_gex": round(total_ce_gex, 2),
-                "total_pe_gex": round(total_pe_gex, 2),
-                "total_net_gex": round(total_net_gex, 2),
+                "missing_oi_legs": missing_oi_legs,
+                "total_ce_gex": total_ce_gex,
+                "total_pe_gex": total_pe_gex,
+                "total_net_gex": total_net_gex,
                 "chain": gex_chain,
+                **chain_warnings(chain_response),
             },
             200,
         )

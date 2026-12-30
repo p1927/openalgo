@@ -191,47 +191,42 @@ def get_order_book(auth):
             transformed_orders = []
             for order in response_data.get("d") or []:
                 # logger.debug(f"[DEBUG] get_order_book - Processing order: {order}")
-                try:
-                    sym = order.get("sym", {}) or {}
-                    exchange = sym_exchange(sym)
-                    symbol_id = sym_id(sym) or order.get("symId", "")
+                sym = order.get("sym", {}) or {}
+                exchange = sym_exchange(sym)
+                symbol_id = sym_id(sym) or order.get("symId", "")
 
-                    # Get OpenAlgo symbol using the broker symbol id and exchange
-                    openalgo_symbol = get_oa_symbol(symbol_id, exchange)
-                    if not openalgo_symbol:
-                        # Fallback to the broker symbol if the lookup misses
-                        openalgo_symbol = sym_trading_symbol(sym) or sym_base_symbol(sym)
+                # Get OpenAlgo symbol using the broker symbol id and exchange
+                openalgo_symbol = get_oa_symbol(symbol_id, exchange)
+                if not openalgo_symbol:
+                    # Fallback to the broker symbol if the lookup misses
+                    openalgo_symbol = sym_trading_symbol(sym) or sym_base_symbol(sym)
 
-                    transformed_order = {
-                        "stat": "Ok",  # OpenAlgo expects 'stat' field
-                        "data": {
-                            "tradingsymbol": openalgo_symbol,
-                            "exchange": exchange,
-                            "token": order.get("symId", symbol_id),
-                            "exch": exchange,
-                            "quantity": order.get("qty", 0),
-                            "side": order.get("side", ""),
-                            "type": order.get("type", ""),
-                            "product": order.get("product", ""),
-                            "order_id": order.get("orderId", ""),
-                            "order_time": order.get("orderTime", ""),
-                            "status": order.get("status", ""),
-                            "avg_price": order.get("avgPrice", 0),
-                            "limit_price": order.get("limitPrice", 0),
-                            "trigger_price": order.get("trigPrice", 0),
-                            "fill_quantity": order.get("fillQty"),
-                            "pending_quantity": order.get("pendingQty", 0),
-                            "validity": order.get("validity", ""),
-                            "valid_till": order.get("validTill", ""),
-                            "reason": order.get("reason", ""),
-                        },
-                    }
-                    # logger.debug(f"[DEBUG] get_order_book - Transformed order: {transformed_order}")
-                    transformed_orders.append(transformed_order)
-                except Exception as e:
-                    logger.error(f"get_order_book - Could not transform order: {str(e)}")
-                    logger.error(f"get_order_book - Order data: {order}")
-                    continue
+                transformed_order = {
+                    "stat": "Ok",  # OpenAlgo expects 'stat' field
+                    "data": {
+                        "tradingsymbol": openalgo_symbol,
+                        "exchange": exchange,
+                        "token": order.get("symId", symbol_id),
+                        "exch": exchange,
+                        "quantity": order.get("qty", 0),
+                        "side": order.get("side", ""),
+                        "type": order.get("type", ""),
+                        "product": order.get("product", ""),
+                        "order_id": order.get("orderId", ""),
+                        "order_time": order.get("orderTime", ""),
+                        "status": order.get("status", ""),
+                        "avg_price": order.get("avgPrice", 0),
+                        "limit_price": order.get("limitPrice", 0),
+                        "trigger_price": order.get("trigPrice", 0),
+                        "fill_quantity": order.get("fillQty"),
+                        "pending_quantity": order.get("pendingQty", 0),
+                        "validity": order.get("validity", ""),
+                        "valid_till": order.get("validTill", ""),
+                        "reason": order.get("reason", ""),
+                    },
+                }
+                # logger.debug(f"[DEBUG] get_order_book - Transformed order: {transformed_order}")
+                transformed_orders.append(transformed_order)
 
             return {"stat": "Ok", "data": transformed_orders}
         elif response_data.get("s") == "no-data":
@@ -311,57 +306,51 @@ def get_trade_book(auth):
         # Transform trades directly to OpenAlgo format
         transformed_trades = []
         for trade in trades_data:
+            # Get symbol details
+            symbol = trade.get("sym", {}) or {}
+            exchange = sym_exchange(symbol)
+
+            # Get OpenAlgo symbol
+            openalgo_symbol = None
             try:
-                # Get symbol details
-                symbol = trade.get("sym", {}) or {}
-                exchange = sym_exchange(symbol)
+                openalgo_symbol = get_oa_symbol(
+                    sym_id(symbol) or trade.get("symId", ""), exchange
+                )
+            except Exception as e:
+                logger.warning(f"get_trade_book - Symbol lookup failed: {str(e)}")
 
-                # Get OpenAlgo symbol
-                openalgo_symbol = None
-                try:
-                    openalgo_symbol = get_oa_symbol(
-                        sym_id(symbol) or trade.get("symId", ""), exchange
-                    )
-                except Exception as e:
-                    logger.warning(f"get_trade_book - Symbol lookup failed: {str(e)}")
+            # Map product type
+            product = reverse_map_product_type(trade.get("product", "")) or "NRML"
 
-                # Map product type
-                product = reverse_map_product_type(trade.get("product", "")) or "NRML"
+            # Map side to action
+            side = trade.get("side", "").lower()
+            action = "BUY" if side == "buy" else "SELL"
 
-                # Map side to action
-                side = trade.get("side", "").lower()
-                action = "BUY" if side == "buy" else "SELL"
+            # Create transformed trade - match OpenAlgo format exactly
+            # Determine the symbol to use (OpenAlgo symbol if available)
+            final_symbol = ""
+            if openalgo_symbol:
+                final_symbol = openalgo_symbol
+            else:
+                # Fallback to exchange symbol if OpenAlgo symbol isn't available
+                final_symbol = sym_base_symbol(symbol) or sym_trading_symbol(symbol)
 
-                # Create transformed trade - match OpenAlgo format exactly
-                # Determine the symbol to use (OpenAlgo symbol if available)
-                final_symbol = ""
-                if openalgo_symbol:
-                    final_symbol = openalgo_symbol
-                else:
-                    # Fallback to exchange symbol if OpenAlgo symbol isn't available
-                    final_symbol = sym_base_symbol(symbol) or sym_trading_symbol(symbol)
+            transformed_trade = {
+                "action": action,
+                "average_price": float(trade.get("fillPrice", 0.0)),
+                "exchange": str(exchange).upper(),
+                "orderid": str(trade.get("orderId", "")),
+                "product": product,
+                "quantity": int(trade.get("fillQty", 0)),
+                "symbol": final_symbol,  # Using OpenAlgo symbol here
+                "timestamp": trade.get("time", ""),
+                "trade_value": float(trade.get("fillValue", 0.0)),
+            }
 
-                transformed_trade = {
-                    "action": action,
-                    "average_price": float(trade.get("fillPrice", 0.0)),
-                    "exchange": str(exchange).upper(),
-                    "orderid": str(trade.get("orderId", "")),
-                    "product": product,
-                    "quantity": int(trade.get("fillQty", 0)),
-                    "symbol": final_symbol,  # Using OpenAlgo symbol here
-                    "timestamp": trade.get("time", ""),
-                    "trade_value": float(trade.get("fillValue", 0.0)),
-                }
+            # Exchange order ID is removed as per requirements
 
-                # Exchange order ID is removed as per requirements
-
-                transformed_trades.append(transformed_trade)
-                logger.debug(f"get_trade_book - Transformed trade: {transformed_trade['orderid']}")
-
-            except KeyError as e:
-                logger.error(f"get_trade_book - Missing field in trade: {str(e)}")
-                logger.error(f"get_trade_book - Trade data: {trade}")
-                continue
+            transformed_trades.append(transformed_trade)
+            logger.debug(f"get_trade_book - Transformed trade: {transformed_trade['orderid']}")
 
         # Return ONLY the array of trades - service layer will add the wrapper
         logger.debug(f"get_trade_book - Returning {len(transformed_trades)} raw trades")
@@ -370,8 +359,8 @@ def get_trade_book(auth):
     except Exception as e:
         error_msg = f"Error fetching trade book: {str(e)}"
         logger.exception(error_msg)
-        # Return empty array - service layer will handle error formatting
-        return []
+        # Fork (Trade): an empty array here read as "no trades"
+        return {"status": "error", "data": [], "message": error_msg}
 
 
 def get_positions(auth, strict=False):
@@ -491,7 +480,10 @@ def get_positions(auth, strict=False):
                         "exchange": exchange,
                         "product": mapped_product,
                         "quantity": net_qty,
-                        "average_price": str(round(float(position.get("netAvgPrice", 0.0)), 2)),
+                        # A closed row may state no price; an open one must.
+                        "average_price": str(round(float(
+                            position.get("netAvgPrice", 0.0) if net_qty != 0 else 0.0
+                        ), 2)),
                     }
 
                     logger.debug(f"Position transformed: {tradingsymbol} → {openalgo_symbol}")
@@ -501,12 +493,11 @@ def get_positions(auth, strict=False):
 
                 except Exception as e:
                     logger.error(f"Error transforming position: {str(e)}", exc_info=True)
-                    if strict:
-                        return {
-                            "status": "error",
-                            "message": f"A position row could not be read: {e}",
-                        }
-                    continue
+                    # Fork (Trade): a book short of a row is not the book.
+                    return {
+                        "status": "error",
+                        "message": f"A position row could not be read: {e}",
+                    }
 
             # Return in OpenAlgo format - same pattern as orderbook and tradebook
             return {"status": "success", "data": positions_list}

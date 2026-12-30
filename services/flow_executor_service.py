@@ -36,13 +36,20 @@ from services.flow_node_contracts import (
     select_expiry,
 )
 from services.flow_openalgo_client import FlowOpenAlgoClient, get_flow_client
-from services.flow_protective_stops import _is_stop, note_entry, run_later_stops, stop_guard
+from services.flow_protective_stops import (
+    _is_stop,
+    note_entry,
+    run_later_stops,
+    stop_guard,
+    tell_owner_unprotected,
+)
 from services.flow_queued_legs import (
     ShortHold,
     is_queued,
     queue_held_shorts,
     queue_later_entries,
 )
+from services.risk.models import is_price
 from utils import real_threading as _real_threading
 from utils.constants import (
     CRYPTO_EXCHANGES,
@@ -198,9 +205,7 @@ def resolve_option_exchanges(underlying: str, declared: str = "") -> tuple[str, 
     name = (underlying or "").strip().upper()
     if name in OPTION_UNDERLYING_EXCHANGES:
         return OPTION_UNDERLYING_EXCHANGES[name]
-    return DECLARED_OPTION_EXCHANGES.get(
-        (declared or "").strip().upper(), DEFAULT_OPTION_EXCHANGES
-    )
+    return DECLARED_OPTION_EXCHANGES.get((declared or "").strip().upper(), DEFAULT_OPTION_EXCHANGES)
 
 
 def symbol_prefix_filter(column, prefix: str):
@@ -215,6 +220,7 @@ def symbol_prefix_filter(column, prefix: str):
     """
     return and_(column >= prefix, column < prefix[:-1] + chr(ord(prefix[-1]) + 1))
 
+
 # Execution locks to prevent concurrent execution of the same workflow.
 #
 # WeakValueDictionary, not a plain dict: an entry disappears once no caller
@@ -227,9 +233,7 @@ def symbol_prefix_filter(column, prefix: str):
 # twice concurrently - placing every order in it twice. Weak references cannot
 # do that: while any caller holds the lock, it holds a strong reference, so the
 # entry is guaranteed to survive and every caller sees the same object.
-_workflow_locks: "weakref.WeakValueDictionary[int, threading.Lock]" = (
-    weakref.WeakValueDictionary()
-)
+_workflow_locks: "weakref.WeakValueDictionary[int, threading.Lock]" = weakref.WeakValueDictionary()
 _locks_mutex = threading.Lock()
 
 
@@ -252,8 +256,12 @@ _workflow_subscription_version = 0
 
 
 def record_workflow_subscription(
-    workflow_id: int | None, symbol: str, exchange: str, mode: str,
-    username: str | None = None, broker: str | None = None,
+    workflow_id: int | None,
+    symbol: str,
+    exchange: str,
+    mode: str,
+    username: str | None = None,
+    broker: str | None = None,
 ) -> None:
     """Remember a subscription so it can be released with the workflow."""
     if workflow_id is None:
@@ -268,7 +276,8 @@ def record_workflow_subscription(
         )
         if username:
             _workflow_subscription_owners.setdefault(workflow_id, {})[entry] = (
-                username, broker or "unknown"
+                username,
+                broker or "unknown",
             )
 
 
@@ -826,9 +835,13 @@ class NodeExecutor:
 
         _, embedded_expiry = parse_underlying_symbol(underlying)
         has_explicit_expiry = bool(expiry_date)
-        needs_expiry = node_type == "syntheticFuture" or has_explicit_expiry or embedded_expiry is None
+        needs_expiry = (
+            node_type == "syntheticFuture" or has_explicit_expiry or embedded_expiry is None
+        )
         if needs_expiry and not _EXPIRY_DATE_PATTERN.fullmatch(expiry_date.upper()):
-            message = f"{node_type} needs a resolved expiryDate in DDMMMYY format before it can run."
+            message = (
+                f"{node_type} needs a resolved expiryDate in DDMMMYY format before it can run."
+            )
             self.log(message, "error")
             return {"status": "error", "message": message}
         return None
@@ -863,6 +876,25 @@ class NodeExecutor:
             except (ValueError, TypeError):
                 return default
         return float(value)
+
+    def guard_number(self, node_data: dict, key: str, default: float | None = None) -> float | None:
+        """Fork (Trade): a condition node's level or limit. ``default`` when left
+        blank; None when it is set and does not come to a finite number. ``get_float``
+        would answer the default for that, and a guard would pass on a figure of 0."""
+        value = node_data.get(key)
+        if value is None or value == "":
+            return default
+        try:
+            number = float(self.context.interpolate(value) if isinstance(value, str) else value)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
+
+    def unread(self, label: str, what: str) -> dict:
+        """Fork (Trade): a value that was not read takes neither branch."""
+        message = f"{what} could not be read, so nothing was decided"
+        self.log(f"{label} aborted: {message}", "error")
+        return {"status": "error", "condition": False, "message": message}
 
     def runtime_order_error(self, label: str, error: ValueError) -> dict:
         """Return one consistent fail-closed result for an unusable order value."""
@@ -920,9 +952,7 @@ class NodeExecutor:
         except ValueError as exc:
             return self.runtime_order_error("Place order", exc)
 
-        self.log(
-            f"Placing order: {order['symbol']} {order['action']} qty={order['quantity']}"
-        )
+        self.log(f"Placing order: {order['symbol']} {order['action']} qty={order['quantity']}")
         result = self.client.place_order(
             symbol=order["symbol"],
             exchange=order["exchange"],
@@ -943,9 +973,7 @@ class NodeExecutor:
     def execute_smart_order(self, node_data: dict) -> dict:
         """Execute Smart Order node"""
         try:
-            order = self.resolve_standard_order(
-                node_data, "Smart order", allow_zero_quantity=True
-            )
+            order = self.resolve_standard_order(node_data, "Smart order", allow_zero_quantity=True)
             values = RuntimeOrderResolver(self.context, node_data, "Smart order")
             position_size = values.integer("positionSize", default=0)
         except ValueError as exc:
@@ -1122,9 +1150,7 @@ class NodeExecutor:
             quantity = values.integer("quantity", default=1, minimum=1)
             offset = values.text("offset", default="ATM").upper()
             if not _OPTION_OFFSET_PATTERN.fullmatch(offset):
-                raise ValueError(
-                    f"offset must be ATM, ITM1-ITM50, or OTM1-OTM50, got {offset!r}"
-                )
+                raise ValueError(f"offset must be ATM, ITM1-ITM50, or OTM1-OTM50, got {offset!r}")
             option_type = values.enum("optionType", frozenset({"CE", "PE"}), default="CE")
             action = values.enum("action", VALID_ACTIONS, default="BUY")
             price_type = values.enum("priceType", VALID_PRICE_TYPES, default="MARKET")
@@ -1167,9 +1193,7 @@ class NodeExecutor:
             self.log(f"Options order failed: {error_result['message']}", "error")
             return error_result
 
-        self.log(
-            f"Resolved expiry: {expiry_date_input or expiry_type} -> {expiry_date}"
-        )
+        self.log(f"Resolved expiry: {expiry_date_input or expiry_type} -> {expiry_date}")
 
         result = self.client.options_order(
             underlying=underlying,
@@ -1236,12 +1260,9 @@ class NodeExecutor:
             strangle_width = values.text("strangleWidth", default="OTM2").upper()
             if not _OPTION_OFFSET_PATTERN.fullmatch(strangle_width):
                 raise ValueError(
-                    "strangleWidth must be ATM, ITM1-ITM50, or OTM1-OTM50, "
-                    f"got {strangle_width!r}"
+                    f"strangleWidth must be ATM, ITM1-ITM50, or OTM1-OTM50, got {strangle_width!r}"
                 )
-            multi_price_type = values.enum(
-                "priceType", VALID_PRICE_TYPES, default="MARKET"
-            )
+            multi_price_type = values.enum("priceType", VALID_PRICE_TYPES, default="MARKET")
             multi_price = values.number("price", default=0.0)
             multi_trigger_price = values.number("triggerPrice", default=0.0)
             if "exchange" in node_data:
@@ -1289,40 +1310,31 @@ class NodeExecutor:
                         if strike_mode == "STRIKE":
                             strike = leg_values.number("strike")
                             if strike <= 0:
-                                raise ValueError(
-                                    f"strike must be a positive number, got {strike}"
-                                )
+                                raise ValueError(f"strike must be a positive number, got {strike}")
                         else:
                             offset = leg_values.text("offset").upper()
                             if not _OPTION_OFFSET_PATTERN.fullmatch(offset):
                                 raise ValueError(
-                                    "offset must be ATM, ITM1-ITM50, or "
-                                    f"OTM1-OTM50, got {offset!r}"
+                                    f"offset must be ATM, ITM1-ITM50, or OTM1-OTM50, got {offset!r}"
                                 )
                         # A leg may override the node expiry, which is what
                         # makes a calendar or diagonal spread expressible.
                         # Either an explicit DDMMMYY date or a relative type;
                         # the date is resolved once the exchange is known.
                         leg_expiry_date = _optional_leg_text(leg_values, "expiry").upper()
-                        if leg_expiry_date and not _EXPIRY_DATE_PATTERN.fullmatch(
-                            leg_expiry_date
-                        ):
+                        if leg_expiry_date and not _EXPIRY_DATE_PATTERN.fullmatch(leg_expiry_date):
                             raise ValueError(
                                 "expiry must be in DDMMMYY format such as 28OCT25, "
                                 f"got {leg_expiry_date!r}"
                             )
-                        leg_expiry_type = _optional_leg_text(
-                            leg_values, "expiryType"
-                        ).lower()
+                        leg_expiry_type = _optional_leg_text(leg_values, "expiryType").lower()
                         if leg_expiry_type and leg_expiry_type not in VALID_EXPIRY_TYPES:
                             raise ValueError(
                                 "expiryType must be one of "
                                 f"{', '.join(sorted(VALID_EXPIRY_TYPES))}, "
                                 f"got {leg_expiry_type!r}"
                             )
-                        option_type = leg_values.enum(
-                            "optionType", frozenset({"CE", "PE"})
-                        )
+                        option_type = leg_values.enum("optionType", frozenset({"CE", "PE"}))
                         leg_action = leg_values.enum("action", VALID_ACTIONS)
                         leg_quantity = leg_values.integer("quantity", minimum=1)
                         leg_product = leg_values.enum(
@@ -1343,9 +1355,7 @@ class NodeExecutor:
                         leg_split_size = leg_values.integer(
                             "splitSize", default=0, aliases=("splitsize",), minimum=0
                         )
-                        invalid = self._invalid_price_reason(
-                            leg_price_type, leg_price, leg_trigger
-                        )
+                        invalid = self._invalid_price_reason(leg_price_type, leg_price, leg_trigger)
                         if invalid:
                             raise ValueError(invalid)
                     except ValueError as exc:
@@ -1404,9 +1414,7 @@ class NodeExecutor:
             self.log(f"Options multi-order failed: {error_result['message']}", "error")
             return error_result
 
-        self.log(
-            f"Resolved expiry: {expiry_date_input or expiry_type} -> {expiry_date}"
-        )
+        self.log(f"Resolved expiry: {expiry_date_input or expiry_type} -> {expiry_date}")
 
         # Generate legs based on strategy type if no custom legs provided
         legs = []
@@ -1425,8 +1433,7 @@ class NodeExecutor:
                         )
                         if not resolved:
                             message = (
-                                f"leg {index}: could not resolve expiry for "
-                                f"{expiry_type_override}"
+                                f"leg {index}: could not resolve expiry for {expiry_type_override}"
                             )
                             self.log(f"Options multi-order failed: {message}", "error")
                             return {"status": "error", "message": message}
@@ -1493,9 +1500,7 @@ class NodeExecutor:
         for i, leg in enumerate(legs):
             # A manually built leg carries a strike instead of an offset, and
             # may carry its own expiry.
-            selector = (
-                f"{leg['strike']:g}" if leg.get("strike") is not None else leg.get("offset")
-            )
+            selector = f"{leg['strike']:g}" if leg.get("strike") is not None else leg.get("offset")
             expiry_note = f" {leg['expiry_date']}" if leg.get("expiry_date") else ""
             self.log(
                 f"  Leg {i + 1}: {selector}{expiry_note} {leg['option_type']} "
@@ -1917,6 +1922,7 @@ class NodeExecutor:
 
         orders = []
         for index, raw_order, csv_row in raw_rows:
+
             def row_value(
                 key: str,
                 default: Any,
@@ -2684,8 +2690,7 @@ class NodeExecutor:
                 # estimate - and the panel never exposes those fields, so it
                 # was an empty symbol - while only logging a warning.
                 raise ValueError(
-                    f"Margin positions is not valid JSON after variable "
-                    f"interpolation: {exc}"
+                    f"Margin positions is not valid JSON after variable interpolation: {exc}"
                 ) from exc
         if isinstance(raw, dict):
             raw = [raw]
@@ -2697,8 +2702,7 @@ class NodeExecutor:
             # Dropping the bad entries would quietly price part of the basket
             # and report it as the whole estimate.
             raise ValueError(
-                "Margin positions must all be objects; the basket contains a "
-                "non-object entry."
+                "Margin positions must all be objects; the basket contains a non-object entry."
             )
 
         normalized: list[dict[str, Any]] = []
@@ -3085,7 +3089,11 @@ class NodeExecutor:
                 result = json.dumps(self._lookup_variable_source(node_data.get("sourceVariable")))
             elif operation == "append":
                 current = self.context.get_variable(var_name, "")
-                result = f"{current}{var_value}" if var_name in self.context.variables else str(var_value)
+                result = (
+                    f"{current}{var_value}"
+                    if var_name in self.context.variables
+                    else str(var_value)
+                )
             else:
                 raise ValueError(f"Unknown variable operation: {operation}")
         except (ValueError, TypeError, KeyError, IndexError, json.JSONDecodeError) as exc:
@@ -3140,7 +3148,9 @@ class NodeExecutor:
         )
         self.log(f"Sending {label} alert: {preview}")
         result = send(message=message)
-        self.log(f"{label} result: {result}", "info" if result.get("status") == "success" else "error")
+        self.log(
+            f"{label} result: {result}", "info" if result.get("status") == "success" else "error"
+        )
         return result
 
     # The editor's timeout box is labelled "Timeout (ms)" and its own fallback is
@@ -3343,7 +3353,7 @@ class NodeExecutor:
         exchange = self.get_str(node_data, "exchange", "NSE")
         product = self.get_str(node_data, "product", default_product_for_exchange(exchange))
         condition = self.get_str(node_data, "condition", "exists")
-        threshold = self.get_float(node_data, "threshold", 0.0)
+        threshold = self.guard_number(node_data, "threshold", 0.0)
 
         if not symbol:
             # Fail closed. An empty symbol reads back a zero-quantity position,
@@ -3357,7 +3367,7 @@ class NodeExecutor:
         self.log(f"Checking position for: {symbol}")
         result = self.client.get_open_position(
             symbol=symbol, exchange=exchange, product_type=product
-)
+        )
         # A failed read is not an answer. The client returns its failure under
         # "error" with no "data", so reading straight through gave 0 and the
         # node reported success: a broker session that had expired made
@@ -3367,8 +3377,20 @@ class NodeExecutor:
             message = result.get("error") or result.get("message") or "the position lookup failed"
             self.log(f"Position check aborted: {message}", "error")
             return {"status": "error", "condition": False, "message": message}
-        quantity = int(result.get("quantity", 0) or 0)
-        pnl = float(result.get("pnl", 0) or 0)
+        figures = {}
+        for field in ("quantity", "pnl"):
+            try:
+                figures[field] = float(result.get(field))
+            except (TypeError, ValueError):
+                figures[field] = math.nan
+        if not math.isfinite(figures["quantity"]):
+            return self.unread("Position check", f"the {symbol} position quantity")
+        if condition.startswith("pnl_") and not math.isfinite(figures["pnl"]):
+            return self.unread("Position check", f"the {symbol} position P&L")
+        if threshold is None and condition not in ("exists", "not_exists"):
+            return self.unread("Position check", f"the threshold {node_data.get('threshold')!r}")
+        quantity = int(figures["quantity"])
+        pnl = figures["pnl"] if math.isfinite(figures["pnl"]) else 0.0
 
         if condition == "exists":
             condition_met = quantity != 0
@@ -3418,7 +3440,7 @@ class NodeExecutor:
         # treat those as a minimum of zero, so the guard would pass on any
         # balance - the exact bypass this field was added to prevent.
         if "minAvailable" in node_data:
-            min_available = self.get_float(node_data, "minAvailable", 0.0)
+            min_available = self.guard_number(node_data, "minAvailable", 0.0)
         elif "threshold" in node_data:
             # This node only expresses "at least". A legacy less-than means the
             # opposite, so treating its threshold as a minimum would invert the
@@ -3432,7 +3454,7 @@ class NodeExecutor:
                 )
                 self.log(message, "error")
                 return {"status": "error", "message": message}
-            min_available = self.get_float(node_data, "threshold", 0.0)
+            min_available = self.guard_number(node_data, "threshold", 0.0)
             self.log(
                 f"Fund Check is using its legacy threshold of {min_available}. "
                 "Re-save the node to store it as Minimum Available.",
@@ -3449,6 +3471,9 @@ class NodeExecutor:
             self.log(message, "error")
             return {"status": "error", "condition": False, "message": message}
 
+        if min_available is None:
+            return self.unread("Fund check", "the minimum set on the node")
+
         self.log("Checking funds")
         result = self.client.funds()
         # A failed read is not an answer. The client returns its failure under
@@ -3460,8 +3485,14 @@ class NodeExecutor:
             message = result.get("error") or result.get("message") or "the funds lookup failed"
             self.log(f"Fund check aborted: {message}", "error")
             return {"status": "error", "condition": False, "message": message}
-        data = result.get("data", {}) or {}
-        available = float(data.get("availablecash", 0) or 0)
+        data = result.get("data") or {}
+        try:
+            available = float(data.get("availablecash"))
+        except (TypeError, ValueError):
+            available = math.nan
+        # Several brokers answer a failed funds read as success with no figures.
+        if not math.isfinite(available):
+            return self.unread("Fund check", "the available cash")
         condition_met = available >= min_available
         self.log(f"Fund check: available={available} >= {min_available} = {condition_met}")
         return {"status": "success", "condition": condition_met, "available": available}
@@ -3482,8 +3513,7 @@ class NodeExecutor:
         operator = self.get_str(node_data, "operator", ">")
         if field not in self.PRICE_CONDITION_FIELDS:
             message = (
-                f"field {field!r} is not one of "
-                f"{', '.join(sorted(self.PRICE_CONDITION_FIELDS))}"
+                f"field {field!r} is not one of {', '.join(sorted(self.PRICE_CONDITION_FIELDS))}"
             )
             self.log(f"Price check aborted: {message}", "error")
             return {"status": "error", "condition": False, "message": message}
@@ -3501,11 +3531,11 @@ class NodeExecutor:
             return {"status": "error", "condition": False, "message": message}
 
         # Accept both `value` (current UI) and `threshold` (legacy) for back-compat.
-        value = node_data.get("value", node_data.get("threshold", 0))
+        value = node_data.get("value", node_data.get("threshold"))
         try:
-            threshold = float(
-                self.context.interpolate(str(value)) if value not in (None, "") else 0.0
-            )
+            threshold = float(self.context.interpolate(str(value)))
+            if not math.isfinite(threshold):
+                raise ValueError
         except (TypeError, ValueError):
             message = f"value did not resolve to a number: {value!r}"
             self.log(f"Price check aborted: {message}", "error")
@@ -3524,19 +3554,22 @@ class NodeExecutor:
             return {"status": "error", "condition": False, "message": message}
         data = result.get("data", {}) or {}
 
+        needed = ("ltp", "prev_close") if field == "change_percent" else (field,)
+        for name in needed:
+            if not is_price(data.get(name)):
+                return self.unread("Price check", f"the {name} of {symbol}")
         if field == "change_percent":
-            ltp = float(data.get("ltp", 0) or 0)
-            prev_close = float(data.get("prev_close", 0) or 0)
-            field_value = ((ltp - prev_close) / prev_close * 100.0) if prev_close else 0.0
+            prev_close = float(data["prev_close"])
+            field_value = (float(data["ltp"]) - prev_close) / prev_close * 100.0
         else:
-            field_value = float(data.get(field, 0) or 0)
+            field_value = float(data[field])
 
         condition_met = self._compare(field_value, operator, threshold)
         self.log(f"Price check: {field}={field_value} {operator} {threshold} = {condition_met}")
         return {
             "status": "success",
             "condition": condition_met,
-            "ltp": float(data.get("ltp", 0) or 0),
+            "ltp": float(data["ltp"]) if is_price(data.get("ltp")) else 0.0,
             "field": field,
             "field_value": field_value,
         }
@@ -3773,8 +3806,19 @@ class NodeExecutor:
         if result.get("status") != "success":
             return {"status": "error", "condition": False}
 
-        data = result.get("data", {})
-        ltp = float(data.get("ltp", 0) if data else 0)
+        data = result.get("data") or {}
+        if not is_price(data.get("ltp")):
+            return self.unread("Price alert", f"the price of {symbol}")
+        ltp = float(data["ltp"])
+        if condition_type.endswith("_channel"):
+            levels = ("priceLower", "priceUpper")
+        elif condition_type.startswith("moving_"):
+            levels = ()
+        else:
+            levels = ("price",)
+        for key in levels:
+            if not is_price(self.guard_number(node_data, key)):
+                return self.unread("Price alert", f"the level {key} set on the node")
 
         if condition_type in ("greater_than", "crossing_up"):
             # A crossing needs the previous tick, which a single graph walk does
@@ -3955,15 +3999,16 @@ class NodeExecutor:
         # Try WebSocket first
         ws_data = self._get_websocket_data(symbol, exchange, "LTP", timeout=5.0)
 
+        ltp = None
         if ws_data:
             # LTP may be nested under 'data' or at top level
             nested_data = ws_data.get("data", {}) if isinstance(ws_data.get("data"), dict) else {}
             ltp = (
-                nested_data.get("ltp")
-                if nested_data.get("ltp") is not None
-                else ws_data.get("ltp", 0)
+                nested_data.get("ltp") if nested_data.get("ltp") is not None else ws_data.get("ltp")
             )
 
+        # Fork (Trade): a price of 0 is none; a later condition would compare it.
+        if is_price(ltp):
             streaming_result = {
                 "status": "success",
                 "type": "ltp",
@@ -3986,8 +4031,12 @@ class NodeExecutor:
             result = self.client.get_quotes(symbol=symbol, exchange=exchange)
 
             if result.get("status") == "success":
-                data = result.get("data", {})
-                ltp = data.get("ltp", 0) if data else 0
+                data = result.get("data") or {}
+                ltp = data.get("ltp")
+                if not is_price(ltp):
+                    message = f"No price was read for {symbol}"
+                    self.log(message, "error")
+                    return {"status": "error", "message": message}
 
                 streaming_result = {
                     "status": "success",
@@ -4665,9 +4714,7 @@ def execute_node_chain(
     else:
         executor.log(f"Unknown node type: {node_type}", "warning")
 
-    queued = (
-        node_type in ORDER_NODE_TYPES and isinstance(result, dict) and _refuse_queued(result)
-    )
+    queued = node_type in ORDER_NODE_TYPES and isinstance(result, dict) and _refuse_queued(result)
 
     # A node that reported failure must not silently feed its children. Without
     # this, a rejected entry order still let the hedge leg place and the "trade
@@ -4699,10 +4746,15 @@ def execute_node_chain(
                     report = f"{report} {later}".strip()
             except Exception as exc:
                 logger.exception("Later stops could not be run")
-                report = f"The stops wired after this node were NOT placed ({exc}); check the position."
+                report = (
+                    f"The stops wired after this node were NOT placed ({exc}); check the position."
+                )
             if report:
                 executor.log(report, "error")
                 executor.errors[-1]["message"] = f"{message} {report}"
+            # Fork (Trade): the trader is told of these after the run.
+            if report or node_type == "closePositions" or _is_stop(node, context):
+                executor.errors[-1]["unprotected"] = True
             return
 
     note_entry(node, result, context)  # Fork (Trade D816)
@@ -4746,9 +4798,7 @@ def execute_node_chain(
         # is what prevents double firing, so always delivering these edges does
         # not reintroduce the duplicate orders the wait was added to stop.
         gate_ids = {
-            n.get("id")
-            for n in nodes
-            if isinstance(n, dict) and n.get("type") in GATE_NODE_TYPES
+            n.get("id") for n in nodes if isinstance(n, dict) and n.get("type") in GATE_NODE_TYPES
         }
         filtered_edges = []
         for edge in edges_to_follow:
@@ -5100,9 +5150,7 @@ def _execute_workflow_locked(
     )
     if validation_errors:
         message = validation_errors[0]["message"]
-        logger.error(
-            f"Workflow {workflow_id} ({workflow.name}) is not runnable: {message}"
-        )
+        logger.error(f"Workflow {workflow_id} ({workflow.name}) is not runnable: {message}")
         return {
             "status": "error",
             "message": f"Workflow cannot be executed: {message}",
@@ -5126,6 +5174,7 @@ def _execute_workflow_locked(
             raise Exception("API key required for workflow execution")
 
         client = get_flow_client(api_key)
+        client.workflow_id = workflow_id
         executor = NodeExecutor(client, context, logs, default_strategy=workflow.name)
         executor.client = ShortHold(client, context)  # Fork (Trade D851)
         logger.info(f"Starting workflow: {workflow.name}")
@@ -5169,14 +5218,13 @@ def _execute_workflow_locked(
         graph = (nodes, edge_map, BRANCHING_NODE_TYPES)
         queue_held_shorts(executor, context, *graph, start_node["id"])
 
+        tell_owner_unprotected(client, workflow_id, workflow.name, executor.errors)
         if executor.errors:
             summary = "; ".join(f"{e['type']}: {e['message']}" for e in executor.errors)
             update_execution_status(execution.id, "failed", error=summary, logs=logs)
             return {
                 "status": "error",
-                "message": (
-                    f"{len(executor.errors)} node(s) failed: {summary}"
-                ),
+                "message": (f"{len(executor.errors)} node(s) failed: {summary}"),
                 "execution_id": execution.id,
                 "errors": executor.errors,
                 "orders_sent": getattr(client, "sent_orders", False),

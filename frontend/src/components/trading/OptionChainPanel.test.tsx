@@ -10,6 +10,8 @@ const refetch = vi.fn()
 let replayDayChanges = 0
 vi.mock('@/hooks/useSimulatorStatus', () => ({
   useReplayDayChanges: () => replayDayChanges,
+  useSimulatorStatus: () => ({ clock: null }),
+  useReadTime: (at: Date | null) => at?.toLocaleTimeString() ?? '-',
 }))
 
 // The panel streams through this hook rather than polling the REST endpoint,

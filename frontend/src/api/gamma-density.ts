@@ -2,11 +2,11 @@ import { webClient } from './client'
 
 export interface GammaDensityStrike {
   strike: number
-  ce_oi: number
-  pe_oi: number
+  ce_oi: number | null
+  pe_oi: number | null
   iv: number | null
-  density_intraday: number
-  density_expiry: number
+  density_intraday: number | null
+  density_expiry: number | null
 }
 
 export interface ExpectedMoveBand {
@@ -18,6 +18,7 @@ export interface ExpectedMoveBand {
 }
 
 export interface GammaDensityResponse {
+  warnings?: string[]
   status: 'success' | 'error'
   message?: string
   underlying?: string

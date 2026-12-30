@@ -32,6 +32,7 @@ import {
 } from '@/components/ui/select'
 import { useMarketData } from '@/hooks/useMarketData'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { replayTickMs } from '@/hooks/useSimulatorStatus'
 import { TABLET_UP_QUERY } from '@/lib/breakpoints'
 import { readJsonReply } from '@/lib/jsonReply'
 import { buildChartTheme, resolveCssColor } from '@/lib/trading/chartTheme'
@@ -503,11 +504,12 @@ function LiveChart({
   const tick = data.get(`${exchange}:${symbol}`)?.data
   const ltp = tick?.ltp
   const ts = tick?.timestamp
+  const replayMs = replayTickMs(tick)
   useEffect(() => {
     const series = seriesRef.current
     if (!series || !readyRef.current || ltp == null || !Number.isFinite(ltp)) return
 
-    const parsed = ts ? Date.parse(ts) : Number.NaN
+    const parsed = replayMs ?? (ts ? Date.parse(ts) : Number.NaN)
     const epochUtc = Number.isNaN(parsed)
       ? Math.floor(Date.now() / 1000)
       : Math.floor(parsed / 1000)
@@ -538,7 +540,7 @@ function LiveChart({
     candlesRef.current.set(bucket, bar)
     series.update(toBar(bar))
     setLast(ltp)
-  }, [ltp, ts])
+  }, [ltp, ts, replayMs])
 
   const up = last != null && refPrice != null ? last >= refPrice : true
   const wide = useMediaQuery(TABLET_UP_QUERY)

@@ -61,6 +61,7 @@ import { Button } from '@/components/ui/button'
 import { StaleMark } from '@/components/ui/stale-mark'
 import { useLiveQuote } from '@/hooks/useLiveQuote'
 import { useMarketStatus } from '@/hooks/useMarketStatus'
+import { useReplaySimNow } from '@/hooks/useSimulatorStatus'
 import { prefillComposer, useComposerPrefill } from '@/lib/agent/composer'
 import { fmtShownPrice, quoteTick } from '@/lib/trading/format'
 import { cn } from '@/lib/utils'
@@ -503,6 +504,7 @@ export function InstrumentCard({ spec, title, source, className }: InstrumentCar
   const parsed = useMemo(() => parseInstrumentSpec(spec), [spec])
   const composerReady = useComposerPrefill()
   const { isMarketOpen } = useMarketStatus()
+  const simNow = useReplaySimNow()
 
   // Hooks run whatever the spec turned out to be, so the live layer is asked
   // for an empty symbol on an unreadable frame and disables itself.
@@ -611,7 +613,8 @@ export function InstrumentCard({ spec, title, source, className }: InstrumentCar
   // wait for, the other is.
   let state: FeedState = 'closed'
   if (live.isLive) state = 'live'
-  else if (isMarketOpen(parsed.exchange)) state = 'delayed'
+  // A replay runs while the real market is closed.
+  else if (simNow || isMarketOpen(parsed.exchange)) state = 'delayed'
   const taken = asOfLabel(parsed.asOf, parsed.timezone)
 
   const subtitle = [

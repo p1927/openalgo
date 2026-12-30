@@ -17,11 +17,15 @@ QUEUED = {"status": "success", "mode": "semi_auto", "pending_order_id": 7}
 class Queued:
     """The SDK client of a Semi-Auto account: every order is held for approval."""
 
+    held = "0"
+
     def __init__(self, **_):
         self.sent = []
 
     def __getattr__(self, name):
         def call(*args, **kwargs):
+            if name == "openposition":
+                return {"status": "success", "quantity": self.held}
             if "order" in name and name != "orderstatus":
                 self.sent.append(name)
                 return dict(QUEUED)
@@ -132,6 +136,7 @@ def test_the_ema_bot_keeps_no_position_and_sends_nothing_after_a_queued_order(mo
 
     bot.stop_event.clear()
     bot.held_for_approval = False
+    client.held = "100"
     bot.position, bot.entry_price, client.sent = "BUY", 100.0, []
     bot.place_exit_order("Stoploss")
     bot.place_exit_order("Stoploss")  # the next tick
@@ -165,6 +170,7 @@ def test_a_one_shot_example_stops_at_a_queued_entry(monkeypatch, capsys, path, e
 )
 def test_a_queued_exit_is_not_reported_as_sent_done(monkeypatch, path, function, args):
     script, client = _load(monkeypatch, path)
+    client.held = "100"  # something to close
     script[function].__globals__["client"] = client
     with pytest.raises(SystemExit, match="approval"):
         script[function](*args)
@@ -326,14 +332,25 @@ def test_a_later_basket_queues_its_entry_legs_only(semi_auto):
 
 # --- no short is approvable without its hedge ------------------------------------------------
 
-GATE = {"id": "g", "type": "timeWindow", "data": {}}
+# Always true: a clock-based gate would take the other side outside market hours.
+GATE = {
+    "id": "g",
+    "type": "varCondition",
+    "data": {"leftValue": "1", "operator": "==", "rightValue": "1"},
+}
 
 
-def test_a_hedge_in_a_sibling_branch_behind_a_condition_holds_the_short(semi_auto):
+@pytest.mark.parametrize(
+    "side, queued",
+    [
+        ("no", []),  # the hedge never runs, so the short is not queued
+        ("yes", [(HEDGE, "BUY"), (SHORT, "SELL")]),  # it runs: queued first, then the short
+    ],
+)
+def test_a_hedge_in_a_sibling_branch_behind_a_condition_holds_the_short(semi_auto, side, queued):
     nodes = (_leg("a", SHORT, "SELL"), GATE, _leg("b", HEDGE, "BUY"))
-    # The window is open, so its "no" side never runs.
-    semi_auto.run(*nodes, edges=[("s", "a"), ("s", "g"), ("g", "b", "no")])
-    assert semi_auto.waiting() == 0
+    semi_auto.run(*nodes, edges=[("s", "a"), ("s", "g"), ("g", "b", side)])
+    assert [(o["symbol"], o["action"]) for o in _queued(semi_auto)] == queued
 
 
 def test_a_buy_on_the_other_side_of_the_condition_is_not_the_shorts_hedge(semi_auto):

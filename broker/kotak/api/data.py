@@ -288,7 +288,6 @@ class BrokerData:
 
         try:
             logger.info(f"QUOTES API - Making request to: {url}")
-            logger.debug(f"QUOTES API - Using access_token: {self.access_token[:10]}...")
 
             # A 429 retries the same request rather than falling through to the
             # caller. The gate is taken per attempt and released before the

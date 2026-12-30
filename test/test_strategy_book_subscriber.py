@@ -131,3 +131,22 @@ def test_on_order_placed_with_invalid_api_key_does_not_crash():
     tag = get_order_tag(orderid, "sandbox")
     assert tag is not None
     assert tag.user_id == ""
+
+
+def test_every_slice_of_a_freeze_sliced_order_is_tagged(api_key):
+    from database.strategy_book_db import get_order_tag
+    from subscribers.strategy_book_subscriber import on_order_placed
+
+    ids = [f"SUB-SLICE-{uuid.uuid4().hex[:10]}" for _ in range(3)]
+    event = _FakeOrderPlacedEvent(
+        api_key=api_key,
+        strategy="sliced",
+        orderid=ids[0],
+        symbol="SYM",
+        exchange="NFO",
+        product="NRML",
+    )
+    event.response_data = {"status": "success", "orderid": ids[0], "orderids": ids}
+    on_order_placed(event)
+
+    assert [get_order_tag(each, "sandbox").strategy for each in ids] == ["sliced"] * 3

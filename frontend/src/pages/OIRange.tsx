@@ -2,6 +2,7 @@ import { Check, ChevronDown, Minus, Plus, RotateCcw } from 'lucide-react'
 import type * as PlotlyTypes from 'plotly.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type OIDataResponse, oiTrackerApi } from '@/api/oi-tracker'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   TOOL_COMBOBOX,
   TOOL_COMBOBOX_VALUE,
@@ -30,9 +31,9 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
+import { useReadTime, useReplayDayChanges, useReplaySimNow } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
-import { openInterestInLots } from '@/lib/openInterestLots'
+import { openInterestInLots, totalOi } from '@/lib/openInterestLots'
 import Plot from '@/lib/Plot2D'
 import {
   PLOT_MODEBAR,
@@ -154,6 +155,11 @@ export default function OIRange() {
   }, [selectedExchange, exchangeDefaults])
 
   const replayDayChanges = useReplayDayChanges()
+  const readTime = useReadTime(
+    lastUpdated,
+    useReplaySimNow(),
+    (at) => `${formatDateTimeIst(at)} IST`
+  )
 
   // Fetch expiries when underlying changes
   // biome-ignore lint/correctness/useExhaustiveDependencies: replayDayChanges re-runs the fetch
@@ -221,6 +227,7 @@ export default function OIRange() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: must fire only when selectedExpiry changes; adding fetchOIData would refire on underlying/exchange changes mid-switch and issue a stale request with mixed params
   useEffect(() => {
     if (selectedExpiry) {
+      setOiData(null)
       fetchOIData()
     }
     // react-doctor-disable-next-line react-doctor/exhaustive-deps -- each run calls this render's fetchOIData, which already holds the current underlying and exchange; re-running on its identity would fetch mid-switch with the new underlying and the old expiry
@@ -338,13 +345,10 @@ export default function OIRange() {
 
   // Range-specific totals and PCR (recomputed over the visible strikes only)
   const rangeStats = useMemo(() => {
-    let ce = 0
-    let pe = 0
-    for (const c of visibleChain) {
-      ce += c.ce_oi || 0
-      pe += c.pe_oi || 0
-    }
-    return { totalCe: ce, totalPe: pe, pcr: putCallRatio(pe, ce) }
+    const ce = totalOi(visibleChain.map((c) => c.ce_oi))
+    const pe = totalOi(visibleChain.map((c) => c.pe_oi))
+    const pcr = ce === null || pe === null ? null : putCallRatio(pe, ce)
+    return { totalCe: ce, totalPe: pe, pcr }
   }, [visibleChain])
 
   // The chart's colours, read from the theme tokens of the look that is on.
@@ -702,6 +706,8 @@ export default function OIRange() {
         </div>
       </div>
 
+      <DataWarnings warnings={oiData?.warnings} />
+
       {/* Figures for the strikes in range */}
       {hasData && (
         <ToolFigureStrip>
@@ -713,8 +719,16 @@ export default function OIRange() {
           <ToolFigure joined label="ATM" value={formatStrike(oiData?.atm_strike)} />
           <ToolFigure joined label="Strikes in range" value={String(visibleChain.length)} />
           <ToolFigure joined label="PCR (range)" value={formatRatio(rangeStats.pcr)} />
-          <ToolFigure joined label="Total CE OI" value={compactIndian(rangeStats.totalCe)} />
-          <ToolFigure joined label="Total PE OI" value={compactIndian(rangeStats.totalPe)} />
+          <ToolFigure
+            joined
+            label="Total CE OI"
+            value={rangeStats.totalCe === null ? '—' : compactIndian(rangeStats.totalCe)}
+          />
+          <ToolFigure
+            joined
+            label="Total PE OI"
+            value={rangeStats.totalPe === null ? '—' : compactIndian(rangeStats.totalPe)}
+          />
         </ToolFigureStrip>
       )}
 
@@ -729,7 +743,7 @@ export default function OIRange() {
       >
         {hasData && lastUpdated && (
           <span className="text-text-3 absolute top-8 left-4 z-10 font-mono text-xs leading-4 whitespace-nowrap md:top-3 md:right-44 md:left-auto">
-            Last updated: {formatDateTimeIst(lastUpdated)} IST
+            Last updated: {readTime}
           </span>
         )}
         {isLoading && !oiData ? (

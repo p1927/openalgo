@@ -31,6 +31,7 @@ function leg(o: Partial<StrategyLeg> = {}): StrategyLeg {
     strike: 25000,
     optionType: 'CE',
     price: 10,
+    marketPrice: o.price ?? 10,
     iv: 12,
     active: true,
     symbol: 'A',
@@ -128,6 +129,14 @@ describe('ExecutePlanWizard unified LIMIT path (D548)', () => {
       price: 10.05,
       quantity: 25,
     })
+  })
+
+  it('sends the current price, not the premium the plan was saved with', async () => {
+    basket.mockResolvedValue({ status: 'success', results: [{ symbol: 'A', status: 'success' }] })
+    await toConfirm([leg({ price: 40, marketPrice: 125.5 })])
+    fireEvent.click(screen.getByRole('button', { name: 'Place basket' }))
+    await waitFor(() => expect(basket).toHaveBeenCalledTimes(1))
+    expect(basket.mock.calls[0][2][0]).toMatchObject({ pricetype: 'LIMIT', price: 125.5 })
   })
 
   it('tick-edge price: half a tick rounds up, exact tick is unchanged', async () => {

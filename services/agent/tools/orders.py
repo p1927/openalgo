@@ -501,8 +501,8 @@ class OrdersToolkit(OpenAlgoToolkit):
                 order on one is always wrong.
             action: ``BUY`` or ``SELL``.
             quantity: Whole number of units, not lots. For example ``10`` shares
-                of RELIANCE, or ``75`` for one NIFTY option lot of 75. Look the
-                lot size up rather than assuming it.
+                of RELIANCE. For a derivative it is lots times the contract's lot
+                size, which differs by expiry: look it up, never assume it.
             product: Required, with no default: ``CNC`` for delivery in a cash
                 segment, ``NRML`` to carry a derivative overnight, ``MIS`` for
                 intraday in either. It decides whether the position is squared

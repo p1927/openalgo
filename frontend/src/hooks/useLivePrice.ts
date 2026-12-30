@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type QuotesData, tradingApi } from '@/api/trading'
+import { useFeedQuiet } from '@/hooks/useFeedQuiet'
 import { useMarketData } from '@/hooks/useMarketData'
 import { useMarketStatus } from '@/hooks/useMarketStatus'
 import { usePageVisibility } from '@/hooks/usePageVisibility'
 import { useAuthStore } from '@/stores/authStore'
+import { useServerLost } from '@/stores/serverStore'
 
 /**
  * Base interface for items that can have live price data
@@ -48,6 +50,8 @@ export interface UseLivePriceResult<T extends PriceableItem> {
   data: T[]
   /** Whether real-time data is available (WebSocket connected AND market open) */
   isLive: boolean
+  /** Connected in market hours with no price for `FEED_QUIET_MS` */
+  isQuiet: boolean
   /** Whether WebSocket is connected */
   isConnected: boolean
   /** Whether WebSocket is paused due to tab being hidden */
@@ -60,6 +64,11 @@ export interface UseLivePriceResult<T extends PriceableItem> {
   multiQuotes: Map<string, QuotesData>
   /** Manually refresh MultiQuotes data */
   refreshMultiQuotes: () => Promise<void>
+}
+
+/** The same quotes, each marked old: a failed read must not leave them looking current. */
+export function markStale(quotes: Map<string, QuotesData>): Map<string, QuotesData> {
+  return new Map([...quotes].map(([key, quote]) => [key, { ...quote, stale: true }]))
 }
 
 /**
@@ -125,7 +134,12 @@ export function useLivePrice<T extends PriceableItem>(
 
   // Effective live status. Replay ticks are live whatever the wall clock says.
   const replaying = items.some((i) => marketData.get(`${i.exchange}:${i.symbol}`)?.data?.simulated)
-  const isLive = wsConnected && (anyMarketOpen || replaying) && !wsPaused
+  const serverLost = useServerLost()
+  const marketOn = wsConnected && (anyMarketOpen || replaying) && !wsPaused && !serverLost
+  const silent = useFeedQuiet(marketData)
+  const isLive = marketOn && !silent
+  /** Open and in market hours, but no price lately: not the same as a market that is shut. */
+  const isQuiet = marketOn && silent && items.length > 0
 
   /**
    * Fetch MultiQuotes data from API
@@ -150,9 +164,10 @@ export function useLivePrice<T extends PriceableItem>(
           }
         })
         setMultiQuotes(quotesMap)
-      }
+      } else setMultiQuotes(markStale)
     } catch {
-      // Silently fail - MultiQuotes is a fallback mechanism
+      // The kept prices are no longer being read: say they are old.
+      setMultiQuotes(markStale)
     }
   }, [apiKey, items, useMultiQuotesFallback])
 
@@ -314,6 +329,7 @@ export function useLivePrice<T extends PriceableItem>(
   return {
     data: enhancedData,
     isLive,
+    isQuiet,
     isConnected: wsConnected,
     isPaused: wsPaused,
     isFallbackMode,

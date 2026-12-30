@@ -60,10 +60,7 @@ def authenticate_broker(code):
             data = response.json()
             if data.get("success"):
                 user = data.get("result", {})
-                logger.info(
-                    f"Delta Exchange authentication successful for user: "
-                    f"{user.get('email', 'unknown')}"
-                )
+                logger.info("Delta Exchange authentication successful")
                 return api_key, None
             else:
                 error = data.get("error", {})

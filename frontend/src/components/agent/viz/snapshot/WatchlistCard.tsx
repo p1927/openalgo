@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import { StaleMark } from '@/components/ui/stale-mark'
+import { useReplaySimNow } from '@/hooks/useSimulatorStatus'
 import { useViewHost } from '@/lib/agent/viewScope'
 import { TrendLine, Unreadable, useOnScreen } from '../live'
 import { nearMonthLine } from '../nearMonth'
@@ -151,6 +152,8 @@ export function WatchlistCard({
   const onScreen = useOnScreen(host)
   const { conversationId } = useViewHost()
   const [openedAt] = useState(() => Date.now())
+  // Under a replay the server can only answer the replayed days, so the lines end there.
+  const simNow = useReplaySimNow()
 
   if (!data) return <Unreadable label={title || 'Quotes'} what="quotes card" />
 
@@ -178,7 +181,7 @@ export function WatchlistCard({
               key={row.id}
               row={row}
               conversationId={index < MAX_TRENDS ? conversationId : null}
-              day={snapshot.takenAt ?? openedAt}
+              day={simNow ? Date.parse(simNow) : (snapshot.takenAt ?? openedAt)}
               active={onScreen}
             />
           ))}

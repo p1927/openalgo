@@ -544,6 +544,28 @@ def shown_open(
         return False
 
 
+def book_cover(positions: list[dict[str, Any]], group: tuple[str, str, str]) -> tuple[float, float]:
+    """``(short, long)`` quantity a position book holds in ``group``, netted per symbol and product.
+    Raises on an unreadable quantity."""
+    net: dict[tuple[str, str], float] = {}
+    for row in positions:
+        if option_group(row.get("symbol"), row.get("exchange")) != group:
+            continue
+        leg = (_text(row.get("symbol")), _text(row.get("product")))
+        net[leg] = net.get(leg, 0.0) + _number(row.get("quantity"), "position quantity")
+    return sum(-q for q in net.values() if q < 0), sum(q for q in net.values() if q > 0)
+
+
+def uncovered_increase(short: float, long: float, sold: float, bought: float = 0.0) -> float:
+    """How much more short option is left without a long after selling ``sold`` of the longs and
+    buying ``bought`` of the shorts back: the one counting of D703, for every caller.
+
+    ponytail: longs cover shorts one for one across expiries, strikes and products; a future or
+    the holding behind a covered call is not counted as cover, nor are exits still in flight on
+    another symbol. Ask the broker's margin calculator if one of these ever matters."""
+    return max(short - bought - (long - sold), 0.0) - max(short - long, 0.0)
+
+
 def covers_a_short(rows: list[dict[str, Any]], symbol: str, exchange: str, product: str) -> bool:
     """Whether selling the long ``symbol`` under ``product``, going by ``rows``, would leave more short
     options without a long (counted as D703 does). False when ``rows`` cannot be read."""
@@ -590,30 +612,14 @@ def _uncovers(
 ) -> str | None:
     """Why these reducing legs would leave more short options without a long than now, or None.
 
-    Selling the long leg of a spread only reduces that symbol, and still grows the risk.
-
-    ponytail: longs cover shorts one for one across expiries, strikes and products; a future or
-    the holding behind a covered call is not counted as cover, nor are exits still in flight on
-    another symbol. Ask the broker's margin calculator if one of these ever matters."""
+    Selling the long leg of a spread only reduces that symbol, and still grows the risk."""
     groups = {option_group(key[0], key[1]) for key in need if key[3] == "SELL"} - {None}
     for group in groups:
-        net: dict[tuple[str, str], float] = {}
-        for row in positions:
-            symbol = _text(row.get("symbol"))
-            if option_group(symbol, _text(row.get("exchange"))) != group:
-                continue
-            leg = (symbol, _text(row.get("product")))
-            net[leg] = net.get(leg, 0.0) + _number(row.get("quantity"), "position quantity")
-        short = sum(-q for q in net.values() if q < 0)
-        long = sum(q for q in net.values() if q > 0)
-        sold = bought = 0.0
+        traded = {"SELL": 0.0, "BUY": 0.0}
         for (symbol, exchange, _, action), quantity in need.items():
             if option_group(symbol, exchange) == group:
-                if action == "SELL":
-                    sold += quantity
-                else:
-                    bought += quantity
-        more = max(short - bought - (long - sold), 0.0) - max(short - long, 0.0)
+                traded[action] += quantity
+        more = uncovered_increase(*book_cover(positions, group), traded["SELL"], traded["BUY"])
         if more > 1e-9:
             return (
                 f"{group[0]}: selling this {group[2]} would leave {more:g} more of the short "

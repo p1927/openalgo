@@ -48,6 +48,11 @@ const INTELLIGENT_CHART = ['#0285ff', '#00a67d', '#8b5cf6', '#f4a340', '#e46d91'
 const client = vi.hoisted(() => ({ post: vi.fn(), put: vi.fn() }))
 const composer = vi.hoisted(() => ({ prefillComposer: vi.fn(() => true) }))
 
+const replay = vi.hoisted(() => ({ simNow: undefined as string | undefined }))
+vi.mock('@/hooks/useSimulatorStatus', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useSimulatorStatus')>()),
+  useReplaySimNow: () => replay.simNow,
+}))
 vi.mock('@/api/client', () => ({ webClient: client }))
 vi.mock('@/lib/MarketDataManager', () => import('@/test/marketDataHarness'))
 vi.mock('@/lib/agent/composer', async (importOriginal) => ({
@@ -62,6 +67,7 @@ beforeEach(() => {
     measureText: (text: string) => ({ width: text.length * 6 }),
   })) as never)
   useThemeStore.setState({ mode: 'light', appMode: 'live' })
+  replay.simNow = undefined
 })
 
 afterEach(() => {
@@ -1338,6 +1344,15 @@ describe('a view colours a trend by its return', () => {
     expect(tones).toEqual(['up', 'up', 'down', 'down'])
     expect(screen.getByText('NIFTY')).toBeInTheDocument()
     expect(await screen.findByText(/Numbers typed by the assistant/)).toBeInTheDocument()
+  })
+
+  it('counts a Candlestick period back from the replayed day under a replay', async () => {
+    replay.simNow = '2026-06-30T11:00:00+05:30'
+    client.post.mockRejectedValue(new Error('not drawn here'))
+    view('root = Col([Candlestick("INFY", "NSE", "D", "1M")])')
+
+    await waitFor(() => expect(reads('candles')).toHaveLength(1))
+    expect(String(reads('candles')[0].start_date) < '2026-06-30').toBe(true)
   })
 
   it('asks for a line or area Candlestick by its type', async () => {

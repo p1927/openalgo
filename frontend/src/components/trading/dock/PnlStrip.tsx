@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { useFeedWord } from '@/hooks/useFeedWord'
 import { cn } from '@/lib/utils'
 import { ACTION_TOUCH, toneClass } from './cells'
 import { signed } from './format'
@@ -83,6 +84,7 @@ export function PnlStrip({
   onCloseAll,
   formatCurrency,
 }: Props) {
+  const feedWord = useFeedWord()
   // The figures at the left and the two flatten buttons pushed to the right
   // when the strip has a row of its own (a portrait tablet); in the open
   // header beside the tabs the whole strip sits at the right instead.
@@ -97,7 +99,7 @@ export function PnlStrip({
             variant="outline"
             className="h-5 gap-1.5 bg-surface text-foreground before:size-1.5 before:rounded-full before:bg-profit"
           >
-            Live
+            {feedWord}
           </Badge>
         )}
       </div>

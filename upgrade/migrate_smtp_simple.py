@@ -182,7 +182,7 @@ def add_smtp_columns():
                     text("""
                     CREATE TABLE IF NOT EXISTS settings (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        analyze_mode BOOLEAN DEFAULT 0
+                        analyze_mode BOOLEAN DEFAULT 1
                     )
                 """)
                 )
@@ -239,7 +239,8 @@ def add_smtp_columns():
             count = result.scalar()
             if count == 0:
                 safe_print("Creating default settings row...")
-                conn.execute(text("INSERT INTO settings (analyze_mode) VALUES (0)"))
+                # Fork (Trade D935): Sandbox, as the app's own first row. start.sh runs this first.
+                conn.execute(text("INSERT INTO settings (analyze_mode) VALUES (1)"))
                 conn.commit()
                 safe_print("Created default settings row")
 

@@ -22,10 +22,15 @@ import re
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
+from database.auth_db import verify_api_key
 from database.settings_db import analyze_mode_pinned
+from events.agent_events import NeedsYouEvent
 from services.flow_openalgo_client import FlowOpenAlgoClient, _may_be_sent
+from utils.event_bus import bus
 from utils.logging import get_logger
 from utils.order_outcome import FILL_WAITS_S
 
@@ -369,7 +374,6 @@ class _StopsOnly:
 
     def place_order(self, **asked: Any) -> dict:
         """The client's ``place_order``, keyword arguments as the node methods pass them."""
-        from database.auth_db import verify_api_key
         from services.reduce_only_service import hedge_uncovered_by, send_reduce_only
 
         symbol, action = asked["symbol"], asked["action"]
@@ -709,6 +713,37 @@ def stop_guard(
     if guard.refused and guard.refused <= guard.proved | guard.sent:
         executor.errors[:] = [e for e in executor.errors if e["node"] != node_id]
         guard.refused.clear()
+
+
+#: (workflow id, IST day, words) already sent. A restart forgets it, so it is said once more.
+_owner_told: set[tuple] = set()
+
+
+def tell_owner_unprotected(client: Any, workflow_id: int, name: str, errors: list[dict]) -> None:
+    """One Needs you ping per day for a flow stop or close that did not go out. The execution
+    log reaches only an open page. Never breaks the run."""
+    said = "; ".join(e["message"] for e in errors if e.get("unprotected"))
+    if not said:
+        return
+    try:
+        key = (workflow_id, datetime.now(ZoneInfo("Asia/Kolkata")).date(), said)
+        if key in _owner_told:
+            return
+        from services.agent.outbound import redacted
+
+        bus.publish(
+            NeedsYouEvent(
+                username=verify_api_key(client.api_key),
+                bot=str(name or "Flow"),
+                kind="failed",
+                origin="engine",
+                subject="A stop or close in a flow did not go through",
+                text=redacted(said),
+            )
+        )
+        _owner_told.add(key)
+    except Exception:
+        logger.exception("Could not alert the trader about a blocked stop of flow %s", workflow_id)
 
 
 def _run_node(later: dict, gate: _StopsOnly, executor: Any, context: Any) -> list[str]:
