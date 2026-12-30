@@ -21,6 +21,7 @@ from sqlalchemy.orm import relationship, scoped_session, sessionmaker
 from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import func
 
+from database.redacted_columns import RedactedJSON, RedactedText
 from utils.thread_safe_cache import LockedTTLCache
 
 logger = logging.getLogger(__name__)
@@ -115,8 +116,8 @@ class FlowWorkflowExecution(Base):
     status = Column(String(50), default="pending")  # pending, running, completed, failed
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
-    logs = Column(JSON, default=list)
-    error = Column(Text, nullable=True)
+    logs = Column(RedactedJSON(every_string=True), default=list)
+    error = Column(RedactedText, nullable=True)
 
     # Relationships
     workflow = relationship("FlowWorkflow", back_populates="executions")

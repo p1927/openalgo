@@ -62,6 +62,7 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import scoped_session, sessionmaker
 
 from database.engine_factory import create_db_engine
+from database.redacted_columns import RedactedJSON, RedactedText
 from sandbox.book_day import replay_day
 from services.strategy_module.session import session_started_at
 from utils.logging import get_logger
@@ -449,7 +450,7 @@ class SmStrategyOrder(Base):
     filled_at = Column(DateTime, nullable=True)
     avg_fill_price = Column(Numeric(18, 4), nullable=True)
     filled_qty = Column(Integer, nullable=True)
-    reject_reason = Column(Text, nullable=True)
+    reject_reason = Column(RedactedText, nullable=True)
 
     __table_args__ = (
         Index("ix_sm_order_run_placed", "run_id", "placed_at"),
@@ -505,7 +506,7 @@ class SmWebhookEvent(Base):
 
     action = Column(String(20), nullable=True)
     mode = Column(String(10), nullable=True)
-    payload = Column(JSON, nullable=True)
+    payload = Column(RedactedJSON(), nullable=True)
 
     # String, not INET: SQLite has no inet type, and this holds IPv6 too.
     ip = Column(String(45), nullable=True)
@@ -515,7 +516,7 @@ class SmWebhookEvent(Base):
     )
 
     result = Column(String(50), nullable=False)
-    error = Column(Text, nullable=True)
+    error = Column(RedactedText, nullable=True)
 
     __table_args__ = (Index("ix_sm_webhook_strategy_received", "strategy_id", "received_at"),)
 
@@ -549,8 +550,8 @@ class SmStrategyEvent(Base):
     kind = Column(String(40), nullable=False)
     severity = Column(String(10), nullable=False, default="info")
     leg_id = Column(Integer, nullable=True)
-    message = Column(Text, nullable=False)
-    payload = Column(JSON, nullable=True)
+    message = Column(RedactedText, nullable=False)
+    payload = Column(RedactedJSON(), nullable=True)
 
     __table_args__ = (
         Index("ix_sm_event_strategy_ts", "strategy_id", "ts"),

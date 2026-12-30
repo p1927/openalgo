@@ -1,12 +1,14 @@
 import json
 import logging
 import os
-from datetime import datetime, date, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import Boolean, Column, Date, DateTime, Integer, String, Text, create_engine, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
+
+from database.redacted_columns import RedactedText
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +44,7 @@ class MasterContractStatus(Base):
 
     broker = Column(String, primary_key=True)
     status = Column(String, default="pending")  # pending, downloading, success, error
-    message = Column(String)
+    message = Column(RedactedText)
     last_updated = Column(DateTime, default=datetime.now)
     total_symbols = Column(String, default="0")
     is_ready = Column(Boolean, default=False)
