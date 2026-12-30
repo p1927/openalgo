@@ -1696,6 +1696,18 @@ class OrdersToolkit(OpenAlgoToolkit):
         held = _decimal(response.get("quantity"))
         return int(held) if held is not None else None
 
+    def _covering_refusal(self, symbol: str, exchange: str, product: str) -> str | None:
+        """Why selling this position would strip the hedge of a held short, or None."""
+        from database.settings_db import get_analyze_mode
+        from services.reduce_only_service import hedge_uncovered_by
+        from utils.square_off import option_group
+
+        if option_group(symbol, exchange) is None:
+            return None
+        return hedge_uncovered_by(
+            symbol, exchange, product, self.api_key, None, None, get_analyze_mode()
+        )
+
     def _square_off(self, symbol: str, exchange: str, product: str) -> Any:
         """Close one position by sending an offsetting order at market.
 
@@ -1721,6 +1733,11 @@ class OrdersToolkit(OpenAlgoToolkit):
         held = self._open_position_quantity(symbol, exchange, product)
         if held == 0:
             return _NothingToClose(symbol=symbol, exchange=exchange, product=product)
+
+        # The long that covers a held short is not sold on its own (D712, D751).
+        covering = self._covering_refusal(symbol, exchange, product)
+        if covering:
+            return False, {"status": "error", "message": covering}, 409
 
         order = {
             "strategy": self.strategy,

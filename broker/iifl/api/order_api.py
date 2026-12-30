@@ -125,23 +125,43 @@ def _invalidate_position_cache(auth):
 
 
 def get_open_position(tradingsymbol, exchange, producttype, auth):
-    # Convert Trading Symbol from OpenAlgo Format to Broker Format Before Search in OpenPosition
+    """Net quantity of one position, as text ("0" when none is held).
 
-    tradingsymbol = get_br_symbol(tradingsymbol, exchange)
+    XTS answers {"type": "success", "result": {"positionList": [...]}} with
+    rows keyed TradingSymbol, ExchangeSegment, ExchangeInstrumentId and
+    ProductType. XTS names an F&O position its own way, not as the contract
+    list does, so a row is matched by instrument and falls back to the name
+    only when it carries no instrument id.
+    """
+    token = get_token(tradingsymbol, exchange)
+    br_symbol = get_br_symbol(tradingsymbol, exchange)
+    xts_exchange = {
+        "NSE": "NSECM",
+        "BSE": "BSECM",
+        "NFO": "NSEFO",
+        "BFO": "BSEFO",
+        "MCX": "MCXFO",
+        "CDS": "NSECD",
+    }.get(exchange, exchange)
     positions_data = _get_cached_positions(auth)
 
     net_qty = "0"
+    if not _position_book_ok(positions_data):
+        return net_qty
 
-    if positions_data and positions_data.get("status") and positions_data.get("data"):
-        for position in positions_data["data"]:
-            if (
-                position.get("tradingsymbol") == tradingsymbol
-                and position.get("exchange") == exchange
-                and position.get("producttype") == producttype
-            ):
-                net_qty = position.get("Quantity", "0")
-                # logger.debug(f"Net Quantity: {net_qty}")
-                break  # Assuming you need the first match
+    for position in (positions_data.get("result") or {}).get("positionList") or []:
+        pos_token = position.get("ExchangeInstrumentId", position.get("ExchangeInstrumentID"))
+        if pos_token not in (None, "") and token:
+            same_instrument = str(pos_token) == str(token)
+        else:
+            same_instrument = position.get("TradingSymbol") == br_symbol
+        if (
+            same_instrument
+            and position.get("ExchangeSegment") == xts_exchange
+            and position.get("ProductType") == producttype
+        ):
+            net_qty = str(position.get("Quantity", 0))
+            break
 
     return net_qty
 

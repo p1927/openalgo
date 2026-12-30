@@ -51,4 +51,4 @@ def test_live_and_each_replayed_day_keep_their_own_figures(monkeypatch):
     at(one)
     assert today() == -40  # back to it: the loss is still there
     at(None)
-    assert today() == -145  # the live column is the running session's, as before
+    assert today() == -100  # the live column is live bookings only (D749)

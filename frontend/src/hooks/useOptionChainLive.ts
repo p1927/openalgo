@@ -134,7 +134,9 @@ export function mergeOptionChainMarketData(
 
       const depthBuy = tick.depth?.buy?.[0]
       const depthSell = tick.depth?.sell?.[0]
-      return {
+      // The tick that brings a price says whether it is this session's; without one the poll's mark holds.
+      const stale = tick.ltp && tick.ltp > 0 ? tick.stale : contract.stale
+      const merged = {
         ...contract,
         ltp: roundToTickSize(tick.ltp, contract.tick_size) ?? contract.ltp,
         bid:
@@ -143,7 +145,10 @@ export function mergeOptionChainMarketData(
           roundToTickSize(depthSell?.price ?? tick.ask_price, contract.tick_size) ?? contract.ask,
         bid_qty: depthBuy?.quantity ?? tick.bid_size ?? contract.bid_qty ?? 0,
         ask_qty: depthSell?.quantity ?? tick.ask_size ?? contract.ask_qty ?? 0,
+        stale: stale || undefined,
       }
+      // No market for an earlier session's close: no book, as in the REST chain.
+      return stale ? { ...merged, bid: 0, ask: 0, bid_qty: 0, ask_qty: 0 } : merged
     }
 
     return {

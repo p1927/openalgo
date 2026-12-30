@@ -31,10 +31,10 @@ from database.sandbox_db import (
     get_config,
 )
 from database.token_db import get_symbol_info
+from sandbox.book_day import of_another_day, replay_day, roll_position_day, stamped_on
 from sandbox.fund_manager import FundManager
 from sandbox.holdings_manager import HoldingsManager
 from sandbox.position_locks import holds_position_lock, position_lock  # noqa: F401 (re-exported)
-from sandbox.book_day import of_another_day, replay_day, roll_position_day
 from sandbox.session_boundary import (
     IST,
     day_order_lapsed,
@@ -1174,17 +1174,18 @@ class PositionManager:
         return quote_cache
 
     def short_covered_by(self, symbol, exchange, product=None) -> bool:
-        """Fork (Trade D743): whether this option is held long while a short it covers (same underlying and
-        CE/PE) is still open: its buy-back was refused, rests or is only part filled."""
+        """Fork (Trade D743, D746): whether the position ``symbol`` under ``product`` is a long option while a
+        short it may cover (same underlying and CE/PE, under any product) is still open: its buy-back was
+        refused, rests or is only part filled."""
         group = option_group(symbol, exchange)
         if group is None:
             return False
         query = SandboxPositions.query.filter_by(user_id=self.user_id, exchange=exchange)
-        if product:
-            query = query.filter_by(product=product)
         rows = [p for p in query.populate_existing().all() if option_group(p.symbol, p.exchange) == group]
-        held = sum(p.quantity for p in rows if p.symbol == symbol)
-        return held > 0 and any(p.quantity < 0 for p in rows)
+        is_long = any(
+            p.quantity > 0 and p.symbol == symbol and (not product or p.product == product) for p in rows
+        )
+        return is_long and any(p.quantity < 0 for p in rows)
 
     # Held across the read and the closing order, so a second closer (the
     # square-off job, a smart order, the user) sees this close before deciding.
@@ -1318,8 +1319,7 @@ class PositionManager:
             if day is None:
                 today = SandboxTrades.trade_timestamp >= session_start
             else:  # every fill of the replayed day, whenever it was replayed
-                stamp = func.coalesce(SandboxTrades.broker_timestamp, SandboxTrades.trade_timestamp)
-                today = func.date(stamp) == day.isoformat()
+                today = stamped_on(SandboxTrades.broker_timestamp, SandboxTrades.trade_timestamp, day)
             trades = (
                 SandboxTrades.query.filter(SandboxTrades.user_id == self.user_id, today)
                 .order_by(SandboxTrades.trade_timestamp.desc())

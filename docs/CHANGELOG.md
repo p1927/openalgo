@@ -8,6 +8,28 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Live Close All and stops: no double exits, no stripped hedge
+
+- **A second Close All no longer sends the same exits again** while positions
+  have not caught up: an exit sent, or possibly sent, in the last 30 seconds is
+  held back and named. A refused, rejected or cancelled one is sent again.
+- **Live Close All does not sell a long option until the buy-back of the short
+  it may cover is shown filled.** It says which, and to press again.
+- **A Scalping stop or target and the agent's close of one position no longer
+  sell a long that covers a held short.** The stop stays on and says so once a
+  day. If positions cannot be read, the Scalping stop still sells.
+- Not covered: brokers that close positions themselves or without the shared
+  exit path (Fyers, Alpaca, CoinDCX, Delta Exchange). A restart forgets what
+  Close All sent.
+
+### Close All: one at a time, and no long sold over any short
+
+- **Scalping's Close All and Close All no longer run beside each other** in
+  Live mode: the second says one is already under way and sends nothing.
+- **A long option stays while any short it may cover is open**: Scalping's
+  Close All counts every short of the account, tracked or not, and one whose
+  quantity cannot be read; the sandbox counts shorts under every product.
+
 ### Paper: price of a closed position
 
 - **A flat paper position keeps a live LTP.** It stayed at the price of the
