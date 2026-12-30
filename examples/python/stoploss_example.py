@@ -31,7 +31,20 @@ ltp_hit = False
 
 
 def stop_if_queued(response):
-    """Semi-Auto queues an order for your approval: it is NOT placed, so stop here."""
+    """An order queued for approval (Semi-Auto) is NOT placed, and one with no clear answer
+    may be: stop here either way, so nothing is built on it or sent twice."""
+    code = response.get("code") or 0
+    if response.get("status") != "success" and (
+        response.get("outcome_unknown")
+        or code >= 500
+        or response.get("error_type") in ("timeout_error", "json_error", "unknown_error")
+        or (response.get("error_type") == "http_error" and not code)
+    ):
+        message = (
+            "No clear answer: the order may have been sent. Check the order book and positions."
+        )
+        print(message)
+        raise SystemExit(message)
     if response.get("mode") != "semi_auto":
         return response
     message = (

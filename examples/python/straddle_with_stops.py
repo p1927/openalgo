@@ -20,7 +20,20 @@ LOTS = 1
 
 
 def stop_if_queued(response):
-    """Semi-Auto queues an order for your approval: it is NOT placed, so stop here."""
+    """An order queued for approval (Semi-Auto) is NOT placed, and one with no clear answer
+    may be: stop here either way, so nothing is built on it or sent twice."""
+    code = response.get("code") or 0
+    if response.get("status") != "success" and (
+        response.get("outcome_unknown")
+        or code >= 500
+        or response.get("error_type") in ("timeout_error", "json_error", "unknown_error")
+        or (response.get("error_type") == "http_error" and not code)
+    ):
+        message = (
+            "No clear answer: the order may have been sent. Check the order book and positions."
+        )
+        print(message)
+        raise SystemExit(message)
     if response.get("mode") != "semi_auto":
         return response
     message = (
@@ -132,11 +145,15 @@ def place_nifty_straddle_with_sl():
     print(f"PE SL Trigger = {pe_sl_trigger}")
 
     # STEP 6 — Place SL Orders using only placeorder
-    place_stoploss_order(symbol=ce_symbol, sl_trigger=ce_sl_trigger, quantity=qty)
-
-    place_stoploss_order(symbol=pe_symbol, sl_trigger=pe_sl_trigger, quantity=qty)
-
-    print("\n All Stoploss Orders Placed Successfully.")
+    # A stop behind a leg that has not filled would open a position of its own.
+    for symbol, status, trigger in (
+        (ce_symbol, ce_status, ce_sl_trigger),
+        (pe_symbol, pe_status, pe_sl_trigger),
+    ):
+        if status.get("data", {}).get("order_status") != "complete":
+            print(f"{symbol} is not filled, so it has NO stop. Check the order book and positions.")
+            continue
+        place_stoploss_order(symbol=symbol, sl_trigger=trigger, quantity=qty)
 
 
 # =====================================

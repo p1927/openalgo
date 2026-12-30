@@ -123,6 +123,7 @@ from utils.constants import (
     VALID_PRODUCT_TYPES,
 )
 from utils.logging import get_logger
+from utils.order_reply import may_be_placed, queued_id
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from services.agent.safety.risk import RiskGuard
@@ -1169,35 +1170,8 @@ class OrdersToolkit(OpenAlgoToolkit):
             # before this failed. The claim is deliberately NOT released, so the
             # duplicate window still refuses an identical immediate resend.
             logger.exception("Agent tool %s raised while dispatching", tool)
-            message = (
-                "The platform failed while sending this to the broker. Whether the broker "
-                "received it is not known, so do NOT send it again. Tell the operator to check "
-                "the order book and positions before doing anything else."
-            )
-            self.audit_result(
-                tool,
-                ok=False,
-                response={
-                    "status": "unknown",
-                    "message": message,
-                    "exception": f"{type(exc).__name__}: {exc}",
-                    "risk": verdict.as_dict(),
-                },
-                order_ids=[],
-                attempt_id=attempt_id,
-                risk_verdict=str(verdict.code),
-            )
-            return self._emit(
-                tool,
-                {
-                    "ok": False,
-                    "tool": tool,
-                    "status": "unknown",
-                    "message": message,
-                    "risk": verdict.as_dict(),
-                    "retry": False,
-                },
-                **attributes,
+            return self._unknown_outcome(
+                tool, verdict, attempt_id, attributes, f"{type(exc).__name__}: {exc}"
             )
 
         if isinstance(raw, (_NothingToClose, _AlreadyAtTarget)):
@@ -1228,6 +1202,14 @@ class OrdersToolkit(OpenAlgoToolkit):
                     "retry": False,
                 },
                 **attributes,
+            )
+
+        sent_ok, answer, status_code = self._split_service_result(raw)
+        # Trade: a lost broker answer comes back as a failed result (502), not an exception.
+        if may_be_placed(answer, status_code) if not sent_ok else may_be_placed(answer):
+            logger.warning("Agent tool %s got no clear answer: %s", tool, extract_detail(answer))
+            return self._unknown_outcome(
+                tool, verdict, attempt_id, attributes, extract_detail(answer)
             )
 
         try:
@@ -1273,6 +1255,7 @@ class OrdersToolkit(OpenAlgoToolkit):
             risk_verdict=str(verdict.code),
         )
 
+        queued = queued_id(payload)
         result: dict[str, Any] = {
             "ok": True,
             "tool": tool,
@@ -1283,7 +1266,56 @@ class OrdersToolkit(OpenAlgoToolkit):
         }
         if plan.extra:
             result.update(plan.extra)
+        if queued:
+            result.update(
+                ok=False,
+                status="queued",
+                retry=False,
+                message=f"NOT placed: it waits for the operator's approval in the Action Center "
+                f"as #{queued}. Do not send it again or act as if it were filled.",
+            )
         return self._emit(tool, result, **attributes)
+
+    def _unknown_outcome(
+        self,
+        tool: str,
+        verdict: Any,
+        attempt_id: int | None,
+        attributes: Mapping[str, Any],
+        detail: str,
+    ) -> str:
+        """The answer for an order that may be at the broker. The duplicate claim is
+        deliberately not released, so an identical immediate resend is still refused."""
+        message = (
+            "The platform failed while sending this to the broker. Whether the broker "
+            "received it is not known, so do NOT send it again. Tell the operator to check "
+            "the order book and positions before doing anything else."
+        )
+        self.audit_result(
+            tool,
+            ok=False,
+            response={
+                "status": "unknown",
+                "message": message,
+                "exception": detail,
+                "risk": verdict.as_dict(),
+            },
+            order_ids=[],
+            attempt_id=attempt_id,
+            risk_verdict=str(verdict.code),
+        )
+        return self._emit(
+            tool,
+            {
+                "ok": False,
+                "tool": tool,
+                "status": "unknown",
+                "message": message,
+                "risk": verdict.as_dict(),
+                "retry": False,
+            },
+            **attributes,
+        )
 
     def _emit(self, tool: str, payload: Mapping[str, Any], **attributes: Any) -> str:
         """Serialise a result and wrap it as untrusted content.

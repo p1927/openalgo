@@ -158,6 +158,7 @@ from openscript_host.calendar_reader import CalendarReader  # noqa: E402 - after
 from openscript_host.live_bars import SETTLE_SECONDS as LIVE_BAR_SETTLE  # noqa: E402
 from openscript_host.live_bars import LiveBars  # noqa: E402 - after the path above
 from services.openscript_commands import CLOSE  # noqa: E402 - after the path above
+from utils.order_reply import may_be_placed, queued_id  # noqa: E402 - after the path above
 
 # Where the platform stores a trader's scripts, and what it calls the compiled
 # program it keeps beside one. Both mirror ``blueprints/openscript.py``, which
@@ -760,16 +761,6 @@ def wall_clock_ms() -> int:
     return int(time.time() * 1000)
 
 
-def queued_for_approval(answered: dict) -> str | None:
-    """The Action Center number of an order Semi-Auto held instead of sending, or None.
-
-    It answers "success" with no order id, so this run cannot follow it (Trade D842).
-    """
-    if answered.get("mode") != "semi_auto" and not answered.get("pending_order_id"):
-        return None
-    return str(answered.get("pending_order_id") or "?")
-
-
 def destination_of(answered: dict) -> str:
     """Where the platform sent an accepted order: ``analyzer`` or ``live``."""
     return "analyzer" if str(answered.get("mode", "")) == "analyze" else "live"
@@ -1033,6 +1024,8 @@ class Session:
 
     #: The Action Center number of a close waiting for approval: a second one is never queued.
     _queued_close: str | None = None
+    #: A closing order that got no clear answer. No second one is sent.
+    _unclear_close = False
 
     def __init__(self, engine: Engine, options, text: str, client) -> None:
         self.engine = engine
@@ -1707,6 +1700,13 @@ class Session:
             )
             return False
 
+        if self._unclear_close:
+            say(
+                "A closing order got no clear answer and may have been sent, so no second one is "
+                "sent. Check the order book and positions, then deal with what is open yourself."
+            )
+            return False
+
         until = time.time() + wait_seconds
         if not self._finish_working_orders(until):
             return False
@@ -1748,13 +1748,18 @@ class Session:
                 quantity=size,
             )
         except Exception as unreachable:  # noqa: BLE001 - said, not raised
+            answered = {"status": "error", "message": str(unreachable), "outcome_unknown": True}
+
+        if may_be_placed(answered):
+            self._unclear_close = True
             say(
-                f"The closing order could not be sent, so the position is still open and this "
-                f"run is still here. ({unreachable})"
+                "The closing order got no clear answer: it may have been sent. This run is still "
+                "here and will not send another. Check the order book and positions. "
+                f"({answered.get('message') if isinstance(answered, dict) else answered})"
             )
             return False
 
-        if not isinstance(answered, dict) or answered.get("status") != "success":
+        if answered.get("status") != "success":
             reason = "no reason was given"
             if isinstance(answered, dict):
                 reason = str(answered.get("message", reason))
@@ -1764,7 +1769,7 @@ class Session:
             )
             return False
 
-        self._queued_close = queued_for_approval(answered)
+        self._queued_close = queued_id(answered)
         if self._queued_close:
             say(
                 f"The closing order is not sent yet: it waits for your approval in the Action "
@@ -2634,18 +2639,28 @@ class Session:
                 quantity=int(quantity),
                 **extra,
             )
-        except Exception as unreachable:  # noqa: BLE001 - recorded as a rejection
-            self._reject(intent, str(unreachable))
+        except Exception as unreachable:  # noqa: BLE001 - the outcome is not known
+            answered = {"status": "error", "message": str(unreachable), "outcome_unknown": True}
+
+        if may_be_placed(answered):
+            reason = answered.get("message") if isinstance(answered, dict) else answered
+            self._reject(intent, f"no clear answer, it may be at the broker ({reason})")
+            self.stop()
+            say(
+                "STOPPING: an order got no clear answer and may be at the broker, so this run "
+                "will send nothing further. Check the order book and positions before starting it "
+                "again, and close what it opened yourself."
+            )
             return False
 
-        if not isinstance(answered, dict) or answered.get("status") != "success":
+        if answered.get("status") != "success":
             reason = "no reason was given"
             if isinstance(answered, dict):
                 reason = str(answered.get("message", reason))
             self._reject(intent, reason)
             return False
 
-        queued = queued_for_approval(answered)
+        queued = queued_id(answered)
         if queued:
             self._reject(intent, f"it waits for your approval in the Action Center as #{queued}")
             self.stop()
@@ -2782,7 +2797,7 @@ class Session:
         has to be told, or this run would go on believing an order is out there
         and would never replace it.
         """
-        say(f"An order was not sent: {reason}")
+        say(f"An order is not recorded as sent: {reason}")
         self.ledger.deliver(
             self.engine.OrderFrame(
                 intent_id=intent.intent_id,

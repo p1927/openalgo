@@ -349,17 +349,29 @@ class ConfigurableEMABot:
         return None
 
     def stop_if_queued(self, response):
-        """Semi-Auto queues an order for your approval: it is NOT placed. The bot
-        keeps its position as it was, sends nothing further and stops."""
+        """An order queued for approval (Semi-Auto) is NOT placed, and one with no clear
+        answer may be. Either way the bot keeps its position as it was, sends nothing further
+        and stops."""
+        code = response.get("code") or 0
+        if response.get("status") != "success" and (
+            response.get("outcome_unknown")
+            or code >= 500
+            or response.get("error_type") in ("timeout_error", "json_error", "unknown_error")
+            or (response.get("error_type") == "http_error" and not code)
+        ):
+            return self.halt("No clear answer: the order may have been sent.")
         if response.get("mode") != "semi_auto":
             return False
+        return self.halt(
+            f"Order #{response.get('pending_order_id')} waits for approval in the Action "
+            "Center. It is not placed."
+        )
+
+    def halt(self, why):
         self.held_for_approval = True
         self.running = False
         self.stop_event.set()
-        print(
-            f"[STOP] Order #{response.get('pending_order_id')} waits for approval in the Action "
-            "Center. It is not placed. Watch and close what you approve yourself."
-        )
+        print(f"[STOP] {why} Check the order book and positions, and manage them yourself.")
         return True
 
     def get_executed_price(self, order_id):
@@ -394,6 +406,15 @@ class ConfigurableEMABot:
                 print(f"[ERROR] Failed to get order status: {e}")
 
         return None
+
+    def rejected(self, order_id):
+        """Whether the broker says the order is over with nothing filled."""
+        try:
+            data = self.client.orderstatus(order_id=order_id, strategy=self.strategy_name)
+            return data.get("data", {}).get("order_status") in ("rejected", "cancelled")
+        except Exception as e:
+            print(f"[ERROR] Failed to get order status: {e}")
+            return False
 
     def place_entry_order(self, signal):
         """Place entry order based on direction filter"""
@@ -456,7 +477,8 @@ class ConfigurableEMABot:
                     self.exit_in_progress = False
                     return True
 
-                print("[ERROR] Could not get executed price")
+                if not self.rejected(order_id):
+                    self.halt(f"Order {order_id} was accepted but not seen filled.")
             else:
                 print(f"[ERROR] Order failed: {response}")
 
@@ -508,10 +530,14 @@ class ConfigurableEMABot:
                     print(f" Entry Price: Rs.{self.entry_price:.2f}")
                     print(f" P&L: Rs.{pnl:.2f} [{'PROFIT' if pnl > 0 else 'LOSS'}]")
                     print("=" * 60)
+                elif self.rejected(order_id):
+                    print("[ERROR] The exit was rejected, so the position is still open")
+                    self.exit_in_progress = False
+                    return
                 else:
-                    print("[WARNING] Exit order placed but could not confirm price")
+                    self.halt(f"Exit order {order_id} was accepted but not seen filled.")
+                    return
 
-                # Reset position regardless
                 self.position = None
                 self.entry_price = 0
                 self.stoploss_price = 0

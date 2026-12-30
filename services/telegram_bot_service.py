@@ -54,6 +54,7 @@ from services.telegram_bot_reconnect import (
 from utils import real_threading
 from utils.constants import CRYPTO_BROKERS
 from utils.logging import get_logger, redact_outbound
+from utils.order_reply import UNCLEAR_MESSAGE, may_be_placed
 
 if TYPE_CHECKING:
     from threading import Event, Thread
@@ -3134,9 +3135,12 @@ Once paired, any other message goes to your bot.
                         await context.bot.send_message(chat_id=chat_id, text=response["warning"])
                 else:
                     error = response.get("message", "Unknown error") if response else "No response"
+                    heading = "Failed to close positions"
+                    if may_be_placed(response):
+                        heading, error = "Close all not confirmed", UNCLEAR_MESSAGE
                     await context.bot.send_message(
                         chat_id=chat_id,
-                        text=f"*Failed to close positions*\n\n{error}",
+                        text=f"*{heading}*\n\n{error}",
                         parse_mode=ParseMode.MARKDOWN,
                     )
             except Exception as e:
@@ -3207,7 +3211,11 @@ Once paired, any other message goes to your bot.
                         await context.bot.send_message(chat_id=chat_id, text=response["warning"])
                 else:
                     err = response.get("message", "Unknown error") if response else "No response"
-                    close_msg = f"Failed to close positions: {err}"
+                    close_msg = (
+                        UNCLEAR_MESSAGE
+                        if may_be_placed(response)
+                        else f"Failed to close positions: {err}"
+                    )
             except Exception as e:
                 logger.exception(f"Error in confirm_closeall_with_strategies (close): {e}")
                 close_msg = "Error closing positions. Check server logs."
