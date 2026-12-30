@@ -8,6 +8,13 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Changed: Approve All leaves a queued short pending when the buy queued beside it was lost
+
+- A derivative sell is not sent by Approve All when a buy on the same underlying that waited with it was
+  rejected or expired, or was approved on an earlier day and never read filled, unless the positions show the
+  sell covered. Approving the sell by itself still sends it and now warns. That lost buy cannot be deleted
+  while the sell waits.
+
 ### Fixed: in Semi-Auto a Flow chain queues its later entry legs too, so a short does not wait without its hedge
 
 - After a queued order node, the entry orders wired after it are also queued for approval. Alerts, stops, exits,
