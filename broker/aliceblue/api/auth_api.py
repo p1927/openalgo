@@ -36,7 +36,7 @@ def authenticate_broker(userid, authCode):
             logger.error("BROKER_API_SECRET not found in environment variables")
             return None, None, "API secret not set in environment variables"
 
-        logger.debug(f"Authenticating with AliceBlue for user {userid}")
+        logger.debug("Authenticating with AliceBlue")
 
         # Step 1: Get the shared httpx client with connection pooling
         client = get_httpx_client()
@@ -71,7 +71,7 @@ def authenticate_broker(userid, authCode):
         # Success case: stat == "Ok" and userSession is present
         if data_dict.get("stat") == "Ok" and data_dict.get("userSession"):
             client_id = data_dict.get("clientId")
-            logger.info(f"Authentication successful for user {userid} (clientId={client_id})")
+            logger.info(f"Authentication successful (clientId={client_id})")
             return data_dict["userSession"], client_id, None
 
         # Error case: stat == "Not_ok" with an error message

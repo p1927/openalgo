@@ -38,7 +38,7 @@ def get_margin_data(auth_token):
         # Set headers
         headers = {"Content-Type": "application/json"}
 
-        logger.info(f"Fetching margin data for user: {userid}")
+        logger.info("Fetching margin data")
 
         # Send POST request using shared httpx client
         response = client.post(url, json=payload, headers=headers, timeout=30)

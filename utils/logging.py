@@ -157,7 +157,10 @@ _ECHOED_KEY = (  # a provider quoting the key back: "detected your API key as X"
 # block the three redactors share. A quoted key (dict or JSON) is masked whatever its value; in prose only names
 # that cannot mean OpenAlgo's own user or an OAuth app, and only before something shaped like an id.
 _ACCOUNT_KEY = (
-    r"(?<=[\"'])(?:dhanClientId|x-client-code|client[_-]?(?:id|code)|user_?(?:id|name|shortname)|fy_id|ucc"
+    r"(?<=[\"'])(?:dhanClientId|dhan_client_id|x-client-code|client[_-]?(?:id|code)|user_?(?:id|name|shortname)"
+    r"|uid|uname|user|login_?id|fy_id|uccid|ucc|vendor_?code|dhanClient(?:Name|Ucc)|(?:broker|marketdata)_user_?id|preferred_username"
+    # Credentials brokers send under keys the shared block does not know (Nuvama, 5Paisa, AliceBlue, Groww).
+    r"|pwd|(?-i:Key|EncryKey)|session_?id|wsSess|jwt|sig"
     r"|(?:act|acc|usr|acct)_?id|account_?(?:id|number)|placed_by|email(?:_id)?|mobile(?:_?number|_?no)?"
     r"|phone(?:_?number)?|pan(?:_?number|_no)?|greetingName|bank_?account(?:_?number|_no)?|ifsc|dp_?id|boid)"
     r"\\*[\"']\s*:\s*"
@@ -167,8 +170,14 @@ _ACCOUNT_QUOTED = (
 )
 _ACCOUNT_NUMBER = r"(?P<prefix>" + _ACCOUNT_KEY + r")(?P<value>\d{4,})"
 _ACCOUNT_LABELLED = (  # Client ID: X, UCC: X, Mobile: 98765***, &clientId=X
-    r"(?P<prefix>(?:dhanClientId|\bclient ?id|\bclient_?code|\bucc|\bmobile(?: ?number|_?no)?)\s*[:=]\s*)"
+    r"(?P<prefix>(?:dhanClientId|\bclient ?id|\bclient_?code|\bucc|\b(?:mobile|phone)(?: ?number|_?no)?)\s*[:=]\s*)"
     r"(?P<value>(?=[\w+*\-]*\d)[\w+*\-]{4,})"
+)
+#: The other names adapters use in prose: "uid X", "User ID: X", "for client X". Only before a value shaped like
+#: a broker's id (a digit, at most 20 long), so OpenAlgo's own user and its 32-letter OAuth ids stay readable.
+_ACCOUNT_ID_PROSE = (
+    r"(?P<prefix>(?:\b(?:user[_ ]?id|uid|actid|client[_ ]?id|client[_ ]?code|ucc(?: from jwt)?)|\bfor (?:client|account))"
+    r"(?: from (?:(?:feed )?token|BROKER_API_KEY))?(?:\s*[:=]\s*|\s+)'?)(?P<value>(?=[A-Za-z*+\-]*\d)[\w+*\-]{4,20}(?![\w+*\-]))"
 )
 _ACCOUNT_EMAIL = r"(?P<prefix>\bemail(?:_id)?\s*[:=]\s*)(?P<value>[^\s'\",;&<>()\[\]{}]+@[^\s'\",;&<>()\[\]{}]+)"
 _STATUS_WORDS = frozenset(
@@ -273,6 +282,8 @@ SENSITIVE_PATTERNS = [
     (_ACCOUNT_QUOTED, _mask_quoted),
     (_ACCOUNT_NUMBER, _mask_value),
     (_ACCOUNT_LABELLED, _mask_value),
+    # Not _mask_value: after "from token:" a number is the account's id, not an instrument token.
+    (_ACCOUNT_ID_PROSE, r"\g<prefix>[REDACTED]"),
     (_ACCOUNT_EMAIL, _mask_value),
     # Legacy callback diagnostics also used prose rather than key=value:
     # "Received authorization code: X", "The request token is X", and
