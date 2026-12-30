@@ -256,6 +256,7 @@ def transform_order_data(orders):
             "product": order.get("DelvIntra", ""),
             "orderid": orderid,  # String formatted order ID
             "order_status": order.get("OrderStatus", ""),
+            "filled_quantity": order.get("TradedQty"),
             "timestamp": convert_date_string(order.get("BrokerOrderTime", "")),
             "reason": order.get("Reason", ""),  # Add rejection reason if present
         }

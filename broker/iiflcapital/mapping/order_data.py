@@ -232,6 +232,7 @@ def transform_order_data(orders):
                 "product": reverse_map_product_type(str(row.get("product", "INTRADAY"))),
                 "orderid": str(_first_present(row, "brokerOrderId", "exchangeOrderId", "orderId") or ""),
                 "order_status": _map_status(str(row.get("orderStatus", ""))),
+                "filled_quantity": row.get("filledQuantity"),
                 "rejection_reason": str(row.get("rejectionReason", "") or ""),
                 "timestamp": _first_present(
                     row,

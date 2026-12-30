@@ -200,7 +200,7 @@ def transform_order_data(orders):
                 "order_status": order_status(order),
                 "timestamp": _ist_text(order.get("order_entry_time"))
                 or _ist_text(order.get("exchange_time")),
-                "filled_quantity": _int(order.get("filled_quantity")),
+                "filled_quantity": order.get("filled_quantity"),
                 "pending_quantity": _int(order.get("remaining_quantity")),
                 "average_price": average_price,
             }

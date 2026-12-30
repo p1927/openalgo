@@ -80,8 +80,6 @@ def normalize_status(status):
         return "open"
     if text in ("complete", "completed", "executed", "traded", "filled", "fully executed"):
         return "complete"
-    if "complete" in text or "executed" in text:
-        return "complete"
     return "open"
 
 

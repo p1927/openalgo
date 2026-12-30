@@ -140,6 +140,9 @@ def transform_order_data(orders):
                 "product": order["_product"],
                 "orderid": order.get("order_id", ""),
                 "order_status": map_status(order.get("status")),
+                "filled_quantity": _units(order, "traded_quantity")
+                if order.get("traded_quantity") not in (None, "")
+                else None,
                 "timestamp": order.get("order_created_at", ""),
             }
         )
