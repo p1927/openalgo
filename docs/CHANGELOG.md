@@ -8,6 +8,17 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Added: remove credentials from error records stored earlier
+
+- `uv run upgrade/scrub_stored_credentials.py` counts stored error rows that still hold a token or API key, and
+  `--apply` masks them. It is not part of `migrate_all.py`; stop OpenAlgo and run it yourself.
+
+### Fixed: logging in to another account of the same broker no longer leaves stops silently dropped
+
+- While Live strategies, OpenScript runs, Python strategies or scalping protection run, a login to a different account
+  of the same broker is now refused, as a login to another broker already is. Stop them first, then switch.
+- Applies where the broker reports the account at login. Signing out keeps the last account for this check.
+
 ### Fixed: a cancel or modify reply that cannot be read is no longer reported as done
 
 - Arrow, Alpaca, Sahi, Dhan, Dhan sandbox, Nubra and Angel count a cancel only when the reply confirms it. A gateway

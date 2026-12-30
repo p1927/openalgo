@@ -43,6 +43,7 @@ from typing import Any
 import pytz
 
 from database import strategy_module_db as store
+from services.analyzer_service import run_sandbox_for_run
 from services.strategy_module import broker_binding, order_dispatch, replay_end, session, state
 from services.strategy_module.symbol_resolver import DERIVATIVE_EXCHANGES
 from utils.keyed_locks import KeyedLocks
@@ -298,6 +299,7 @@ def _day_run_locked(strategy: Any) -> tuple[int | None, str | None]:
     # Store calls commit and synchronous order replay removes scoped sessions.
     # Never retain an ORM row beyond the boundary that created it.
     new_run_id = int(run.id)
+    run_sandbox_for_run(mode)
     # State before the link, never after it. Once the strategy row names this
     # run, any reader may act on it, and a run id with no state behind it
     # answers "No active run" to the signal that reads it.
