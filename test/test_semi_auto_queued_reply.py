@@ -405,7 +405,7 @@ def test_two_sells_cannot_both_be_the_exit_of_one_long(semi_auto, monkeypatch):
     assert semi_auto.waiting() == 1
 
 
-# --- Trade D855: a hedge rejected before the run queued its short -------------------------------
+# --- Trade D856: a hedge rejected before the run queued its short -------------------------------
 
 
 def _reject_buys(semi_auto, monkeypatch, positions):

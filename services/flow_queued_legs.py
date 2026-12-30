@@ -7,7 +7,8 @@ still reads Semi-Auto, so this walk can never place an order.
 
 Every derivative SELL entry is held back (:class:`ShortHold`) and queued only at the end of
 the run, and only if every order node that could buy its hedge was queued too. Otherwise
-nothing sold is queued, and neither is a sell whose queued hedge was rejected meanwhile (D855). A SELL that the position book shows is a reduce-only exit is not held.
+nothing sold is queued, and neither is a sell whose queued hedge was rejected meanwhile (D856).
+A SELL that the position book shows is a reduce-only exit is not held.
 """
 
 import json
@@ -257,7 +258,7 @@ def _same_contract(node: dict, held: list[tuple[str, str, dict]], nodes: dict) -
 
 
 def _rejected_hedge(client: Any, context: Any, method: str, order: dict) -> str | None:
-    """Trade D855: D854's rule for a sell not queued yet, counting buys lost since the run began."""
+    """Trade D856: D854's rule for a sell not queued yet, counting buys lost since the run began."""
     from database.action_center_db import PendingOrder
     from services.order_router_service import verify_api_key
     from services.pending_order_hedge import lost_hedge
