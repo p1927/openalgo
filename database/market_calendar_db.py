@@ -236,6 +236,8 @@ def add_published_sessions() -> None:
                         int(year),
                     )
                     changed += 1
+            if int(year) < _FIRST_SHIPPED_YEAR:
+                changed += _add_currency_days(int(year), entry)
         db_session.commit()
         if changed:
             clear_market_calendar_cache()
@@ -243,6 +245,45 @@ def add_published_sessions() -> None:
     except Exception as e:
         db_session.rollback()
         logger.exception(f"Market Calendar DB: could not add the published NSE sessions: {e}")
+
+
+def _add_currency_days(year: int, entry: dict) -> int:
+    """Fork (Trade D875): the CDS days of a year OpenAlgo ships no list for, from NSE's currency
+    circulars in Trade's calendar file: its holidays and its Muhurat hours. A day that already says
+    something about CDS is left alone. BCD and MCX are other exchanges' lists and are not in the file.
+    """
+    hours = {s["date"]: s["currency_market"] for s in entry.get("special_sessions", []) if "currency_market" in s}
+    currency = entry.get("currency_derivatives", {}).get("holidays", [])
+    wanted = {h["date"]: (h["description"], None) for h in currency}
+    for session in entry.get("special_sessions", []):
+        if session["date"] in hours:
+            wanted[session["date"]] = (session["description"], hours[session["date"]])
+
+    added = 0
+    for day_text, (description, window) in wanted.items():
+        day = date.fromisoformat(day_text)
+        if day.weekday() >= 5 and window is None:
+            continue
+        start = end = None
+        if window:
+            midnight = ist_midnight_ms(day)
+            start, end = (midnight + (int(t[:2]) * 60 + int(t[3:])) * 60000 for t in window)
+        holiday = Holiday.query.filter(Holiday.holiday_date == day).first()
+        if holiday is None:
+            _add_holiday(
+                {"date": day_text, "description": description,
+                 "holiday_type": "SPECIAL_SESSION" if window else "TRADING_HOLIDAY",
+                 "closed": [] if window else ["CDS"],
+                 "open": [{"exchange": "CDS", "start_time": start, "end_time": end}] if window else []},
+                year,
+            )
+        elif not HolidayExchange.query.filter_by(holiday_id=holiday.id, exchange_code="CDS").first():
+            db_session.add(HolidayExchange(holiday_id=holiday.id, exchange_code="CDS",
+                                           is_open=window is not None, start_time=start, end_time=end))
+        else:
+            continue
+        added += 1
+    return added
 
 
 def seed_holidays_2025():
