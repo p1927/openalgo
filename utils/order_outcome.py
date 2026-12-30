@@ -177,6 +177,31 @@ def all_filled(order_ids: Sequence[Any], read_status: Callable[[str], Any]) -> b
     return not pending
 
 
+def leg_accepted(row: dict[str, Any]) -> bool:
+    """A result row the broker confirmed: success, with an order id."""
+    return bool(
+        row.get("status") == "success" and row.get("orderid") and not row.get("outcome_unknown")
+    )
+
+
+def shortfall(row: dict[str, Any]) -> str:
+    """What of a batch result row (a leg, or the slices under ``split_results``) is not
+    confirmed placed, in words for the trader; "" when all of it is."""
+    parts = row.get("split_results") or [row]
+    missed = [part for part in parts if not leg_accepted(part)]
+    if not missed:
+        return ""
+    state = "not sent" if all(part.get("not_sent") for part in missed) else "not placed"
+    if any(part.get("outcome_unknown") for part in missed):
+        state = "not confirmed, it may be at the broker"
+    if len(parts) > 1:
+        placed = sum(int(p.get("quantity") or 0) for p in parts if leg_accepted(p))
+        total = sum(int(p.get("quantity") or 0) for p in parts)
+        state = f"{placed} of {total} placed, the rest {state}"
+    reason = next((str(p["message"]) for p in missed if p.get("message")), "")
+    return f"{state} ({reason.rstrip('.')})" if reason else state
+
+
 def refusal_reason(response_data: Any) -> str:
     """The broker's words in a failed reply, "" when it gave none."""
     if not isinstance(response_data, dict):

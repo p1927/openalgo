@@ -1,3 +1,4 @@
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -381,3 +382,56 @@ def test_action_center_parses_gtt_summary():
     assert parsed["action"] == "SELL"
     assert parsed["trigger_price"] == "95 / 110"
     assert parsed["product_type"] == "CNC"
+
+
+def test_approving_a_part_placed_basket_says_what_was_not_placed(monkeypatch):
+    """BUY2 is refused, so the SELL is held back: neither approval may read as success."""
+    from flask import Flask
+
+    import blueprints.orders as orders
+    import database.action_center_db as action_center_db
+    import extensions
+    import services.basket_order_service as basket
+
+    legs = [
+        {"symbol": symbol, "exchange": "NFO", "action": action, "quantity": "65",
+         "product": "NRML", "pricetype": "MARKET"}
+        for symbol, action in (("BUY1", "BUY"), ("BUY2", "BUY"), ("SHORT", "SELL"))
+    ]
+    order_data = {"strategy": "s", "apikey": "test-api-key", "orders": legs}
+    _configure_execution(monkeypatch, "basketorder", order_data, "zerodha")
+
+    def place(order, auth):
+        if order["symbol"] == "BUY2":
+            return SimpleNamespace(status=400), {"status": "error", "message": "RMS: margin"}, None
+        return SimpleNamespace(status=200), {"status": "success"}, "id1"
+
+    for module in (execution_service, basket):
+        monkeypatch.setattr(module, "get_analyze_mode", lambda: False)
+    monkeypatch.setattr(
+        basket, "import_broker_module", lambda name: SimpleNamespace(place_order_api=place)
+    )
+    monkeypatch.setattr(basket.bus, "publish", lambda event: None)
+    monkeypatch.setattr(extensions.socketio, "emit", lambda *a, **k: None)
+    monkeypatch.setattr(orders, "expire_if_due", lambda *a: None)
+    monkeypatch.setattr(action_center_db, "approve_pending_order", lambda *a: True)
+    monkeypatch.setattr(
+        action_center_db,
+        "get_pending_orders",
+        lambda user, status=None: [_pending_for_display("basketorder", order_data)],
+    )
+
+    app = Flask(__name__)
+    app.secret_key = "test"
+    for route, args in (
+        (orders.approve_pending_order_route, (42,)),
+        (orders.approve_all_pending_orders, ()),
+    ):
+        with app.test_request_context(method="POST"):
+            orders.session["user"] = "test-user"
+            response = inspect.unwrap(route)(*args)
+        body = (response[0] if isinstance(response, tuple) else response).get_json()
+
+        assert body["status"] == "warning", body
+        assert "BUY2: not placed (RMS: margin)" in body["message"]
+        assert "SHORT: not sent (Not sent" in body["message"]
