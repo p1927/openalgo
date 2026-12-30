@@ -482,6 +482,9 @@ jobs:
             test/test_flow_price_alert_every_time.py \
             test/test_strategy_kit_no_cnc.py \
             test/test_python_examples_exit_size.py \
+            test/test_python_examples_exit_guard_edges.py \
+            test/test_flow_every_time_skips_are_told.py \
+            test/test_python_strategy_exchange_aware.py \
             test/test_ema_example_one_entry_per_bar.py \
             test/test_python_examples_no_second_entry.py \
             test/test_noren_trade_book_fill.py \
