@@ -893,30 +893,32 @@ def place_options_multi_order(
         JSON with underlying, underlying_ltp, mode, and results array containing each leg's
         orderid, symbol, offset, option_type, action, and status
 
+    In the examples, lotsize is that leg's own looked-up lot size (times the number of lots).
+
     Example - Iron Condor (same expiry):
         [
-            {"offset": "OTM10", "option_type": "CE", "action": "BUY", "quantity": 75},
-            {"offset": "OTM10", "option_type": "PE", "action": "BUY", "quantity": 75},
-            {"offset": "OTM5", "option_type": "CE", "action": "SELL", "quantity": 75},
-            {"offset": "OTM5", "option_type": "PE", "action": "SELL", "quantity": 75}
+            {"offset": "OTM10", "option_type": "CE", "action": "BUY", "quantity": lotsize},
+            {"offset": "OTM10", "option_type": "PE", "action": "BUY", "quantity": lotsize},
+            {"offset": "OTM5", "option_type": "CE", "action": "SELL", "quantity": lotsize},
+            {"offset": "OTM5", "option_type": "PE", "action": "SELL", "quantity": lotsize}
         ]
 
     Example - Bull Call Spread with NRML:
         [
-            {"offset": "ATM", "option_type": "CE", "action": "BUY", "quantity": 75, "product": "NRML"},
-            {"offset": "OTM1", "option_type": "CE", "action": "SELL", "quantity": 75, "product": "NRML"}
+            {"offset": "ATM", "option_type": "CE", "action": "BUY", "quantity": lotsize, "product": "NRML"},
+            {"offset": "OTM1", "option_type": "CE", "action": "SELL", "quantity": lotsize, "product": "NRML"}
         ]
 
     Example - Diagonal Spread (different expiry):
         [
-            {"offset": "ITM2", "option_type": "CE", "action": "BUY", "quantity": 75, "expiry_date": "30DEC25"},
-            {"offset": "OTM2", "option_type": "CE", "action": "SELL", "quantity": 75, "expiry_date": "25NOV25"}
+            {"offset": "ITM2", "option_type": "CE", "action": "BUY", "quantity": lotsize, "expiry_date": "30DEC25"},
+            {"offset": "OTM2", "option_type": "CE", "action": "SELL", "quantity": lotsize, "expiry_date": "25NOV25"}
         ]
 
     Example - Long Straddle with LIMIT orders:
         [
-            {"offset": "ATM", "option_type": "CE", "action": "BUY", "quantity": 30, "pricetype": "LIMIT", "price": 250.0},
-            {"offset": "ATM", "option_type": "PE", "action": "BUY", "quantity": 30, "pricetype": "LIMIT", "price": 250.0}
+            {"offset": "ATM", "option_type": "CE", "action": "BUY", "quantity": lotsize, "pricetype": "LIMIT", "price": 250.0},
+            {"offset": "ATM", "option_type": "PE", "action": "BUY", "quantity": lotsize, "pricetype": "LIMIT", "price": 250.0}
         ]
     """
     try:
@@ -1135,10 +1137,10 @@ def calculate_margin(positions: list[dict[str, Any]]) -> str:
 
     Args:
         positions: List of position dictionaries
-        Example: [{"symbol": "NIFTY25NOV2525000CE", "exchange": "NFO", "action": "BUY", "product": "NRML", "pricetype": "MARKET", "quantity": "75"}]
+        Example: [{"symbol": "NIFTY25NOV2525000CE", "exchange": "NFO", "action": "BUY", "product": "NRML", "pricetype": "MARKET", "quantity": "<lotsize>"}]
 
-        For Futures: [{"symbol": "NIFTY25NOV25FUT", "exchange": "NFO", "action": "BUY", "product": "NRML", "pricetype": "MARKET", "quantity": "25"}]
-        For Options: [{"symbol": "NIFTY25NOV2525500CE", "exchange": "NFO", "action": "BUY", "product": "NRML", "pricetype": "MARKET", "quantity": "75"}]
+        For Futures: [{"symbol": "NIFTY25NOV25FUT", "exchange": "NFO", "action": "BUY", "product": "NRML", "pricetype": "MARKET", "quantity": "<lotsize>"}]
+        For Options: [{"symbol": "NIFTY25NOV2525500CE", "exchange": "NFO", "action": "BUY", "product": "NRML", "pricetype": "MARKET", "quantity": "<lotsize>"}]
 
     Returns:
         JSON with total_margin_required, span_margin, and exposure_margin (null where the broker gives no

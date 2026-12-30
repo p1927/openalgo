@@ -44,7 +44,8 @@ CALLS = {
     "iv_smile": (iv_smile_service, lambda: iv_smile_service.get_iv_smile_data(**_ONE)),
     "gamma_density": (
         gamma_density_service,
-        lambda: gamma_density_service.calculate_gamma_density(**_ONE),
+        # a live expiry: an implied volatility needs time left, and none is invented without it
+        lambda: gamma_density_service.calculate_gamma_density(**{**_ONE, "expiry_date": "26DEC30"}),
     ),
     "oi_tracker": (oi_tracker_service, lambda: oi_tracker_service.get_oi_data(**_ONE)),
     "max_pain": (oi_tracker_service, lambda: oi_tracker_service.calculate_max_pain(**_ONE)),

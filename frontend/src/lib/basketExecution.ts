@@ -90,7 +90,9 @@ export function rowFromLeg(leg: StrategyLeg): BasketRow {
     optionType: leg.optionType,
     lots: leg.lots,
     lotSize: leg.lotSize,
-    price: roundToTick(leg.price, leg.tickSize),
+    // An option's limit starts at its current price, never the premium it was saved or entered at
+    // (that can rest one side of a spread and fill the other). No current price: none, so it blocks.
+    price: roundToTick(leg.segment === 'OPTION' ? (leg.marketPrice ?? 0) : leg.price, leg.tickSize),
     tickSize: leg.tickSize,
   }
 }

@@ -177,6 +177,7 @@ export default function MaxPain() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: must fire only on selectedExpiry change; including fetchMaxPain would re-run with mixed exchange/underlying params during an exchange switch and fire a stale Max Pain request
   useEffect(() => {
     if (selectedExpiry) {
+      setMaxPainData(null)
       fetchMaxPain()
     }
     // react-doctor-disable-next-line react-doctor/exhaustive-deps -- fires only on an expiry change: fetchMaxPain also changes on an exchange switch, and running it then would send a request with the new exchange and the old underlying

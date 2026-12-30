@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { type QuotesData, tradingApi } from '@/api/trading'
+import { OldTotals } from '@/components/books-a/BookParts'
 import {
   ActiveFiltersRow,
   BookError,
@@ -678,6 +679,7 @@ export default function OrderBook() {
               { label: 'Rejected', value: stats?.total_rejected_orders ?? MISSING },
             ]}
           />
+          {error && stats && <OldTotals />}
 
           {/* Orders Table */}
           <Table className="max-md:block md:max-xl:text-xs">

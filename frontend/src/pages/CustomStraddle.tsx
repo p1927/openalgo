@@ -579,6 +579,11 @@ export default function CustomStraddle() {
   const loadData = useCallback(async () => {
     if (!selectedExpiry) return
     setIsLoading(true)
+    // What is on screen belongs to the last selection: it must not stand under this one if the load fails.
+    setChartData(null)
+    pnlSeriesRef.current?.setData([])
+    spotSeriesRef.current?.setData([])
+    syntheticSeriesRef.current?.setData([])
     try {
       const res = await customStraddleApi.simulate({
         underlying: selectedUnderlying,
