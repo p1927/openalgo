@@ -225,18 +225,9 @@ def test_a_queued_flow_order_is_not_placed_and_nothing_wired_after_it_runs(semi_
     assert result["orders_sent"] is True  # a resent alert must not queue it again
 
 
-def test_the_next_run_does_not_queue_a_flow_order_already_waiting(semi_auto):
-    first = semi_auto.run(_order("a"))
-    second = semi_auto.run(_order("a"))
-    assert "approval" in first["message"] and "approval" in second["message"]
-    assert semi_auto.waiting() == 1
-    assert semi_auto.run(_order("a", quantity=2))["status"] == "error"
-    assert semi_auto.waiting() == 2  # a different order is its own request
-
-
-def test_a_decided_order_no_longer_holds_back_the_next_one(semi_auto):
+def test_approve_all_does_not_send_a_later_runs_repeat_with_the_first(semi_auto):
+    """The next run queues again (D849 blocks nothing by content), but one click sends one."""
     semi_auto.run(_order("a"))
-    row = semi_auto.db.PendingOrder.query.filter_by(status="pending").one()
-    assert semi_auto.db.reject_pending_order(row.id, "no", "u1", "u1")
     semi_auto.run(_order("a"))
-    assert semi_auto.waiting() == 1
+    first, later = semi_auto.db.PendingOrder.query.order_by(semi_auto.db.PendingOrder.id).all()
+    assert semi_auto.db.find_earlier_twin(later) == first.id

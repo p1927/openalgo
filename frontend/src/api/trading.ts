@@ -1,3 +1,4 @@
+import { intentOf, sayIfReplayed, sendKeyed, unclearReply } from '@/lib/orderIdempotency'
 import { useThemeStore } from '@/stores/themeStore'
 import type {
   ApiResponse,
@@ -97,6 +98,9 @@ export interface BasketOrderResponse {
   mode?: 'live' | 'analyze' | 'semi_auto'
 }
 
+/** The new-order routes that take an `idempotency_key`. */
+const KEYED_PATHS = new Set(['/placeorder', '/basketorder', '/scalping/api/order'])
+
 /**
  * The one send of a new order. A screen in Analyze mode says so to the server, which then refuses
  * (409) rather than send it live if the mode was switched on another tab or device meanwhile.
@@ -107,8 +111,15 @@ export async function sendConfirmedOrder<T>(
   client: typeof apiClient = apiClient
 ): Promise<T> {
   const paper = useThemeStore.getState().appMode === 'analyzer'
+  const order = paper ? { ...body, require_analyze: true } : body
   try {
-    const response = await client.post<T>(path, paper ? { ...body, require_analyze: true } : body)
+    if (!KEYED_PATHS.has(path)) return (await client.post<T>(path, order)).data
+    const response = await sendKeyed(
+      intentOf(path, order),
+      (key) => client.post<T>(path, { ...order, idempotency_key: key }),
+      (reply) => unclearReply(reply.data)
+    )
+    sayIfReplayed(response.data)
     return response.data
   } catch (err) {
     // The screen still says Analyze: bring it up to date so the next confirm is for what it shows.
