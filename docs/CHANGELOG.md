@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: in Semi-Auto a Flow chain queues its later entry legs too, so a short does not wait without its hedge
+
+- After a queued order node, the entry orders wired after it are also queued for approval. Alerts, stops, exits,
+  waits and anything behind a condition still do not run; a leg behind a condition is named as not queued.
+
 ### Added: an order or a Flow run sent twice after a lost reply is placed once
 
 - The order API takes an optional `idempotency_key`; a repeat is answered with the first reply and places

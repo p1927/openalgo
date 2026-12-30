@@ -192,6 +192,14 @@ def semi_auto(monkeypatch):
     monkeypatch.setattr(router, "_ping_approval", lambda *a, **k: None)
     monkeypatch.setattr(router, "emit_from_any_thread", lambda *a, **k: None)
     monkeypatch.setattr(flow, "create_execution", lambda *a, **k: SimpleNamespace(id=1))
+    errors: list = []
+    real = flow.execute_node_chain
+
+    def spy(*args, **kwargs):
+        real(*args, **kwargs)
+        errors[:] = args[4].errors
+
+    monkeypatch.setattr(flow, "execute_node_chain", spy)
     monkeypatch.setattr(flow, "update_execution_status", lambda *a, **k: None)
     monkeypatch.setattr(validator, "validate_workflow", lambda *a, **k: [])
 
@@ -208,7 +216,7 @@ def semi_auto(monkeypatch):
     def waiting():
         return action_center_db.PendingOrder.query.filter_by(status="pending").count()
 
-    return SimpleNamespace(run=run, waiting=waiting, db=action_center_db)
+    return SimpleNamespace(run=run, waiting=waiting, db=action_center_db, errors=errors)
 
 
 def _order(node_id, **data):
@@ -231,3 +239,77 @@ def test_approve_all_does_not_send_a_later_runs_repeat_with_the_first(semi_auto)
     semi_auto.run(_order("a"))
     first, later = semi_auto.db.PendingOrder.query.order_by(semi_auto.db.PendingOrder.id).all()
     assert semi_auto.db.find_earlier_twin(later) == first.id
+
+
+# --- Trade D851: the later entry legs of a queued chain are queued too ----------------------
+
+
+def _queued(semi_auto):
+    import json
+
+    rows = semi_auto.db.PendingOrder.query.order_by(semi_auto.db.PendingOrder.id).all()
+    return [json.loads(row.order_data) for row in rows]
+
+
+def _leg(node_id, symbol, action, **data):
+    return _order(node_id, symbol=symbol, exchange="NFO", action=action, product="NRML", **data)
+
+
+SHORT, HEDGE = "NIFTY28JAN2725000CE", "NIFTY28JAN2725500CE"
+
+
+def test_a_hedge_behind_a_queued_short_is_queued_too(semi_auto):
+    """Alone, the queued short would be approved uncovered; with both, D714 buys first."""
+    alert = {"id": "t", "type": "telegramAlert", "data": {"username": "u", "message": "filled"}}
+    wait = {"id": "d", "type": "delay", "data": {"delayValue": 600, "delayUnit": "seconds"}}
+    result = semi_auto.run(_leg("a", SHORT, "SELL"), wait, alert, _leg("b", HEDGE, "BUY"))
+    assert [(o["symbol"], o["action"]) for o in _queued(semi_auto)] == [
+        (SHORT, "SELL"),
+        (HEDGE, "BUY"),
+    ]
+    assert result["status"] == "error"
+    assert "not placed" in result["message"].lower()
+    assert [e["node"] for e in semi_auto.errors] == ["a"]  # the alert never ran
+
+
+def test_stops_and_exits_of_a_queued_entry_are_not_queued(semi_auto):
+    semi_auto.run(
+        _leg("a", HEDGE, "BUY"),
+        _leg("b", HEDGE, "SELL", priceType="SL-M", triggerPrice=5),
+        _leg("c", HEDGE, "SELL", priceType="LIMIT", price=90),
+        _leg("e", SHORT, "SELL"),
+    )
+    assert [(o["symbol"], o["action"]) for o in _queued(semi_auto)] == [
+        (HEDGE, "BUY"),
+        (SHORT, "SELL"),
+    ]
+
+
+def test_a_leg_behind_a_condition_is_named_not_queued(semi_auto):
+    check = {"id": "g", "type": "timeWindow", "data": {}}
+    result = semi_auto.run(_leg("a", SHORT, "SELL"), check, _leg("b", HEDGE, "BUY"))
+    assert semi_auto.waiting() == 1
+    assert "b" in result["message"] and "NOT queued" in result["message"]
+
+
+def test_no_later_leg_is_sent_once_the_account_leaves_semi_auto(semi_auto, monkeypatch):
+    import services.order_router_service as router
+    from database.order_mode import OrderMode
+
+    modes = iter([OrderMode.SEMI_AUTO])  # the first order reads it, then it is Auto
+    monkeypatch.setattr(router, "order_mode_for_api_key", lambda _k: next(modes, OrderMode.AUTO))
+    result = semi_auto.run(_leg("a", HEDGE, "BUY"), _leg("b", SHORT, "SELL"))
+    assert semi_auto.waiting() == 1
+    assert "NOT queued" in result["message"]
+
+
+def test_a_later_basket_queues_its_entry_legs_only(semi_auto):
+    row = {"exchange": "NFO", "quantity": 1, "product": "NRML", "pricetype": "MARKET"}
+    legs = [
+        {**row, "symbol": HEDGE, "action": "BUY"},
+        {**row, "symbol": SHORT, "action": "BUY", "pricetype": "SL-M", "triggerprice": 90},
+    ]
+    basket = {"id": "b", "type": "basketOrder", "data": {"orders": legs, "product": "NRML"}}
+    semi_auto.run(_leg("a", SHORT, "SELL"), basket)
+    later = _queued(semi_auto)[1]
+    assert [(o["symbol"], o["action"]) for o in later["orders"]] == [(HEDGE, "BUY")]
