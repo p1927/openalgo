@@ -5,7 +5,6 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytz
-
 from dotenv import load_dotenv
 from sqlalchemy import (
     DECIMAL,
@@ -225,6 +224,10 @@ class SandboxHoldings(Base):
 
     # The replay pass that made this row (sandbox/replay_pass.py); NULL = live market time.
     replay_run_id = Column(String(50), nullable=True)
+
+    # Quantity and average include every split/bonus with an ex-date up to this day
+    # (sandbox/corporate_actions.py). NULL: a row from before this column.
+    split_adjusted_through = Column(Date, nullable=True)
 
     # Timestamps
     created_at = Column(DateTime, nullable=False, default=func.now())
@@ -504,7 +507,9 @@ class SandboxReplayMark(Base):
     __tablename__ = "sandbox_replay_marks"
 
     key = Column(String(64), primary_key=True)  # orderid, or "gtt:<leg id>"
-    terms = Column(String(200), nullable=False)  # the terms it rested with; a change marks it afresh
+    terms = Column(
+        String(200), nullable=False
+    )  # the terms it rested with; a change marks it afresh
     since = Column(Float, nullable=False)  # replay epoch
 
 
@@ -529,6 +534,7 @@ def init_db():
     _migrate_add_charge_columns()
     migrate_add_replay_run_id()
     migrate_add_broker_timestamp()
+    migrate_add_split_adjusted_through()
 
     # Initialize default configuration
     init_default_config()
@@ -672,6 +678,26 @@ def migrate_add_broker_timestamp() -> bool:
         return False
 
 
+def migrate_add_split_adjusted_through() -> bool:
+    """Add sandbox_holdings.split_adjusted_through to databases created without it. Existing rows
+    stay NULL: their purchase history cannot be rebuilt, so no past action is applied to them.
+    Run at startup and by upgrade/migrate_split_adjusted_through.py."""
+    from sqlalchemy import text
+
+    try:
+        with engine.connect() as conn:
+            existing = _column_names(conn, "sandbox_holdings")
+            if existing and "split_adjusted_through" not in existing:
+                sql = "ALTER TABLE sandbox_holdings ADD COLUMN split_adjusted_through DATE"
+                conn.execute(text(sql))
+                conn.commit()
+                logger.info("Added sandbox_holdings.split_adjusted_through")
+        return True
+    except Exception as e:
+        logger.exception(f"Could not add split_adjusted_through: {e}")
+        return False
+
+
 def _migrate_add_gtt_trigger_direction():
     """Add sandbox_gtt_legs.trigger_direction to databases created without it.
 
@@ -781,7 +807,7 @@ def init_default_config():
         {
             "config_key": "futures_leverage",
             "config_value": "10",
-            "description": "Leverage multiplier for all futures (NFO/BFO/CDS/BCD/MCX/NCDEX) - Range: 1-50x",
+            "description": "Leverage multiplier for all futures (NFO/BFO/CDS/BCD/MCX/NCDEX); NFO/BFO never below the exchange floor - Range: 1-50x",
         },
         {
             "config_key": "option_buy_leverage",
@@ -791,7 +817,7 @@ def init_default_config():
         {
             "config_key": "option_sell_notional_leverage",
             "config_value": "16",
-            "description": "Short-option margin = strike x quantity / this, floored at the premium (paper approximation, not SPAN: 16 = 6.25% of strike notional, about 1.1 lakh for one NIFTY lot) - Range: 1-50x",
+            "description": "Short-option margin = strike x quantity / this, never below the premium or, on NFO/BFO, premium + the exchange floor (paper approximation, not SPAN) - Range: 1-50x",
         },
         {
             "config_key": "order_rate_limit",

@@ -188,6 +188,9 @@ function ledClass(state: string): string {
   return 'bg-warning'
 }
 
+const feedSays = (state: string) =>
+  state === 'quiet' ? 'No new prices: the last candle may be old' : `WebSocket ${state}`
+
 /** The feed's status dot; ledClass gives its colour. */
 const FEED_DOT = 'mx-1 inline-block h-2 w-2 shrink-0 rounded-full'
 
@@ -1668,7 +1671,7 @@ export function ChartPane({
                   this label a second later. On a tablet and a phone the link
                   is as wide as a finger needs and takes the row's hit layer;
                   the dot stays 8 at its centre, and the row scrolls there. */}
-                <Tip tip={{ title: branding.label, sub: `WebSocket ${wsState}` }}>
+                <Tip tip={{ title: branding.label, sub: feedSays(wsState) }}>
                   <a
                     href={branding.href}
                     target="_blank"
@@ -1687,7 +1690,7 @@ export function ChartPane({
                 </Tip>
               </>
             ) : (
-              <span className={cn(FEED_DOT, ledClass(wsState))} title={`WebSocket ${wsState}`} />
+              <span className={cn(FEED_DOT, ledClass(wsState))} title={feedSays(wsState)} />
             )}
           </div>
         </div>

@@ -32,7 +32,9 @@
 import { type Chart, compactVolume, createChart, type SeriesApi } from 'openalgo-charts'
 import { useEffect, useRef, useState } from 'react'
 import { scalpingApi } from '@/api/scalping'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import { useMarketData } from '@/hooks/useMarketData'
+import { replayTickMs } from '@/hooks/useSimulatorStatus'
 import { priceDecimals } from '@/lib/scalpingPrice'
 import { buildChartTheme, quietVolumeStyle } from '@/lib/trading/chartTheme'
 import { buildChartLegend, legendHtml } from '@/lib/trading/legend'
@@ -102,6 +104,7 @@ export function ScalpChart({
   const staleRef = useRef(false)
 
   const [status, setStatus] = useState('')
+  const [warnings, setWarnings] = useState<string[]>([])
 
   const enabled = !!(symbol && exchange)
   const { data } = useMarketData({
@@ -276,6 +279,7 @@ export function ScalpChart({
           tradingDateRef.current || undefined
         )
         if (disposed || d.status !== 'success') return
+        setWarnings(d.warnings ?? [])
         const fetched = d.candles || []
         if (!fetched.length) return
         const cur = currentBucketRef.current
@@ -320,6 +324,7 @@ export function ScalpChart({
           schedule()
           return
         }
+        setWarnings(d.warnings ?? [])
         const candles = d.candles || []
         tradingDateRef.current = d.date || null
         if (!candles.length) {
@@ -371,6 +376,7 @@ export function ScalpChart({
   const ltp = tick?.ltp
   const stale = !!tick?.stale
   const ts = tick?.timestamp
+  const replayMs = replayTickMs(tick)
   const tickVol = typeof tick?.volume === 'number' ? tick.volume : null
   useEffect(() => {
     staleRef.current = stale
@@ -383,7 +389,7 @@ export function ScalpChart({
     const vol = volRef.current
     if (!candle || !vol || !readyRef.current || ltp == null || !Number.isFinite(ltp)) return
 
-    const parsed = ts ? Date.parse(ts) : Number.NaN
+    const parsed = replayMs ?? (ts ? Date.parse(ts) : Number.NaN)
     const epochUtc = Number.isNaN(parsed)
       ? Math.floor(Date.now() / 1000)
       : Math.floor(parsed / 1000)
@@ -434,7 +440,7 @@ export function ScalpChart({
     renderLegendRef.current()
     // Clear the live-only "waiting for ticks" placeholder once a bar exists.
     setStatus((s) => (s ? '' : s))
-  }, [ltp, ts, tickVol])
+  }, [ltp, ts, tickVol, replayMs])
 
   if (!enabled) {
     return (
@@ -451,6 +457,9 @@ export function ScalpChart({
       <div ref={containerRef} className="absolute inset-0" />
       <div className="pointer-events-none absolute left-3 top-1.5 z-10">
         <div ref={legendRef} className="text-xs font-medium text-foreground" />
+      </div>
+      <div className="absolute inset-x-0 bottom-0 z-10">
+        <DataWarnings warnings={warnings} />
       </div>
       {status && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-text-3">

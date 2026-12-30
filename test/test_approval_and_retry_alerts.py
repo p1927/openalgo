@@ -137,3 +137,24 @@ def test_a_retry_timer_is_set_while_anything_is_still_queued():
         scheduled.clear()
         service.retry_queued()
     assert [r["status"] for r in rows] == ["pending"] and scheduled
+
+
+def test_a_message_telegram_refuses_does_not_hold_back_the_alerts_behind_it():
+    """A 400 (too long, say) is refused every time: stopping the drain on it held every later alert for a day."""
+    rows, patches = _queue()
+    service = telegram.telegram_alert_service
+
+    class _Refused:
+        status_code, text = 400, "Bad Request: message is too long"
+
+    with (
+        patches[0], patches[1], patches[2],
+        patch.object(service, "_get_bot_token", return_value="t"),
+        patch.object(service, "is_bot_active", return_value=True),
+        patch.object(service, "_schedule_retry", lambda: None),
+        patch.object(telegram._http_client, "post",
+                     side_effect=lambda _u, json: _Refused() if json["text"] == "too long" else _Reply()),
+    ):
+        service.keep_and_send(5, "too long")
+        service.keep_and_send(5, "stop did not run")
+    assert [r["status"] for r in rows] == ["pending", "sent"]

@@ -14,6 +14,7 @@ from flask import Blueprint, jsonify, request, session
 
 from database.auth_db import get_api_key_for_tradingview
 from limiter import limiter
+from restx_api.idempotency_key import idempotent, session_owner
 from services import webhook_alert_dedupe
 from utils.session import check_session_validity
 
@@ -743,6 +744,7 @@ def _execution_blocked(workflow):
 
 @flow_bp.route("/api/workflows/<int:workflow_id>/execute", methods=["POST"])
 @check_session_validity
+@idempotent("flow:{workflow_id}", owner=session_owner)
 def execute_workflow_now(workflow_id):
     """Execute a workflow immediately"""
     from database.flow_db import get_workflow

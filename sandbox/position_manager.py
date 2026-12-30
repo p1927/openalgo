@@ -13,9 +13,11 @@ Features:
 import os
 import sys
 import time
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from datetime import time as dt_time
 from decimal import Decimal
+from functools import partial
 
 import pytz
 from sqlalchemy import func, update
@@ -326,10 +328,9 @@ SETTLEMENT_CLOSE_WAIT_DAYS = 5
 
 def _simulator_index_intrinsic(symbol):
     """An index option's or future's final settlement under stock_simulator, as the exchange does it: intrinsic
-    value (a future: the index itself) on the underlying's close of the expiry day. None for another broker, a
-    non-index contract, or an expiry
-    whose close the store does not hold (the caller then settles at the last LTP, which nothing refreshes
-    for a position nobody looked at)."""
+    value (a future: the index itself) on the final settlement price of the expiry day. None for another broker, a
+    non-index contract, or an expiry whose price still cannot be read after the wait (the caller then settles at
+    the last LTP, only an approximation: nothing refreshes it for a position nobody looked at)."""
     from utils.stock_simulator_session import forces_sandbox_routing
 
     if not forces_sandbox_routing():
@@ -341,7 +342,7 @@ def _simulator_index_intrinsic(symbol):
     from trade_integrations.stock_simulator.hf_paths import FUTURE_SYMBOL_RE
     from trade_integrations.stock_simulator.lot_sizes import LOT_UNDERLYINGS
     from trade_integrations.stock_simulator.master_contract import parse_openalgo_option_symbol
-    from trade_integrations.stock_simulator.quotes import close_on
+    from trade_integrations.stock_simulator.quotes import settlement_price
 
     parsed = parse_openalgo_option_symbol(symbol)
     if parsed is None and (future := FUTURE_SYMBOL_RE.match(symbol)):
@@ -349,31 +350,40 @@ def _simulator_index_intrinsic(symbol):
     if parsed is None or parsed["base"] not in LOT_UNDERLYINGS:
         return None
     try:
-        close = close_on(parsed["base"], parsed["expiry"], exact_day=True)
+        settled = settlement_price(parsed["base"], parsed["expiry"])
     except LookupError as exc:
         if (expiry_reference_now().date() - parsed["expiry"]).days <= SETTLEMENT_CLOSE_WAIT_DAYS:
-            raise  # settlement is permanent: leave the position open and retry until the day's close is in
-        logger.warning(f"No settlement close for {symbol}: {exc}")
+            raise  # settlement is permanent: leave the position open and retry until the price is in
+        logger.warning(f"No settlement price for {symbol}, the last LTP stands in (approximate): {exc}")
         return None
     if "option_type" not in parsed:
-        return Decimal(str(round(close, 2)))
+        return Decimal(str(round(settled, 2)))
     sign = 1 if parsed["option_type"] == "CE" else -1
-    return Decimal(str(max(0.0, round(sign * (close - parsed["strike"]), 2))))
+    return Decimal(str(max(0.0, round(sign * (settled - parsed["strike"]), 2))))
 
 
-def get_expiry_settlement_price(position):
+def read_settlement_close(symbol):
+    """:func:`_simulator_index_intrinsic` when the config settles on it, else None. It may fetch the close from
+    vendors, so it is read BEFORE the position is claimed: the claim holds the sandbox's write lock (Trade)."""
+    is_option = symbol.endswith("CE") or symbol.endswith("PE")
+    if is_option and get_config("option_expiry_settlement", "ltp") != "ltp":
+        return None
+    return _simulator_index_intrinsic(symbol)
+
+
+def get_expiry_settlement_price(position, settlement_close):
     """Settlement price for an expired position, per sandbox config.
 
     Options (``option_expiry_settlement`` config):
       - ``ltp`` (default): under stock_simulator, an index option settles at
-        intrinsic value on the underlying's close (`_simulator_index_intrinsic`).
+        intrinsic value on the final settlement price (``settlement_close``, from :func:`read_settlement_close`).
         Otherwise the last stored LTP. Near expiry an option's LTP
         converges to intrinsic value, so this lands close to the real
         exchange settlement -- an ITM option keeps its value instead of
         being zeroed. Falls back to 0 when no LTP was ever stored.
       - ``zero``: legacy behaviour -- every option expires worthless.
 
-    Futures: under stock_simulator an index future settles on the underlying's close of its expiry day; otherwise
+    Futures: under stock_simulator an index future settles on the final settlement price of its expiry day; otherwise
     the last stored LTP, falling back to average price.
     """
     symbol = position.symbol
@@ -381,21 +391,18 @@ def get_expiry_settlement_price(position):
     ltp = Decimal(str(position.ltp)) if position.ltp else Decimal("0")
 
     if is_option:
-        if get_config("option_expiry_settlement", "ltp") == "ltp":
-            intrinsic = _simulator_index_intrinsic(symbol)
-            if intrinsic is not None:
-                logger.info(f"Option {symbol} expired - settling at intrinsic: {intrinsic}")
-                return intrinsic
+        if settlement_close is not None:
+            logger.info(f"Option {symbol} expired - settling at intrinsic: {settlement_close}")
+            return settlement_close
         if get_config("option_expiry_settlement", "ltp") == "ltp" and ltp > 0:
             logger.info(f"Option {symbol} expired - settling at last LTP: {ltp}")
             return ltp
         logger.info(f"Option {symbol} expired - settling at 0 (worthless)")
         return Decimal("0")
 
-    close = _simulator_index_intrinsic(symbol)
-    if close is not None:
-        logger.info(f"Future {symbol} expired - settling at the index close: {close}")
-        return close
+    if settlement_close is not None:
+        logger.info(f"Future {symbol} expired - settling at the final settlement price: {settlement_close}")
+        return settlement_close
     if ltp > 0:
         logger.info(f"Future {symbol} expired - settling at last LTP: {ltp}")
         return ltp
@@ -463,6 +470,24 @@ def tell_strategy_book(position, quantity, price, still_held=0) -> None:
     )
 
 
+def _replay_expiry_booking(position, run_id: str | None):
+    """Book a replay's settlement at the close of the expiry day, so its day and stamp do not depend on
+    when the expiry was noticed (a step or a jump reaches it a day or more later)."""
+    from sandbox.book_day import IST as BOOK_IST
+    from sandbox.book_day import booking_at
+    from sandbox.replay_pass import is_explicit
+    from sandbox.replay_range import replay_now
+
+    expiry = get_contract_expiry(position.symbol, position.exchange)
+    if expiry is None or not is_explicit(run_id) or position.replay_run_id != run_id:
+        return nullcontext()
+    closed = BOOK_IST.localize(
+        datetime.combine(expiry, EXCHANGE_CLOSE_TIMES.get(position.exchange, DEFAULT_CLOSE_TIME))
+    )
+    now = replay_now()
+    return booking_at(closed) if now is not None and closed.timestamp() < now else nullcontext()
+
+
 def settle_expired_position(position) -> bool:
     """Settle one expired position: book its P&L, release its margin, close it. The flat row is listed with that
     P&L until the next session's reset.
@@ -471,16 +496,20 @@ def settle_expired_position(position) -> bool:
     claimed first (see claim_position_for_settlement); returns False when another settler or a
     fill has it.
     """
-    from sqlalchemy import text
+    from sandbox.replay_pass import current_run_id, may_settle_expired
 
+    run_id = current_run_id()  # before the claim: see may_settle_expired
+    close = failure = None
+    try:
+        close = read_settlement_close(position.symbol)  # before the claim too: it may go to vendors
+    except Exception as exc:  # said below, only for a position that is this pass's to settle
+        failure = exc
     if not claim_position_for_settlement(position, position.quantity):
         db_session.rollback()
         logger.info(f"Expired position {position.symbol} was settled or changed elsewhere")
         return False
 
-    from sandbox.replay_pass import may_settle_expired
-
-    if not may_settle_expired(position):
+    if not may_settle_expired(position, run_id):
         db_session.rollback()  # release the claim's write lock
         return False  # a replay's clock does not expire what it did not make
 
@@ -489,15 +518,18 @@ def settle_expired_position(position) -> bool:
     symbol = position.symbol
     quantity = position.quantity
     try:
-        price = close_position_row(
-            position, get_expiry_settlement_price(position), "Expired contract settlement"
-        )
-        stage_close_trade(position, quantity, price, expiry=True)
+        if failure:
+            raise failure
+        with _replay_expiry_booking(position, run_id):
+            price = close_position_row(
+                position, get_expiry_settlement_price(position, close), "Expired contract settlement"
+            )
+            stage_close_trade(position, quantity, price, expiry=True)
+            db_session.commit()
     except Exception:
         db_session.rollback()
         logger.exception(f"Could not settle expired {symbol}; it is settled on the next pass")
         return False
-    db_session.commit()
     tell_strategy_book(position, quantity, price)
     # A strategy run holding it would keep the leg open: no order, so no fill reaches it.
     from services.strategy_module import replay_end
@@ -1213,12 +1245,12 @@ class PositionManager:
     # Held across the read and the closing order, so a second closer (the
     # square-off job, a smart order, the user) sees this close before deciding.
     @holds_position_lock(
-        lambda self, symbol, exchange, product: (self.user_id, exchange, symbol, product)
+        lambda self, symbol, exchange, product, **_: (self.user_id, exchange, symbol, product)
     )
-    def close_position(self, symbol, exchange, product):
+    def close_position(self, symbol, exchange, product, quote: dict | None = None):
         """
         Close a position (square-off)
-        Creates a reverse order to close the position
+        Creates a reverse order to close the position, filled against ``quote`` when one is given
         """
         try:
             from sandbox.replay_pass import end_previous_pass
@@ -1288,7 +1320,8 @@ class PositionManager:
                 slices = [quantity]
 
             success, response, status_code = place_paper_slices(
-                order_manager.place_order, order_data, slices
+                partial(order_manager.place_order, prefetched_quote=quote) if quote else order_manager.place_order,
+                order_data, slices
             )
 
             if success:

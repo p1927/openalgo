@@ -16,6 +16,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSocketContext } from '@/components/socket/SocketProvider'
 import { normalizeExpiryCode } from '@/lib/strategyContracts'
 import { useAuthStore } from '@/stores/authStore'
+import { refuseWhileServerLost } from '@/stores/serverStore'
 import type {
   BrokerOrder,
   BrokerPosition,
@@ -159,6 +160,7 @@ export interface StartedRun {
 }
 
 export async function startRun(id: number, mode: RunMode): Promise<StartedRun> {
+  refuseWhileServerLost()
   const response = await webClient.post<StartedRun>(`${BASE}/strategies/${id}/start`, { mode })
   return response.data
 }
@@ -206,6 +208,7 @@ export async function rotateWebhookToken(id: number): Promise<string> {
 }
 
 export async function setLiveEnabled(id: number, enabled: boolean): Promise<boolean> {
+  if (enabled) refuseWhileServerLost()
   const response = await webClient.post<{ live_enabled: boolean }>(
     `${BASE}/strategies/${id}/live`,
     {
@@ -229,6 +232,7 @@ export async function killSwitch(id: number): Promise<KillSwitchOutcome> {
 }
 
 export async function unlockWebhook(id: number): Promise<void> {
+  refuseWhileServerLost()
   await webClient.post(`${BASE}/strategies/${id}/unlock_webhook`)
 }
 

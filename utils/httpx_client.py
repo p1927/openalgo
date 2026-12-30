@@ -3,6 +3,7 @@ Shared httpx client module with connection pooling support for all broker APIs
 with automatic protocol negotiation (HTTP/2 when available, HTTP/1.1 fallback)
 """
 
+import json
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -222,18 +223,74 @@ def note_refused_token(reason: str) -> None:
         refused.append(reason)
 
 
+class _Unreadable(list):
+    """The bodies of failed requests; one is dropped when the same request is later answered."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._requests: list[tuple] = []
+        self._statuses: list[int | None] = []
+
+    def add(self, request: httpx.Request, body: bytes, status: int | None = None) -> None:
+        self.append(body)
+        self._requests.append(_request_key(request))
+        self._statuses.append(status)
+
+    def unanswered(self) -> list[bytes]:
+        """The bodies where the broker did not answer: no reply, a rate limit or a server fault."""
+        return [
+            body
+            for body, status in zip(self, self._statuses, strict=True)
+            if status is None or status == 429 or status >= 500
+        ]
+
+    def answered(self, request: httpx.Request) -> None:
+        key = _request_key(request)
+        for index in reversed(range(len(self))):
+            if self._requests[index] == key:
+                del self[index], self._requests[index], self._statuses[index]
+
+
+def _request_key(request: httpx.Request) -> tuple:
+    body = getattr(request, "_content", None)
+    return request.method, str(request.url), body
+
+
+#: What a JSON envelope writes in ``status``, ``stat``, ``s`` or ``type`` when it failed.
+_FAILED_WORDS = frozenset({"error", "failed", "failure", "false", "not_ok"})
+
+
+def _says_it_failed(body: bytes) -> bool:
+    """A JSON object that calls itself a failure, whatever its HTTP status."""
+    try:
+        reply = json.loads(body)
+    except ValueError:  # not JSON, or only the start of a long one
+        return False
+    if not isinstance(reply, dict):
+        return False
+    if reply.get("errorType"):
+        return True
+    return any(
+        str(reply.get(key)).strip().lower() in _FAILED_WORDS
+        for key in ("status", "stat", "s", "type")
+        if key in reply
+    )
+
+
 @contextmanager
 def watch_for_unreadable_replies() -> Iterator[list[bytes]]:
     """Fork (Trade D763): collect replies in this thread that cannot be a broker's book.
 
-    A 403, a 5xx, or a body that is not JSON. A caller that got nothing back
+    No reply at all (a timeout, no connection), any 4xx or 5xx, a body that is
+    not JSON, or a JSON body that says it failed. A caller that got nothing back
     asks here whether "nothing" was the broker's answer.
 
     Yields:
-        list[bytes]: The leading bytes of each such reply. Never log them.
+        list[bytes]: The leading bytes of each such reply, empty for none.
+        Never log them.
     """
     previous = getattr(_watch, "unreadable", None)
-    unreadable: list[bytes] = []
+    unreadable = _Unreadable()
     _watch.unreadable = unreadable
     try:
         yield unreadable
@@ -313,12 +370,13 @@ def _note_refused_token(response: httpx.Response) -> None:
     unreadable = getattr(_watch, "unreadable", None)
     if unreadable is not None and response.status_code != 204:
         body = _leading_body(response)
-        if body is not None and (
-            response.status_code == 403
-            or response.status_code >= 500
-            or not body.lstrip().startswith((b"{", b"["))
-        ):
-            unreadable.append(body)
+        if response.status_code >= 400:
+            unreadable.add(response.request, body or b"", response.status_code)
+        elif body is not None:
+            if not body.lstrip().startswith((b"{", b"[")) or _says_it_failed(body):
+                unreadable.add(response.request, body, response.status_code)
+            else:
+                unreadable.answered(response.request)
     refused = getattr(_watch, "refused", None)
     if refused is None:
         return
@@ -339,8 +397,12 @@ class _BrokerTransport(httpx.HTTPTransport):
         _expect_answer(request)
         try:
             return self._answer(request)
-        except _NOT_SENT_ERRORS:
-            _update_answer(request, was_sent=False)
+        except httpx.TransportError as e:
+            if isinstance(e, _NOT_SENT_ERRORS):
+                _update_answer(request, was_sent=False)
+            unreadable = getattr(_watch, "unreadable", None)
+            if unreadable is not None:  # Fork (Trade): no reply is not an empty book
+                unreadable.add(request, b"")
             raise
 
     def _answer(self, request: httpx.Request) -> httpx.Response:

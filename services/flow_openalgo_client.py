@@ -5,6 +5,7 @@ Provides SDK-like interface using internal OpenAlgo services
 """
 
 import functools
+import inspect
 import logging
 from typing import Any
 
@@ -35,9 +36,7 @@ def _may_be_sent(result: dict[str, Any]) -> bool:
 
     if partly_sent(result):  # a paper exit part-placed answers with the refused slice's 4xx
         return True
-    rows = [
-        row for leg in result.get("results") or [] for row in leg.get("split_results") or [leg]
-    ]
+    rows = [row for leg in result.get("results") or [] for row in leg.get("split_results") or [leg]]
     if rows:
         return any(leg_accepted(row) or row.get("outcome_unknown") for row in rows)
     return result.get("status") == "success" or not refused_by(result.get("code"))
@@ -46,14 +45,21 @@ def _may_be_sent(result: dict[str, Any]) -> bool:
 def _notes_a_send(send):
     """Set ``sent_orders`` once an order of this run is, or may be, at the broker."""
 
+    signature = inspect.signature(send)
+
     @functools.wraps(send)
     def noted(self, *args, **kwargs):
+        # Fork (Trade D851): what was asked, for the legs queued behind it
+        asked = dict(signature.bind(self, *args, **kwargs).arguments)
+        del asked["self"]
+        self.last_send = (send.__name__, asked)
         try:
             result = send(self, *args, **kwargs)
         except Exception:
             self.sent_orders = True
             raise
         self.sent_orders = self.sent_orders or _may_be_sent(result)
+        self._note_own_orders(result)
         return result
 
     return noted
@@ -78,6 +84,16 @@ class FlowOpenAlgoClient:
         self.analyze = read_analyze_mode()
         # Fork (Trade D781): a resent webhook alert must not repeat what this run sent.
         self.sent_orders = False
+        # Fork (Trade): set by the executor, so the order-update trigger can leave out
+        # the fills of this workflow's own orders.
+        self.workflow_id: int | None = None
+
+    def _note_own_orders(self, result: dict[str, Any]) -> None:
+        if self.workflow_id is None:
+            return
+        from services.flow_order_update_monitor_service import get_flow_order_update_monitor
+
+        get_flow_order_update_monitor().note_sent(self.workflow_id, result)
 
     def _handle_response(
         self, success: bool, response: dict[str, Any], status_code: int
@@ -294,7 +310,9 @@ class FlowOpenAlgoClient:
         }
 
         success, response, status_code = close_position(order_data, api_key=self.api_key)
-        return self._handle_response(success, response, status_code)
+        result = self._handle_response(success, response, status_code)
+        self._note_own_orders(result)
+        return result
 
     @_notes_a_send
     @_in_the_runs_mode
@@ -454,9 +472,10 @@ class FlowOpenAlgoClient:
         if result.get("status") != "success":
             return result
 
-        positions = result.get("data", [])
-        if not positions:
-            return {"status": "success", "quantity": 0, "pnl": 0}
+        positions = result.get("data")
+        # Fork (Trade): no list is an unread book, not a flat one.
+        if not isinstance(positions, list):
+            return {"status": "error", "message": "the position book could not be read"}
 
         for pos in positions:
             if pos.get("symbol") == symbol and pos.get("exchange") == exchange:
@@ -466,8 +485,8 @@ class FlowOpenAlgoClient:
                     continue
                 return {
                     "status": "success",
-                    "quantity": pos.get("quantity", 0),
-                    "pnl": pos.get("pnl", 0),
+                    "quantity": pos.get("quantity"),
+                    "pnl": pos.get("pnl"),
                 }
 
         return {"status": "success", "quantity": 0, "pnl": 0}
@@ -697,8 +716,11 @@ class FlowOpenAlgoClient:
 
             report = whatsapp_bot_service.send_sync(to=target, text=message)
             if report.get("failed"):
-                return {"status": "error", "error": report["failed"][0].get("error", "send failed"),
-                        "data": report}
+                return {
+                    "status": "error",
+                    "error": report["failed"][0].get("error", "send failed"),
+                    "data": report,
+                }
             return {"status": "success", "data": report}
 
         except Exception as e:

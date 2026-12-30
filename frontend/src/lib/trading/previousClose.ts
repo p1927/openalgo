@@ -21,6 +21,7 @@
  */
 
 import { apiClient } from '@/api/client'
+import { istDay } from '@/lib/agent/timeStamps'
 
 interface DailyBar {
   close: number
@@ -83,8 +84,8 @@ function save(day: string): void {
   }
 }
 
-function isoDaysAgo(days: number): string {
-  return localIso(new Date(Date.now() - days * 86400000))
+function isoDaysAgo(days: number, from: Date): string {
+  return localIso(new Date(from.getTime() - days * 86400000))
 }
 
 /** `YYYY-MM-DD` in the viewer's own timezone, matching how `today()` works. */
@@ -93,9 +94,11 @@ function localIso(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
-/** Whether a daily bar's epoch-second stamp falls on today, locally. */
-function isToday(timestamp: number | undefined): boolean {
+/** Whether a daily bar's epoch-second stamp falls on today, locally, or on the
+ * replayed day (an IST `YYYY-MM-DD`) under a replay. */
+function isToday(timestamp: number | undefined, replayDay?: string): boolean {
   if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) return false
+  if (replayDay) return istDay(timestamp * 1000) === replayDay
   return new Date(timestamp * 1000).toDateString() === today()
 }
 
@@ -126,9 +129,13 @@ function isToday(timestamp: number | undefined): boolean {
  *  - market open, today's bar not published: the last bar is the previous
  *    session, so it IS the previous close
  */
-function previousCloseBar(bars: DailyBar[], marketOpen: boolean): DailyBar | undefined {
+function previousCloseBar(
+  bars: DailyBar[],
+  marketOpen: boolean,
+  replayDay?: string
+): DailyBar | undefined {
   const last = bars[bars.length - 1]
-  if (marketOpen && !isToday(last?.timestamp)) return last
+  if (marketOpen && !isToday(last?.timestamp, replayDay)) return last
   return bars[bars.length - 2]
 }
 
@@ -152,9 +159,14 @@ export async function previousClose(
    * thing that distinguishes "the last bar is the session in progress" from
    * "the broker has not published today's bar yet".
    */
-  marketOpen = false
+  marketOpen = false,
+  /**
+   * The replayed day (IST `YYYY-MM-DD`) under a replay. A replayed price
+   * belongs to that day's session, whatever the machine's clock says.
+   */
+  replayDay?: string
 ): Promise<number | null> {
-  const day = today()
+  const day = replayDay ?? today()
   if (cachedDay !== day) {
     cache.clear()
     inflight.clear()
@@ -171,6 +183,9 @@ export async function previousClose(
   const pending = inflight.get(key)
   if (pending) return pending
 
+  // Noon, so the date reads the same in any timezone near India's.
+  const end = replayDay ? new Date(`${replayDay}T12:00:00`) : new Date()
+
   const request = (async (): Promise<number | null> => {
     try {
       const res = await apiClient.post<{ status: string; data?: DailyBar[] }>('/history', {
@@ -178,20 +193,21 @@ export async function previousClose(
         symbol,
         exchange,
         interval: 'D',
-        start_date: isoDaysAgo(LOOKBACK_DAYS),
-        end_date: localIso(new Date()),
+        start_date: isoDaysAgo(LOOKBACK_DAYS, end),
+        end_date: localIso(end),
       })
 
       const bars = res.data?.status === 'success' ? (res.data?.data ?? []) : []
       if (bars.length === 0) return fail(key)
 
-      const bar = previousCloseBar(bars, marketOpen)
+      const bar = previousCloseBar(bars, marketOpen || Boolean(replayDay), replayDay)
 
       const value = bar?.close
       if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
         return fail(key)
       }
 
+      if (cachedDay !== day) return value
       cache.set(key, value)
       save(day)
       return value

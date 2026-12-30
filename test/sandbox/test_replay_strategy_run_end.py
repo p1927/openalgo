@@ -4,7 +4,7 @@ The end of a replay closes the pass's positions with no order. Before this, the 
 open and its stop sent an exit for a position that was gone, opening a new one the other way.
 """
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -25,6 +25,7 @@ from sandbox import replay_pass
 from sandbox.execution_engine import ExecutionEngine
 from sandbox.fund_manager import FundManager
 from sandbox.order_manager import OrderManager
+from sandbox.session_boundary import IST
 from sandbox.squareoff_manager import SquareOffManager
 from services.strategy_module import engine, order_dispatch, state
 
@@ -210,8 +211,8 @@ def test_expiry_settlement_ends_the_leg_and_its_stop_sends_nothing(market, monke
     """Settlement closes the position with no order, as the end of a replay does."""
     from sandbox import position_manager
 
-    monkeypatch.setattr(replay_pass, "may_settle_expired", lambda row: True)
-    monkeypatch.setattr(position_manager, "get_expiry_settlement_price", lambda row: Decimal("120"))
+    monkeypatch.setattr(replay_pass, "may_settle_expired", lambda row, run_id: True)
+    monkeypatch.setattr(position_manager, "get_expiry_settlement_price", lambda row, close: Decimal("120"))
     _strategy_id, run_id = _run_holding_a_leg(kind)
     position = SandboxPositions.query.filter_by(user_id=USER, symbol="ZEEL").one()
 
@@ -235,7 +236,12 @@ def test_a_stop_after_the_replay_clock_squared_the_leg_off_ends_the_run(market, 
     key = "k" * 64
     auth_db.upsert_api_key(USER, key)
     monkeypatch.setattr(engine, "_api_key_for", lambda _user: key)
-    _strategy_id, run_id = _run_holding_a_leg("batch", product="MIS")
+    # The entry is backdated below: keep the session boundary (03:00 IST) half a day away from it.
+    far = datetime.now(IST) + timedelta(hours=12)
+    monkeypatch.setenv("SESSION_EXPIRY_TIME", far.strftime("%H:%M"))
+    with monkeypatch.context() as entry:  # bought in market hours, whatever the hour this runs at
+        entry.setattr(OrderManager, "_mis_after_square_off_refusal", lambda *a, **k: None)
+        _strategy_id, run_id = _run_holding_a_leg("batch", product="MIS")
     # Entry and square-off are hours apart in life; trade times have second resolution.
     for trade in SandboxTrades.query.filter_by(user_id=USER):
         trade.trade_timestamp -= timedelta(minutes=1)

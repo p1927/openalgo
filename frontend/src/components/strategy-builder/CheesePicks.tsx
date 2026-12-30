@@ -121,9 +121,15 @@ function ComboCard({
         <span>
           PoP {fmtPct(m.pop)}
           {m.iv_assumed ? ' (IV assumed 18%)' : ''}
+          {m.carry_source === 'assumed_rate_no_dividend' ? ' (carry assumed 7%, no dividend)' : ''}
         </span>
-        <span>Max profit {money(m.max_profit)}</span>
-        <span>Max loss {money(m.max_loss)}</span>
+        <span>
+          Max profit after charges{' '}
+          {m.unlimited_profit ? 'unlimited' : money(m.net_max_profit ?? null)}
+        </span>
+        <span>
+          Max loss after charges {m.unlimited_loss ? 'unlimited' : money(m.net_max_loss ?? null)}
+        </span>
         <span>Net {money(m.net_debit_credit)}</span>
       </div>
     </div>
@@ -137,7 +143,7 @@ export interface CheesePicksProps {
   formatCurrency: (value: number) => string
 }
 
-/** Top-5 BUY and SELL strikes (trend fit x smile-fit edge x P(ITM)) and auto-built combos. */
+/** Top-5 BUY and SELL strikes (trend fit x smile-fit price gap x P(ITM)) and auto-built combos. */
 export function CheesePicks({ state, onPick, onAddCombo, formatCurrency }: CheesePicksProps) {
   if (state.phase === 'idle') return null
   const shown =
@@ -146,7 +152,7 @@ export function CheesePicks({ state, onPick, onAddCombo, formatCurrency }: Chees
   return (
     <div className="border-b px-3 py-2" data-testid="cheese-picks">
       <div className="mb-1 flex items-center justify-between text-[10px] text-muted-foreground">
-        <span>Top picks: edge x trend fit x P(ITM)</span>
+        <span>Top picks: smile price gap x trend fit x P(ITM), not a profit edge</span>
         {state.phase === 'loading' && <span>Updating...</span>}
       </div>
       {state.phase === 'error' && (

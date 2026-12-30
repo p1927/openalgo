@@ -59,6 +59,35 @@ def scalping_close_all_claim(broker: str) -> Iterator[bool]:
                     _closing_all[broker].release()
 
 
+# Fork (Trade D859): one one-symbol exit of a position in flight per account. Each sizes itself from the position
+# book, so a second one that runs before the first is answered sends the same quantity again and reverses it.
+# The second is refused at once, never queued, and may be sent again as soon as the first has its answer.
+# ponytail: in this process (one gunicorn worker), and only while the first is in flight. An exit sent after the
+# first returned but before a lagging book shows it is not caught (item 2026-12-30-named-close-twice-before-book-moves).
+_exiting: set[tuple[str, ...]] = set()
+_exiting_lock = threading.Lock()
+
+EXIT_UNDER_WAY = (
+    "An exit of {symbol} is already being sent. Nothing new was sent. "
+    "Check your positions, and exit again if it is still open."
+)
+
+
+@contextmanager
+def exit_claim(broker: str, symbol: str, exchange: str, product: str) -> Iterator[bool]:
+    """Hold the one exit of a position in flight. Yields False while another has it. Never waits."""
+    key = (broker, *(str(part or "").strip().upper() for part in (symbol, exchange, product)))
+    with _exiting_lock:
+        is_ours = key not in _exiting
+        _exiting.add(key)
+    try:
+        yield is_ours
+    finally:
+        if is_ours:  # a failure, a timeout or a killed request never keeps the next one out
+            with _exiting_lock:
+                _exiting.discard(key)
+
+
 def emit_analyzer_error(request_data: dict[str, Any], error_message: str) -> dict[str, Any]:
     """
     Helper function to emit analyzer error events
@@ -139,7 +168,10 @@ def _close_one(
     broker_module = import_broker_module(broker)
     if broker_module is not None and not hasattr(broker_module, "place_smartorder_api"):
         # Alpaca: no smart order, but its own close of one symbol.
-        status, payload = broker_module.close_position(symbol, auth_token)
+        with exit_claim(broker, symbol, exchange, product) as is_ours:
+            if not is_ours:
+                return False, {"status": "error", "message": EXIT_UNDER_WAY.format(symbol=symbol)}, 409
+            status, payload = broker_module.close_position(symbol, auth_token)
         if 200 <= status < 300:
             return True, {"status": "success", "message": f"Position close order placed for {symbol}"}, 200
         reason = payload.get("message") if isinstance(payload, dict) else payload

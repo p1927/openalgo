@@ -49,6 +49,7 @@ import { Spinner } from '@/components/ui/page-loader'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { failedRequest } from '@/lib/basketExecution'
 import { PHONE_QUERY } from '@/lib/breakpoints'
 import { cn } from '@/lib/utils'
 import { formatIst, type RunMode, type Strategy, universeTabLabel } from '@/types/strategy_module'
@@ -209,7 +210,11 @@ export default function StrategyDetail() {
       setStartDialogOpen(false)
       invalidateAll()
     },
-    onError: (err: Error) => showToast.error(err.message || 'Start failed'),
+    // A lost reply may have started the run: say so, and re-read what the server holds.
+    onError: (err: Error) => {
+      showToast.error(failedRequest(err, err.message || 'Start failed'))
+      invalidateAll()
+    },
   })
 
   const stopMutation = useMutation({
@@ -224,7 +229,10 @@ export default function StrategyDetail() {
       setConfirmStop(false)
       invalidateAll()
     },
-    onError: (err: Error) => showToast.error(err.message || 'Stop failed'),
+    onError: (err: Error) => {
+      showToast.error(failedRequest(err, err.message || 'Stop failed'))
+      invalidateAll()
+    },
   })
 
   const closeLegMutation = useMutation({
@@ -241,7 +249,8 @@ export default function StrategyDetail() {
     },
     onError: (err: Error) => {
       setClosingLegId(null)
-      showToast.error(err.message || 'Close-leg failed')
+      showToast.error(failedRequest(err, err.message || 'Close-leg failed'))
+      invalidateAll()
     },
   })
 
@@ -261,7 +270,10 @@ export default function StrategyDetail() {
       setConfirmEnableLive(false)
       invalidateAll()
     },
-    onError: (err: Error) => showToast.error(err.message || 'Could not change the mode'),
+    onError: (err: Error) => {
+      showToast.error(failedRequest(err, err.message || 'Could not change the mode'))
+      invalidateAll()
+    },
   })
 
   const killSwitchMutation = useMutation({

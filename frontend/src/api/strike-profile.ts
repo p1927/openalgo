@@ -2,8 +2,8 @@ import { webClient } from './client'
 
 /** One strike of one expiry. Exposures are in rupees crore. */
 export interface StrikeProfileCell {
-  ce_oi: number
-  pe_oi: number
+  ce_oi: number | null
+  pe_oi: number | null
   ce_gex: number
   pe_gex: number
   ce_dex: number
@@ -31,6 +31,7 @@ export interface StrikeProfileExpiry {
 }
 
 export interface StrikeProfileResponse {
+  warnings?: string[]
   status: 'success' | 'error'
   message?: string
   underlying?: string

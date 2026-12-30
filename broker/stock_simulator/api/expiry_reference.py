@@ -67,29 +67,32 @@ def expiry_reference_now(api_key: str | None = None) -> datetime:
     replayed day because it compared their expiry against the wall clock
     (Trade backlog 2026-09-23-entry-fills-expired-contract).
 
-    ponytail: memoised for 1 s — the sandbox asks once per position/order in a loop, and each
-    answer costs a DB key lookup plus a simulator HTTP call; 1 s staleness cannot move a
-    contract across its expiry in any way that matters.
+    ponytail: the broker lookup is memoised for 1 s; the simulator is a loopback HTTP call per ask
+    (D248), to be memoised by run id and clock anchor only if a measurement shows it is slow.
     """
     return _reference(api_key)[0]
 
 
 def _reference(api_key: str | None) -> tuple[datetime, bool]:
-    """(now, whether it is the simulator's), one broker lookup and simulator call per key per second."""
+    """(now, whether it is the simulator's), one broker lookup per key per second.
+
+    The simulator's instant is asked every time: a replay pauses, seeks and runs at other speeds,
+    so an instant remembered and aged by the wall clock is one its clock is not at.
+    """
     with _NOW_LOCK:
         cached = _NOW_CACHE.get(api_key)
     age = None if cached is None else time.monotonic() - cached[0]
     # A negative age is a stamp from another clock (a test's), never a fresh answer.
     if age is not None and 0 <= age < 1.0:
-        return cached[1] + timedelta(seconds=age), cached[2]
-    replaying = _broker_is_stock_simulator(api_key)
-    now = simulator_now() if replaying else datetime.now(_IST)
-    with _NOW_LOCK:
-        _NOW_CACHE[api_key] = (time.monotonic(), now, replaying)
-    return now, replaying
+        replaying = cached[1]
+    else:
+        replaying = _broker_is_stock_simulator(api_key)
+        with _NOW_LOCK:
+            _NOW_CACHE[api_key] = (time.monotonic(), replaying)
+    return (simulator_now() if replaying else datetime.now(_IST)), replaying
 
 
-#: api key -> (when read, the instant, whether it is the simulator's)
+#: api key -> (when looked up, whether the broker is the simulator)
 _NOW_CACHE: TTLCache = TTLCache(maxsize=64, ttl=1.0)
 _NOW_LOCK = real_threading.Lock()
 

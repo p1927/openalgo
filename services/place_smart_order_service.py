@@ -1,5 +1,6 @@
 import copy
 import importlib
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from database.auth_db import get_auth_token_broker
@@ -10,6 +11,7 @@ from events import (
     OrderPlacedEvent,
     SmartOrderNoActionEvent,
 )
+from services.close_position_service import EXIT_UNDER_WAY, exit_claim
 from utils.broker_backpressure import BrokerBusyError
 from utils.constants import (
     REQUIRED_SMART_ORDER_FIELDS,
@@ -151,6 +153,19 @@ def _name_after_partial(response, order_data, api_key, auth_token, broker, analy
     name_stops_after_partial(response, api_key, auth_token, broker, analyze, order_data)
 
 
+def _claim_exit(order_data: dict[str, Any], broker: str) -> AbstractContextManager[bool]:
+    """The one-exit claim for a smart order that only closes (no size of its own), else nothing to claim."""
+    try:
+        only_closes = not float(order_data.get("position_size")) and not float(order_data.get("quantity"))
+    except (TypeError, ValueError):
+        only_closes = False
+    if not only_closes:
+        return nullcontext(True)
+    return exit_claim(
+        broker, order_data.get("symbol"), order_data.get("exchange"), order_data.get("product")
+    )
+
+
 def place_smart_order_with_auth(
     order_data: dict[str, Any],
     auth_token: str,
@@ -264,10 +279,22 @@ def place_smart_order_with_auth(
 
     unanswered: list[str] = []
     try:
-        with watch_for_unanswered_writes() as unanswered:
-            res, response_data, order_id = broker_module.place_smartorder_api(
-                order_data, auth_token
-            )
+        with _claim_exit(order_data, broker) as is_ours:
+            if not is_ours:
+                error_response = {
+                    "status": "error",
+                    "message": EXIT_UNDER_WAY.format(symbol=order_data.get("symbol", "")),
+                }
+                bus.publish(OrderFailedEvent(
+                    mode="live", api_type="placesmartorder",
+                    request_data=order_request_data, response_data=error_response,
+                    api_key=api_key, error_message=error_response["message"],
+                ))
+                return False, error_response, 409
+            with watch_for_unanswered_writes() as unanswered:
+                res, response_data, order_id = broker_module.place_smartorder_api(
+                    order_data, auth_token
+                )
 
         # Handle case where position size matches current position
         if (

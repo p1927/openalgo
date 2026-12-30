@@ -54,6 +54,12 @@ vi.mock('@/hooks/useLivePrice', () => ({
 }))
 
 /** Daily history, which is where an unusable prev_close is resolved from. */
+const replay = vi.hoisted(() => ({ simNow: undefined as string | undefined }))
+vi.mock('@/hooks/useSimulatorStatus', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useSimulatorStatus')>()),
+  useReplaySimNow: () => replay.simNow,
+}))
+
 const previousClose = vi.fn(async () => null as number | null)
 vi.mock('@/lib/trading/previousClose', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -89,6 +95,7 @@ describe('WatchlistPanel', () => {
     liveData = { items: [], quotes: new Map() }
     previousClose.mockReset()
     previousClose.mockResolvedValue(null)
+    replay.simNow = undefined
   })
 
   it('renders a four-figure price without throwing', async () => {
@@ -461,7 +468,26 @@ describe('WatchlistPanel', () => {
     expect(await screen.findByText('+0.37%')).toBeInTheDocument()
     // The LTP goes with it: it is what picks the right bar out of the history.
     // The 4th argument is the session state, which picks the right daily bar.
-    expect(previousClose).toHaveBeenCalledWith('k', 'RELIANCE', 'NSE', expect.any(Boolean))
+    expect(previousClose).toHaveBeenCalledWith(
+      'k',
+      'RELIANCE',
+      'NSE',
+      expect.any(Boolean),
+      undefined
+    )
+  })
+
+  it("asks for the replayed day's previous close under a replay", async () => {
+    replay.simNow = '2026-06-30T11:00:00+05:30'
+    liveData = {
+      items: [{ symbol: 'RELIANCE', exchange: 'NSE', ltp: 1287 }],
+      quotes: new Map([['NSE:RELIANCE', { ltp: 1287, prev_close: 1287 }]]),
+    }
+    previousClose.mockResolvedValue(1282.2)
+    renderPanel()
+
+    expect(await screen.findByText('+0.37%')).toBeInTheDocument()
+    expect(previousClose).toHaveBeenCalledWith('k', 'RELIANCE', 'NSE', false, '2026-06-30')
   })
 
   it('does not spend a history call when the quote already carries one', async () => {

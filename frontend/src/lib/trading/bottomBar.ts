@@ -20,8 +20,8 @@ import {
   type BottombarScaleToggle,
   createOverlayStack,
   createTipController,
-  DateNavigator,
   type DateNavigationResult,
+  DateNavigator,
   DEFAULT_RANGES,
   type HistoryReach,
   injectWidgetStyles,
@@ -54,6 +54,8 @@ export interface BottomBarOptions {
   pane(): BottomBarPane | null
   /** Something a trader should read: a range that fell short, a date the chart cannot show yet. */
   notify(text: string, kind: 'info' | 'error'): void
+  /** Clock for the bar's time and market state, ms: the replayed one under the simulator. */
+  now?(): number
 }
 
 export interface TradingBottomBar {
@@ -333,6 +335,8 @@ export function mountTradingBottomBar(
         }
       },
       onGoTo: openGoTo,
+      // Without it the bar reads this machine's clock and calls a running replay "Market closed".
+      now: options.now && (() => options.now?.() ?? Date.now()),
       // The zone joins the pane's chart settings, so a rebuild keeps it.
       onTimezone: (zone) => {
         void options.pane()?.applyChartSettings({ 'time.timezone': zone })

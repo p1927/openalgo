@@ -125,6 +125,7 @@ from services.agent.tools.trading_sessions import last_sessions, session_count
 from services.agent.viz_sink import chart_room, emit, left_out_message, not_drawn, sink_of
 from services.gex_service import get_gex_data
 from services.intervals_service import get_intervals
+from services.oi_units import side_oi
 from services.option_chain_service import get_option_chain
 from services.vol_surface_service import get_vol_surface_data
 from utils.logging import get_logger
@@ -992,9 +993,11 @@ class VizToolkit(OpenAlgoToolkit):
                 underlying=underlying,
             )
 
-        call_total = sum(value for value in call_oi if value)
-        put_total = sum(value for value in put_oi if value)
-        ratio = round(put_total / call_total, 2) if call_total else None
+        call_total = side_oi(
+            row.get("ce") for row in rows
+        )  # None, not 0, when no contract has a figure
+        put_total = side_oi(row.get("pe") for row in rows)
+        ratio = round(put_total / call_total, 2) if call_total and put_total is not None else None
         message = (
             f"Drew open interest by strike for {underlying} {expiry}: {len(rows)} strikes, "
             f"ATM {format_number(atm)}, spot {format_number(spot)}. "

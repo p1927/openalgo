@@ -809,6 +809,12 @@ def try_claim_trigger(leg_id: int, at: datetime | None = None) -> bool:
         product = db_session.query(SandboxGTTLeg.product).filter(SandboxGTTLeg.id == leg_id).scalar()
         if gtt and held_contract_refusal(run_id, gtt.user_id, gtt.symbol, gtt.exchange, product):
             return False
+        # A trigger set before a split/bonus is at the old price: this cancels it, so the claim fails.
+        if gtt and product == "CNC" and not is_explicit(gtt.replay_run_id):
+            from sandbox.corporate_actions import apply_corporate_actions
+
+            if apply_corporate_actions(gtt.user_id, gtt.symbol, gtt.exchange):
+                return False
 
         # Exclusivity is per GTT, not per leg. Claiming only on
         # leg_status='pending' lets both legs of an OCO be claimed at once by
@@ -1555,6 +1561,7 @@ def get_active_legs() -> list:
             db_session.query(SandboxGTTLeg, SandboxGTT)
             .join(SandboxGTT, SandboxGTTLeg.gtt_id == SandboxGTT.gtt_id)
             .filter(SandboxGTT.gtt_status == "active", SandboxGTTLeg.leg_status == "pending")
+            .order_by(SandboxGTT.id, SandboxGTTLeg.leg_number)
             .all()
         )
     except Exception as e:

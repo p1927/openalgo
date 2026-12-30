@@ -78,7 +78,7 @@ WEBSOCKET_URL = os.getenv("WEBSOCKET_URL", "ws://127.0.0.1:8765")
 STRATEGY_NAME = "EMA Crossover"
 SYMBOL = "SBIN"
 EXCHANGE = "NSE"  # where orders go; also the /python calendar
-PRODUCT = "MIS"  # MIS intraday, CNC delivery, NRML F&O
+PRODUCT = "MIS"  # MIS intraday, NRML F&O carry-forward (CNC is refused)
 INTERVAL = "5m"  # 1m 3m 5m 10m 15m 30m 1h D
 QUANTITY = 10  # or LOTS = 1 for F&O, sized from the live lot size
 SIDES = "both"  # long, short, both
@@ -97,7 +97,7 @@ def signals(df):  # closed bars, oldest first
     )
 
 
-# ==== openalgo-strategy-kit 1.0.1 BEGIN ... (the engine, do not edit)
+# ==== openalgo-strategy-kit 1.0.4 BEGIN ... (the engine, do not edit)
 ```
 
 `signals(df)` returns any of `long_entry`, `long_exit`, `short_entry`,
@@ -127,9 +127,16 @@ the instrument at start (futures roll), `run_live()` to replace the bar engine
 (options, scheduled entries), `NO_BACKTEST_REASON` to refuse a backtest. Kit
 helpers available to them: `connect`, `check_connection`, `check_calendar`,
 `pick_expiry`, `futures_symbol`, `instrument`, `Prices`, `smart_order`,
-`flatten`, `broker_position`, `make_risk`, `step_risk`, `pause`, `STOP`, `log`.
+`flatten`, `held_for_approval`, `broker_position`, `make_risk`, `step_risk`, `pause`, `STOP`, `log`.
 
 ## Traps
+
+**A queued order is not an order.** On a Semi-Auto account every order call
+answers `"status": "success"` with `"mode": "semi_auto"` and no `orderid`: it
+waits for approval and nothing is placed. `smart_order()` and `flatten()` stop
+the strategy there. A strategy that calls the client's order methods itself must
+pass each reply to `held_for_approval(reply)` and take no position from a queued
+one.
 
 **A smart order for size 0 opens a position when the account is flat.**
 `placesmartorder(action="SELL", quantity=10, position_size=0)` closes a long

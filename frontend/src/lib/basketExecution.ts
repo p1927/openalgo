@@ -90,7 +90,9 @@ export function rowFromLeg(leg: StrategyLeg): BasketRow {
     optionType: leg.optionType,
     lots: leg.lots,
     lotSize: leg.lotSize,
-    price: roundToTick(leg.price, leg.tickSize),
+    // An option's limit starts at its current price, never the premium it was saved or entered at
+    // (that can rest one side of a spread and fill the other). No current price: none, so it blocks.
+    price: roundToTick(leg.segment === 'OPTION' ? (leg.marketPrice ?? 0) : leg.price, leg.tickSize),
     tickSize: leg.tickSize,
   }
 }
@@ -202,6 +204,12 @@ export function unsetStopNotice(err: unknown, stopWanted: boolean): string | nul
 
 export const UNKNOWN_CHANGE_NOTICE =
   'No clear answer from the server: the request may have gone through. Check the order book and positions before sending it again.'
+
+/** `failedChange` for an axios failure: the server's sentence, else the error's own words when it refused. */
+export function failedRequest(error: unknown, fallback: string): string {
+  const err = error as { response?: { data?: { message?: string } } } | null
+  return failedChange(error, err?.response?.data?.message, fallback)
+}
 
 /**
  * What to say when a change to an order or a position (modify, cancel, close, approve) failed: the server's

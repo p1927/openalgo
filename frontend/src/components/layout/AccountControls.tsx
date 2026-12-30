@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { authApi } from '@/api/auth'
 import { LogoutConfirmDialog } from '@/components/auth/LogoutConfirmDialog'
+import { SimulatorModeBadge } from '@/components/trading/SimulatorModeBadge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -18,7 +19,7 @@ import { isOffsite, type NavItem } from '@/config/navigation'
 import { useAccountMenu } from '@/hooks/useAccountMenu'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
-import { useThemeStore } from '@/stores/themeStore'
+import { useModeName, useThemeStore } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
 
 /**
@@ -124,6 +125,7 @@ export function AccountControls({
   variant?: 'navbar' | 'toolbar'
   menu: 'account' | 'pages'
 }) {
+  const modeLabel = useModeName()
   const navigate = useNavigate()
   const [showLogoutDialog, setShowLogoutDialog] = useState(false)
   const { user, logout } = useAuthStore()
@@ -156,10 +158,12 @@ export function AccountControls({
   // Phones reach these two through the menu sheet, which leaves the bar room
   // for the page title.
   const switchPlace = toolbar ? undefined : 'hidden md:inline-flex'
-  const modeLabel = appMode === 'live' ? 'Live' : 'Analyze'
 
   return (
     <>
+      {/* Replay or live, on every screen that shows the account (nothing for real brokers) */}
+      <SimulatorModeBadge />
+
       {/* Broker badge: hidden below lg to keep the bar within narrow
           (portrait/small-laptop) widths */}
       {user?.broker && (

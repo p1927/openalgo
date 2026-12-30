@@ -12,6 +12,8 @@
  * names a host.
  */
 
+import { failedRequest } from '@/lib/basketExecution'
+import { refuseWhileServerLost } from '@/stores/serverStore'
 import { webClient } from './client'
 
 const BASE = '/openscript/runner'
@@ -148,6 +150,12 @@ export async function overview(signal?: AbortSignal): Promise<RunnerOverview> {
   }
 }
 
+/** A write's failure: with no clear answer it may have gone through, so it never reads as "could not". */
+function changeProblem(error: unknown, fallback: string): RunnerError {
+  const status = (error as { response?: { status?: number } })?.response?.status ?? 0
+  return new RunnerError(failedRequest(error, fallback), status)
+}
+
 /**
  * Start one deployment. Answers the run it created, never an outcome.
  *
@@ -162,12 +170,13 @@ export async function overview(signal?: AbortSignal): Promise<RunnerOverview> {
  */
 export async function startStrategy(file: string): Promise<RunningStrategy> {
   try {
+    refuseWhileServerLost()
     const res = await webClient.post<{ status: string; run: RunningStrategy }>(
       `${BASE}/start/${encodeURIComponent(file)}`
     )
     return res.data.run
   } catch (error) {
-    throw problemFrom(error, `${file} could not be started.`)
+    throw changeProblem(error, `${file} could not be started.`)
   }
 }
 
@@ -184,7 +193,7 @@ export async function pauseStrategy(name: string): Promise<void> {
   try {
     await webClient.post(`${BASE}/pause/${encodeURIComponent(name)}`)
   } catch (error) {
-    throw problemFrom(error, `${name} could not be paused.`)
+    throw changeProblem(error, `${name} could not be paused.`)
   }
 }
 
@@ -203,7 +212,7 @@ export async function closeStrategy(name: string): Promise<void> {
   try {
     await webClient.post(`${BASE}/close/${encodeURIComponent(name)}`)
   } catch (error) {
-    throw problemFrom(error, `${name} could not be closed and stopped.`)
+    throw changeProblem(error, `${name} could not be closed and stopped.`)
   }
 }
 
@@ -251,6 +260,7 @@ export async function clearSettings(file: string): Promise<void> {
 
 export async function saveSchedule(schedule: Schedule): Promise<void> {
   try {
+    refuseWhileServerLost()
     // The deployment, because a schedule starts a run and a run is of a
     // deployment. The file is the fallback for a script deployed once.
     const at = schedule.deployment || schedule.file

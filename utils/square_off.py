@@ -8,8 +8,8 @@ _OPTION = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}[\d.]+(CE|PE)$")
 
 def option_group(symbol: str, exchange: str) -> tuple[str, str, str] | None:
     """``(underlying, exchange, CE|PE)`` of an option symbol, or None: longs cover shorts within one group."""
-    match = _OPTION.match(str(symbol or ""))
-    return (match[1], exchange, match[2]) if match else None
+    match = _OPTION.match(str(symbol or "").strip().upper())
+    return (match[1], str(exchange or "").strip().upper(), match[2]) if match else None
 
 
 def hedge_held_message(symbol: str) -> str:

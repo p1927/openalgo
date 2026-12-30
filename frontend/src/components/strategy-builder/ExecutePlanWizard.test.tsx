@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { apiClient } from '@/api/client'
 import { tradingApi } from '@/api/trading'
 import type { StrategyLeg } from '@/lib/strategyMath'
 import { useThemeStore } from '@/stores/themeStore'
@@ -30,6 +31,7 @@ function leg(o: Partial<StrategyLeg> = {}): StrategyLeg {
     strike: 25000,
     optionType: 'CE',
     price: 10,
+    marketPrice: o.price ?? 10,
     iv: 12,
     active: true,
     symbol: 'A',
@@ -129,6 +131,14 @@ describe('ExecutePlanWizard unified LIMIT path (D548)', () => {
     })
   })
 
+  it('sends the current price, not the premium the plan was saved with', async () => {
+    basket.mockResolvedValue({ status: 'success', results: [{ symbol: 'A', status: 'success' }] })
+    await toConfirm([leg({ price: 40, marketPrice: 125.5 })])
+    fireEvent.click(screen.getByRole('button', { name: 'Place basket' }))
+    await waitFor(() => expect(basket).toHaveBeenCalledTimes(1))
+    expect(basket.mock.calls[0][2][0]).toMatchObject({ pricetype: 'LIMIT', price: 125.5 })
+  })
+
   it('tick-edge price: half a tick rounds up, exact tick is unchanged', async () => {
     basket.mockResolvedValue({
       status: 'success',
@@ -223,5 +233,36 @@ describe('ExecutePlanWizard reopened', () => {
     view.rerender(wizard(true))
     expect(screen.queryByRole('checkbox')).toBeNull()
     expect(screen.getByRole('button', { name: /Next/ })).toBeInTheDocument()
+  })
+})
+
+describe('ExecutePlanWizard margin step', () => {
+  async function toMargin(data: Record<string, unknown>) {
+    vi.mocked(apiClient.post).mockResolvedValue({ data: { data } })
+    render(
+      <ExecutePlanWizard
+        open
+        onOpenChange={vi.fn()}
+        legs={[leg()]}
+        exchange="NFO"
+        planName="long_call"
+        implementationSteps={[]}
+        apiKey="k"
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Next/ })).toBeEnabled())
+  }
+
+  it('never shows a zero margin for a new basket', async () => {
+    await toMargin({ total_margin_required: 0 })
+    expect(screen.getByText(/Unavailable/)).toBeInTheDocument()
+    expect(screen.queryByText('₹0')).not.toBeInTheDocument()
+  })
+
+  it('says when the figure is the paper simulator estimate', async () => {
+    await toMargin({ total_margin_required: 1000, estimate: true })
+    expect(screen.getByText('Margin (paper simulator estimate)')).toBeInTheDocument()
+    expect(screen.getByText('₹1,000')).toBeInTheDocument()
   })
 })

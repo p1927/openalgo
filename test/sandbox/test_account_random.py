@@ -324,7 +324,7 @@ def test_a_random_run_leaves_the_account_adding_up(om, monkeypatch, seed):  # no
                     om.cancel_order(order.orderid)
             row.ltp = market.price[row.symbol]
             db_session.commit()
-            assert pm_mod.settle_expired_position(row) == replay_pass.may_settle_expired(row)
+            assert pm_mod.settle_expired_position(row) == replay_pass.may_settle_expired(row, replay_pass.current_run_id())
         elif op == "overnight":  # the app was down: MIS is squared off by the catch-up
             db_session.execute(
                 text("UPDATE sandbox_positions SET updated_at = :t WHERE user_id = :u"),

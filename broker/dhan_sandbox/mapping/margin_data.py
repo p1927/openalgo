@@ -8,6 +8,7 @@ from broker.dhan_sandbox.mapping.transform_data import (
 )
 from database.token_db import get_token
 from utils.logging import get_logger
+from utils.margin_amounts import known_amount, known_sum
 
 logger = get_logger(__name__)
 
@@ -98,7 +99,7 @@ def parse_margin_response(response_data):
             error_message = response_data.get("errorMessage", "Failed to calculate margin")
             return {"status": "error", "message": error_message}
 
-        total_margin = response_data.get("totalMargin", 0)
+        total_margin = known_amount(response_data.get("totalMargin"))
         span_margin = response_data.get("spanMargin", 0)
         exposure_margin = response_data.get("exposureMargin", 0)
 
@@ -158,7 +159,7 @@ def parse_multi_margin_response(response_data):
             return {"status": "error", "message": error_message}
 
         # Parse multi-margin response fields
-        total_margin = response_data.get("total_margin", "0")
+        total_margin = known_amount(response_data.get("total_margin"))
         span_margin = response_data.get("span_margin", "0")
         exposure_margin = response_data.get("exposure_margin", "0")
 
@@ -166,8 +167,8 @@ def parse_multi_margin_response(response_data):
         return {
             "status": "success",
             "data": {
-                "total_margin_required": float(total_margin) if total_margin else 0,
-                "total_margin": float(total_margin) if total_margin else 0,
+                "total_margin_required": total_margin,
+                "total_margin": total_margin,
                 "span_margin": float(span_margin) if span_margin else 0,
                 "exposure_margin": float(exposure_margin) if exposure_margin else 0,
                 "margin_benefit": float(response_data.get("hedge_benefit", "0") or "0"),
@@ -197,7 +198,6 @@ def parse_batch_margin_response(responses):
         Aggregated margin response
     """
     try:
-        total_margin = 0
         total_span = 0
         total_exposure = 0
         total_brokerage = 0
@@ -205,19 +205,26 @@ def parse_batch_margin_response(responses):
         insufficient_balance = 0
         all_responses = []
 
+        # A leg with no figure makes the basket's margin unknown, never the other legs' sum.
+        if any(response.get("status") != "success" for response in responses):
+            return {"status": "error", "message": "Dhan Sandbox did not price every position"}
+        total_margin = known_sum(
+            (response.get("data") or {}).get("total_margin_required") for response in responses
+        )
+
         for response in responses:
-            if response.get("status") == "success":
-                data = response.get("data", {})
-                total_margin += data.get("total_margin_required", 0)
-                total_span += data.get("span_margin", 0)
-                total_exposure += data.get("exposure_margin", 0)
-                total_brokerage += data.get("brokerage", 0)
-                # Take the max available balance (it should be same for all)
-                available_balance = max(available_balance, data.get("available_balance", 0))
-                all_responses.append(data.get("raw_response", {}))
+            data = response.get("data", {})
+            total_span += data.get("span_margin", 0)
+            total_exposure += data.get("exposure_margin", 0)
+            total_brokerage += data.get("brokerage", 0)
+            # Take the max available balance (it should be same for all)
+            available_balance = max(available_balance, data.get("available_balance", 0))
+            all_responses.append(data.get("raw_response", {}))
 
         # Calculate total insufficient balance
-        insufficient_balance = max(0, total_margin - available_balance)
+        insufficient_balance = (
+            None if total_margin is None else max(0, total_margin - available_balance)
+        )
 
         return {
             "status": "success",

@@ -89,14 +89,14 @@ def _leg_exposure(
         units_per_contract: Price units one count of the leg's open interest holds
 
     Returns:
-        Dict with oi as published, oi in price units, gex, dex, iv and whether
+        Dict with oi as published (None when unknown), oi in price units, gex, dex, iv and whether
         the Greeks were available
     """
     if not leg:
         return {"oi": 0, "units": 0.0, "gex": 0.0, "dex": 0.0, "iv": 0.0, "priced": False}
 
-    oi = leg.get("oi") or 0
-    units = oi * units_per_contract
+    oi = leg.get("oi")  # None: unknown, so this leg has no exposure figure to add
+    units = (oi or 0) * units_per_contract
     has_greeks = "gamma" in leg and "delta" in leg
     gamma = leg.get("gamma") or 0.0
     delta = leg.get("delta") or 0.0
@@ -242,6 +242,7 @@ def get_strike_profile(
 
         spot: float | None = None
         expiries_out: list[dict[str, Any]] = []
+        warnings: list[str] = []
         rows_by_expiry: list[dict[float, dict[str, Any]]] = []
         flip_legs: list[tuple[float, float, float, float, float, float]] = []
         all_strikes: set[float] = set()
@@ -306,6 +307,7 @@ def get_strike_profile(
                 else:
                     strike_count = wanted
 
+            warnings += [f"{expiry}: {w}" for w in chain_response.get("warnings") or []]
             years = _expiry_years(chain_response)
             forward = chain_response.get("forward_price") or spot
             expiry_ts = chain_response.get("expiry_ts")
@@ -336,8 +338,8 @@ def get_strike_profile(
                 gex = ce["gex"] + pe["gex"]
                 dex = ce["dex"] + pe["dex"]
                 # Open interest with no Greeks to weight it is unknown, not zero.
-                unpriced = (ce["oi"] > 0 and not ce["priced"]) or (
-                    pe["oi"] > 0 and not pe["priced"]
+                unpriced = any(
+                    leg["oi"] is None or (leg["oi"] > 0 and not leg["priced"]) for leg in (ce, pe)
                 )
                 rows[float(strike)] = {
                     "ce_oi": ce["oi"],
@@ -356,7 +358,7 @@ def get_strike_profile(
 
                 if years > 0:
                     for leg, sign in ((ce, 1.0), (pe, -1.0)):
-                        if leg["oi"] > 0 and leg["priced"] and leg["iv"] > 0:
+                        if leg["oi"] and leg["priced"] and leg["iv"] > 0:
                             flip_legs.append(
                                 (
                                     float(strike),
@@ -423,6 +425,7 @@ def get_strike_profile(
                 "call_wall": call_wall,
                 "put_wall": put_wall,
                 "expiries": expiries_out,
+                **({"warnings": warnings} if warnings else {}),
             },
             200,
         )

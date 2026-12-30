@@ -1,4 +1,4 @@
-import { render, waitFor } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import axios from 'axios'
 import type { ComponentType } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -157,6 +157,23 @@ afterEach(() => {
 })
 
 describe.each(PAGES)('$name', ({ load, api, dataMethod, fallback }) => {
+  it('shows what the chain warned about', async () => {
+    const warning = '2 leg(s) show an old price (marked stale), not a current one'
+    api[dataMethod].mockResolvedValue({
+      status: 'success',
+      warnings: [warning],
+      chain: [],
+      oi_chain: [],
+      candles: [],
+      pain_data: [],
+      strikes: [],
+      expiries: [],
+    })
+    const { default: Page } = await load()
+    render(<Page />)
+    expect(await screen.findByText(warning)).toBeInTheDocument()
+  })
+
   const renderPage = async (error: unknown) => {
     api[dataMethod].mockRejectedValue(error)
     const { default: Page } = await load()

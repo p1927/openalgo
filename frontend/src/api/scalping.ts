@@ -1,3 +1,4 @@
+import { postKeyed, screenMode, syncIfModeChanged } from '@/lib/orderIdempotency'
 import type {
   ExpiryResponse,
   OptionChainResponse,
@@ -13,6 +14,16 @@ import { sendConfirmedOrder } from './trading'
 
 // Scalping terminal API. Endpoints are served by blueprints/scalping.py under
 // the root path (not /api/v1), so we use webClient (session + CSRF aware).
+/** A stop change says the mode the screen shows, so a stale Analyze screen cannot arm a live stop. */
+async function inScreenMode<T>(send: (mode: 'live' | 'sandbox') => Promise<{ data: T }>) {
+  try {
+    return (await send(screenMode())).data
+  } catch (err) {
+    syncIfModeChanged(err)
+    throw err
+  }
+}
+
 export const scalpingApi = {
   getUnderlyings: async (): Promise<UnderlyingsResponse> => {
     const response = await webClient.get<UnderlyingsResponse>('/scalping/api/underlyings')
@@ -98,6 +109,8 @@ export const scalpingApi = {
       close: number
       volume: number | null
     }>
+    /** What the server says about these candles, e.g. built over unrecorded minutes */
+    warnings?: string[]
     message?: string
   }> => {
     const params: Record<string, string> = { symbol, exchange, interval }
@@ -111,20 +124,12 @@ export const scalpingApi = {
 
   // Risk-reducing single-leg exit (trailing-SL). Bypasses the entry lot cap and
   // splits oversized exits on the server, so a >20-lot position can always flatten.
-  closeLeg: async (req: ScalpingOrderRequest): Promise<ScalpingOrderResponse> => {
-    const response = await webClient.post<ScalpingOrderResponse>('/scalping/api/close_leg', req)
-    return response.data
-  },
+  closeLeg: async (req: ScalpingOrderRequest): Promise<ScalpingOrderResponse> =>
+    postKeyed('/scalping/api/close_leg', req),
 
-  closeAll: async (): Promise<ScalpingOrderResponse> => {
-    const response = await webClient.post<ScalpingOrderResponse>('/scalping/api/close_all', {})
-    return response.data
-  },
+  closeAll: async (): Promise<ScalpingOrderResponse> => postKeyed('/scalping/api/close_all', {}),
 
-  cancelAll: async (): Promise<ScalpingOrderResponse> => {
-    const response = await webClient.post<ScalpingOrderResponse>('/scalping/api/cancel_all', {})
-    return response.data
-  },
+  cancelAll: async (): Promise<ScalpingOrderResponse> => postKeyed('/scalping/api/cancel_all', {}),
 
   getTracked: async (): Promise<{
     status: string
@@ -146,33 +151,25 @@ export const scalpingApi = {
 
   saveSL: async (
     sl: Partial<ScalpingSLState> & Pick<ScalpingSLState, 'symbol' | 'exchange' | 'product'>
-  ): Promise<{ status: string; data?: ScalpingSLState; message?: string }> => {
-    const response = await webClient.post('/scalping/api/sl', sl)
-    return response.data
-  },
+  ): Promise<{ status: string; data?: ScalpingSLState; message?: string }> =>
+    inScreenMode((mode) => webClient.post('/scalping/api/sl', { ...sl, mode })),
 
   /** Lets a stop that needs the trader fire again. Refused with a 409 for any other stop. */
   armAgain: async (
     symbol: string,
     exchange: string,
     product: string
-  ): Promise<{ status: string; message?: string }> => {
-    const response = await webClient.post('/scalping/api/sl/arm_again', {
-      symbol,
-      exchange,
-      product,
-    })
-    return response.data
-  },
+  ): Promise<{ status: string; message?: string }> =>
+    inScreenMode((mode) =>
+      webClient.post('/scalping/api/sl/arm_again', { symbol, exchange, product, mode })
+    ),
 
   deleteSL: async (
     symbol: string,
     exchange: string,
     product: string
-  ): Promise<{ status: string; deleted?: boolean }> => {
-    const response = await webClient.delete('/scalping/api/sl', {
-      data: { symbol, exchange, product },
-    })
-    return response.data
-  },
+  ): Promise<{ status: string; deleted?: boolean }> =>
+    inScreenMode((mode) =>
+      webClient.delete('/scalping/api/sl', { data: { symbol, exchange, product, mode } })
+    ),
 }

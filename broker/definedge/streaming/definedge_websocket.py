@@ -388,7 +388,7 @@ class DefinedGeWebSocket:
             if status == "Ok" or status == "OK":
                 self.authenticated = True
                 logger.info(
-                    f"WebSocket authentication successful for user: {data.get('uid', self.uid)}"
+                    f"WebSocket authentication successful for uid: {data.get('uid', self.uid)}"
                 )
             else:
                 # Log full response for debugging

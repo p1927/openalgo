@@ -8,6 +8,7 @@ from database.settings_db import get_analyze_mode
 from events import OrderFailedEvent
 from utils.event_bus import bus
 from limiter import limiter
+from restx_api.idempotency_key import idempotent
 from restx_api.schemas import SmartOrderSchema
 from services.place_smart_order_service import emit_analyzer_error, place_smart_order
 from utils.logging import get_logger
@@ -25,6 +26,7 @@ smart_order_schema = SmartOrderSchema()
 @api.route("/", strict_slashes=False)
 class SmartOrder(Resource):
     @limiter.limit(SMART_ORDER_RATE_LIMIT)
+    @idempotent("placesmartorder")
     def post(self):
         """Place a smart order"""
         try:

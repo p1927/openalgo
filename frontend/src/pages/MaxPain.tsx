@@ -2,6 +2,7 @@ import { Check, ChevronDown } from 'lucide-react'
 import type * as PlotlyTypes from 'plotly.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type MaxPainResponse, oiTrackerApi } from '@/api/oi-tracker'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   TOOL_COMBOBOX,
   TOOL_COMBOBOX_VALUE,
@@ -176,6 +177,7 @@ export default function MaxPain() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: must fire only on selectedExpiry change; including fetchMaxPain would re-run with mixed exchange/underlying params during an exchange switch and fire a stale Max Pain request
   useEffect(() => {
     if (selectedExpiry) {
+      setMaxPainData(null)
       fetchMaxPain()
     }
     // react-doctor-disable-next-line react-doctor/exhaustive-deps -- fires only on an expiry change: fetchMaxPain also changes on an exchange switch, and running it then would send a request with the new exchange and the old underlying
@@ -402,6 +404,8 @@ export default function MaxPain() {
           </Button>
         }
       />
+
+      <DataWarnings warnings={maxPainData?.warnings} />
 
       {/* Figures, Max Pain given its weight */}
       {maxPainData && maxPainData.status === 'success' && (

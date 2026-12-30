@@ -137,6 +137,7 @@ curl -X POST http://127.0.0.1:5000/api/v1/modifygttorder \
 | triggerprice_tg | New trigger price above LTP. **SINGLE**: use this OR `triggerprice_sl`. **OCO**: required (the target-leg trigger). (float) | Conditional | `0` |
 | stoploss | **OCO only** — new limit price for the stoploss leg's child order. Ignored for SINGLE. (float, `null`, or `""`) | Conditional | `null` |
 | target | **OCO only** — new limit price for the target leg's child order. Ignored for SINGLE. (float, `null`, or `""`) | Conditional | `null` |
+| require_analyze | `true` refuses (409) instead of modifying a live GTT when the platform is not in Sandbox mode (boolean) | Optional | `false` |
 
 ### Trigger Field Rules
 

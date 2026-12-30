@@ -61,6 +61,9 @@ def price_monitor(monkeypatch):
     assert warm.wait(5)
 
     yield types.SimpleNamespace(monitor=monitor, fired=fired, deactivated=deactivated, done=done)
+    # A run still retiring its alert would call the NEXT test's fake deactivate_workflow.
+    for workflow_id in list(monitor._pending):
+        _run_finished(monitor, workflow_id)
     monitor._alerts.clear()
 
 
@@ -169,6 +172,14 @@ def test_one_shot_price_alert_actually_executes(price_monitor, attempt):
     assert price_monitor.fired == [workflow_id]
 
 
+def _run_finished(monitor, workflow_id):
+    """``done`` is set inside the run; the alert is retired after it, and ``_pending`` cleared last."""
+    deadline = time.monotonic() + 5
+    while workflow_id in monitor._pending:
+        assert time.monotonic() < deadline, "the queued run never finished"
+        time.sleep(0.01)
+
+
 def test_one_shot_price_alert_retires_and_deactivates(price_monitor):
     """A consumed one-shot must drop its watch and clear is_active.
 
@@ -180,7 +191,7 @@ def test_one_shot_price_alert_retires_and_deactivates(price_monitor):
 
     price_monitor.monitor._check_alert(alert)
     assert price_monitor.done.wait(5)
-    time.sleep(0.05)
+    _run_finished(price_monitor.monitor, 4200)
 
     assert price_monitor.monitor.get_alert(4200) is None
     assert price_monitor.deactivated == [4200]
@@ -192,7 +203,7 @@ def test_every_time_price_alert_stays_armed(price_monitor):
 
     price_monitor.monitor._check_alert(alert)
     assert price_monitor.done.wait(5)
-    time.sleep(0.05)
+    _run_finished(price_monitor.monitor, 4300)
 
     assert price_monitor.monitor.get_alert(4300) is not None
     assert price_monitor.deactivated == []

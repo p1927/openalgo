@@ -2,6 +2,7 @@ import { Check, ChevronsUpDown } from 'lucide-react'
 import type * as PlotlyTypes from 'plotly.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type CandleData, type OIProfileDataResponse, oiProfileApi } from '@/api/oi-profile'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   ChartMessage,
   CONTROL,
@@ -245,6 +246,7 @@ export default function OIProfile() {
 
   useEffect(() => {
     if (selectedExpiry) {
+      setProfileData(null)
       fetchProfileData()
     }
   }, [selectedExpiry, fetchProfileData])
@@ -303,9 +305,11 @@ export default function OIProfile() {
     // OI data
     const strikes = oiChain.map((item) => item.strike)
     const ceOI = oiChain.map((item) => item.ce_oi)
-    const peOI = oiChain.map((item) => -item.pe_oi) // negative for left side
+    const peOI = oiChain.map((item) => (item.pe_oi === null ? null : -item.pe_oi)) // negative for left side
     const ceOIChange = oiChain.map((item) => item.ce_oi_change)
-    const peOIChange = oiChain.map((item) => -item.pe_oi_change)
+    const peOIChange = oiChain.map((item) =>
+      item.pe_oi_change === null ? null : -item.pe_oi_change
+    )
 
     // Custom data for hover on PE (show absolute values)
     const peOIAbs = oiChain.map((item) => item.pe_oi)
@@ -579,6 +583,8 @@ export default function OIProfile() {
           {isLoading ? 'Loading...' : 'Refresh'}
         </Button>
       </ToolBand>
+
+      <DataWarnings warnings={profileData?.warnings} />
 
       {/* Readouts */}
       {profileData && profileData.status === 'success' && (

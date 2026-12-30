@@ -117,8 +117,10 @@ class TestCheck:
     def test_last_months_spend_does_not_count(self, store):
         limit("10")
         spent(25.0)
-        # The ledger stamps the booking with the real clock, so ask in the month after it.
-        next_month = (datetime.now(UTC).replace(day=1) + timedelta(days=32)).replace(day=2)
+        # The ledger stamps the booking with the real clock and counts IST months: ask in the
+        # IST month after it. A UTC month is the wrong one for the last 5.5 hours of each.
+        booked = datetime.now(usage_ledger.MONTH_ZONE)
+        next_month = (booked.replace(day=1) + timedelta(days=32)).replace(day=2)
 
         assert spend_cap.check(METERED, now=next_month).refusal is None
 

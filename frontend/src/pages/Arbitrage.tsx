@@ -23,6 +23,7 @@ import {
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { useMarketDataContextOptional } from '@/contexts/MarketDataContext'
+import { useFeedWord } from '@/hooks/useFeedWord'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { type BasketRow, roundToTick, useBasketSubmit } from '@/lib/basketExecution'
 import { TABLET_UP_QUERY } from '@/lib/breakpoints'
@@ -728,7 +729,7 @@ function FreshDot({ fresh }: { fresh: boolean }) {
   return (
     <span
       className={`inline-block size-1.5 shrink-0 rounded-full ${fresh ? 'bg-profit' : 'bg-text-3'}`}
-      title={fresh ? 'Live' : 'Stale / no recent tick'}
+      title={fresh ? 'Updating' : 'Stale / no recent tick'}
     />
   )
 }
@@ -905,8 +906,9 @@ function FeedState({
   authenticated: boolean
   connected: boolean
 }) {
+  const feedWord = useFeedWord()
   if (fallback) return <FeedTag dot="bg-warning">REST fallback (after-hours)</FeedTag>
-  if (authenticated) return <FeedTag dot="bg-profit">Live</FeedTag>
+  if (authenticated) return <FeedTag dot="bg-profit">{feedWord}</FeedTag>
   if (connected) return <FeedTag dot="bg-text-2">Authenticating…</FeedTag>
   return <FeedTag dot="bg-text-3">Connecting…</FeedTag>
 }

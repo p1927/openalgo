@@ -4,6 +4,7 @@
 from broker.shoonya.mapping.transform_data import map_order_type, map_product_type
 from database.token_db import get_br_symbol
 from utils.logging import get_logger
+from utils.margin_amounts import known_amount
 from utils.mpp_slab import calculate_protected_price, get_instrument_type_from_symbol
 
 logger = get_logger(__name__)
@@ -123,7 +124,8 @@ def transform_margin_positions(positions, userid, auth_token=None):
         except Exception as e:
             logger.error(f"Error transforming position: {position}, Error: {e}")
             continue
-    if not orders:
+    # a leg that could not be mapped is not left out: the rest is not the basket's margin
+    if not orders or len(orders) != len(positions):
         return {"uid": userid, "actid": userid, "basketlists": []}
 
     first = orders[0]
@@ -160,7 +162,7 @@ def parse_margin_response(response_data):
         # Parallels Zerodha's initial.total vs final.total. Map total to
         # marginused (matches Zerodha impl using initial.total) and set
         # span/exposure to 0 since Shoonya gives no breakdown. See #1268.
-        margin_used = float(response_data.get("marginused", 0) or 0)
+        margin_used = known_amount(response_data.get("marginused"))
         return {
             "status": "success",
             "data": {
