@@ -20,6 +20,7 @@ from database.sandbox_db import (
     SandboxHoldings,
     SandboxOrders,
     SandboxPositions,
+    SandboxReplaySeen,
     SandboxTrades,
     db_session,
 )
@@ -39,6 +40,7 @@ NEXT = "sim_a_e2"
 
 
 def _wipe():
+    SandboxReplaySeen.query.delete()
     for gtt in SandboxGTT.query.filter_by(user_id=USER).all():
         SandboxGTTLeg.query.filter_by(gtt_id=gtt.gtt_id).delete()
     for model in (
@@ -936,6 +938,22 @@ def test_a_position_carried_into_a_later_day_of_its_pass_is_booked_to_that_day(m
     _stamp_fills(ONE)
     _mark("90")
     replay_pass._last_seen[RUN] = datetime(2026, 6, 30, 15, 0)  # the pass was last seen there
+
+    market.run = None
+    replayed(None)
+    replay_pass.end_previous_pass()
+
+    assert _figures() == {TWO: Decimal("-100.00")}
+
+
+def test_the_pass_end_is_booked_to_the_day_last_seen_also_after_a_restart(market, replayed, monkeypatch):
+    market.run = RUN
+    replayed(ONE)
+    assert market.buy()[0]
+    _stamp_fills(ONE)
+    _mark("90")
+    replay_pass._note_seen(RUN, datetime(2026, 6, 30, 15, 0))
+    monkeypatch.setattr(replay_pass, "_last_seen", {})  # a new process
 
     market.run = None
     replayed(None)
