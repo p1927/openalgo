@@ -110,7 +110,7 @@ class FakeSocket {
   onopen: (() => void) | null = null
   onclose: ((event: { code: number; wasClean: boolean }) => void) | null = null
   onerror: (() => void) | null = null
-  onmessage: (() => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
 
   constructor() {
     FakeSocket.opened.push(this)
@@ -161,6 +161,21 @@ describe('MarketDataManager reconnect', () => {
     serverUp = true
     await vi.advanceTimersByTimeAsync(30000)
     expect(FakeSocket.opened).toHaveLength(2)
+  })
+
+  it('takes the replay mark from the latest tick only', async () => {
+    stubServer()
+    const manager = MarketDataManager.getInstance()
+    const seen: (boolean | undefined)[] = []
+    manager.subscribe('NIFTY', 'NSE_INDEX', 'LTP', (d) => seen.push(d.data.simulated))
+    await manager.connect()
+    for (const simulated of [true, undefined]) {
+      const data = { ltp: 1, simulated }
+      FakeSocket.opened[0].onmessage?.({
+        data: JSON.stringify({ type: 'market_data', symbol: 'NIFTY', exchange: 'NSE_INDEX', data }),
+      })
+    }
+    expect(seen.slice(-2)).toEqual([true, undefined])
   })
 
   it('stays closed after the client disconnects or pauses', async () => {
