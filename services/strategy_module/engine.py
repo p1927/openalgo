@@ -1955,6 +1955,7 @@ def _exit_legs(
                 "leg_id": leg["leg_id"],
                 "ok": result.ok,
                 "error": result.error,
+                "unknown": result.unknown is True,
                 "position_ref": leg.get("position_ref"),
                 "exit_owner": exit_owner,
             }
@@ -2472,8 +2473,17 @@ def close_leg(run_id: int, leg_id: Any, user_id: str) -> dict[str, Any]:
     # the order. Reporting a refused exit as closed tells an operator a
     # position is gone when it is still on the book.
     if not all(outcome.get("ok") for outcome in exits):
-        errors = "; ".join(o.get("error") or "refused" for o in exits if not o.get("ok"))
-        return {"ok": False, "error": f"Exit refused: {errors}", "exits": exits}
+        failed = [o for o in exits if not o.get("ok")]
+        errors = "; ".join(o.get("error") or "refused" for o in failed)
+        if any(o.get("unknown") for o in failed):
+            # Not "refused": closing it again at the broker could reverse the position.
+            error = (
+                f"Reply lost on the exit ({errors}): it may be at the broker. Check the order "
+                "book before closing it there; it is not re-sent."
+            )
+        else:
+            error = f"Exit refused: {errors}"
+        return {"ok": False, "error": error, "exits": exits}
 
     _emit(
         strategy_id,
@@ -2489,7 +2499,17 @@ def close_leg(run_id: int, leg_id: Any, user_id: str) -> dict[str, Any]:
         still_open = bool(state.open_legs(run)) if run else False
     if not still_open:
         _finalise(run_id, strategy_id, user_id, "manual", "All legs closed")
-        return {"ok": True, "exits": exits, "run_stopped": True}
+        # The exit's own fill may have finalised it; an unconfirmed order keeps it running.
+        ended = store.get_run(run_id)
+        if ended is not None and ended.stopped_at is not None:
+            return {"ok": True, "exits": exits, "run_stopped": True}
+        return {
+            "ok": True,
+            "exits": exits,
+            "run_stopped": False,
+            "warning": "The run is still running: another order of it is not confirmed yet. "
+            "Check the Orders tab.",
+        }
 
     return {"ok": True, "exits": exits, "run_stopped": False}
 

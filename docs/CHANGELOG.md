@@ -8,6 +8,13 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: Close leg says what really happened
+
+- **Closing the last open leg no longer reports the run stopped** while another
+  order of the run is still unconfirmed.
+- **A close whose broker reply was lost says the order may be at the broker**,
+  not that the exit was refused.
+
 ### Strategies: square-off on every trading day
 
 - **An intraday strategy is squared off on every weekday**, whatever days the

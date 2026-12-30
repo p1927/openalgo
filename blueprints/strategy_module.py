@@ -1661,6 +1661,8 @@ def close_one_leg(sid, leg_id):
         "exits": result.get("exits", []),
     }
     _name_leftovers(body, sid, run_id, username, leg_id)
+    if result.get("warning"):
+        body["warning"] = " ".join(filter(None, [result["warning"], body.get("warning")]))
     return _ok(body)
 
 
