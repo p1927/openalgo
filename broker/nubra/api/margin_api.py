@@ -26,7 +26,8 @@ def calculate_margin_api(positions, auth):
     # Transform positions to Nubra format (this returns the full payload)
     payload_data = transform_margin_positions(positions)
 
-    if not payload_data:
+    # a leg that could not be mapped is not left out: the rest is not the basket's margin
+    if not payload_data or len(payload_data["orders"]) != len(positions):
         error_response = {
             "status": "error",
             "message": "No valid positions to calculate margin. Check if symbols are valid.",
@@ -60,7 +61,7 @@ def calculate_margin_api(positions, auth):
 
         # Add status attribute for compatibility with the existing codebase
         response.status = response.status_code
-        
+
         # Log raw response for debugging
         logger.debug(f"Nubra margin raw response: {response.text}")
 

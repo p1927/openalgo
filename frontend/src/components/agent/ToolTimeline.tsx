@@ -190,7 +190,11 @@ function stepStatus(tool: ToolCall, live: boolean): string {
   if (tool.ok === undefined) return live ? 'Running' : 'No result'
   if (isDeclinedStep(tool)) return DECLINED_STEP_STATUS
   if (neutralLabel(tool) !== null) return 'Nothing ran'
-  return tool.ok ? 'Completed' : 'Failed'
+  if (!tool.ok) return 'Failed'
+  // The call returned, but its result says it did not do what it was asked: an
+  // order blocked, queued, refused or of unknown outcome is never "Completed".
+  if (tool.failed) return tool.writes ? 'Not confirmed' : 'Failed'
+  return 'Completed'
 }
 
 function StatusIcon({ tool, live }: { tool: ToolCall; live: boolean }) {
@@ -204,7 +208,7 @@ function StatusIcon({ tool, live }: { tool: ToolCall; live: boolean }) {
       <Circle className="h-3.5 w-3.5" aria-hidden />
     )
   }
-  if (tool.ok) {
+  if (tool.ok && !tool.failed) {
     return <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-500" aria-hidden />
   }
   return <X className="h-3.5 w-3.5" aria-hidden />
@@ -226,7 +230,7 @@ function stepLabel(tool: ToolCall): string {
 }
 
 function failedStep(tool: ToolCall): boolean {
-  return tool.ok === false && !ranNothing(tool)
+  return (tool.ok === false || tool.failed === true) && !ranNothing(tool)
 }
 
 function StepResult({ tool, live }: StepProps) {
@@ -287,6 +291,7 @@ function sameStep(a: StepProps, b: StepProps): boolean {
     a.tool.id === b.tool.id &&
     a.tool.name === b.tool.name &&
     a.tool.ok === b.tool.ok &&
+    a.tool.failed === b.tool.failed &&
     a.tool.misnamed === b.tool.misnamed &&
     a.tool.declined === b.tool.declined &&
     a.tool.loaded === b.tool.loaded &&

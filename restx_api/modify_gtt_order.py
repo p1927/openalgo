@@ -7,6 +7,7 @@ from marshmallow import ValidationError
 from database.settings_db import get_analyze_mode
 from events import GTTModifyFailedEvent
 from limiter import limiter
+from restx_api.idempotency_key import idempotent
 from restx_api.schemas import ModifyGTTOrderSchema
 from services.modify_gtt_order_service import emit_analyzer_error, modify_gtt_order
 from utils.event_bus import bus
@@ -22,6 +23,7 @@ modify_gtt_schema = ModifyGTTOrderSchema()
 @api.route("/", strict_slashes=False)
 class ModifyGTTOrder(Resource):
     @limiter.limit(ORDER_RATE_LIMIT)
+    @idempotent("modifygttorder")
     def post(self):
         """Modify an active GTT — replaces trigger prices, legs, and condition."""
         try:

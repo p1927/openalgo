@@ -14,6 +14,49 @@ fix, live in [docs/releases](releases/).
   with neither, you are told once that it cannot fire.
 - Scalping stops and Flow price alerts ignore a replayed price marked stale.
 - When a dropped broker feed is rebuilt, the already connected consumers get their subscriptions back.
+
+### Fixed: an agent's repeated order cannot be approved after its twin was sent
+
+- In Semi-Auto, when two identical orders of an autonomous agent waited together and one was sent, approving the
+  other is refused and it is marked blocked. Repeats from people and scripts can still be approved one by one.
+
+### Fixed: exits, cancels and GTT changes are not repeated by a resend
+
+- The cancel, cancel all, modify, close and GTT APIs take `idempotency_key` too, and the web screens send it on
+  Exit, Close All, cancel, modify, GTT and Scalping's closes.
+- A second exit of a position while the first is still being sent is refused.
+- A Positions Exit whose broker reply was lost says the outcome is unknown, not that it was refused.
+
+### Changed: Approve All leaves a queued short pending when the buy queued beside it was lost
+
+- A derivative sell is not sent by Approve All when a buy on the same underlying that waited with it was
+  rejected or expired, or was approved on an earlier day and never read filled, unless the positions show the
+  sell covered. Approving the sell by itself still sends it and now warns. That lost buy cannot be deleted
+  while the sell waits.
+
+### Fixed: Sandbox orders fill in the special sessions a Trade replay trades
+
+- With Trade installed, the market calendar now holds the NSE special sessions Trade publishes (short Saturdays,
+  Budget weekends, Muhurat hours) and Trade's 2021-2024 holidays. Sandbox market orders no longer rest unfilled
+  there, and MIS is squared off before the session's real close. The 21 October 2025 Muhurat moves from the guessed
+  18:00-19:15 to the published 13:45-14:45; a session time you edited yourself is kept.
+
+### Fixed: in Semi-Auto a Flow chain queues its later entry legs too, so a short does not wait without its hedge
+
+- After a queued order node, the entry orders wired after it are also queued for approval. Alerts, stops, exits,
+  waits and anything behind a condition still do not run.
+- A derivative sell entry is queued only at the end of the run, and only when every order node that could buy its
+  hedge was queued too (not behind a condition, not failed). Otherwise no sell is queued and the run says which
+  node was in the way. A sell the position book shows only reduces a long is queued at once.
+
+### Added: an order or a Flow run sent twice after a lost reply is placed once
+
+- The order API takes an optional `idempotency_key`; a repeat is answered with the first reply and places
+  nothing. See "Retrying an order safely" in the API docs. Without a key nothing changes.
+- The web order dialogs, baskets, scalping, the chart's Buy and Sell, and Flow's Run Now send one, and use it
+  again only when they got no clear answer, within five minutes and until the page is reloaded.
+- Existing installs: `upgrade/migrate_order_idempotency.py` (the app also creates the table at startup).
+
 ### Fixed: a Flow stop with no clear answer is not sent a second time
 
 - When a stop order's reply is lost, or it waits for approval, a later stop of the same run goes out only for

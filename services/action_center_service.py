@@ -4,11 +4,14 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from database.action_center_db import get_pending_orders
+from database.action_center_db import NO_ACTION, get_pending_orders
 from utils.logging import get_logger
 
 # Initialize logger
 logger = get_logger(__name__)
+
+#: broker_status of an approved row the broker is known to hold or to have filled.
+PLACED_STATUSES = frozenset({"open", "complete", "trigger pending"})
 
 
 def _seconds_since(moment) -> float | None:
@@ -230,7 +233,9 @@ def calculate_action_center_stats(orders_list: list[dict[str, Any]]) -> dict[str
     """
     stats = {
         "total_pending": 0,
+        # approved and placed; an approved order not known to be placed is "unconfirmed"
         "total_approved": 0,
+        "total_unconfirmed": 0,
         "total_rejected": 0,
         "total_buy_orders": 0,
         "total_sell_orders": 0,
@@ -248,7 +253,11 @@ def calculate_action_center_stats(orders_list: list[dict[str, Any]]) -> dict[str
         if order.get("status") == "pending":
             stats["total_pending"] += 1
         elif order.get("status") == "approved":
-            stats["total_approved"] += 1
+            sent = str(order.get("broker_status") or "").lower()
+            if sent in PLACED_STATUSES:
+                stats["total_approved"] += 1
+            elif sent != NO_ACTION:  # a smart order already on target needed no order
+                stats["total_unconfirmed"] += 1
         elif order.get("status") == "rejected":
             stats["total_rejected"] += 1
 

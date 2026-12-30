@@ -33,7 +33,7 @@ export function failedActions(tools: readonly ToolCall[]): FailedAction[] {
     if (tool.writes !== true || tool.failed !== true) continue
     failed.push({
       id: tool.id,
-      text: `${toolStepLabel(tool)} did not go through. ${tool.reason ?? 'It returned an error.'}`,
+      text: `${toolStepLabel(tool)} was not confirmed. ${tool.reason ?? 'It returned an error.'}`,
     })
   }
   return failed

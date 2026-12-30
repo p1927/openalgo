@@ -108,6 +108,7 @@ from database.whatsapp_db import (
 from services import whatsapp_logout_notice as logout_notice
 from utils.db_sessions import remove_all_scoped_sessions
 from utils.logging import get_logger, redact_outbound
+from utils.order_reply import UNCLEAR_MESSAGE, may_be_placed
 from utils.shared_executors import get_executor
 from utils.shutdown import register_shutdown_hook
 
@@ -1932,7 +1933,8 @@ class WhatsAppBotService:
             return
         try:
             resp = client.closeposition()
-            self.send_sync(chat, f"Close-all response:\n{self._format_dict(resp)}")
+            said = UNCLEAR_MESSAGE if may_be_placed(resp) else self._format_dict(resp)
+            self.send_sync(chat, f"Close-all response:\n{said}")
         except Exception as e:
             self.send_sync(chat, f"Close-all failed: {e}")
 

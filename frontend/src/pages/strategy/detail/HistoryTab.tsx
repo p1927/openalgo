@@ -15,6 +15,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { PHONE_QUERY } from '@/lib/breakpoints'
 import { rowKeyMap } from '@/lib/rowKeys'
 import { cn } from '@/lib/utils'
+import { winRateRange, winRateText } from '@/lib/winRateEvidence'
 import {
   formatDuration,
   formatIst,
@@ -47,6 +48,13 @@ function ModeBadge({ mode }: { mode: string | undefined }) {
   )
 }
 
+/** Days, range and break-even behind a win rate over baskets. */
+function behindWinRate(wins: number, closedAt: string[], avgWin: number, avgLoss: number): string {
+  const range = winRateRange(closedAt.length ? wins / closedAt.length : 0, closedAt)
+  const breakeven = avgWin > 0 && avgLoss < 0 ? -avgLoss / (avgWin - avgLoss) : null
+  return winRateText(range?.days, range?.low, range?.high, breakeven) || 'no closed trade'
+}
+
 const STRIP = 'grid-cols-2 md:grid-cols-3 xl:grid-cols-5'
 
 /** A signed P&L at the right end of a phone row, named for a screen reader. */
@@ -77,7 +85,7 @@ function RunTradePhoneRow({ trade }: { trade: RunTrade }) {
           <ModeBadge mode={trade.mode} />
         </>
       }
-      aside={<RowPnl label="Net P&L" value={trade.pnl} text={formatPnl(trade.pnl)} />}
+      aside={<RowPnl label="P&L" value={trade.pnl} text={formatPnl(trade.pnl)} />}
     >
       <PhoneLine>
         <RowFigure label="Legs" value={trade.num_legs} />
@@ -366,6 +374,16 @@ export function HistoryTab({ runs, orders }: { runs: Run[]; orders: Order[] }) {
           </p>
         ) : (
           <>
+            <p className="text-text-2 px-3 pt-3 text-xs xl:px-4">
+              Behind the win rate:{' '}
+              {behindWinRate(
+                stats.wins,
+                runTrades.map((t) => t.exit_time),
+                stats.avgWin,
+                stats.avgLoss
+              )}
+              . P&amp;L here is before charges; open positions are not included.
+            </p>
             <StatStrip className={STRIP}>
               <Stat label="Trades" value={String(totalTrades)} />
               <Stat label="Win rate" value={`${stats.winRate.toFixed(1)}%`} />
@@ -486,7 +504,7 @@ export function HistoryTab({ runs, orders }: { runs: Run[]; orders: Order[] }) {
       {(tripsByMode.live.length > 0 || tripsByMode.sandbox.length > 0) && (
         <StratPanel
           title="By mode"
-          meta="Sandbox trades used no real money; live trades did. Win rate counts a multi-leg basket as one trade attempt."
+          meta="Sandbox trades used no real money; live trades did. Win rate counts a multi-leg basket as one trade attempt. P&L is before charges."
           contentClassName="p-0"
         >
           <div className="grid overflow-hidden sm:grid-cols-2">
@@ -517,7 +535,7 @@ export function HistoryTab({ runs, orders }: { runs: Run[]; orders: Order[] }) {
                   </div>
                   <div className="grid grid-cols-3 gap-2 text-sm">
                     <div>
-                      <p className={MICRO}>Net P&amp;L</p>
+                      <p className={MICRO}>P&amp;L before charges</p>
                       <p
                         className={cn('text-foreground font-mono font-semibold', pnlToneClass(pnl))}
                       >
@@ -529,6 +547,17 @@ export function HistoryTab({ runs, orders }: { runs: Run[]; orders: Order[] }) {
                       <p className="text-foreground font-mono font-semibold">
                         {total === 0 ? '--' : `${winRate.toFixed(1)}%`}
                       </p>
+                      {total > 0 && (
+                        <p className="text-text-2 text-xs">
+                          {(() => {
+                            const range = winRateRange(
+                              wins / total,
+                              list.map((trip) => trip.exit_time)
+                            )
+                            return winRateText(range?.days, range?.low, range?.high, null)
+                          })()}
+                        </p>
+                      )}
                     </div>
                     <div>
                       <p className={MICRO}>Wins / Total</p>
@@ -546,7 +575,7 @@ export function HistoryTab({ runs, orders }: { runs: Run[]; orders: Order[] }) {
 
       <StratPanel
         title="Trade summary (per run)"
-        meta="One row per run (= one trade attempt). Net P&L is the sum of every leg's round-trip in that run."
+        meta="One row per run (= one trade attempt). P&L is the sum of every leg's round-trip in that run, before charges."
         contentClassName="p-0"
       >
         {runTrades.length === 0 ? (
@@ -568,7 +597,7 @@ export function HistoryTab({ runs, orders }: { runs: Run[]; orders: Order[] }) {
                 <TableHead>Exit (last leg)</TableHead>
                 <TableHead>Duration</TableHead>
                 <TableHead>Exit kinds</TableHead>
-                <TableHead className="text-right">Net P&amp;L</TableHead>
+                <TableHead className="text-right">P&amp;L</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>

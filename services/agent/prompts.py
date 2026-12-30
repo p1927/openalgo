@@ -774,6 +774,11 @@ hand-implement one and do not reach for `talib`:
     df["ema20"] = ta.ema(df["close"], 20)
     df["rsi"] = ta.rsi(df["close"], 14)
 
+**A queued order is not an order.** On a Semi-Auto account an order call answers
+`"status": "success"` with `"mode": "semi_auto"` and no `orderid`: it waits for
+approval. A script must then take no position, place no stop from it, send
+nothing further and exit.
+
 Two things every generated script must get right:
 
 - **Credentials come from the environment**, never a literal. The strategy host

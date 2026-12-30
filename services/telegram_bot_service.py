@@ -54,6 +54,7 @@ from services.telegram_bot_reconnect import (
 from utils import real_threading
 from utils.constants import CRYPTO_BROKERS
 from utils.logging import get_logger, redact_outbound
+from utils.order_reply import UNCLEAR_MESSAGE, may_be_placed
 
 if TYPE_CHECKING:
     from threading import Event, Thread
@@ -3134,9 +3135,12 @@ Once paired, any other message goes to your bot.
                         await context.bot.send_message(chat_id=chat_id, text=response["warning"])
                 else:
                     error = response.get("message", "Unknown error") if response else "No response"
+                    heading = "Failed to close positions"
+                    if may_be_placed(response):
+                        heading, error = "Close all not confirmed", UNCLEAR_MESSAGE
                     await context.bot.send_message(
                         chat_id=chat_id,
-                        text=f"*Failed to close positions*\n\n{error}",
+                        text=f"*{heading}*\n\n{error}",
                         parse_mode=ParseMode.MARKDOWN,
                     )
             except Exception as e:
@@ -3159,23 +3163,9 @@ Once paired, any other message goes to your bot.
                 await query.edit_message_text("Failed to connect to OpenAlgo")
                 return
 
-            await query.edit_message_text("Closing all positions and stopping strategies...")
+            await query.edit_message_text("Stopping strategies and closing all positions...")
 
-            close_msg = ""
-            try:
-                loop = asyncio.get_event_loop()
-                response = await loop.run_in_executor(None, client.closeposition)
-                if response and response.get("status") == "success":
-                    close_msg = f"{response.get('message', 'All positions closed')}"
-                    if response.get("warning"):  # plain text: a symbol must not break Markdown
-                        await context.bot.send_message(chat_id=chat_id, text=response["warning"])
-                else:
-                    err = response.get("message", "Unknown error") if response else "No response"
-                    close_msg = f"Failed to close positions: {err}"
-            except Exception as e:
-                logger.exception(f"Error in confirm_closeall_with_strategies (close): {e}")
-                close_msg = "Error closing positions. Check server logs."
-
+            # Fork: stopped first, or a strategy that sees the book flat enters again.
             stop_msg = ""
             try:
                 running_ids = [
@@ -3210,6 +3200,25 @@ Once paired, any other message goes to your bot.
             except Exception as e:
                 logger.exception(f"Error in confirm_closeall_with_strategies (stop): {e}")
                 stop_msg = "Error stopping strategies. Check server logs."
+
+            close_msg = ""
+            try:
+                loop = asyncio.get_event_loop()
+                response = await loop.run_in_executor(None, client.closeposition)
+                if response and response.get("status") == "success":
+                    close_msg = f"{response.get('message', 'All positions closed')}"
+                    if response.get("warning"):  # plain text: a symbol must not break Markdown
+                        await context.bot.send_message(chat_id=chat_id, text=response["warning"])
+                else:
+                    err = response.get("message", "Unknown error") if response else "No response"
+                    close_msg = (
+                        UNCLEAR_MESSAGE
+                        if may_be_placed(response)
+                        else f"Failed to close positions: {err}"
+                    )
+            except Exception as e:
+                logger.exception(f"Error in confirm_closeall_with_strategies (close): {e}")
+                close_msg = "Error closing positions. Check server logs."
 
             await context.bot.send_message(
                 chat_id=chat_id,

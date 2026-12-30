@@ -54,6 +54,22 @@ describe('ToolTimeline', () => {
     expect(screen.getByLabelText('Place order · Failed · Tool details')).toBeInTheDocument()
   })
 
+  it('never ticks an order whose result says it was not placed', () => {
+    const order = (id: string) => ({
+      id,
+      name: 'place_order',
+      args: { symbol: 'SBIN' },
+      ok: true,
+      writes: true,
+      failed: true,
+      result: '{"status": "queued"}',
+    })
+    render(<ToolTimeline tools={[order('a'), order('b')]} />)
+
+    expect(screen.getAllByLabelText('Place order · Not confirmed · Tool details')).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: /^2 steps/ })).not.toBeInTheDocument()
+  })
+
   it('shows a call made before the schema arrived as a grey step that loaded its details', () => {
     render(
       <ToolTimeline

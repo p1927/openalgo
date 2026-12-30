@@ -21,6 +21,7 @@ from database.sandbox_db import (
     db_session,
     init_db,
 )
+from sandbox import order_manager as om_mod
 from sandbox import session_boundary
 from sandbox.fund_manager import FundManager, rebase_starting_capital, reconcile_margin
 from sandbox.holdings_manager import HoldingsManager
@@ -35,6 +36,8 @@ CAPITAL = Decimal("10000000.00")
 def om(monkeypatch):
     init_db()
     monkeypatch.setattr(session_boundary, "market_closed", lambda *a: False)
+    # MIS here at any hour; the square-off refusal has its own file (test_mis_after_square_off_exit_only)
+    monkeypatch.setattr(om_mod.OrderManager, "_mis_after_square_off_refusal", lambda *a, **k: None)
     for model in (
         SandboxOrders,
         SandboxPositions,

@@ -89,6 +89,7 @@ class ConfigurableEMABot:
 
         # Position tracking
         self.position = None
+        self.held_for_approval = False
         self.entry_price = 0
         self.stoploss_price = 0
         self.target_price = 0
@@ -347,6 +348,32 @@ class ConfigurableEMABot:
 
         return None
 
+    def stop_if_queued(self, response):
+        """An order queued for approval (Semi-Auto) is NOT placed, and one with no clear
+        answer may be. Either way the bot keeps its position as it was, sends nothing further
+        and stops."""
+        code = response.get("code") or 0
+        if response.get("status") != "success" and (
+            response.get("outcome_unknown")
+            or code >= 500
+            or response.get("error_type") in ("timeout_error", "json_error", "unknown_error")
+            or (response.get("error_type") == "http_error" and not code)
+        ):
+            return self.halt("No clear answer: the order may have been sent.")
+        if response.get("mode") != "semi_auto":
+            return False
+        return self.halt(
+            f"Order #{response.get('pending_order_id')} waits for approval in the Action "
+            "Center. It is not placed."
+        )
+
+    def halt(self, why):
+        self.held_for_approval = True
+        self.running = False
+        self.stop_event.set()
+        print(f"[STOP] {why} Check the order book and positions, and manage them yourself.")
+        return True
+
     def get_executed_price(self, order_id):
         """Get actual executed price from order status"""
         max_attempts = 5
@@ -380,8 +407,20 @@ class ConfigurableEMABot:
 
         return None
 
+    def rejected(self, order_id):
+        """Whether the broker says the order is over with nothing filled."""
+        try:
+            data = self.client.orderstatus(order_id=order_id, strategy=self.strategy_name)
+            return data.get("data", {}).get("order_status") in ("rejected", "cancelled")
+        except Exception as e:
+            print(f"[ERROR] Failed to get order status: {e}")
+            return False
+
     def place_entry_order(self, signal):
         """Place entry order based on direction filter"""
+        if self.held_for_approval:
+            return False
+
         if signal == "BUY" and TRADE_DIRECTION == "SHORT":
             print("[INFO] BUY signal ignored - SHORT only mode")
             return False
@@ -402,6 +441,9 @@ class ConfigurableEMABot:
                 price_type="MARKET",
                 product=PRODUCT,
             )
+
+            if self.stop_if_queued(response):
+                return False
 
             if response.get("status") == "success":
                 order_id = response.get("orderid")
@@ -435,7 +477,8 @@ class ConfigurableEMABot:
                     self.exit_in_progress = False
                     return True
 
-                print("[ERROR] Could not get executed price")
+                if not self.rejected(order_id):
+                    self.halt(f"Order {order_id} was accepted but not seen filled.")
             else:
                 print(f"[ERROR] Order failed: {response}")
 
@@ -446,7 +489,7 @@ class ConfigurableEMABot:
 
     def place_exit_order(self, reason="Manual"):
         """Place exit order - called immediately from WebSocket handler"""
-        if not self.position:
+        if not self.position or self.held_for_approval:
             self.exit_in_progress = False
             return
 
@@ -463,6 +506,9 @@ class ConfigurableEMABot:
                 price_type="MARKET",
                 product=PRODUCT,
             )
+
+            if self.stop_if_queued(response):
+                return
 
             if response.get("status") == "success":
                 order_id = response.get("orderid")
@@ -484,10 +530,14 @@ class ConfigurableEMABot:
                     print(f" Entry Price: Rs.{self.entry_price:.2f}")
                     print(f" P&L: Rs.{pnl:.2f} [{'PROFIT' if pnl > 0 else 'LOSS'}]")
                     print("=" * 60)
+                elif self.rejected(order_id):
+                    print("[ERROR] The exit was rejected, so the position is still open")
+                    self.exit_in_progress = False
+                    return
                 else:
-                    print("[WARNING] Exit order placed but could not confirm price")
+                    self.halt(f"Exit order {order_id} was accepted but not seen filled.")
+                    return
 
-                # Reset position regardless
                 self.position = None
                 self.entry_price = 0
                 self.stoploss_price = 0

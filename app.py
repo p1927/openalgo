@@ -173,6 +173,7 @@ from database.chart_sync_db import init_db as ensure_chart_sync_tables_exists
 from database.chartink_db import init_db as ensure_chartink_tables_exists
 from database.flow_db import init_db as ensure_flow_tables_exists
 from database.historify_db import init_database as ensure_historify_tables_exists
+from database.idempotency_db import init_db as ensure_idempotency_tables_exists
 from database.latency_db import init_latency_db as ensure_latency_tables_exists
 from database.leverage_db import init_db as ensure_leverage_tables_exists
 from database.sandbox_db import init_db as ensure_sandbox_tables_exists
@@ -915,6 +916,7 @@ def setup_environment(app):
                 ("Qty Freeze DB", ensure_qty_freeze_tables_exists),
                 ("Historify DB", ensure_historify_tables_exists),
                 ("Flow DB", ensure_flow_tables_exists),
+                ("Idempotency DB", ensure_idempotency_tables_exists),
                 ("Scalping DB", ensure_scalping_tables_exists),
                 ("Watchlist DB", ensure_watchlist_tables_exists),
                 ("Alert Log DB", ensure_alert_log_tables_exists),
@@ -954,6 +956,12 @@ def setup_environment(app):
 
             db_init_time = (time.time() - db_init_start) * 1000
             logger.debug(f"All databases initialized ({db_init_time:.0f}ms)")
+
+            # Fork (Trade): an approval a restart cut off before the send is pending again,
+            # before anything can serve a request.
+            from database.action_center_db import return_unsent_approvals_to_pending
+
+            return_unsent_approvals_to_pending()
 
             # The strategy book must be listening before any order can be
             # accepted: order.placed carries the only copy of the strategy tag,

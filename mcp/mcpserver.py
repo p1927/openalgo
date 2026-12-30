@@ -476,6 +476,16 @@ def _fail(
     return _error(f"Error {action}: {exc}", error_type=type(exc).__name__)
 
 
+# Trade: the one reading of an order reply (utils/order_reply.py), loaded by path like the other
+# sidecars because this server also runs as a bare stdio script.
+_order_reply_spec = _ilu.spec_from_file_location(
+    "openalgo_mcp_order_reply",
+    os.path.join(os.path.dirname(__file__), os.pardir, "utils", "order_reply.py"),
+)
+_order_reply = _ilu.module_from_spec(_order_reply_spec)
+_order_reply_spec.loader.exec_module(_order_reply)
+
+
 def _write_result(
     response: Any,
     action: str,
@@ -501,16 +511,24 @@ def _write_result(
     * ``connection_error`` — the connection was never established, so
       nothing was submitted and retrying is safe.
     """
+    if isinstance(response, dict) and _order_reply.queued_id(response):
+        response = {
+            **response,
+            "placed": False,
+            "note": "NOT placed: it waits for approval in the Action Center. Do not send it "
+            "again or act as if it were filled.",
+        }
+
     if isinstance(response, dict) and response.get("status") == "error":
         error_type = response.get("error_type")
         detail = response.get("message")
 
-        if error_type == "timeout_error":
+        if _order_reply.may_be_placed(response) and error_type != "connection_error":
             return _error(
-                f"Request timed out while {action}. The request reached OpenAlgo "
-                f"and MAY have taken effect. Do NOT retry blindly: call "
+                f"No clear answer while {action}. The request may have reached the "
+                f"broker and taken effect. Do NOT retry blindly: call "
                 f"{verify_with} to check whether it went through, then decide.",
-                error_type="timeout",
+                error_type="timeout" if error_type == "timeout_error" else "outcome_unknown",
                 retry_safe=False,
                 verify_first=True,
                 verify_with=verify_with,
@@ -567,6 +585,9 @@ def place_order(
 ) -> str:
     """
     Place a new order (market or limit).
+
+    For a LIMIT or SL price, read the quote before asking the person to confirm, and tell them if the price is more
+    than 10% from it or on the wrong side. An order queued for approval answers with a `warning`: repeat it.
 
     Args:
         symbol: Stock symbol (e.g., 'RELIANCE')

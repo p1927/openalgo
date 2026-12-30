@@ -10,6 +10,7 @@
 from broker.tradesmart.mapping.transform_data import map_order_type, map_product_type
 from database.token_db import get_br_symbol
 from utils.logging import get_logger
+from utils.margin_amounts import known_amount
 
 logger = get_logger(__name__)
 
@@ -58,8 +59,7 @@ def parse_order_margin(response_data):
     if raw in (None, ""):
         logger.warning(f"GetOrderMargin answered Ok without a margin: {response_data}")
         return None
-    try:
-        return float(raw)
-    except (TypeError, ValueError):
+    margin = known_amount(raw)
+    if margin is None:
         logger.warning(f"GetOrderMargin returned a margin that is not a number: {raw!r}")
-        return None
+    return margin

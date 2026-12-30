@@ -30,6 +30,7 @@ from database.health_db import (
     init_health_db,
     purge_old_metrics,
 )
+from utils.daily_purge import DailyPurge
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,9 @@ def _thread_thresholds() -> tuple[int, int]:
     if "HEALTH_THREAD_CRITICAL_THRESHOLD" not in os.environ:
         fail = threads + GTHREAD_THREAD_CRITICAL_MARGIN
     return warn, fail
+
+# Run by the collector thread, which writes health.db. Alerts are kept forever.
+_daily_purge = DailyPurge(lambda: purge_old_metrics(days=HEALTH_RETENTION_DAYS))
 
 # Global collector thread
 _collector_thread = None
@@ -695,7 +699,8 @@ def _collector_loop():
 
     while _collector_running:
         try:
-            collect_metrics()
+            _daily_purge.run_if_due()
+            collect_metrics()  # removes the session the purge used too
         except Exception as e:
             logger.exception(f"Error in collector loop: {e}")
 

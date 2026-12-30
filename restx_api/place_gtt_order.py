@@ -7,6 +7,7 @@ from marshmallow import ValidationError
 from database.settings_db import get_analyze_mode
 from events import GTTFailedEvent
 from limiter import limiter
+from restx_api.idempotency_key import idempotent
 from restx_api.schemas import PlaceGTTOrderSchema
 from services.place_gtt_order_service import emit_analyzer_error, place_gtt_order
 from utils.event_bus import bus
@@ -22,6 +23,7 @@ place_gtt_schema = PlaceGTTOrderSchema()
 @api.route("/", strict_slashes=False)
 class PlaceGTTOrder(Resource):
     @limiter.limit(ORDER_RATE_LIMIT)
+    @idempotent("placegttorder")
     def post(self):
         """Place a GTT (Good Till Triggered) order — single or two-leg OCO."""
         try:

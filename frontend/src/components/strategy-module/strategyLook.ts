@@ -3,6 +3,8 @@
  * from the components so a component file exports components only.
  */
 import type { StrategyLiveStatus } from '@/api/strategy_module'
+import { statusTone } from '@/components/trading/dock/blotter'
+import { STATUS_VARIANT } from '@/components/trading/dock/cells'
 import type { StrategyStatus } from '@/types/strategy_module'
 
 // Panel hairlines turn dashed in Analyzer; row lines inside a list stay solid.
@@ -65,10 +67,8 @@ export function strategyStatusPill(status: StrategyStatus): PillVariant {
 
 /** A local order's status: complete is done, rejected failed, cancelled off. */
 export function orderStatusPill(status: string): PillVariant {
-  if (status === 'complete') return 'status-done'
-  if (status === 'rejected') return 'status-failed'
-  if (status === 'cancelled') return 'status-off'
-  return 'status-working'
+  // The one order-status mapping (the books'): a word it does not know reads as unknown.
+  return STATUS_VARIANT[statusTone(status.replace(/_/g, ' '))]
 }
 
 /** The live feed's state: polling is still current but slower, so it is not "working". */

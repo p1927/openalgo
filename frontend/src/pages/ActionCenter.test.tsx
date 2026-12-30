@@ -86,6 +86,7 @@ function respondWith(rows: Row[]) {
         statistics: {
           total_pending: rows.filter((r) => r.status === 'pending').length,
           total_approved: rows.filter((r) => r.status === 'approved').length,
+          total_unconfirmed: 0,
           total_rejected: 0,
           total_buy_orders: rows.length,
           total_sell_orders: 0,
@@ -331,5 +332,56 @@ describe('Action Center, part placed', () => {
 
     expect(await screen.findByText('Part placed')).toBeInTheDocument()
     expect(screen.getByText(/SELL NIFTY24500CE: not placed \(margin short\)/)).toBeInTheDocument()
+  })
+})
+
+describe('Action Center, an approval that was not sent', () => {
+  it('says on the row that a blocked order was not placed', async () => {
+    respondWith([{ id: 1, symbol: 'SBIN', status: 'approved', broker_status: 'blocked' }])
+    render(<ActionCenterPage />)
+
+    expect(await screen.findByText('Not placed')).toBeInTheDocument()
+  })
+})
+
+describe('Action Center: an approved order the broker did not keep', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+
+  it('flags a cancelled and an unknown broker status, never a plain approval', async () => {
+    respondWith([
+      { id: 1, symbol: 'SBIN', status: 'approved', broker_status: 'cancelled' },
+      { id: 2, symbol: 'TCS', status: 'approved', broker_status: 'frozen' },
+      { id: 3, symbol: 'INFY', status: 'approved', broker_status: 'open' },
+    ])
+    render(<ActionCenterPage />)
+    await screen.findByText('The broker cancelled this order')
+
+    expect(within(rowOf('SBIN')).getByText('Cancelled')).toBeInTheDocument()
+    expect(within(rowOf('TCS')).getByText('Status unclear')).toBeInTheDocument()
+    expect(within(rowOf('INFY')).queryByText(/Cancelled|unclear/)).not.toBeInTheDocument()
+  })
+})
+
+describe('Action Center: All Orders tells the decisions apart', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+
+  it('names a rejected row and its reason, and an approved one', async () => {
+    respondWith([
+      { id: 1, symbol: 'SBIN', status: 'rejected', broker_status: null, rejected_reason: 'Expired' },
+      { id: 2, symbol: 'TCS', status: 'approved', broker_status: 'open' },
+    ])
+    render(<ActionCenterPage />)
+    await screen.findByText('SBIN')
+
+    expect(within(rowOf('SBIN')).getByText('Rejected')).toBeInTheDocument()
+    expect(within(rowOf('SBIN')).getByText('Expired')).toBeInTheDocument()
+    expect(within(rowOf('SBIN')).queryByText('Approved')).not.toBeInTheDocument()
+    expect(within(rowOf('TCS')).getByText('Approved')).toBeInTheDocument()
   })
 })
