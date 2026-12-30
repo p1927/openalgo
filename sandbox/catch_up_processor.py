@@ -240,7 +240,9 @@ def catch_up_mis_squareoff():
             if covered >= abs(position.quantity):
                 continue
             # Nor is a hedge sold while the short it covers waits for that exit (D743).
-            if PositionManager(position.user_id).short_covered_by(position.symbol, position.exchange, "MIS"):
+            if PositionManager(position.user_id).short_covered_by(
+                position.symbol, position.exchange, position.product
+            ):
                 logger.warning(f"Catch-up: {hedge_held_message(position.symbol)}")
                 continue
 

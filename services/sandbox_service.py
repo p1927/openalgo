@@ -372,7 +372,7 @@ def sandbox_close_position(
         product = position_data.get("product_type") or position_data.get("product")
 
         # If no specific position specified, close all positions
-        if not symbol and not exchange:
+        if not symbol and not exchange and not product:
             # Get all open positions
             success, positions_response, status_code = position_manager.get_open_positions()
             if not success:
@@ -399,7 +399,7 @@ def sandbox_close_position(
                 pos_symbol = pos.get("symbol")
                 pos_exchange = pos.get("exchange")
                 pos_product = pos.get("product")
-                if position_manager.short_covered_by(pos_symbol, pos_exchange):
+                if position_manager.short_covered_by(pos_symbol, pos_exchange, pos_product):
                     failed.append(hedge_held_message(pos_symbol))
                     continue
 

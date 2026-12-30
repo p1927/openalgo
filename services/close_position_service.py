@@ -1,6 +1,8 @@
 import copy
 import importlib
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Dict, Optional, Tuple
 
 from database.auth_db import get_auth_token_broker
@@ -22,10 +24,38 @@ CLOSE_ALL_UNDER_WAY = (
     "A Close All is already under way for this account. Nothing was sent. "
     "Check your positions before pressing it again."
 )
-# Fork (Trade D743): one Close All in flight per account. Two read the same book and each sends every exit.
+# Fork (Trade D743, D746): one live Close All in flight per account, this one or Scalping's. Two read the same
+# book and each sends every exit.
 # ponytail: keyed by broker (one account per broker login) and held in this process (gunicorn has one worker).
 # A second press after the first returned but before the book moved is not caught.
 _closing_all: dict[str, threading.Lock] = {}
+# Scalping's Close Alls under way per broker. They share one claim: its monitor keeps them off each other's legs.
+_scalping_closes: dict[str, int] = {}
+_scalping_count = threading.Lock()
+
+
+def claim_close_all(broker: str) -> "threading.Lock | None":
+    """The lock of ``broker``'s one live Close All, taken, or None while another has it. Never waits."""
+    under_way = _closing_all.setdefault(broker, threading.Lock())
+    return under_way if under_way.acquire(blocking=False) else None  # nothing can land in between
+
+
+@contextmanager
+def scalping_close_all_claim(broker: str) -> Iterator[bool]:
+    """Keep live Close All out while Scalping's runs. Yields False when live Close All has the account."""
+    with _scalping_count:
+        joined = _scalping_closes.get(broker, 0)
+        is_ours = bool(joined) or claim_close_all(broker) is not None
+        if is_ours:
+            _scalping_closes[broker] = joined + 1
+    try:
+        yield is_ours
+    finally:
+        if is_ours:
+            with _scalping_count:
+                _scalping_closes[broker] -= 1
+                if not _scalping_closes[broker]:
+                    _closing_all[broker].release()
 
 
 def emit_analyzer_error(request_data: dict[str, Any], error_message: str) -> dict[str, Any]:
@@ -87,6 +117,10 @@ def _name_stops_after_failure(
         error["message"] = f"{str(error['message']).rstrip('.')}. {found['warning']}"
 
 
+#: What the smart order answers when the position it was asked to close is not there.
+_NOTHING_HELD = ("Positions Already Matched", "No action needed", "No OpenPosition Found")
+
+
 def _close_one(
     position_data: dict[str, Any], auth_token: str, broker: str, original_data: dict[str, Any], analyze: bool
 ) -> tuple[bool, dict[str, Any], int]:
@@ -126,7 +160,16 @@ def _close_one(
         "trigger_price": "0",
         "disclosed_quantity": "0",
     }
-    return place_smart_order_with_auth(order_data, auth_token, broker, original_data)
+    success, response, status_code = place_smart_order_with_auth(
+        order_data, auth_token, broker, original_data
+    )
+    message = str(response.get("message", ""))
+    if success and any(text in message for text in _NOTHING_HELD):
+        return False, {
+            "status": "error",
+            "message": f"No open {product} position in {symbol} was found: nothing was closed.",
+        }, 409
+    return success, response, status_code
 
 
 def close_position_with_auth(
@@ -221,7 +264,7 @@ def close_position_with_auth(
     if position_data.get("require_analyze") and not analyze:
         return False, {"status": "error", "message": "Order mode is now LIVE; this close-all was sent as paper. Nothing was sent."}, 409
 
-    if position_data.get("symbol") or position_data.get("exchange"):
+    if any(position_data.get(key) for key in ("symbol", "exchange", "product", "product_type")):
         return _close_one(position_data, auth_token, broker, original_data, analyze)
 
     broker_module = import_broker_module(broker)
@@ -237,8 +280,8 @@ def close_position_with_auth(
         ))
         return False, error_response, 404
 
-    under_way = _closing_all.setdefault(broker, threading.Lock())
-    if not under_way.acquire(blocking=False):  # takes it, or not: nothing can land in between
+    under_way = claim_close_all(broker)
+    if under_way is None:
         error_response = {"status": "error", "message": CLOSE_ALL_UNDER_WAY}
         bus.publish(PositionClosedEvent(
             mode="live", api_type=API_TYPE, symbol="", exchange="", product="", orderid="",
