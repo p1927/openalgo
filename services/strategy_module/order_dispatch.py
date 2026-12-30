@@ -21,10 +21,11 @@ the run while the real broker position stayed open with nothing managing it.
 Nothing here changes the toggle.
 
 **Action Center is bypassed.** ``place_order`` routes API-key orders into the
-semi-automatic approval queue when that is enabled. That is right for a signal
-arriving from outside and wrong here: a stop-loss exit that sits in a queue
-waiting for a human is not a stop loss. The module calls
-``place_order_with_auth``, which is the same code path minus the queue.
+semi-automatic approval queue when that is enabled. A stop-loss exit that sits in
+a queue waiting for a human is not a stop loss, so the module calls
+``place_order_with_auth``, which is the same code path minus the queue. That is
+for exits only: a run cannot hold an entry for approval either, so a live entry
+is sent only while the account is known to be in Auto mode (Trade D842).
 
 **Broker authorisation is resolved fresh, per order, and never cached in run
 state.** Indian broker tokens expire daily around 3 AM IST, and a run may be
@@ -352,8 +353,12 @@ def dispatch_order(
     api_key: str,
     order: dict[str, Any],
     binding: BrokerBinding | None = None,
+    closes: bool = False,
 ) -> DispatchResult:
     """Place one order, live or sandbox, and normalise the answer.
+
+    ``closes`` marks an exit of a leg the run holds. Anything not marked is an
+    entry, which a live run sends only for an account in Auto mode.
 
     Both pipes return ``(success, response, status_code)``, so the caller gets
     one shape whichever ran. ``binding`` is the run's broker; a live order
@@ -363,8 +368,27 @@ def dispatch_order(
     if mode == "sandbox":
         return _dispatch_sandbox(api_key, order)
     if mode == "live":
+        refusal = None if closes else _entry_needs_approval(api_key)
+        if refusal:
+            return DispatchResult(ok=False, error=refusal)
         return _dispatch_live(api_key, order, binding)
     return DispatchResult(ok=False, error=f"Unknown run mode: {mode!r}")
+
+
+def _entry_needs_approval(api_key: str) -> str | None:
+    """Why a live entry may not go out without the trader's approval, or None."""
+    from database.order_mode import OrderMode
+    from services.order_router_service import order_mode_for_api_key
+
+    mode = order_mode_for_api_key(api_key)
+    if mode is OrderMode.AUTO:
+        return None
+    if mode is OrderMode.SEMI_AUTO:
+        return (
+            "This account is in Semi-Auto mode and a strategy run cannot hold an entry for "
+            "your approval, so no live entry is sent. Switch to Auto mode to let strategies enter."
+        )
+    return "OpenAlgo could not read this account's order mode, so no live entry is sent."
 
 
 def cancel_order(
