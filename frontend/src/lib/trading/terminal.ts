@@ -2197,6 +2197,11 @@ export class TradingTerminal {
   setPriceStale(stale: boolean): void {
     if (stale === this.priceStale) return
     this.priceStale = stale
+    // A stale price has no book, so the buttons drop the last one and show the mark.
+    if (stale) {
+      this.depthActive = false
+      if (this.lastLtp != null) this.tradeBtns?.setMark(this.lastLtp)
+    }
     this.setLegend(this.legendBar)
   }
 

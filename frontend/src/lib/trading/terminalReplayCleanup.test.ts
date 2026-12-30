@@ -141,4 +141,29 @@ describe('old-price mark during a replay (D752)', () => {
     expect(read()).not.toContain('* old price')
     Object.assign(terminal, { workspaceReplayMember: null })
   })
+
+  it('takes the last bid and ask off the Sell / Buy buttons once the price is old', () => {
+    const terminal = new TradingTerminal({
+      apiKey: 'fixture',
+      wsUrl: 'ws://fixture.invalid',
+      container: document.createElement('div'),
+      legendEl: document.createElement('div'),
+      getTheme: () => ({ mode: 'dark', appMode: 'live' }),
+      callbacks: {
+        onReady() {},
+        onToast() {},
+        onWsState() {},
+        onSymbolLoaded() {},
+        onLtp() {},
+      },
+    })
+    terminals.push(terminal)
+    const buttons = { setMark: vi.fn(), setPrices: vi.fn() }
+    const state = terminal as unknown as { depthActive: boolean; tradeBtns: unknown }
+    Object.assign(terminal, { tradeBtns: buttons, depthActive: true, lastLtp: 101 })
+    terminal.setPriceStale(true)
+    expect(buttons.setMark).toHaveBeenLastCalledWith(101)
+    expect(state.depthActive).toBe(false)
+    state.tradeBtns = null
+  })
 })
