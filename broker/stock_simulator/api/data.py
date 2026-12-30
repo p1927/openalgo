@@ -113,7 +113,7 @@ class BrokerData:
             "replay_date": quote.get("replay_date"),
         }
         if quote.get("stale"):  # an earlier session's close: nobody to trade with (D671)
-            return {**depth, "totalbuyqty": 0, "totalsellqty": 0, "bids": [], "asks": []}
+            return {**depth, "stale": True, "totalbuyqty": 0, "totalsellqty": 0, "bids": [], "asks": []}
         rows = self._recorded_book(symbol, exchange, quote.get("sim_ts"))
         sides = {
             side: [

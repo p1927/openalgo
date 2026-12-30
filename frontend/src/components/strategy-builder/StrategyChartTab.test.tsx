@@ -267,6 +267,23 @@ describe('StrategyChartTab live premium', () => {
     expect(pushed[1][0]).toMatchObject({ time: T, open: 10, low: 9, close: 19 })
   })
 
+  it('marks the current premium while a leg price is stale (D752)', async () => {
+    vi.setSystemTime((T + 60) * 1000)
+    mocks.getStrategyChart.mockResolvedValue(response('BTC', 111))
+    const view = render(twoLegs('BTC'))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(screen.queryByText('old price')).not.toBeInTheDocument()
+    const [key, tick] = socketPrice('CRYPTO', 'TEST27AUG26100CE', 12)
+    mocks.useMarketData.mockReturnValue(
+      marketData([[key, { ...tick, data: { ...tick.data, stale: true } }]])
+    )
+    view.rerender(twoLegs('BTC'))
+    moveCrosshair(mocks.chartState.current!, 1_700_000_000)
+    expect(screen.getByText('old price')).toBeInTheDocument()
+  })
+
   it('waits until every leg has printed over the socket, and never folds a cached quote', async () => {
     vi.setSystemTime((T + 60) * 1000)
     mocks.getStrategyChart.mockResolvedValue(response('BTC', 111))

@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { StaleMark } from '@/components/ui/stale-mark'
 import { cn } from '@/lib/utils'
 import { formatPrice, formatTime, formatVolume, splitCurrency } from './streamFormat'
 import { MICRO } from './streamStyles'
@@ -14,6 +15,8 @@ export interface MarketData {
   change?: number
   change_percent?: number
   timestamp?: string
+  /** Replay only: `ltp` is an old price (D752). */
+  stale?: boolean
   depth?: {
     buy: Array<{ price: number; quantity: number; orders?: number }>
     sell: Array<{ price: number; quantity: number; orders?: number }>
@@ -165,6 +168,7 @@ export function QuoteCard({
               <>
                 {ltp.glyph && <span className="text-lg leading-7 text-text-3">{ltp.glyph}</span>}
                 {ltp.figure}
+                <StaleMark stale={data.stale} />
               </>
             ) : (
               <span className="text-text-3">--</span>
