@@ -117,7 +117,7 @@ _CRED_NAMES = (
 )
 #: A quoted value, to its closing quote: plain, escaped (JSON inside JSON), bytes or the first of a list.
 _QUOTED_VALUE = (
-    r"(?P<prefix>(?:" + _CRED_NAMES + r"|(?<=[\"'])(?:totp|otp|m?pin|sid|checksum|jkey)(?=\\*[\"']))"
+    r"(?P<prefix>(?:" + _CRED_NAMES + r"|(?<=[\"'])(?:totp|otp|m?pin|sid|checksum|jkey|auth)(?=\\*[\"']))"
     r"(?:\\*[\"'])?\s*[:=]\s*(?:[\[(]\s*)?(?:b(?=\\*[\"']))?(?P<quote>\\*[\"']))"
     r"(?P<value>(?:(?!(?P=quote))(?:\\.|[^\\\r\n]))+)(?=(?P=quote))"
 )
