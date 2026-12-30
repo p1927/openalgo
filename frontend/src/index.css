@@ -1636,3 +1636,8 @@
     transform: translateX(312.5%);
   }
 }
+
+/* While OpenAlgo is not answering, no figure wears a live colour (ServerConnection sets this). */
+:root[data-server-lost] :is(.text-profit, .text-loss) {
+  color: var(--text-3);
+}

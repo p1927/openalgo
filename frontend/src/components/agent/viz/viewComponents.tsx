@@ -19,6 +19,7 @@ import {
 } from '@openuidev/react-lang'
 import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useId, useMemo, useSyncExternalStore } from 'react'
+import { useReplaySimNow } from '@/hooks/useSimulatorStatus'
 import { buildAgentLibrary, type ViewRenderers } from '@/lib/agent/openuiViews'
 import {
   passingFailure,
@@ -472,7 +473,8 @@ const Candlestick: ComponentRenderer<{
   period?: string
   type?: string
 }> = ({ props }) => {
-  const day = new Date().toISOString().slice(0, 10)
+  // A period counts back from the replayed day under a replay.
+  const day = (useReplaySimNow() ?? new Date().toISOString()).slice(0, 10)
   const args = useMemo(
     () =>
       candleArgs(

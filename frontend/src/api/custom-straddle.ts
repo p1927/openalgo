@@ -6,11 +6,14 @@ export interface PnLDataPoint {
   spot: number
   atm_strike: number
   entry_strike: number
-  ce_price: number
-  pe_price: number
-  straddle: number
-  synthetic_future: number
+  // null: that candle was not recorded
+  ce_price: number | null
+  pe_price: number | null
+  straddle: number | null
+  synthetic_future: number | null
   adjustments: number
+  /** A held leg had no candle: `pnl` is the last one both legs priced. */
+  pnl_carried?: boolean
 }
 
 export interface TradeEntry {
@@ -18,9 +21,9 @@ export interface TradeEntry {
   type: 'ENTRY' | 'ADJUSTMENT' | 'EXIT'
   strike: number
   old_strike?: number
-  ce_price: number
-  pe_price: number
-  straddle: number
+  ce_price: number | null
+  pe_price: number | null
+  straddle: number | null
   exit_ce?: number
   exit_pe?: number
   exit_straddle?: number

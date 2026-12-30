@@ -92,8 +92,8 @@ def _get_paged(client, url, headers, params, list_key, page_size):
     """Read every page of a Groww list endpoint.
 
     Returns:
-        tuple: (items, None) on success, or (items read so far, reason) when a
-        page failed. A short page ends the list.
+        tuple: (items, None, status) on success, or (items read so far, reason,
+        status) when a page failed. A short page ends the list.
     """
     items, page = [], 0
     while True:
@@ -106,11 +106,11 @@ def _get_paged(client, url, headers, params, list_key, page_size):
         except ValueError:
             body = None
         if resp.status_code != 200 or not isinstance(body, dict) or body.get("status") != "SUCCESS":
-            return items, _groww_error_message(body, f"HTTP {resp.status_code}")
+            return items, _groww_error_message(body, f"HTTP {resp.status_code}"), resp.status_code
         batch = (body.get("payload") or {}).get(list_key) or []
         items.extend(batch)
         if len(batch) < page_size:
-            return items, None
+            return items, None, resp.status_code
         page += 1
 
 
@@ -123,15 +123,16 @@ def direct_get_order_book(auth):
 
     Returns:
         dict: {"data": orders, ...}, or {"status": "error", "message": ...}
-        when the CASH book cannot be read. An FNO read that fails is logged
-        and skipped, as for positions: it fails on accounts without F&O.
+        when the CASH book cannot be read. An FNO read that Groww refuses is
+        logged and skipped, as for positions: it fails on accounts without F&O.
+        A busy or broken one (429, 5xx) is an error.
     """
     try:
         client = get_httpx_client()
         headers = _groww_headers(auth)
         all_orders = []
         for segment in (SEGMENT_CASH, SEGMENT_FNO):
-            orders, failure = _get_paged(
+            orders, failure, status = _get_paged(
                 client,
                 GROWW_ORDER_LIST_URL,
                 headers,
@@ -140,8 +141,9 @@ def direct_get_order_book(auth):
                 _ORDER_LIST_PAGE_SIZE,
             )
             if failure and not says_no_positions({"message": failure}):
-                if segment == SEGMENT_CASH:
-                    logger.error(f"Groww order list (CASH) could not be read: {failure}")
+                # Fork (Trade): busy or down is no answer about F&O, so half a book.
+                if segment == SEGMENT_CASH or _is_unanswered(status):
+                    logger.error(f"Groww order list ({segment}) could not be read: {failure}")
                     return {
                         "status": "error",
                         "message": f"Could not read the Groww order book: {failure}",
@@ -342,6 +344,11 @@ def _fno_read_failure(response):
     return f"FNO segment: HTTP {response.status_code}, {str(shown)[:200]}"
 
 
+def _is_unanswered(status):
+    """A rate limit or a server fault: Groww did not answer the question."""
+    return status == 429 or status >= 500
+
+
 def _is_groww_failure(body):
     return isinstance(body, dict) and body.get("status") == "FAILURE"
 
@@ -528,12 +535,14 @@ def get_positions(auth, strict=False, include_ltp=None):
 
         fno_failure = None
         fno_body = None
+        fno_unanswered = False
         try:
             fno = groww_request(
                 client, "GET", positions_url, "non_trading",
                 params={"segment": SEGMENT_FNO}, headers=headers, timeout=30,
             )
             fno_failure = _fno_read_failure(fno)
+            fno_unanswered = _is_unanswered(fno.status_code)
             try:
                 fno_body = fno.json()
             except ValueError:
@@ -558,7 +567,8 @@ def get_positions(auth, strict=False, include_ltp=None):
         }
         # A FAILURE envelope is how Groww answers an account without F&O, so the
         # position book still shows the cash rows; any other junk is no book.
-        if fno_failure and not strict and not _is_groww_failure(fno_body):
+        # Fork (Trade): busy or down is no answer about F&O, whatever envelope it wears.
+        if fno_failure and not strict and (not _is_groww_failure(fno_body) or fno_unanswered):
             return {"status": "error", "message": fno_failure, "data": []}, 502
         if strict and fno_failure:
             logger.warning(f"Groww FNO positions not read: {fno_failure}")

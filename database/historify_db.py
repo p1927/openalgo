@@ -1215,7 +1215,11 @@ def _get_daily_aggregated_ohlcv(
 
         # Use continuous civil-day and absolute-month anchors. Restarting a
         # multiple at January splits one candle across two calendar years.
-        instant = f"to_timestamp(timestamp + {ist_offset})"
+        # A plain TIMESTAMP of the IST wall clock: to_timestamp() is zone-aware, so
+        # DATE_TRUNC cut it at the host's midnight and an Indian host got every
+        # candle stamped 5h30 early, the month's candle on the last day of the
+        # month before.
+        instant = f"make_timestamp((timestamp + {ist_offset}) * 1000000)"
         if interval_type in ("daily", "weekly"):
             days = interval_value * (7 if interval_type == "weekly" else 1)
             anchor = 4 if interval_type == "weekly" else 0  # Monday 1970-01-05

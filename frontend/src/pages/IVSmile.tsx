@@ -2,6 +2,7 @@ import { Check, ChevronsUpDown } from 'lucide-react'
 import type * as PlotlyTypes from 'plotly.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type IVSmileDataResponse, ivSmileApi } from '@/api/iv-smile'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   AutoToggle,
   BODY_ROW,
@@ -188,6 +189,7 @@ export default function IVSmile() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: must fire only on selectedExpiry change; including fetchIVSmileData would re-run with mixed exchange/underlying params during an exchange switch and fire a stale IV Smile request
   useEffect(() => {
     if (selectedExpiry) {
+      setIvData(null)
       fetchIVSmileData()
     }
     // react-doctor-disable-next-line react-doctor/exhaustive-deps -- fires only on an expiry change; following fetchIVSmileData would refetch mid exchange switch with a mixed exchange and underlying, and its replies are ordered by requestIdRef
@@ -454,6 +456,8 @@ export default function IVSmile() {
           {isLoading ? 'Loading...' : 'Refresh'}
         </Button>
       </ToolBand>
+
+      <DataWarnings warnings={ivData?.warnings} />
 
       {/* Readouts */}
       {ivData && ivData.status === 'success' && (

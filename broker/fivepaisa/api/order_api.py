@@ -303,8 +303,7 @@ def get_open_position(
         tradingsymbol = get_br_symbol(tradingsymbol, exchange)
         positions_data = _get_cached_positions(auth)
 
-        logger.debug("Token : ", token)
-        logger.debug("Product Type : ", producttype)
+        logger.debug("Product Type : %s", producttype)
 
         # Only print positions if we have data
         if (

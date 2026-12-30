@@ -1,4 +1,5 @@
 export interface OptionChainResponse {
+  warnings?: string[]
   status: 'success' | 'error'
   underlying: string
   /** Exact market-data reference resolved by the backend for the underlying quote. */
@@ -77,7 +78,7 @@ export interface OptionData {
   low: number
   prev_close: number
   volume: number | null // null: unknown, not 0
-  oi: number
+  oi: number | null
   lotsize: number
   tick_size: number
   /**
@@ -107,8 +108,8 @@ export interface OptionChainParams {
 }
 
 export interface MarketMetrics {
-  total_ce_oi: number
-  total_pe_oi: number
+  total_ce_oi: number | null
+  total_pe_oi: number | null
   total_ce_volume: number
   total_pe_volume: number
   pcr: number

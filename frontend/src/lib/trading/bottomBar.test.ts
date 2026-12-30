@@ -233,3 +233,17 @@ describe('the bar', () => {
     expect(notify).not.toHaveBeenCalled()
   })
 })
+
+describe('the bar under a replay', () => {
+  it('reads the clock it is given, not the machine one', () => {
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    const { pane: p } = pane(chartWith(sessions(['2026-09-30'])))
+    // 11:00:00 IST on the replayed day.
+    const now = () => Date.UTC(2026, 8, 30, 5, 30)
+    const bar = mountTradingBottomBar(root, { pane: () => p, notify: vi.fn(), now })
+    bar.refresh()
+    expect(root.querySelector('.oac-bottombar')!.textContent).toContain('11:00:00')
+    bar.destroy()
+  })
+})

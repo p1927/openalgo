@@ -52,6 +52,22 @@ def test_scalping_chart_history_keeps_an_unknown_volume_null(monkeypatch):
     assert [c["volume"] for c in response.get_json()["candles"]] == [None, 7.0]
 
 
+def test_scalping_chart_history_window_ends_on_the_market_day(monkeypatch):
+    from datetime import datetime
+
+    from flask import Flask
+
+    from blueprints import scalping
+
+    asked = {}
+    monkeypatch.setattr(scalping, "_get_api_key", lambda: "k")
+    monkeypatch.setattr(scalping, "market_now", lambda: scalping.IST.localize(datetime(2026, 7, 6, 10, 15)))
+    monkeypatch.setattr(scalping, "get_history", lambda **kw: (asked.update(kw), (True, {"data": []}, 200))[1])
+    with Flask(__name__).test_request_context("/scalping/api/history?symbol=INFY&exchange=NSE"):
+        scalping.chart_history.__wrapped__()
+    assert asked["end_date"] == "2026-07-06"
+
+
 @pytest.mark.parametrize("fmt", ["txt", "json"])
 def test_the_ticker_api_serves_a_bar_with_unknown_volume(monkeypatch, fmt):
     class _Broker:

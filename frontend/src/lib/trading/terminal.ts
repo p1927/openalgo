@@ -91,6 +91,7 @@ import {
   type WorkspacePane,
 } from 'openalgo-charts/workspace'
 import { API_BASE_URL } from '@/api/basePath'
+import { FEED_QUIET_MS } from '@/hooks/useFeedQuiet'
 import { UNKNOWN_CHANGE_NOTICE } from '@/lib/basketExecution'
 import { deliverAlert, deliveryOf, readySound } from './alertDelivery'
 import { reportFire } from './alertLog'
@@ -228,6 +229,7 @@ export interface DrawStats {
 
 import type { AgentChartCommand } from '@/lib/agent/stream'
 import { intentOf, sayIfReplayed, sendKeyed } from '@/lib/orderIdempotency'
+import { refuseWhileServerLost } from '@/stores/serverStore'
 import { type AppMode, type ThemeMode, useThemeStore } from '@/stores/themeStore'
 import {
   type AlertChart,
@@ -344,6 +346,27 @@ export class OrderQueued extends Error {}
 /** A chart read that has not answered by now is given up, so it cannot hold the exit button. */
 const READ_TIMEOUT_MS = 30_000
 
+/** Says what the server said about the bars (candles over unrecorded minutes): the datafeed reads only the rows. */
+export function historyWarningFetch(say: (message: string) => void): typeof fetch {
+  const said = new Set<string>()
+  return async (input, init) => {
+    const res = await fetch(input, init)
+    if (String(input).endsWith('/api/v1/history') && res.ok) {
+      const body = await res
+        .clone()
+        .json()
+        .catch(() => null)
+      const message = (body?.warnings ?? []).join(' ')
+      const key = `${init?.body} ${message}`
+      if (message && !said.has(key)) {
+        said.add(key)
+        say(message)
+      }
+    }
+    return res
+  }
+}
+
 /**
  * The trade feed's `fetch`. An Analyze screen says so on every new order, as `sendConfirmedOrder`
  * does, so the server refuses (409) rather than send it live if the mode was switched elsewhere.
@@ -362,6 +385,7 @@ export function orderFeedFetch(isPaper: () => boolean, closes = false): typeof f
     }
     let res: Response
     if (newOrder) {
+      if (!closes) refuseWhileServerLost()
       const order = { ...JSON.parse(String(init?.body)), ...extra }
       res = await sendKeyed(
         intentOf('/api/v1/placeorder', order),
@@ -406,6 +430,8 @@ export function orderFeedFetch(isPaper: () => boolean, closes = false): typeof f
  * feed's other throws refused before or at the server.
  */
 function outcomeUnknown(e: unknown): boolean {
+  // Refused before it was sent.
+  if ((e as { outcomeUnknown?: boolean })?.outcomeUnknown === false) return false
   const raw = String((e as Error)?.message ?? e)
   return (
     !raw.startsWith('openalgo-charts:') ||
@@ -1502,6 +1528,7 @@ export class TradingTerminal {
 
   private bookTimer: ReturnType<typeof setInterval> | null = null
   private ltpPollTimer: ReturnType<typeof setInterval> | null = null
+  private quietTimer: ReturnType<typeof setTimeout> | null = null
   /** Serialises agent chart commands. See {@link applyChartCommands}. */
   private chartCommandQueue: Promise<void> = Promise.resolve()
   private destroyed = false
@@ -6827,6 +6854,14 @@ export class TradingTerminal {
     this.replay?.seek(index)
   }
 
+  /** A price came over the socket: it is live until none has for `FEED_QUIET_MS`. */
+  private feedIsLive(): void {
+    this.cb.onWsState('live')
+    this.stopLtpFallback()
+    if (this.quietTimer) clearTimeout(this.quietTimer)
+    this.quietTimer = setTimeout(() => this.cb.onWsState('quiet'), FEED_QUIET_MS)
+  }
+
   /* ── WS-down fallback: poll quotes so LTP + the forming candle stay live ─ */
   private startLtpFallback() {
     if (this.ltpPollTimer) return
@@ -6990,8 +7025,7 @@ export class TradingTerminal {
       this.offDepth = null
     }
     this.offLtp = this.ws.onLtp((e: LtpEvent) => {
-      this.cb.onWsState('live')
-      this.stopLtpFallback()
+      this.feedIsLive()
       this.onTick(e)
     })
     this.offDepth = this.ws.onDepth((symbol: string, _exchange: string, depth: MarketDepth) => {
@@ -7010,8 +7044,7 @@ export class TradingTerminal {
       // whose adapters track one mode per symbol (Depth overwrote LTP and the
       // chart froze while depth kept flowing -- issue #1664).
       if (typeof depth.ltp === 'number' && depth.ltp > 0) {
-        this.cb.onWsState('live')
-        this.stopLtpFallback()
+        this.feedIsLive()
         // Depth has an exchange timestamp but no classified trade quantity in
         // the OpenAlgo mode-3 contract. Preserve its time and leave volume for
         // the authoritative history reconcile.
@@ -7087,8 +7120,7 @@ export class TradingTerminal {
     this.offLtp = this.ws.onLtp((e: LtpEvent) => {
       const leg = this.legFor(expr, e.symbol, e.exchange)
       if (!leg) return
-      this.cb.onWsState('live')
-      this.stopLtpFallback()
+      this.feedIsLive()
       this.legLtp.set(leg, e.ltp)
       this.onCombinedTick(expr, e.timeSec)
     })
@@ -8268,6 +8300,7 @@ export class TradingTerminal {
     this.rest = new OpenAlgoDataFeed({
       baseUrl: '',
       apiKey: this.apiKey,
+      fetchImpl: historyWarningFetch((message) => this.toast(message)),
       hasOpenInterest: (request) => {
         const sym = this.sym
         return sym?.symbol === request.symbol && sym.exchange === request.exchange
@@ -8376,6 +8409,8 @@ export class TradingTerminal {
     this.offWsState = this.ws.onState((s) => {
       if (this.destroyed) return
       this.cb.onWsState(s)
+      // A dropped socket says so itself; the silence timer must not overwrite that.
+      if (s !== 'open' && this.quietTimer) clearTimeout(this.quietTimer)
       if (s === 'closed' || s === 'error' || s === 'reconnecting') this.startLtpFallback()
       // Back on the wire after a break: whatever closed between the drop and
       // now was never built from ticks, so reconcile at once instead of waiting
@@ -8518,6 +8553,7 @@ export class TradingTerminal {
     if (this.bookTimer) clearInterval(this.bookTimer)
     this.bookTimer = null
     this.stopLtpFallback()
+    if (this.quietTimer) clearTimeout(this.quietTimer)
     this.offLtp?.()
     this.offLtp = null
     this.offDepth?.()

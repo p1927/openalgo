@@ -236,7 +236,6 @@ def place_order_api(data, auth):
         headers["client-id"] = client_id
     payload = json.dumps(newdata)
 
-    logger.debug(f"Placing order with client_id: {client_id}")
     # Never log the raw headers - they carry the broker access-token, and
     # LOG_LEVEL=DEBUG would write it to log/*.log in plain text.
     logger.debug(

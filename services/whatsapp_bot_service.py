@@ -1537,6 +1537,7 @@ class WhatsAppBotService:
                         getattr(msg, "sender", "") or "",
                         bool(getattr(msg, "is_group", False)),
                         getattr(msg, "timestamp", None),
+                        getattr(msg, "id", None),
                     )
                 )
             except Exception:
@@ -1660,6 +1661,14 @@ class WhatsAppBotService:
             # owner's, so a bot's or an alert's words cannot run a command.
             if is_from_me and self._sent.came_back(text):
                 return
+            # Fork: a message of ours delivered again is not acted on again.
+            message_id = sent[1] if len(sent) > 1 else None
+            if is_from_me and message_id:
+                from restx_api.idempotency_key import first_delivery
+
+                if not first_delivery(f"whatsapp:{chat}", str(message_id)):
+                    logger.info("WhatsApp message delivered again; not acted on twice")
+                    return
             if is_from_me and is_self_chat(chat, author, is_group) and self._to_agent(text):
                 return
             if not text.startswith("/"):
@@ -1670,7 +1679,7 @@ class WhatsAppBotService:
             if not is_from_me:
                 logger.debug("WhatsApp command from non-owner ignored")
                 return
-            self._submit_command(chat, sender, text, *sent)
+            self._submit_command(chat, sender, text, *sent[:1])
         except Exception:
             logger.exception("WhatsApp inbound handler crashed")
 

@@ -279,7 +279,12 @@ export default function CustomStraddle() {
       pnlSeriesRef.current?.setData(sorted.map((p) => ({ time: p.time, value: p.pnl })))
       spotSeriesRef.current?.setData(sorted.map((p) => ({ time: p.time, value: p.spot })))
       syntheticSeriesRef.current?.setData(
-        sorted.map((p) => ({ time: p.time, value: p.synthetic_future }))
+        // a candle with a leg missing draws a gap, not a value
+        sorted.map((p) =>
+          p.synthetic_future === null
+            ? { time: p.time }
+            : { time: p.time, value: p.synthetic_future }
+        )
       )
 
       // A run that ended in a loss turns the value tag red.
@@ -376,7 +381,7 @@ export default function CustomStraddle() {
       tt.innerHTML = `
         <div class="flex justify-between gap-4 font-semibold" style="color:${pnlColor}">
           <span>P&amp;L</span>
-          <span>${formatINR(point.pnl)}</span>
+          <span>${formatINR(point.pnl)}${point.pnl_carried ? ' (carried)' : ''}</span>
         </div>
         <div class="flex justify-between gap-4">
           <span class="text-text-2">Spot</span>
@@ -392,11 +397,11 @@ export default function CustomStraddle() {
         </div>
         <div class="flex justify-between gap-4">
           <span class="text-text-2">Straddle</span>
-          <span>${point.straddle.toFixed(2)}</span>
+          <span>${point.straddle?.toFixed(2) ?? '-'}</span>
         </div>
         <div class="flex justify-between gap-4" style="color:${c.synthetic}">
           <span>Synthetic Fut</span>
-          <span>${point.synthetic_future.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+          <span>${point.synthetic_future?.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) ?? '-'}</span>
         </div>
         <div class="flex justify-between gap-4">
           <span class="text-text-2">Adjustments</span>
@@ -574,6 +579,11 @@ export default function CustomStraddle() {
   const loadData = useCallback(async () => {
     if (!selectedExpiry) return
     setIsLoading(true)
+    // What is on screen belongs to the last selection: it must not stand under this one if the load fails.
+    setChartData(null)
+    pnlSeriesRef.current?.setData([])
+    spotSeriesRef.current?.setData([])
+    syntheticSeriesRef.current?.setData([])
     try {
       const res = await customStraddleApi.simulate({
         underlying: selectedUnderlying,
@@ -941,7 +951,7 @@ function TradeItem({ trade }: { trade: TradeEntry }) {
           <div key={label} className="min-w-0">
             <dt className="text-text-2">{label}</dt>
             <dd className="font-mono text-sm [overflow-wrap:anywhere] text-foreground">
-              {value.toFixed(2)}
+              {value?.toFixed(2) ?? '-'}
             </dd>
           </div>
         ))}
@@ -965,9 +975,9 @@ function TradeRow({ trade }: { trade: TradeEntry }) {
         <TypeTag type={trade.type} />
       </td>
       <td className="text-right font-mono">{strikeText(trade)}</td>
-      <td className="text-right font-mono">{trade.ce_price.toFixed(2)}</td>
-      <td className="text-right font-mono">{trade.pe_price.toFixed(2)}</td>
-      <td className="text-right font-mono">{trade.straddle.toFixed(2)}</td>
+      <td className="text-right font-mono">{trade.ce_price?.toFixed(2) ?? '-'}</td>
+      <td className="text-right font-mono">{trade.pe_price?.toFixed(2) ?? '-'}</td>
+      <td className="text-right font-mono">{trade.straddle?.toFixed(2) ?? '-'}</td>
       <td className="text-right font-mono">{trade.spot.toFixed(2)}</td>
       <td
         className={`text-right font-mono ${trade.type === 'ENTRY' ? 'text-text-3' : signTone(trade.leg_pnl)}`}

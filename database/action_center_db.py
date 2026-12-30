@@ -22,6 +22,7 @@ from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import func
 
 from utils.logging import get_logger
+from utils.session import get_exchange_date
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -261,6 +262,49 @@ def get_user_pending_order(order_id, user_id):
 # is instead one UPDATE whose WHERE clause carries the check, so the database
 # applies it to at most one caller: the one whose UPDATE matched a row. The
 # returned rowcount says which caller that was.
+
+
+#: Fork (Trade D954): starts ``rejected_reason`` of an approved order whose send got no
+#: clear answer: it may be at the broker under no order id.
+UNCONFIRMED = "Outcome unknown"
+
+
+def get_unsent_orders(user_id):
+    """Fork (Trade): the orders that may still reach the broker: waiting for approval, approved
+    in the last day with no broker status yet, or sent today with no clear answer (those carry
+    ``unconfirmed``). Raises when they cannot be read: an empty answer would say that nothing
+    waits.
+    """
+    try:
+        rows = PendingOrder.query.filter(
+            PendingOrder.user_id == user_id,
+            or_(
+                PendingOrder.status == "pending",
+                and_(
+                    PendingOrder.status == "approved",
+                    PendingOrder.approved_at >= datetime.utcnow() - timedelta(days=1),
+                    or_(
+                        PendingOrder.broker_status.is_(None),
+                        PendingOrder.broker_status == SUBMITTING,
+                        PendingOrder.rejected_reason.startswith(UNCONFIRMED),
+                    ),
+                ),
+            ),
+        ).all()
+        orders = []
+        for row in rows:
+            data = _stored(row)
+            if data is None:
+                continue
+            if str(row.rejected_reason or "").startswith(UNCONFIRMED):
+                sent_at = row.approved_at.replace(tzinfo=pytz.UTC)
+                if get_exchange_date(sent_at) != get_exchange_date():
+                    continue
+                data["unconfirmed"] = True
+            orders.append(data)
+        return orders
+    finally:
+        db_session.remove()
 
 
 def approve_pending_order(order_id, approved_by, user_id):

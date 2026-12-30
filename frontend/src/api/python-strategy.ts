@@ -1,3 +1,4 @@
+import { refuseWhileServerLost } from '@/stores/serverStore'
 import type {
   LogContent,
   LogFile,
@@ -122,6 +123,7 @@ export const pythonStrategyApi = {
    * Start a strategy
    */
   startStrategy: async (strategyId: string): Promise<ApiResponse<{ process_id: number }>> => {
+    refuseWhileServerLost()
     const response = await webClient.post<ApiResponse<{ process_id: number }>>(
       `/python/start/${strategyId}`
     )
@@ -151,6 +153,7 @@ export const pythonStrategyApi = {
     strategyId: string,
     config: ScheduleConfig
   ): Promise<ApiResponse<void>> => {
+    refuseWhileServerLost()
     const response = await webClient.post<ApiResponse<void>>(
       `/python/schedule/${strategyId}`,
       config
@@ -202,6 +205,7 @@ export const pythonStrategyApi = {
    * Check and start pending strategies (after master contract download)
    */
   checkAndStartPending: async (): Promise<ApiResponse<{ started: number }>> => {
+    refuseWhileServerLost()
     const response =
       await webClient.post<ApiResponse<{ started: number }>>('/python/check-contracts')
     return response.data

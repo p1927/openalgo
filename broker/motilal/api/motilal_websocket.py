@@ -392,7 +392,6 @@ class MotilalWebSocket:
             # Send binary login packet
             ws.send(login_packet, opcode=websocket.ABNF.OPCODE_BINARY)
             logger.debug(f"Motilal WebSocket binary login packet sent ({len(login_packet)} bytes)")
-            logger.debug(f"Login packet (hex): {login_packet.hex()}")
 
             # Don't mark as connected yet - wait for server response
 
