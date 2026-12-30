@@ -13,9 +13,11 @@ Features:
 import os
 import sys
 import time
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from datetime import time as dt_time
 from decimal import Decimal
+from functools import partial
 
 import pytz
 from sqlalchemy import func, update
@@ -469,6 +471,24 @@ def tell_strategy_book(position, quantity, price, still_held=0) -> None:
     )
 
 
+def _replay_expiry_booking(position, run_id: str | None):
+    """Book a replay's settlement at the close of the expiry day, so its day and stamp do not depend on
+    when the expiry was noticed (a step or a jump reaches it a day or more later)."""
+    from sandbox.book_day import IST as BOOK_IST
+    from sandbox.book_day import booking_at
+    from sandbox.replay_pass import is_explicit
+    from sandbox.replay_range import replay_now
+
+    expiry = get_contract_expiry(position.symbol, position.exchange)
+    if expiry is None or not is_explicit(run_id) or position.replay_run_id != run_id:
+        return nullcontext()
+    closed = BOOK_IST.localize(
+        datetime.combine(expiry, EXCHANGE_CLOSE_TIMES.get(position.exchange, DEFAULT_CLOSE_TIME))
+    )
+    now = replay_now()
+    return booking_at(closed) if now is not None and closed.timestamp() < now else nullcontext()
+
+
 def settle_expired_position(position) -> bool:
     """Settle one expired position: book its P&L, release its margin, close it. The flat row is listed with that
     P&L until the next session's reset.
@@ -501,15 +521,16 @@ def settle_expired_position(position) -> bool:
     try:
         if failure:
             raise failure
-        price = close_position_row(
-            position, get_expiry_settlement_price(position, close), "Expired contract settlement"
-        )
-        stage_close_trade(position, quantity, price, expiry=True)
+        with _replay_expiry_booking(position, run_id):
+            price = close_position_row(
+                position, get_expiry_settlement_price(position, close), "Expired contract settlement"
+            )
+            stage_close_trade(position, quantity, price, expiry=True)
+            db_session.commit()
     except Exception:
         db_session.rollback()
         logger.exception(f"Could not settle expired {symbol}; it is settled on the next pass")
         return False
-    db_session.commit()
     tell_strategy_book(position, quantity, price)
     # A strategy run holding it would keep the leg open: no order, so no fill reaches it.
     from services.strategy_module import replay_end
@@ -1225,12 +1246,12 @@ class PositionManager:
     # Held across the read and the closing order, so a second closer (the
     # square-off job, a smart order, the user) sees this close before deciding.
     @holds_position_lock(
-        lambda self, symbol, exchange, product: (self.user_id, exchange, symbol, product)
+        lambda self, symbol, exchange, product, **_: (self.user_id, exchange, symbol, product)
     )
-    def close_position(self, symbol, exchange, product):
+    def close_position(self, symbol, exchange, product, quote: dict | None = None):
         """
         Close a position (square-off)
-        Creates a reverse order to close the position
+        Creates a reverse order to close the position, filled against ``quote`` when one is given
         """
         try:
             from sandbox.replay_pass import end_previous_pass
@@ -1300,7 +1321,8 @@ class PositionManager:
                 slices = [quantity]
 
             success, response, status_code = place_paper_slices(
-                order_manager.place_order, order_data, slices
+                partial(order_manager.place_order, prefetched_quote=quote) if quote else order_manager.place_order,
+                order_data, slices
             )
 
             if success:

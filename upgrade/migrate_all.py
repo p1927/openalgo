@@ -127,6 +127,7 @@ MIGRATIONS = [
     ("migrate_broker_timestamp.py", "Sandbox DAY Order Session Column"),
     ("migrate_split_adjusted_through.py", "Sandbox Holdings Split/Bonus Watermark"),
     ("migrate_order_idempotency.py", "Order Idempotency Keys"),
+    ("migrate_mode_switch_time.py", "Analyze/Live Switch Time"),
     ("migrate_chart_sync.py", "Chart Sync (web chart setup for devices)"),
 ]
 

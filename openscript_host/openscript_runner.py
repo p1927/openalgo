@@ -761,6 +761,12 @@ def wall_clock_ms() -> int:
     return int(time.time() * 1000)
 
 
+def _sandbox_only(destination: str | None) -> dict:
+    """What an order against a Sandbox position carries: the platform then refuses it in Live
+    mode, so a switch made after the destination was read cannot send it to the broker."""
+    return {"require_analyze": True} if destination == "analyzer" else {}
+
+
 def destination_of(answered: dict) -> str:
     """Where the platform sent an accepted order: ``analyzer`` or ``live``."""
     return "analyzer" if str(answered.get("mode", "")) == "analyze" else "live"
@@ -1746,6 +1752,7 @@ class Session:
                 price_type="MARKET",
                 product=self.product,
                 quantity=size,
+                **_sandbox_only(self._destination),
             )
         except Exception as unreachable:  # noqa: BLE001 - said, not raised
             answered = {"status": "error", "message": str(unreachable), "outcome_unknown": True}
@@ -2627,6 +2634,8 @@ class Session:
             extra["price"] = intent.placement.limit
         if intent.placement.trigger is not None:
             extra["trigger_price"] = intent.placement.trigger
+        if held_before:
+            extra.update(_sandbox_only(self._destination))
 
         try:
             answered = self.client.placeorder(

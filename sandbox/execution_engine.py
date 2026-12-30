@@ -199,9 +199,11 @@ class ExecutionEngine:
             # Get all pending orders - "open" (resting in the regular book) and
             # "trigger pending" (SL/SL-M resting in the exchange's Stop-Loss
             # book, not yet released) both need tick-by-tick monitoring.
-            pending_orders = SandboxOrders.query.filter(
-                SandboxOrders.order_status.in_(["open", "trigger pending"])
-            ).all()
+            pending_orders = (
+                SandboxOrders.query.filter(SandboxOrders.order_status.in_(["open", "trigger pending"]))
+                .order_by(SandboxOrders.id)
+                .all()
+            )
 
             # No early return with nothing pending: the GTT check below must still run.
             if pending_orders:
@@ -827,8 +829,7 @@ class ExecutionEngine:
                 ):
                     return  # rested since before the user came to hold it: it waits
             # Its day closed before a sweep reached it (the app was down): it does not fill
-            # ponytail: judged at the clock's now, so a level a replayed bar crossed just before the
-            # close but swept after it is cancelled too; pass the bar's instant here to fill those.
+            # A bar's fill is judged at the bar (booking_instant), so one crossed before the close still fills.
             from broker.stock_simulator.api.expiry_reference import expiry_reference_now
             from sandbox.book_day import booking_instant
 
@@ -841,6 +842,11 @@ class ExecutionEngine:
                 return
             if session_boundary.market_closed(order.symbol, order.exchange, now):
                 return  # it rests until the exchange opens
+            if run_id is not None and order.product == "MIS" and order.strategy != "AUTO_SQUARE_OFF":
+                from sandbox.squareoff_manager import SquareOffManager
+
+                if SquareOffManager().resting_past_cutoff(order, now):
+                    return  # over at the cut-off: the square-off cancels it, whichever thread looks first
         except Exception:
             db_session.rollback()
             logger.exception(f"Replay pass check failed; order {order.orderid} stays pending")

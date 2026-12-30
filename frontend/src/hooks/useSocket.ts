@@ -14,6 +14,7 @@ import {
 import { type AlertCategories, useAlertStore } from '@/stores/alertStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useSessionStore } from '@/stores/sessionStore'
+import { useThemeStore } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
 
 // Audio throttling configuration
@@ -251,6 +252,10 @@ export function useSocket() {
     socket.on('active_sessions_update', (data: { count: number }) => {
       useSessionStore.getState().setActiveSessionCount(data.count)
     })
+
+    // The mode was switched on another tab, over the API or from a chat: read it again, so
+    // the badge never stays on the old one.
+    socket.on('app_mode_changed', () => void useThemeStore.getState().syncAppMode())
 
     // Analyzer update notification
     socket.on('analyzer_update', (data: AnalyzerUpdateData) => {

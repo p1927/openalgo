@@ -1,4 +1,4 @@
-import { postKeyed } from '@/lib/orderIdempotency'
+import { postKeyed, screenMode, syncIfModeChanged } from '@/lib/orderIdempotency'
 import type {
   ExpiryResponse,
   OptionChainResponse,
@@ -14,6 +14,16 @@ import { sendConfirmedOrder } from './trading'
 
 // Scalping terminal API. Endpoints are served by blueprints/scalping.py under
 // the root path (not /api/v1), so we use webClient (session + CSRF aware).
+/** A stop change says the mode the screen shows, so a stale Analyze screen cannot arm a live stop. */
+async function inScreenMode<T>(send: (mode: 'live' | 'sandbox') => Promise<{ data: T }>) {
+  try {
+    return (await send(screenMode())).data
+  } catch (err) {
+    syncIfModeChanged(err)
+    throw err
+  }
+}
+
 export const scalpingApi = {
   getUnderlyings: async (): Promise<UnderlyingsResponse> => {
     const response = await webClient.get<UnderlyingsResponse>('/scalping/api/underlyings')
@@ -139,33 +149,25 @@ export const scalpingApi = {
 
   saveSL: async (
     sl: Partial<ScalpingSLState> & Pick<ScalpingSLState, 'symbol' | 'exchange' | 'product'>
-  ): Promise<{ status: string; data?: ScalpingSLState; message?: string }> => {
-    const response = await webClient.post('/scalping/api/sl', sl)
-    return response.data
-  },
+  ): Promise<{ status: string; data?: ScalpingSLState; message?: string }> =>
+    inScreenMode((mode) => webClient.post('/scalping/api/sl', { ...sl, mode })),
 
   /** Lets a stop that needs the trader fire again. Refused with a 409 for any other stop. */
   armAgain: async (
     symbol: string,
     exchange: string,
     product: string
-  ): Promise<{ status: string; message?: string }> => {
-    const response = await webClient.post('/scalping/api/sl/arm_again', {
-      symbol,
-      exchange,
-      product,
-    })
-    return response.data
-  },
+  ): Promise<{ status: string; message?: string }> =>
+    inScreenMode((mode) =>
+      webClient.post('/scalping/api/sl/arm_again', { symbol, exchange, product, mode })
+    ),
 
   deleteSL: async (
     symbol: string,
     exchange: string,
     product: string
-  ): Promise<{ status: string; deleted?: boolean }> => {
-    const response = await webClient.delete('/scalping/api/sl', {
-      data: { symbol, exchange, product },
-    })
-    return response.data
-  },
+  ): Promise<{ status: string; deleted?: boolean }> =>
+    inScreenMode((mode) =>
+      webClient.delete('/scalping/api/sl', { data: { symbol, exchange, product, mode } })
+    ),
 }

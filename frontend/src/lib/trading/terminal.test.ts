@@ -1203,3 +1203,23 @@ describe('a chart order sent from an Analyze screen, or left unanswered', () => 
     expect(toasts).toEqual([['Insufficient funds', 'err']])
   })
 })
+
+describe('the chart feed cancels and modifies in the mode it shows', () => {
+  const sent = async (path: string, paper: boolean) => {
+    const fetched = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      Response.json({ status: 'success' })
+    )
+    vi.stubGlobal('fetch', fetched)
+    await orderFeedFetch(() => paper)(path, { method: 'POST', body: '{"orderid":"1"}' })
+    vi.unstubAllGlobals()
+    return JSON.parse(String(fetched.mock.calls[0][1]?.body)) as Record<string, unknown>
+  }
+
+  it.each([
+    '/api/v1/cancelorder',
+    '/api/v1/modifyorder',
+  ])('%s from an Analyze chart says it is paper', async (path) => {
+    expect((await sent(path, true)).require_analyze).toBe(true)
+    expect(await sent(path, false)).not.toHaveProperty('require_analyze')
+  })
+})

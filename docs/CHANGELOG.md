@@ -15,6 +15,13 @@ fix, live in [docs/releases](releases/).
 - Scalping stops and Flow price alerts ignore a replayed price marked stale.
 - When a dropped broker feed is rebuilt, the already connected consumers get their subscriptions back.
 
+### Fixed: a replayed day gives the same Sandbox books however fast it is played
+
+Under a simulator replay, what a fill, a square-off or an expiry books now comes from the replay
+time it happened at, not from when the engine noticed it. Fill times move back to the bar that
+reached the price; an MIS square-off reached by a step or a jump is priced at the square-off time;
+an MIS order still resting at that time no longer fills; an expired contract is booked to its expiry day.
+
 ### Fixed: an agent's repeated order cannot be approved after its twin was sent
 
 - In Semi-Auto, when two identical orders of an autonomous agent waited together and one was sent, approving the

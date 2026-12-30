@@ -8,7 +8,8 @@ the first price that touched it.
 Those marks are stored (``sandbox_replay_marks``), so a restart does not lose what traded meanwhile.
 
 A step or a restart can carry the clock into a later day, so the bars are read from the oldest mark on. An
-order is judged only up to its own session's close, and what an earlier day's bar fills is booked to that day.
+order is judged only up to its own session's close. What a bar fills is booked at that bar, not at the look
+that found it, so the books do not depend on how often the engine looked.
 
 A stop is also judged on the bar it was placed (or modified) in: when in that minute the range traded is
 unknown, so it is taken as after placement (Trade D797, pessimistic by design). A limit is not.
@@ -276,7 +277,7 @@ def _sweep(engine) -> None:
     orders = SandboxOrders.query.filter(
         SandboxOrders.order_status.in_(["open", "trigger pending"]),
         SandboxOrders.price_type != "MARKET",
-    ).all()
+    ).order_by(SandboxOrders.id).all()  # a tie in one bar goes by age, never by the database's row order
     legs = gtt_manager.get_active_legs()
     now = replay_now() if orders or legs else None
     if now is None:
@@ -335,7 +336,7 @@ def _sweep(engine) -> None:
     while queue:  # by bar time: two levels met between looks fill in the order they traded
         start, _, turn, order, bar = heapq.heappop(queue)
         if order is None:  # a GTT leg: fire it, then its child waits like any order
-            with booking_at(_earlier_day(start, now)):
+            with booking_at(_traded_at(f"gtt:{bar[0]}", start)):
                 child = _fire_leg(*bar, start)
             if child is not None:
                 queue_next(turn, child, start)
@@ -346,7 +347,7 @@ def _sweep(engine) -> None:
             continue
         price = _touch(order, bar)
         bid, ask = _book(price)
-        with booking_at(_earlier_day(start, now)):
+        with booking_at(_traded_at(order.orderid, start)):
             engine._process_order(order, {"ltp": price, "bid": bid, "ask": ask})
         db_session.refresh(order)
         if order.order_status not in ("open", "trigger pending"):
@@ -357,10 +358,9 @@ def _sweep(engine) -> None:
     _swept_minute = int(now // 60)
 
 
-def _earlier_day(start: float, now: float) -> datetime | None:
-    """The bar's instant when its day is over, to book what it fills there; None: book as of now."""
-    at = datetime.fromtimestamp(start, IST)
-    return at if at.date() < datetime.fromtimestamp(now, IST).date() else None
+def _traded_at(key: str, start: float) -> datetime:
+    """When a bar's fill happened: the bar's start, or for the placing bar of a stop the instant it came to rest."""
+    return datetime.fromtimestamp(max(start, _since[key][1]), IST)
 
 
 def _first_gtt_touch(rows: list, now: float, bars_by_symbol: dict, since_day: date | None) -> tuple | None:

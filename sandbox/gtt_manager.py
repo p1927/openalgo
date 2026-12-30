@@ -1561,6 +1561,7 @@ def get_active_legs() -> list:
             db_session.query(SandboxGTTLeg, SandboxGTT)
             .join(SandboxGTT, SandboxGTTLeg.gtt_id == SandboxGTT.gtt_id)
             .filter(SandboxGTT.gtt_status == "active", SandboxGTTLeg.leg_status == "pending")
+            .order_by(SandboxGTT.id, SandboxGTTLeg.leg_number)
             .all()
         )
     except Exception as e:
