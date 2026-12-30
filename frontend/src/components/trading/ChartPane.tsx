@@ -73,6 +73,10 @@ function CameraIcon({ className }: { className?: string }) {
  * this mark; it is drawn at the toolbar's line weight so the set still reads as
  * one. The dashed rule and the dot survive 16px.
  */
+/** `EXCHANGE:SYMBOL`; an expression has no exchange of its own. */
+const chartKey = (view: SymbolView) =>
+  view.exchange ? `${view.exchange}:${view.symbol}` : view.symbol
+
 function IndicatorIcon({ className }: { className?: string }) {
   return (
     <svg
@@ -606,9 +610,7 @@ export function ChartPane({
         if (!current) return
         setSym(view)
         setQty(1)
-        // An expression has no exchange of its own.
-        const key = view.synthetic ? view.symbol : `${view.exchange}:${view.symbol}`
-        symbolCbRef.current?.(paneId, key)
+        symbolCbRef.current?.(paneId, chartKey(view))
         if (preparedRef.current) workspaceCbRef.current?.()
       },
       onBrandingChange: (link) => current && setBranding(link),
@@ -1709,7 +1711,7 @@ export function ChartPane({
         {dataExport && (
           <Suspense fallback={null}>
             <ChartDataDialog
-              source={`${sym ? `${sym.exchange}:${sym.symbol}` : 'This chart'}, ${interval}`}
+              source={`${sym ? chartKey(sym) : 'This chart'}, ${interval}`}
               studies={dataExport.studies}
               comparisons={dataExport.comparisons}
               onDownload={downloadCsv}

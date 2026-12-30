@@ -366,8 +366,9 @@ def _fire_leg(leg_id: int, price: Decimal, start: float) -> SandboxOrders | None
 
     bid, ask = _book(price)
     quote = {"ltp": price, "bid": bid, "ask": ask}
+    reached = datetime.fromtimestamp(start, IST).replace(tzinfo=None)
     if not (
-        gtt_manager.try_claim_trigger(leg_id)
+        gtt_manager.try_claim_trigger(leg_id, at=reached)
         and gtt_manager.fire_leg(leg_id, execution_price=price, quote=quote)
     ):
         return None

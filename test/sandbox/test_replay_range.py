@@ -20,7 +20,7 @@ from sandbox import replay_range
 from sandbox.catch_up_processor import catch_up_gtts
 from sandbox.execution_engine import ExecutionEngine
 from sandbox.fund_manager import FundManager
-from sandbox.gtt_manager import GTTManager
+from sandbox.gtt_manager import GTTManager, expire_due_gtts
 from sandbox.order_manager import OrderManager
 from sandbox.websocket_execution_engine import WebSocketExecutionEngine
 
@@ -156,7 +156,7 @@ def test_a_level_crossed_while_the_app_was_down_fills_after_a_restart(market, mo
 
     assert _order(orderid).order_status == "complete"
     market.look()
-    assert SandboxReplayMark.query.count() == 0  # none left behind
+    assert SandboxReplayMark.query.filter_by(key=orderid).count() == 0  # none left behind
 
 
 def test_a_modified_order_is_not_filled_by_bars_from_before_the_change(market):
@@ -290,6 +290,26 @@ def test_a_gtt_crossed_while_the_app_was_down_fires_after_a_restart(market):
 
     [(order, _level)] = _fired(gtt_id)
     assert order.order_status == "complete"
+
+
+@pytest.mark.parametrize("after_expiry", [False, True])
+def test_a_jump_past_a_gtt_expiry_fires_only_what_traded_before_it(market, monkeypatch, after_expiry):
+    gtt_id = _gtt(market, triggerprice_sl=90, price=95)
+    gtt = SandboxGTT.query.filter_by(gtt_id=gtt_id).one()
+    gtt.replay_run_id = "run-1"
+    gtt.expires_at = datetime.fromtimestamp(PLACED + 300, replay_range.IST).replace(tzinfo=None)
+    db_session.commit()
+    monkeypatch.setattr("sandbox.replay_pass._current_run_id", lambda: "run-1")
+    monkeypatch.setattr(  # the replay clock, past the expiry
+        "broker.stock_simulator.api.expiry_reference.expiry_reference_now",
+        lambda: datetime.fromtimestamp(PLACED + 600, replay_range.IST),
+    )
+    market.now = PLACED + 600
+    market.bars = [market.bar(PLACED + (360 if after_expiry else 60), low=80)]
+
+    expire_due_gtts()  # the upkeep thread may run before the engine
+
+    assert SandboxGTT.query.filter_by(gtt_id=gtt_id).one().gtt_status == ("expired" if after_expiry else "triggered")
 
 
 def test_a_fired_gtt_limit_is_filled_by_a_later_bar(market):
