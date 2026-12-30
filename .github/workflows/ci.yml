@@ -482,6 +482,7 @@ jobs:
             test/test_review_r4_sidecars.py \
             test/test_samco_carried_positions.py \
             test/test_sandbox_exchange_rules.py \
+            test/test_sandbox_threads_end_with_their_test.py \
             test/test_simulator_control_status_codes.py \
             test/test_stock_simulator_recorded_depth.py \
             test/test_upstox_gtt_book_direction.py \
