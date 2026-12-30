@@ -22,6 +22,8 @@ class Queued:
 
     def __getattr__(self, name):
         def call(*args, **kwargs):
+            if name == "openposition":
+                return {"status": "success", "quantity": "100"}
             if "order" in name and name != "orderstatus":
                 self.sent.append(name)
                 return dict(QUEUED)

@@ -46,13 +46,16 @@ WS_URL = os.getenv("WEBSOCKET_URL", "ws://127.0.0.1:8765")
 # EXCHANGE prefers OPENALGO_STRATEGY_EXCHANGE (set by /python runner from the
 # strategy's config) so the script trades on whichever exchange the host is
 # gating its calendar against. Falls back to EXCHANGE env var, then NSE.
-SYMBOL = os.getenv("SYMBOL", "NHPC")              # Stock to trade
+SYMBOL = os.getenv("SYMBOL", "NHPC")  # Stock to trade
 EXCHANGE = os.getenv(
     "OPENALGO_STRATEGY_EXCHANGE",
     os.getenv("EXCHANGE", "NSE"),
-)                                                 # NSE, BSE, NFO, BFO, MCX, BCD, CDS, CRYPTO
-QUANTITY = int(os.getenv("QUANTITY", "1"))        # Number of shares
-PRODUCT = os.getenv("PRODUCT", "MIS")             # MIS (Intraday) or CNC (Delivery)
+)  # NSE, BSE, NFO, BFO, MCX, BCD, CDS, CRYPTO
+QUANTITY = int(os.getenv("QUANTITY", "1"))  # Number of shares
+PRODUCT = os.getenv("PRODUCT", "MIS")  # MIS or NRML
+if PRODUCT.upper() == "CNC":
+    # openposition never reads delivery holdings, so an exit could not be sized.
+    raise SystemExit("PRODUCT CNC is not supported by this example. Use MIS, or NRML for F&O.")
 
 # Strategy Parameters
 FAST_EMA_PERIOD = int(os.getenv("FAST_EMA_PERIOD", "2"))
@@ -75,6 +78,20 @@ SIGNAL_CHECK_INTERVAL = int(os.getenv("SIGNAL_CHECK_INTERVAL", "5"))
 # ===============================================================================
 # TRADING BOT WITH FIXED DATETIME
 # ===============================================================================
+
+
+def held_quantity(client, strategy, symbol, exchange, product):
+    """The account's signed position, or None when it cannot be read."""
+    try:
+        reply = client.openposition(
+            strategy=strategy, symbol=symbol, exchange=exchange, product=product
+        )
+        if reply.get("status") == "success":
+            return int(float(reply["quantity"]))
+        print(f"[ERROR] Position not read: {reply.get('message')}")
+    except Exception as e:
+        print(f"[ERROR] Position not read: {e}")
+    return None
 
 
 class ConfigurableEMABot:
@@ -496,13 +513,24 @@ class ConfigurableEMABot:
         exit_action = "SELL" if self.position == "BUY" else "BUY"
         print(f"\n[EXIT] Closing {self.position} position - {reason}")
 
+        # Never more than the account still holds: a trade closed by hand or squared off
+        # must not become a new one the other way.
+        held = held_quantity(self.client, self.strategy_name, SYMBOL, EXCHANGE, PRODUCT)
+        if held is None:
+            self.exit_in_progress = False  # retried on the next tick
+            return
+        quantity = min(QUANTITY, max(held if self.position == "BUY" else -held, 0))
+        if not quantity:
+            self.halt(f"No {self.position} position in {SYMBOL} to close: nothing was sent.")
+            return
+
         try:
             response = self.client.placeorder(
                 strategy=self.strategy_name,
                 symbol=SYMBOL,
                 exchange=EXCHANGE,
                 action=exit_action,
-                quantity=QUANTITY,
+                quantity=quantity,
                 price_type="MARKET",
                 product=PRODUCT,
             )
@@ -518,9 +546,9 @@ class ConfigurableEMABot:
 
                 if exit_price:
                     if self.position == "BUY":
-                        pnl = (exit_price - self.entry_price) * QUANTITY
+                        pnl = (exit_price - self.entry_price) * quantity
                     else:
-                        pnl = (self.entry_price - exit_price) * QUANTITY
+                        pnl = (self.entry_price - exit_price) * quantity
 
                     print("\n" + "=" * 60)
                     print(" POSITION CLOSED")

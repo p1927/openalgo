@@ -84,10 +84,32 @@ def get_fill_price(order_id):
     return avg_price
 
 
+def held_quantity(client, strategy, symbol, exchange, product):
+    """The account's signed position, or None when it cannot be read."""
+    try:
+        reply = client.openposition(
+            strategy=strategy, symbol=symbol, exchange=exchange, product=product
+        )
+        if reply.get("status") == "success":
+            return int(float(reply["quantity"]))
+        print(f"[ERROR] Position not read: {reply.get('message')}")
+    except Exception as e:
+        print(f"[ERROR] Position not read: {e}")
+    return None
+
+
 def exit_position(reason):
     """Exit the position"""
     global position_active
     print(f"\n>>> EXIT TRIGGERED: {reason}")
+    # Never more than the account still holds (closed by hand, or squared off).
+    held = held_quantity(client, STRATEGY, SYMBOL, EXCHANGE, PRODUCT)
+    if held is None:
+        return None  # still active: retried on the next tick
+    if held <= 0:
+        print(f"No long position in {SYMBOL} to close: nothing was sent.")
+        position_active = False
+        return None
     response = client.placeorder(
         strategy=STRATEGY,
         symbol=SYMBOL,
@@ -95,7 +117,7 @@ def exit_position(reason):
         exchange=EXCHANGE,
         price_type="MARKET",
         product=PRODUCT,
-        quantity=QUANTITY,
+        quantity=min(QUANTITY, held),
     )
     print(f"Exit Order Response: {response}")
     position_active = False  # one exit only, queued or sent
