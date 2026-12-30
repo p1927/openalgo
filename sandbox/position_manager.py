@@ -627,6 +627,18 @@ class PositionManager:
             # so the boundary must be resolved in UTC too — see
             # last_session_expiry_utc().
             last_session_expiry = last_session_expiry_utc(session_expiry_str, datetime.now(IST))
+            # A contract traded this session is listed even when it netted to zero with nothing realized, as a
+            # broker lists it: two strategies holding opposite sides read their own legs off that row.
+            traded = {
+                tuple(row)
+                for row in db_session.query(SandboxTrades.symbol, SandboxTrades.exchange, SandboxTrades.product)
+                .filter(
+                    SandboxTrades.user_id == self.user_id,
+                    SandboxTrades.trade_timestamp
+                    >= last_session_expiry_local(session_expiry_str, datetime.now(IST)),
+                )
+                .distinct()
+            }
             today = datetime.now(UTC).date()
 
             # Get all positions (including zero quantity ones from current session)
@@ -692,7 +704,11 @@ class PositionManager:
                     # Check: today_realized_pnl != 0 (has P&L from today's trades)
                     # This prevents old closed positions with corrupted updated_at from showing
                     # A replay's flat row is listed even at zero P&L: agents read it as the close
-                    elif position.today_realized_pnl or is_explicit(position.replay_run_id):
+                    elif (
+                        position.today_realized_pnl
+                        or is_explicit(position.replay_run_id)
+                        or (position.symbol, position.exchange, position.product) in traded
+                    ):
                         positions.append(position)
                     # Skip old closed positions with corrupted updated_at
                 # If position was updated before last session expiry, only include NRML with non-zero quantity
@@ -859,10 +875,9 @@ class PositionManager:
                 return
 
             # Get unique symbols
-            symbols_to_fetch = set()
-            for position in positions:
-                if position.quantity != 0:  # Only fetch for open positions
-                    symbols_to_fetch.add((position.symbol, position.exchange))
+            # Flat rows too: a broker's closed row keeps a live LTP, and strategies holding opposite
+            # sides of one contract price their own legs off it.
+            symbols_to_fetch = {(p.symbol, p.exchange) for p in positions}
 
             if not symbols_to_fetch:
                 return
@@ -899,16 +914,14 @@ class PositionManager:
 
             # Update MTM for each position
             for position in positions:
-                # Skip MTM update for closed positions (quantity = 0)
-                # They already have today's realized P&L stored in position.pnl
-                if position.quantity == 0:
-                    continue
-
                 quote = quote_cache.get((position.symbol, position.exchange))
                 if quote:
                     ltp = Decimal(str(quote.get("ltp", 0)))
                     if ltp > 0:
                         position.ltp = ltp
+                        if position.quantity == 0:  # its pnl is the realized figure: price only
+                            position.updated_at = SandboxPositions.updated_at
+                            continue
 
                         # Calculate current unrealized P&L for open position
                         cv = self._get_contract_value(position.symbol, position.exchange)
