@@ -44,14 +44,14 @@ def test_a_second_resting_cnc_sell_of_the_same_shares_is_refused_at_the_fill(mar
 
 
 @pytest.fixture
-def leverage_16(market):
-    set_configs({"equity_mis_leverage": "16"})
+def leverage_3(market):
+    set_configs({"equity_mis_leverage": "3"})
     yield
     set_configs({"equity_mis_leverage": "5"})
 
 
-@pytest.mark.parametrize("stored", [None, 6.209375])
-def test_an_order_whose_margin_has_more_than_two_places_can_be_modified(leverage_16, stored):
+@pytest.mark.parametrize("stored", [None, 33.116666667])
+def test_an_order_whose_margin_has_more_than_two_places_can_be_modified(leverage_3, stored):
     order = _place("BUY", "LIMIT", 1, price=99.35)
     if stored:  # a row an earlier build wrote unrounded
         db_session.query(SandboxOrders).filter_by(orderid=order.orderid).update(
@@ -62,7 +62,7 @@ def test_an_order_whose_margin_has_more_than_two_places_can_be_modified(leverage
     ok, response, _ = OrderManager(USER).modify_order(order.orderid, {"quantity": 2})
 
     assert ok, response
-    assert _order(order.orderid).margin_blocked == Decimal("12.42")
+    assert _order(order.orderid).margin_blocked == Decimal("66.23")
     assert OrderManager(USER).cancel_order(order.orderid)[0]
     assert _funds().used_margin == 0
 

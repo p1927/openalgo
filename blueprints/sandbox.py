@@ -127,17 +127,20 @@ def api_get_configs():
             "reset_time": {"value": "00:00", "description": "Time for automatic fund reset (IST)"},
             "equity_mis_leverage": {
                 "value": "5",
-                "description": "Leverage multiplier for equity MIS",
+                "description": "Leverage multiplier for equity MIS (at most 5x is applied)",
             },
             "equity_cnc_leverage": {
                 "value": "1",
-                "description": "Leverage multiplier for equity CNC",
+                "description": "Leverage multiplier for equity CNC (delivery is always paid in full)",
             },
             "futures_leverage": {
                 "value": "10",
                 "description": "Leverage multiplier for futures (NFO/BFO never below the exchange floor)",
             },
-            "option_buy_leverage": {"value": "1", "description": "Leverage for buying options"},
+            "option_buy_leverage": {
+                "value": "1",
+                "description": "Leverage for buying options (NFO/BFO premium is always paid in full)",
+            },
             "option_sell_notional_leverage": {
                 "value": "16",
                 "description": "Short-option margin = strike notional / this, never below the exchange floor (not SPAN)",

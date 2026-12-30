@@ -797,12 +797,12 @@ def init_default_config():
         {
             "config_key": "equity_mis_leverage",
             "config_value": "5",
-            "description": "Leverage multiplier for equity MIS (NSE/BSE) - Range: 1-50x",
+            "description": "Leverage multiplier for equity MIS (NSE/BSE), at most 5x applied - Range: 1-50x",
         },
         {
             "config_key": "equity_cnc_leverage",
             "config_value": "1",
-            "description": "Leverage multiplier for equity CNC (NSE/BSE) - Range: 1-50x",
+            "description": "Leverage multiplier for equity CNC (NSE/BSE), delivery is always paid in full - Range: 1-50x",
         },
         {
             "config_key": "futures_leverage",
@@ -812,7 +812,7 @@ def init_default_config():
         {
             "config_key": "option_buy_leverage",
             "config_value": "1",
-            "description": "Leverage for buying options (full premium) - Range: 1-50x",
+            "description": "Leverage for buying options, NFO/BFO premium is always paid in full - Range: 1-50x",
         },
         {
             "config_key": "option_sell_notional_leverage",

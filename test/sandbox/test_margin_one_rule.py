@@ -73,6 +73,21 @@ def test_long_option_is_premium():
     assert total(leg(action="BUY")) == 100 * LOT
 
 
+@pytest.mark.parametrize(
+    "key, product, floor",
+    [("equity_mis_leverage", "MIS", 0.2), ("equity_cnc_leverage", "CNC", 1.0)],
+)
+def test_cash_leverage_never_beats_a_broker(key, product, floor):
+    CFG[key] = "50"
+    cash = leg("RELIANCE", "BUY", qty=10, price=1000, product=product, exchange="NSE")
+    assert total(cash) == floor * 10000
+
+
+def test_an_option_buy_pays_the_whole_premium_whatever_the_key_says():
+    CFG["option_buy_leverage"] = "10"
+    assert total(leg(action="BUY")) == 100 * LOT
+
+
 def test_short_option_is_strike_notional_not_premium():
     # premium 7,500 + (9.3% + 2%) of (24000 x 75 + 7,500), not the 6.25% the old rule blocked
     assert total(leg(action="SELL")) == 211747.5

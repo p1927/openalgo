@@ -12,7 +12,9 @@ Paper-trading approximation, NOT SPAN. Per product class:
 - short option: the larger of max(premium, strike x quantity / `option_sell_notional_leverage`) and, on
   NFO/BFO, premium + exchange floor x (strike notional + premium).
 - short index option sold on its expiry day: plus 2% of the strike notional (`expiry_day_elm`).
-The sandbox Leverage page can only raise an NFO/BFO margin above the floor, never lower it.
+The sandbox Leverage page can only raise an NSE/BSE/NFO/BFO margin above the floor, never lower it.
+So an NFO/BFO option buy blocks the whole premium (SEBI/HO/MRD/TPD-1/P/CIR/2024/132), an intraday cash
+trade at least a fifth of its value (SEBI peak margin: VaR+ELM, minimum 20%) and delivery all of it.
 
 Exchange floor = NSE Clearing's published minimum SPAN price scan range plus the extreme loss margin
 (D840 has the sources): index 9.3% + 2%, index option over 9 months to expiry 17.7% + 5%, stock
@@ -30,6 +32,10 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from utils.constants import INDEX_DERIVATIVE_UNDERLYINGS
+
+#: Least of its value an NSE/BSE cash trade blocks: intraday (MIS), and anything carried.
+INTRADAY_CASH_FLOOR = Decimal("0.2")
+DELIVERY_CASH_FLOOR = Decimal("1")
 
 #: (price scan range floor, extreme loss margin) as shares of the underlying, D840.
 INDEX_FLOOR = Decimal("0.093") + Decimal("0.02")

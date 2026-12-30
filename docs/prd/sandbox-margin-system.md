@@ -68,10 +68,10 @@ the sandbox on margin.
 
 | Product class | Margin | Config key (default) |
 | --- | --- | --- |
-| Long option | premium x quantity / leverage | `option_buy_leverage` (1) |
+| Long option | premium x quantity / leverage, NFO/BFO: never below the whole premium | `option_buy_leverage` (1) |
 | Short option | max(premium, strike x quantity / leverage, NFO/BFO: premium + floor x (strike x quantity + premium)) | `option_sell_notional_leverage` (16) |
 | Futures, either side | max(price x quantity / leverage, NFO/BFO: floor x price x quantity) | `futures_leverage` (10) |
-| Equity | value / leverage | `equity_mis_leverage` (5), `equity_cnc_leverage` (1) |
+| Equity | value / leverage, never below 20% (MIS) or 100% (CNC, NRML) of value | `equity_mis_leverage` (5), `equity_cnc_leverage` (1) |
 
 The NFO/BFO floor is NSE Clearing's published minimum SPAN price scan range plus extreme loss margin:
 index 9.3% + 2% (index option over 9 months: 17.7% + 5%), stock 14.2% + 3.5%. The leverage keys can

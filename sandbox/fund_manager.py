@@ -50,6 +50,8 @@ from sandbox.book_day import (
     today_figures,
 )
 from sandbox.margin_rule import (
+    DELIVERY_CASH_FLOOR,
+    INTRADAY_CASH_FLOOR,
     MarginRuleError,
     exchange_floor,
     expiry_day_elm,
@@ -1045,6 +1047,11 @@ class FundManager:
                 ) + expiry_day_elm(symbol, exchange, symbol_obj.strike, quantity)
             elif is_future(symbol, exchange):
                 margin = max(margin, trade_value * exchange_floor(symbol, exchange, False))
+            elif exchange in ("NSE", "BSE"):
+                floor = INTRADAY_CASH_FLOOR if product == "MIS" else DELIVERY_CASH_FLOOR
+                margin = max(margin, trade_value * floor)
+            elif exchange in ("NFO", "BFO") and is_option(symbol, exchange):
+                margin = max(margin, trade_value)  # a buy: the premium in full
 
             logger.debug(
                 f"Margin for {symbol} {exchange} {product} {action}: ₹{margin} (Trade value: ₹{trade_value}, Leverage: {leverage}x)"
