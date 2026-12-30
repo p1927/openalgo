@@ -6,6 +6,7 @@ book and position book, the order placement and the alert bus are fakes.
 """
 
 import queue
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -23,6 +24,21 @@ from limiter import limiter
 from utils.event_bus import bus
 
 NAME = "chartink_scan"
+
+
+class OwnQueue(queue.Queue):
+    """Hands out only to the test's thread: a processor another test left running must not."""
+
+    def __init__(self):
+        super().__init__()
+        self.owner = threading.current_thread()
+
+    def get_nowait(self):
+        if threading.current_thread() is not self.owner:
+            raise queue.Empty
+        return super().get_nowait()
+
+
 SBIN = {"symbol": "SBIN", "exchange": "NSE", "product": "MIS"}
 
 
@@ -60,8 +76,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(chartink, "get_analyze_mode", lambda: False)
     monkeypatch.setattr(chartink, "mode_change_refusal", lambda _asked: None)
     monkeypatch.setattr(chartink, "_place", place)
-    monkeypatch.setattr(chartink, "smart_order_queue", queue.Queue())
-    monkeypatch.setattr(chartink, "regular_order_queue", queue.Queue())
+    monkeypatch.setattr(chartink, "smart_order_queue", OwnQueue())
+    monkeypatch.setattr(chartink, "regular_order_queue", OwnQueue())
     monkeypatch.setattr(chartink, "ensure_order_processor", lambda: None)
     monkeypatch.setattr(chartink.time_module, "sleep", lambda _s: None)
     monkeypatch.setattr(positionbook, "get_positionbook", positions)
@@ -192,3 +208,26 @@ def test_an_exit_alert_reads_a_fill_the_feed_never_reported(world, monkeypatch):
     alert(world, monkeypatch, "SELL scan")
     assert orders(world) == [("SBIN", "SELL", "10")]
     assert world.alerts == []
+
+
+def test_a_closing_order_that_raises_does_not_stop_the_next_symbol(world, monkeypatch):
+    mappings = [
+        SimpleNamespace(chartink_symbol=s, exchange="NSE", product_type="MIS")
+        for s in ("SBIN", "INFY")
+    ]
+    monkeypatch.setattr(chartink, "get_symbol_mappings", lambda _id: mappings)
+    for orderid, symbol in (("1", "SBIN"), ("2", "INFY")):
+        book.record_order_tag(orderid, "u", NAME, mode=book.LIVE, **{**SBIN, "symbol": symbol})
+        book.apply_fill(orderid, 10, 100.0, "BUY", mode=book.LIVE, completes_order=True)
+        world.account[symbol] = 10
+
+    def place(endpoint, payload, asked=None):
+        if payload["symbol"] == "SBIN":
+            raise TimeoutError("no reply")
+        world.sent.append((endpoint, payload))
+        return True, ""
+
+    monkeypatch.setattr(chartink, "_place", place)
+    square_off()
+    assert orders(world) == [("INFY", "SELL", "10")]
+    assert "SBIN 10: the closing order failed (no reply)" in told(world)

@@ -624,20 +624,24 @@ def _close_own(strategy_id, asked, alert=None, symbols=None):
             own = sum(leg["quantity"] for leg in legs)
             close = min(abs(own), abs(position)) if own * position > 0 else 0.0
             if close:
-                ok, detail = _place(
-                    "placeorder",
-                    {
-                        "apikey": api_key,
-                        "strategy": strategy.name,
-                        "symbol": symbol,
-                        "exchange": exchange,
-                        "action": "SELL" if position > 0 else "BUY",
-                        "product": product,
-                        "pricetype": "MARKET",
-                        "quantity": f"{close:.10g}",
-                    },
-                    asked,
-                )
+                try:  # one order that raises must not stop the other symbols' exits
+                    ok, detail = _place(
+                        "placeorder",
+                        {
+                            "apikey": api_key,
+                            "strategy": strategy.name,
+                            "symbol": symbol,
+                            "exchange": exchange,
+                            "action": "SELL" if position > 0 else "BUY",
+                            "product": product,
+                            "pricetype": "MARKET",
+                            "quantity": f"{close:.10g}",
+                        },
+                        asked,
+                    )
+                except Exception as e:
+                    logger.exception(f"{what} of strategy {strategy_id}: {symbol} was not closed")
+                    ok, detail = False, str(e)
                 if not ok:
                     left.append(f"{symbol} {position:g}: the closing order failed ({detail})")
                     continue
