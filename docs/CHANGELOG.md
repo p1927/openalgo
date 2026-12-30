@@ -8,6 +8,14 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Added: an order or a Flow run sent twice after a lost reply is placed once
+
+- The order API takes an optional `idempotency_key`; a repeat is answered with the first reply and places
+  nothing. See "Retrying an order safely" in the API docs. Without a key nothing changes.
+- The web order dialogs, baskets, scalping, the chart's Buy and Sell, and Flow's Run Now send one, and use it
+  again only when they got no clear answer, within five minutes and until the page is reloaded.
+- Existing installs: `upgrade/migrate_order_idempotency.py` (the app also creates the table at startup).
+
 ### Fixed: a Flow stop with no clear answer is not sent a second time
 
 - When a stop order's reply is lost, or it waits for approval, a later stop of the same run goes out only for

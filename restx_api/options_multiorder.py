@@ -109,6 +109,7 @@ from flask_restx import Namespace, Resource
 from marshmallow import ValidationError
 
 from limiter import limiter
+from restx_api.idempotency_key import idempotent
 from restx_api.schemas import OptionsMultiOrderSchema
 from services.options_multiorder_service import place_options_multiorder
 from utils.logging import get_logger
@@ -126,6 +127,7 @@ ORDER_RATE_LIMIT = os.getenv("ORDER_RATE_LIMIT", "10 per second")
 @api.route("/", strict_slashes=False)
 class OptionsMultiOrder(Resource):
     @limiter.limit(ORDER_RATE_LIMIT)
+    @idempotent("optionsmultiorder")
     def post(self):
         """
         Place multiple option legs with common underlying.

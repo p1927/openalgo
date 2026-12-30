@@ -561,6 +561,7 @@ jobs:
             test/test_greeks_replay_clock.py \
             test/test_history_service_alpaca.py \
             test/test_idempotency_key_schema.py \
+            test/test_order_idempotency.py \
             test/test_indmoney_close_all.py \
             test/test_lost_leg_marked_unknown.py \
             test/test_market_calendar_2027.py \
@@ -570,6 +571,7 @@ jobs:
             test/test_option_chain_simulator_fastpath_partial.py \
             test/test_pending_order_expiry.py \
             test/test_pending_order_status.py \
+            test/test_pending_repeat_orders.py \
             test/test_portfolio_ledger_restx.py \
             test/test_portfolio_ledger_routes.py \
             test/test_portfolio_ledger_service.py \
