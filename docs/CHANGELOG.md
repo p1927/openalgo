@@ -14,6 +14,15 @@ A consumer can tell how old a price is from the exchange's own time, never from 
 carries none has no `observed_at`. Zerodha sends a time only in its full packet (Quote and Depth subscriptions, and the
 price copy made from them), not in LTP mode.
 
+### Fixed: a Flow stop with no clear answer is not sent a second time
+
+- When a stop order's reply is lost, or it waits for approval, a later stop of the same run goes out only for
+  what the entries hold beyond every stop the run already sent there; with no entry, none goes. The run log
+  says to check the order book.
+- A multi-leg options node whose whole reply is lost blocks only stops on the same side as its own.
+- A multi-leg or options stop keeps its split size, so a stop above the exchange freeze quantity is not
+  refused for going out as one order.
+
 ### Fixed: an order update that states no filled quantity no longer says 0
 
 - `order_update` messages (WebSocket and Socket.IO) leave `filled_quantity`, and a `pending_quantity` that

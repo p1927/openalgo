@@ -133,11 +133,11 @@ def parse_margin_response(response_data):
         margin_components = data.get("marginComponents", {})
 
         # Extract values from Angel's response
-        total_margin_required = data.get("totalMarginRequired", 0)
+        total_margin_required = data.get("totalMarginRequired")
         span_margin = margin_components.get("spanMargin", 0)
 
-        # Angel API doesn't provide exposure margin explicitly, so set it to 0
-        exposure_margin = 0
+        # Angel API doesn't provide exposure margin explicitly: unknown, not 0
+        exposure_margin = None
 
         # Return standardized format matching OpenAlgo API specification
         return {

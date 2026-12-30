@@ -11,6 +11,10 @@ A failed order node stops its branch, so the SL and SL-M orders later in it run 
 against what the failed node's and the run's earlier entries are shown to have FILLED, and only
 through the same proof. A run with no entry at all sizes them by the proof alone. No entry is
 sent again and no other order node runs.
+
+A stop with no clear answer (or waiting for approval) is in no book, so the proof cannot count
+it. From then on a later stop for that leg goes only for what the entries hold beyond every stop
+the run has sent there; with no entry, none goes.
 """
 
 import copy
@@ -34,6 +38,9 @@ _SENDS_ORDERS = frozenset(
 #: nodes a stop may stand in: their orders pass through :class:`_StopsOnly`
 _STOP_NODES = {
     "placeOrder": "execute_place_order",
+    "smartOrder": "execute_smart_order",
+    "optionsOrder": "execute_options_order",
+    "optionsMultiOrder": "execute_options_multi_order",
     "basketOrder": "execute_basket_order",
     "splitOrder": "execute_split_order",
 }
@@ -155,6 +162,44 @@ def _order_ids(result: dict) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(ids)), lost
 
 
+def _note_unanswered(context: Any, order: dict, result: dict) -> None:
+    """Keep what a stop send put, or may have put, at the broker. ``unclear`` is one under no
+    order id (a lost reply, or waiting in the Action Center): no book lists it."""
+    legs = result.get("results") or [result]
+    rows = [{**leg, **row} for leg in legs for row in leg.get("split_results") or [leg]]
+    for row in rows:
+        accepted = bool(row.get("orderid") or row.get("orderids"))
+        if result.get("results"):
+            unclear = bool(row.get("outcome_unknown"))
+        else:  # one order: an answer without a code or success is our own refusal
+            sent = result.get("status") == "success" or "code" in result
+            unclear = not accepted and sent and _may_be_sent(result)
+        symbol = row.get("symbol") or order.get("symbol")
+        if not (unclear or (accepted and symbol)):
+            continue
+        action = row.get("action") or order.get("action")
+        size = _size(row.get("quantity") or order.get("quantity"))
+        context.unanswered_stops.append(
+            (
+                str(symbol).upper() if symbol else None,  # unknown contract: any of them
+                str(action or "").upper(),
+                size if symbol else float("inf"),
+                unclear,
+            )
+        )
+
+
+def _unanswered(context: Any, symbol: str, action: str) -> float:
+    """0, or with a stop of no clear answer on ``symbol``, the size of every stop sent there:
+    the proof counts only those in the book, so it cannot add them up itself."""
+    mine = [
+        (size, unclear)
+        for name, side, size, unclear in context.unanswered_stops
+        if name in (symbol, None) and side in (action, "")
+    ]
+    return sum(size for size, _ in mine) if any(unclear for _, unclear in mine) else 0
+
+
 def _read_orders(client: FlowOpenAlgoClient, ids: list[str]) -> dict[str, dict]:
     """Each order's book row once finished, else the last one read, {} when never read. The
     orders share the waits, so many resting slices cost no more than one."""
@@ -211,13 +256,104 @@ def _fills(client: FlowOpenAlgoClient, ids: list[str]) -> tuple[dict, list[str]]
     return fills, notes
 
 
+def _is_stop_order(order: dict) -> bool:
+    return str(order.get("price_type") or order.get("pricetype") or "").upper() in _STOP_TYPES
+
+
+def _smart_as_plain(order: dict) -> dict:
+    """A smart stop as a plain one: the position target is dropped, the proof bounds the size."""
+    return {k: v for k, v in order.items() if k != "position_size"}
+
+
+def _option_as_plain(client: FlowOpenAlgoClient, order: dict) -> dict:
+    """An options node's stop as a plain order on its contract (resolved now, so an ``ATM`` that
+    has moved since the entry names a contract the proof then refuses), or an error answer."""
+    found = client.optionsymbol(
+        order["underlying"],
+        order["exchange"],
+        order["expiry_date"],
+        order["offset"],
+        order["option_type"],
+    )
+    if found.get("status") != "success":
+        why = found.get("error") or found.get("message")
+        return {"status": "error", "error": f"stop not sent: its contract is unknown ({why})"}
+    keys = ("action", "quantity", "price_type", "price", "trigger_price", "strategy")
+    plain = {k: order[k] for k in keys}
+    plain.update(symbol=found["symbol"], exchange=found["exchange"], product_type=order["product"])
+    return plain
+
+
+def _leg_rows(client: FlowOpenAlgoClient, order: dict, legs: list[dict]) -> list[dict]:
+    """Stop legs of a multi-leg node as basket rows; an unknown contract gives an error row."""
+    from services.options_multiorder_service import resolve_leg_symbol
+
+    rows = []
+    for leg in legs:
+        ok, found, _ = resolve_leg_symbol(leg, order, client.api_key)
+        if not ok:
+            why = found.get("message")
+            rows.append({"status": "error", "error": f"stop not sent: contract ({why})"})
+            continue
+        rows.append(
+            {
+                "symbol": found["symbol"],
+                "exchange": found["exchange"],
+                "action": leg["action"],
+                "quantity": leg["quantity"],
+                "product": leg["product"],
+                "pricetype": leg["pricetype"],
+                "price": leg["price"],
+                "triggerprice": leg["trigger_price"],
+                "splitsize": leg.get("splitsize"),
+            }
+        )
+    return rows
+
+
+def _send_rows(send: Any, sent: list[dict], stops: list[dict], strategy: str) -> dict:
+    """One answer for a node's other orders (``sent``) and its stop rows, sent one by one with
+    ``send(order, split_size)``."""
+    results = [row for r in sent for row in r.get("results") or [r]]
+    answers = list(sent)
+    for o in stops:
+        if "symbol" not in o:  # a leg whose contract could not be resolved
+            answers.append(o)
+            results.append(o)
+            continue
+        answer = send(
+            {
+                "symbol": o["symbol"],
+                "exchange": o["exchange"],
+                "action": o["action"],
+                "quantity": o["quantity"],
+                "price_type": o["pricetype"],
+                "product_type": o["product"],
+                "price": o["price"],
+                "trigger_price": o["triggerprice"],
+                "strategy": strategy,
+            },
+            o.get("splitsize"),
+        )
+        answers.append(answer)
+        rows = answer.get("results")  # a split: one leg, its slices' order ids under it
+        results.append({"symbol": o["symbol"], **answer, "split_results": rows} if rows else answer)
+    why = "; ".join(
+        str(a.get("error") or a.get("message")) for a in answers if a.get("status") != "success"
+    )
+    if why:
+        return {"status": "error", "error": why, "results": results}
+    return {"status": "success", "results": results}
+
+
 class _StopsOnly:
     """Stands in for the run's client while a later node runs: only a stop on a filled leg of the
     failed node goes out, sized to that fill and proven to reduce the position. ``fills`` None
     (a run with no entry) leaves the size to the proof."""
 
-    def __init__(self, client: FlowOpenAlgoClient, fills: dict | None):
+    def __init__(self, client: FlowOpenAlgoClient, fills: dict | None, context: Any):
         self.client = client
+        self.context = context
         self.fills = fills
         self.sent: set[tuple] = set()  # (symbol, exchange, product, action) a stop went for
         self.notes: list[str] = []
@@ -249,8 +385,14 @@ class _StopsOnly:
         key = (symbol, exchange, product, _OPPOSITE.get(action, ""))
         filled = float("inf") if self.fills is None else self.fills.get(key, 0.0)
         size = min(_size(quantity), filled)
+        if self.fills is None and _unanswered(self.context, symbol, action):
+            return self._refuse(
+                f"{action} stop on {symbol} not sent: an earlier one had no clear answer and may "
+                "cover it, check the order book"
+            )
         if not size:
-            return self._refuse(f"{action} stop on {symbol} not sent: nothing filled to protect")
+            why = "nothing filled to protect" if not filled else "it asks for no quantity"
+            return self._refuse(f"{action} stop on {symbol} not sent: {why}")
         api_key = self.client.api_key
         if action == "SELL":
             held = hedge_uncovered_by(
@@ -300,6 +442,7 @@ class _StopsOnly:
             except Exception:
                 logger.exception("Protective stop send failed")
                 self._spend((symbol, exchange, product, action), key, size)
+                self.context.unanswered_stops.append((symbol, action, size, True))
                 return self._refuse(
                     f"{action} stop {_qty(size)} {symbol}: no clear answer, check the order book"
                 )
@@ -307,6 +450,7 @@ class _StopsOnly:
                 break
         if refused:
             return self._refuse(f"{action} stop on {symbol} not sent: {refused}")
+        _note_unanswered(self.context, order, answer)
         if _may_be_sent(answer):  # never a second stop for the same fill
             self._spend((symbol, exchange, product, action), key, size)
         if answer.get("status") != "success":
@@ -330,23 +474,28 @@ class _StopsOnly:
         # one order: the reduce-only proof slices an exit above the freeze quantity itself
         return self.place_order(**order)
 
+    def _send_one(self, order: dict, split_size: Any) -> dict:
+        return self.place_order(**order)  # the proof slices above the freeze quantity itself
+
     def basket_order(self, orders: list[dict], strategy: str = "flow_workflow") -> dict:
-        results = [
-            self.place_order(
-                symbol=o["symbol"],
-                exchange=o["exchange"],
-                action=o["action"],
-                quantity=o["quantity"],
-                price_type=o["pricetype"],
-                product_type=o["product"],
-                price=o["price"],
-                trigger_price=o["triggerprice"],
-                strategy=strategy,
-            )
-            for o in orders
-        ]
-        ok = all(r.get("status") == "success" for r in results)
-        return {"status": "success" if ok else "error", "results": results}
+        return _send_rows(self._send_one, [], orders, strategy)
+
+    def place_smart_order(self, **order: Any) -> dict:
+        return self.place_order(**_smart_as_plain(order))
+
+    def options_order(self, **order: Any) -> dict:
+        plain = _option_as_plain(self.client, order)
+        if "error" in plain:
+            return self._refuse(plain["error"])
+        return self.place_order(**plain)
+
+    def options_multi_order(self, **order: Any) -> dict:
+        stops = [leg for leg in order["legs"] if _is_stop_order(leg)]
+        rows = _leg_rows(self.client, order, stops)
+        self.notes += [row["error"] for row in rows if "error" in row]
+        if len(stops) < len(order["legs"]):
+            self._refuse("the legs that are not stop orders were not sent")
+        return _send_rows(self._send_one, [], rows, order.get("strategy", "flow_workflow"))
 
 
 def _entry_states(client: FlowOpenAlgoClient, ids: list[str]) -> tuple[dict, set, dict]:
@@ -406,15 +555,16 @@ class _StopGuard:
         return self._states
 
     def _guarding(self) -> bool:
-        return bool(self.around or self.sent or self._entries()[0])
+        return bool(self.around or self.sent or self.context.unanswered_stops or self._entries()[0])
 
-    @staticmethod
-    def _is_stop_order(order: dict) -> bool:
-        return str(order.get("price_type") or order.get("pricetype") or "").upper() in _STOP_TYPES
+    def _noted(self, order: dict, result: dict) -> dict:
+        """``result`` of a send that did not go through the proof, its lost stops kept."""
+        _note_unanswered(self.context, order, result)
+        return result
 
     def _send(self, method: str, order: dict, plain: Any = None) -> dict:
         plain = plain or (lambda: getattr(self.client, method)(**order))
-        if not self._is_stop_order(order):
+        if not _is_stop_order(order):
             return self._unproven(plain())
         key = tuple(
             str(v).upper()
@@ -434,15 +584,27 @@ class _StopGuard:
             return {"status": "success", "message": note}
         entry = (*key[:3], _OPPOSITE.get(key[3], ""))
         over, waiting, entered = self._entries()
-        if not (self.around or self.sent or entry in over):
+        lost = _unanswered(self.context, key[0], key[3])
+        cap = over.get(entry, float("inf"))
+        if lost:  # only what the entries hold beyond the unanswered stop
+            cap = min(cap, max(entered.get(entry, 0.0) - lost, 0.0))
+            if not cap:
+                note = (
+                    f"{key[3]} stop on {key[0]} not sent: an earlier one had no clear answer and "
+                    "may cover it, check the order book"
+                )
+                self.log(note, "error")
+                self.refused.add(("unproven",))
+                return {"status": "error", "error": note}
+        if not (self.around or self.sent or lost or entry in over):
             if entry in waiting:
                 self.log(
                     f"{key[3]} stop on {key[0]} is sent before its entry shows filled: if the "
                     "entry never fills, cancel this stop",
                     "warning",
                 )
-            return self._unproven(plain())
-        proof = _StopsOnly(self.client, {entry: over.get(entry, float("inf"))})
+            return self._unproven(self._noted(order, plain()))
+        proof = _StopsOnly(self.client, {entry: cap}, self.context)
         result = getattr(proof, method)(**order)
         if result.get("status") == "success":
             self.proved.add(key)
@@ -467,6 +629,13 @@ class _StopGuard:
     def place_order(self, **order: Any) -> dict:
         return self._send("place_order", order)
 
+    def _sliced(self, order: dict, split_size: Any) -> dict:
+        """A node's ``splitSize`` holds for its stops too: one order above the exchange's freeze
+        quantity would be refused, leaving the position without a stop."""
+        if split_size:
+            return self._send("split_order", {**order, "split_size": split_size})
+        return self._send("place_order", order)
+
     def split_order(self, **order: Any) -> dict:
         return self._send("split_order", order)
 
@@ -474,99 +643,54 @@ class _StopGuard:
         def plain() -> dict:
             return self.client.place_smart_order(**order)
 
-        if not self._is_stop_order(order) or not self._guarding():
-            return plain()
-        asked = {k: v for k, v in order.items() if k != "position_size"}
-        return self._send("place_order", asked, plain)
+        if not _is_stop_order(order) or not self._guarding():
+            return self._noted(order, plain()) if _is_stop_order(order) else plain()
+        return self._send("place_order", _smart_as_plain(order), plain)
 
     def options_order(self, **order: Any) -> dict:
         def plain() -> dict:
             return self.client.options_order(**order)
 
-        if not self._is_stop_order(order) or not self._guarding():
-            return plain()
-        found = self.client.optionsymbol(
-            order["underlying"],
-            order["exchange"],
-            order["expiry_date"],
-            order["offset"],
-            order["option_type"],
-        )
-        if found.get("status") != "success":
-            why = found.get("error") or found.get("message")
-            return {"status": "error", "error": f"stop not sent: its contract is unknown ({why})"}
-        keys = ("action", "quantity", "price_type", "price", "trigger_price", "strategy")
-        leg = {k: order[k] for k in keys}
-        leg.update(symbol=found["symbol"], exchange=found["exchange"])
-        return self._send("place_order", {**leg, "product_type": order["product"]})
+        if not _is_stop_order(order) or not self._guarding():
+            return self._noted(order, plain()) if _is_stop_order(order) else plain()
+        leg = _option_as_plain(self.client, order)
+        if "error" in leg:
+            return leg
+        return self._sliced(leg, order.get("splitsize"))
 
     def options_multi_order(self, **order: Any) -> dict:
-        from services.options_multiorder_service import resolve_leg_symbol
-
-        stops = [leg for leg in order["legs"] if self._is_stop_order(leg)]
+        stops = [leg for leg in order["legs"] if _is_stop_order(leg)]
         if not stops or not self._guarding():
-            return self.client.options_multi_order(**order)
-        rows = []
-        for leg in stops:
-            ok, found, _ = resolve_leg_symbol(leg, order, self.client.api_key)
-            if not ok:
-                why = found.get("message")
-                rows.append({"status": "error", "error": f"stop not sent: contract ({why})"})
-                continue
-            rows.append(
-                {
-                    "symbol": found["symbol"],
-                    "exchange": found["exchange"],
-                    "action": leg["action"],
-                    "quantity": leg["quantity"],
-                    "product": leg["product"],
-                    "pricetype": leg["pricetype"],
-                    "price": leg["price"],
-                    "triggerprice": leg["trigger_price"],
-                }
-            )
+            result = self.client.options_multi_order(**order)
+            sides = {str(leg["action"]).upper() for leg in stops}
+            rows = result.get("results")
+            mine = [r for r in rows or [] if str(r.get("action", "")).upper() in sides]
+            if mine:
+                self._noted({}, {**result, "results": mine})
+            elif not rows:  # no leg is named: each stop leg's side, contract unknown
+                for leg in stops:
+                    self._noted({"action": leg["action"]}, {**result, "results": []})
+            return result
+        rows = _leg_rows(self.client, order, stops)
         others = [leg for leg in order["legs"] if leg not in stops]
         first = [self.client.options_multi_order(**{**order, "legs": others})] if others else []
-        return self._legs(first, rows, order.get("strategy", "flow_workflow"))
+        return _send_rows(self._sliced, first, rows, order.get("strategy", "flow_workflow"))
 
     def basket_order(self, orders: list[dict], strategy: str = "flow_workflow") -> dict:
-        stops = [o for o in orders if self._is_stop_order(o)]
+        stops = [o for o in orders if _is_stop_order(o)]
         if not stops or not self._guarding():
-            return self._unproven(self.client.basket_order(orders, strategy=strategy))
+            result = self._unproven(self.client.basket_order(orders, strategy=strategy))
+            rows = result.get("results")
+            for o in {o["symbol"]: o for o in stops}.values() if rows else stops:
+                mine = [r for r in rows or [] if r.get("symbol") == o["symbol"]]
+                if mine or not rows:
+                    self._noted(o, {**result, "results": mine})
+            return result
         others = [o for o in orders if o not in stops]
         first = (
             [self._unproven(self.client.basket_order(others, strategy=strategy))] if others else []
         )
-        return self._legs(first, stops, strategy)
-
-    def _legs(self, sent: list[dict], stops: list[dict], strategy: str) -> dict:
-        """One answer for a node's other orders (``sent``) and its stops, sent one by one."""
-        results = [row for r in sent for row in r.get("results") or [r]]
-        answers = list(sent)
-        for o in stops:
-            if "symbol" not in o:  # a leg whose contract could not be resolved
-                answers.append(o)
-                results.append(o)
-                continue
-            answer = self.place_order(
-                symbol=o["symbol"],
-                exchange=o["exchange"],
-                action=o["action"],
-                quantity=o["quantity"],
-                price_type=o["pricetype"],
-                product_type=o["product"],
-                price=o["price"],
-                trigger_price=o["triggerprice"],
-                strategy=strategy,
-            )
-            answers.append(answer)
-            results.append(answer)
-        why = "; ".join(
-            str(a.get("error") or a.get("message")) for a in answers if a.get("status") != "success"
-        )
-        if why:
-            return {"status": "error", "error": why, "results": results}
-        return {"status": "success", "results": results}
+        return _send_rows(self._sliced, first, stops, strategy)
 
 
 @contextmanager
@@ -651,7 +775,16 @@ def run_later_stops(
         return (
             "No later stop was placed: the failed stop may be at the broker; check the order book."
         )
-    gate = _StopsOnly(executor.client, None if no_entry else fills)
+    for key, filled in list(fills.items()):
+        covered = _unanswered(context, key[0], _OPPOSITE.get(key[3], ""))
+        if covered:
+            fills[key] = max(filled - covered, 0.0)
+            own.pop(key, None)  # not "NO stop": it may have one
+            notes.append(
+                f"a stop on {key[0]} had no clear answer: stops already sent may cover "
+                f"{_qty(min(covered, filled))} of it, check the order book"
+            )
+    gate = _StopsOnly(executor.client, None if no_entry else fills, context)
     before = copy.deepcopy(context.variables)
     counted: set[str] = set()  # what value nodes wrote here; their own branch writes them again
     for later in reachable:
