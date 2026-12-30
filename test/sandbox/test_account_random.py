@@ -60,7 +60,9 @@ def om(monkeypatch):
         monkeypatch.setattr(module, "get_symbol_info", _info)
     monkeypatch.setattr("database.token_db.get_symbol_info", _info)
     monkeypatch.setattr(pm_mod, "_simulator_index_intrinsic", lambda symbol: None)
-    monkeypatch.setattr(catch_up_processor, "_missed_square_off", lambda p, t: (datetime(2026, 1, 1, 15, 15), None))
+    monkeypatch.setattr(
+        catch_up_processor, "_missed_square_off", lambda p, t: (datetime(2026, 1, 1, 15, 15), None)
+    )
     # A replay, when a run arms one: its id, its clock on another day, and no recorded bars
     replay = SimpleNamespace(run=None, count=0)
     monkeypatch.setattr(replay_pass, "_current_run_id", lambda: replay.run)
@@ -69,12 +71,17 @@ def om(monkeypatch):
         monkeypatch.setattr(replay_range, name, lambda *a, **k: None)
     monkeypatch.setattr("services.strategy_module.replay_end.settle", lambda run_id: None)
     monkeypatch.setattr("services.strategy_module.replay_end.end_expired", lambda *a: None)
+
     def broker_now(*_a):  # the replay clock while one runs, as under stock_simulator
         at = datetime.fromtimestamp(REPLAY_AT, session_boundary.IST) if replay.run else None
         return at or datetime.now(session_boundary.IST)
 
-    monkeypatch.setattr("broker.stock_simulator.api.expiry_reference.expiry_reference_now", broker_now)
-    monkeypatch.setattr(so_mod, "expiry_reference_now", lambda: broker_now().replace(hour=15, minute=20))
+    monkeypatch.setattr(
+        "broker.stock_simulator.api.expiry_reference.expiry_reference_now", broker_now
+    )
+    monkeypatch.setattr(
+        so_mod, "expiry_reference_now", lambda: broker_now().replace(hour=15, minute=20)
+    )
     _wipe()
     manager = om_mod.OrderManager(USER)
     manager.fund_manager.initialize_funds()
@@ -88,8 +95,14 @@ def _wipe():
     ids = db_session.query(SandboxGTT.gtt_id).filter_by(user_id=USER)
     SandboxGTTLeg.query.filter(SandboxGTTLeg.gtt_id.in_(ids)).delete(synchronize_session=False)
     for model in (
-        SandboxGTT, SandboxOrders, SandboxPositions, SandboxFunds, SandboxFundsDay, SandboxDayFigures,
-        SandboxTrades, SandboxHoldings,
+        SandboxGTT,
+        SandboxOrders,
+        SandboxPositions,
+        SandboxFunds,
+        SandboxFundsDay,
+        SandboxDayFigures,
+        SandboxTrades,
+        SandboxHoldings,
     ):
         model.query.filter_by(user_id=USER).delete()
     db_session.commit()
@@ -116,7 +129,10 @@ def _order(rng, market):
     action = rng.choice(["BUY", "SELL"])
     sign = 1 if action == "BUY" else -1
     order = {
-        "symbol": symbol, "exchange": "NFO", "action": action, "quantity": LOT * rng.randint(1, 4),
+        "symbol": symbol,
+        "exchange": "NFO",
+        "action": action,
+        "quantity": LOT * rng.randint(1, 4),
         "price_type": rng.choice(["MARKET", "MARKET", "LIMIT", "SL", "SL-M"]),
         "product": rng.choice(["MIS", "NRML"]),
     }
@@ -133,9 +149,13 @@ def _gtt(rng, market):
     symbol = rng.choice(CONTRACTS)
     price = float(market.price[symbol])
     gtt = {
-        "trigger_type": rng.choice(["SINGLE", "OCO"]), "symbol": symbol, "exchange": "NFO",
-        "action": rng.choice(["BUY", "SELL"]), "product": rng.choice(["MIS", "NRML"]),
-        "quantity": LOT * rng.randint(1, 3), "pricetype": rng.choice(["LIMIT", "MARKET"]),
+        "trigger_type": rng.choice(["SINGLE", "OCO"]),
+        "symbol": symbol,
+        "exchange": "NFO",
+        "action": rng.choice(["BUY", "SELL"]),
+        "product": rng.choice(["MIS", "NRML"]),
+        "quantity": LOT * rng.randint(1, 3),
+        "pricetype": rng.choice(["LIMIT", "MARKET"]),
     }
     below, above = price - 10, price + 10
     if gtt["trigger_type"] == "OCO":
@@ -151,9 +171,14 @@ def _active_gtts():
 
 
 def _pending():
-    return SandboxOrders.query.filter(
-        SandboxOrders.user_id == USER, SandboxOrders.order_status.in_(["open", "trigger pending"])
-    ).populate_existing().all()
+    return (
+        SandboxOrders.query.filter(
+            SandboxOrders.user_id == USER,
+            SandboxOrders.order_status.in_(["open", "trigger pending"]),
+        )
+        .populate_existing()
+        .all()
+    )
 
 
 def _tick(market, orderids):
@@ -207,14 +232,22 @@ def _check(where, earlier=(ZERO, ZERO)):
     positions = SandboxPositions.query.filter_by(user_id=USER).all()
     trades = SandboxTrades.query.filter_by(user_id=USER).all()
     cash = funds.available_balance + funds.used_margin
-    assert abs(cash - (funds.total_capital + funds.realized_pnl - funds.total_charges)) < Decimal("0.5"), where
+    assert abs(cash - (funds.total_capital + funds.realized_pnl - funds.total_charges)) < Decimal(
+        "0.5"
+    ), where
     assert funds.used_margin == reserved_margin(USER), where
     assert funds.used_margin >= 0, where
     if not _pending() and not _active_gtts() and not any(p.quantity for p in positions):
         assert funds.used_margin == 0, where
-    assert abs(sum((t.total_charges for t in trades), ZERO) - funds.total_charges) < Decimal("0.02"), where
-    assert abs(sum((p.pnl for p in positions if p.quantity), ZERO) - funds.unrealized_pnl) < Decimal("0.5"), where
-    assert abs(sum((p.accumulated_realized_pnl for p in positions), ZERO) - funds.realized_pnl) < Decimal("0.5"), where
+    assert abs(sum((t.total_charges for t in trades), ZERO) - funds.total_charges) < Decimal(
+        "0.02"
+    ), where
+    assert abs(
+        sum((p.pnl for p in positions if p.quantity), ZERO) - funds.unrealized_pnl
+    ) < Decimal("0.5"), where
+    assert abs(
+        sum((p.accumulated_realized_pnl for p in positions), ZERO) - funds.realized_pnl
+    ) < Decimal("0.5"), where
     for p in positions:  # the trade book and the position book agree
         net = sum(
             t.quantity if t.action == "BUY" else -t.quantity
@@ -232,8 +265,12 @@ def _check(where, earlier=(ZERO, ZERO)):
         SandboxDayFigures.user_id == USER, SandboxDayFigures.day < datetime(2025, 6, 1).date()
     ).all()
     realized, charges = live_today_figures(funds)
-    assert abs(realized - (funds.realized_pnl - earlier[0] - sum((d.realized_pnl for d in replayed), ZERO))) < Decimal("0.5"), where
-    assert abs(charges - (funds.total_charges - earlier[1] - sum((d.charges for d in replayed), ZERO))) < Decimal("0.5"), where
+    assert abs(
+        realized - (funds.realized_pnl - earlier[0] - sum((d.realized_pnl for d in replayed), ZERO))
+    ) < Decimal("0.5"), where
+    assert abs(
+        charges - (funds.total_charges - earlier[1] - sum((d.charges for d in replayed), ZERO))
+    ) < Decimal("0.5"), where
 
 
 @pytest.mark.parametrize("seed", range(SEEDS))
@@ -242,11 +279,20 @@ def test_a_random_run_leaves_the_account_adding_up(om, monkeypatch, seed):
     market = Market(rng)
     monkeypatch.setattr(ee.ExecutionEngine, "_fetch_quote", lambda self, s, e: market.quote(s))
     monkeypatch.setattr(
-        ee.ExecutionEngine, "_fetch_quotes_batch",
+        ee.ExecutionEngine,
+        "_fetch_quotes_batch",
         lambda self, symbols: {(s, e): market.quote(s) for s, e in symbols},
     )
     ops = ["order"] * 8 + ["tick", "cancel", "modify", "close", "expire", "overnight", "together"]
-    ops += ["gtt"] * 3 + ["gtt_tick", "gtt_tick", "gtt_cancel", "gtt_modify", "gtt_expire", "sweep", "replay"]
+    ops += ["gtt"] * 3 + [
+        "gtt_tick",
+        "gtt_tick",
+        "gtt_cancel",
+        "gtt_modify",
+        "gtt_expire",
+        "sweep",
+        "replay",
+    ]
     earlier = [ZERO, ZERO]
     for step in range(40):
         market.move()
@@ -287,7 +333,10 @@ def test_a_random_run_leaves_the_account_adding_up(om, monkeypatch, seed):
             db_session.commit()
             before = _booked()
             catch_up_processor.catch_up_mis_squareoff()
-            earlier = [total + now - then for total, now, then in zip(earlier, _booked(), before)]
+            earlier = [
+                total + now - then
+                for total, now, then in zip(earlier, _booked(), before, strict=True)
+            ]
         elif op == "together":
             _concurrently(market, rng)
         elif op == "gtt":
@@ -326,7 +375,9 @@ def test_a_fill_reads_the_position_as_another_thread_left_it(om):
     symbol = CONTRACTS[2]
     base = {"symbol": symbol, "exchange": "NFO", "product": "NRML", "quantity": LOT}
     om.place_order({**base, "action": "BUY", "price_type": "MARKET"}, market.quote(symbol))
-    om.place_order({**base, "action": "SELL", "price_type": "LIMIT", "price": 210}, market.quote(symbol))
+    om.place_order(
+        {**base, "action": "SELL", "price_type": "LIMIT", "price": 210}, market.quote(symbol)
+    )
     (resting,) = [o.orderid for o in _pending()]
     loaded = SandboxPositions.query.filter_by(user_id=USER).all()  # this session's copy: 75 long
     assert loaded[0].quantity == LOT

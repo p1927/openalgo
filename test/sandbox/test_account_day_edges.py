@@ -32,7 +32,12 @@ def om(monkeypatch):
     monkeypatch.setattr(session_boundary, "market_closed", lambda *a: False)
     monkeypatch.setattr(OrderManager, "_mis_after_square_off_refusal", lambda *a, **k: None)
     for model in (
-        SandboxOrders, SandboxPositions, SandboxFunds, SandboxTrades, SandboxDayFigures, SandboxDailyPnL,
+        SandboxOrders,
+        SandboxPositions,
+        SandboxFunds,
+        SandboxTrades,
+        SandboxDayFigures,
+        SandboxDailyPnL,
     ):
         model.query.filter_by(user_id=USER).delete()
     db_session.commit()
@@ -47,8 +52,14 @@ def om(monkeypatch):
 
 def _buy(om, product="MIS"):
     ok, body, _ = om.place_order(
-        {"symbol": "ZEEL", "exchange": "NSE", "action": "BUY", "quantity": 10,
-         "price_type": "MARKET", "product": product},
+        {
+            "symbol": "ZEEL",
+            "exchange": "NSE",
+            "action": "BUY",
+            "quantity": 10,
+            "price_type": "MARKET",
+            "product": product,
+        },
         prefetched_quote=QUOTE,
     )
     assert ok, body
@@ -65,10 +76,13 @@ def test_a_restart_the_next_morning_squares_off_yesterdays_mis(om, monkeypatch):
     _buy(om)
     old = datetime.utcnow() - timedelta(days=2)
     db_session.execute(
-        text("UPDATE sandbox_positions SET updated_at = :t WHERE user_id = :u"), {"t": old, "u": USER}
+        text("UPDATE sandbox_positions SET updated_at = :t WHERE user_id = :u"),
+        {"t": old, "u": USER},
     )
     db_session.commit()
-    monkeypatch.setattr(catch_up_processor, "_missed_square_off", lambda p, t: (datetime.now(), Decimal("210")))
+    monkeypatch.setattr(
+        catch_up_processor, "_missed_square_off", lambda p, t: (datetime.now(), Decimal("210"))
+    )
     morning = IST.localize(datetime.combine(datetime.now(IST).date(), time(10, 0)))
     monkeypatch.setattr(so_mod, "expiry_reference_now", lambda: morning)
     so_mod.SquareOffManager().check_and_square_off()
@@ -94,7 +108,11 @@ def test_the_square_off_follows_a_short_session(monkeypatch, window, cutoff):
             return None
         start_end = window
         start, end = (IST.localize(datetime.combine(day, t)).timestamp() * 1000 for t in window)
-        return {"start_ms": start, "end_ms": end, "is_special": start_end != (time(9, 15), time(15, 30))}
+        return {
+            "start_ms": start,
+            "end_ms": end,
+            "is_special": start_end != (time(9, 15), time(15, 30)),
+        }
 
     monkeypatch.setattr(so_mod, "get_effective_session_window", session)
     assert so_mod.SquareOffManager().cutoff("NSE", day) == cutoff
@@ -121,7 +139,9 @@ def test_the_live_history_row_leaves_a_replays_position_and_charges_out(om, monk
     _as_replay(replayed)
     yesterday = datetime.now() - timedelta(days=1)
     db_session.execute(
-        text("UPDATE sandbox_trades SET trade_timestamp = :t, total_charges = 7 WHERE user_id = :u"),
+        text(
+            "UPDATE sandbox_trades SET trade_timestamp = :t, total_charges = 7 WHERE user_id = :u"
+        ),
         {"t": yesterday.replace(hour=12), "u": USER},
     )
     db_session.commit()

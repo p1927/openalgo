@@ -36,8 +36,14 @@ def om(monkeypatch):
     init_db()
     monkeypatch.setattr(session_boundary, "market_closed", lambda *a: False)
     for model in (
-        SandboxOrders, SandboxPositions, SandboxFunds, SandboxTrades,
-        SandboxHoldings, SandboxDayFigures, SandboxDailyPnL, SandboxFundsDay,
+        SandboxOrders,
+        SandboxPositions,
+        SandboxFunds,
+        SandboxTrades,
+        SandboxHoldings,
+        SandboxDayFigures,
+        SandboxDailyPnL,
+        SandboxFundsDay,
     ):
         model.query.filter_by(user_id=USER).delete()
     db_session.commit()
@@ -47,11 +53,20 @@ def om(monkeypatch):
 
 
 def _trade(om, action, quantity, ltp, spread="0", product="CNC"):
-    quote = {"ltp": ltp, "bid": float(Decimal(str(ltp)) - Decimal(spread)),
-             "ask": float(Decimal(str(ltp)) + Decimal(spread))}
+    quote = {
+        "ltp": ltp,
+        "bid": float(Decimal(str(ltp)) - Decimal(spread)),
+        "ask": float(Decimal(str(ltp)) + Decimal(spread)),
+    }
     ok, body, _ = om.place_order(
-        {"symbol": "ZEEL", "exchange": "NSE", "action": action, "quantity": quantity,
-         "price_type": "MARKET", "product": product},
+        {
+            "symbol": "ZEEL",
+            "exchange": "NSE",
+            "action": action,
+            "quantity": quantity,
+            "price_type": "MARKET",
+            "product": product,
+        },
         prefetched_quote=quote,
     )
     assert ok, body
@@ -140,7 +155,9 @@ def _age_funds():
         text("UPDATE sandbox_funds SET updated_at = :t WHERE user_id = :u"), {"t": old, "u": USER}
     )
     db_session.execute(
-        text("UPDATE sandbox_trades SET trade_timestamp = :t, broker_timestamp = :t WHERE user_id = :u"),
+        text(
+            "UPDATE sandbox_trades SET trade_timestamp = :t, broker_timestamp = :t WHERE user_id = :u"
+        ),
         {"t": old, "u": USER},
     )
     db_session.execute(
@@ -180,7 +197,6 @@ def test_a_missed_snapshot_takes_that_days_figures_not_all_time(om):
         catch_up.is_pnl_snapshot_day = real
     row = SandboxDailyPnL.query.filter_by(user_id=USER, date=yesterday).one()
     assert row.realized_pnl == 100
-
 
 
 def _snapshot(monkeypatch):
