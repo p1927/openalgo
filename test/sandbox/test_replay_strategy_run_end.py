@@ -210,7 +210,7 @@ def test_expiry_settlement_ends_the_leg_and_its_stop_sends_nothing(market, monke
     """Settlement closes the position with no order, as the end of a replay does."""
     from sandbox import position_manager
 
-    monkeypatch.setattr(replay_pass, "may_settle_expired", lambda row: True)
+    monkeypatch.setattr(replay_pass, "may_settle_expired", lambda row, run_id: True)
     monkeypatch.setattr(position_manager, "get_expiry_settlement_price", lambda row: Decimal("120"))
     _strategy_id, run_id = _run_holding_a_leg(kind)
     position = SandboxPositions.query.filter_by(user_id=USER, symbol="ZEEL").one()
