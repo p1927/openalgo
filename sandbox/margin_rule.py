@@ -5,13 +5,20 @@ it, and the simulator's `/margincalculator` estimate (`broker/stock_simulator/ap
 the risk gate and the nautilus preflight read) calls the same function, so the two cannot disagree.
 
 Paper-trading approximation, NOT SPAN. Per product class:
-- equity / futures / long option: traded value / leverage (`equity_*_leverage`, `futures_leverage`,
-  `option_buy_leverage`). A long option therefore costs its premium at the default leverage of 1.
-- short option: max(premium, strike x quantity / `option_sell_notional_leverage`). Default 16 = 6.25% of
-  the strike notional (about 1.1 lakh for one NIFTY lot at 24000 x 75). Tune it in the sandbox
-  Leverage page (or `sandbox_config.option_sell_notional_leverage`); higher blocks less.
-  ponytail: no SPAN scan risk, no hedge offsets between legs; a spread blocks as two naked shorts.
+- equity / long option / non-equity-derivative futures (MCX, CDS, ...): traded value / leverage
+  (`equity_*_leverage`, `futures_leverage`, `option_buy_leverage`). A long option therefore costs its
+  premium at the default leverage of 1.
+- NFO/BFO futures: the larger of value / `futures_leverage` and the exchange floor x value.
+- short option: the larger of max(premium, strike x quantity / `option_sell_notional_leverage`) and, on
+  NFO/BFO, premium + exchange floor x (strike notional + premium).
 - short index option sold on its expiry day: plus 2% of the strike notional (`expiry_day_elm`).
+The sandbox Leverage page can only raise an NFO/BFO margin above the floor, never lower it.
+
+Exchange floor = NSE Clearing's published minimum SPAN price scan range plus the extreme loss margin
+(D839 has the sources): index 9.3% + 2%, index option over 9 months to expiry 17.7% + 5%, stock
+14.2% + 3.5%.
+ponytail: these are the minimums. Real SPAN widens with volatility and adds a volatility scan, and no
+hedge between legs is offset (a spread blocks as two naked shorts); MCX/CDS have no floor here.
 
 Open mark-to-market losses are not spendable either: `FundManager.open_loss`.
 """
@@ -23,6 +30,12 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from utils.constants import INDEX_DERIVATIVE_UNDERLYINGS
+
+#: (price scan range floor, extreme loss margin) as shares of the underlying, D839.
+INDEX_FLOOR = Decimal("0.093") + Decimal("0.02")
+LONG_DATED_INDEX_OPTION_FLOOR = Decimal("0.177") + Decimal("0.05")
+STOCK_FLOOR = Decimal("0.142") + Decimal("0.035")
+LONG_DATED_DAYS = 270  # "more than 9 months to expiry", taken short so it errs high
 
 #: SEBI/HO/MRD/TPD-1/P/CIR/2024/132: additional ELM on short index options on their expiry day.
 EXPIRY_DAY_ELM_FROM = date(2024, 11, 20)
@@ -51,15 +64,50 @@ def positive_price(price) -> Decimal:
     return out
 
 
-def short_option_margin(strike, quantity: int, premium_value: Decimal, notional_leverage) -> Decimal:
-    """Strike notional / leverage, never below the premium value."""
+def _is_index(symbol: str) -> bool:
+    underlying = re.match(r"(.+?)\d{2}[A-Z]{3}\d{2}", symbol)
+    return bool(underlying) and underlying.group(1) in INDEX_DERIVATIVE_UNDERLYINGS
+
+
+def exchange_floor(symbol: str, exchange: str, option: bool) -> Decimal:
+    """The published minimum margin rate of an NFO/BFO future or short option, else zero.
+
+    Anything not known to be an index is charged the higher stock rate, and an index option whose
+    expiry cannot be read the long-dated one: unknown never lowers a margin.
+    """
+    from broker.stock_simulator.api.expiry_reference import expiry_reference_date
+    from sandbox.position_manager import parse_expiry_from_symbol
+
+    if exchange not in ("NFO", "BFO"):
+        return Decimal("0")
+    if not _is_index(symbol):
+        return STOCK_FLOOR
+    if not option:
+        return INDEX_FLOOR
+    expiry = parse_expiry_from_symbol(symbol, exchange)
+    if expiry is None or (expiry - expiry_reference_date(None)).days > LONG_DATED_DAYS:
+        return LONG_DATED_INDEX_OPTION_FLOOR
+    return INDEX_FLOOR
+
+
+def short_option_margin(
+    strike, quantity: int, premium_value: Decimal, notional_leverage, floor: Decimal
+) -> Decimal:
+    """The larger of the leverage rule (never below the premium) and premium + the exchange floor.
+
+    The floor is charged on strike notional plus premium: an in-the-money call's underlying is
+    above its strike by no more than its premium.
+    """
     strike_d = _finite_decimal(strike, "strike")
     lev = _finite_decimal(notional_leverage, "option_sell_notional_leverage")
     if strike_d <= 0:
         raise MarginRuleError(f"short option has no usable strike ({strike!r})")
     if lev <= 0:
-        raise MarginRuleError(f"option_sell_notional_leverage {notional_leverage!r} must be above zero")
-    return max(premium_value, strike_d * quantity / lev)
+        raise MarginRuleError(
+            f"option_sell_notional_leverage {notional_leverage!r} must be above zero"
+        )
+    notional = strike_d * quantity
+    return max(premium_value, notional / lev, premium_value + floor * (notional + premium_value))
 
 
 def expiry_day_elm(symbol: str, exchange: str, strike, quantity: int) -> Decimal:
@@ -71,10 +119,7 @@ def expiry_day_elm(symbol: str, exchange: str, strike, quantity: int) -> Decimal
     from broker.stock_simulator.api.expiry_reference import expiry_reference_date
     from sandbox.position_manager import parse_expiry_from_symbol
 
-    underlying = re.match(r"([A-Z]+?(?:50)?)\d{2}[A-Z]{3}\d{2}", symbol)
-    if exchange not in ("NFO", "BFO") or not underlying:
-        return Decimal("0")
-    if underlying.group(1) not in INDEX_DERIVATIVE_UNDERLYINGS:
+    if exchange not in ("NFO", "BFO") or not _is_index(symbol):
         return Decimal("0")
     today = expiry_reference_date(None)
     if today < EXPIRY_DAY_ELM_FROM or parse_expiry_from_symbol(symbol, exchange) != today:
