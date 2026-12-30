@@ -123,6 +123,10 @@ import dotenv
 
 dotenv.load_dotenv = lambda *args, **kwargs: False
 dotenv.main.load_dotenv = dotenv.load_dotenv
+# Trade's own switch for a checkout's .env files: with it, a test's broker login never
+# writes its key into the checkout's .env (trade_integrations sync_openalgo_api_key), and
+# nothing reads the operator's into this process or a child of it.
+os.environ["TRADE_NO_DOTENV"] = "1"
 
 # One fresh directory per pytest process - concurrent runs never share a file.
 _TEST_DB_DIR = tempfile.mkdtemp(prefix="openalgo-test-db-")
@@ -524,6 +528,27 @@ def module_sleep(monkeypatch):
         return fake
 
     return patch
+
+
+@pytest.fixture(autouse=True)
+def _rate_limits_start_empty():
+    """No test is refused for requests an earlier test made.
+
+    The limiter is one per process: once any test has bound it to an app it
+    counts every later test's requests from 127.0.0.1 too.
+    """
+    import sys
+
+    module = sys.modules.get("limiter")
+    if module is None:
+        yield
+        return
+    limiter = module.limiter
+    enabled = limiter.enabled
+    if limiter.initialized:
+        limiter.reset()
+    yield
+    limiter.enabled = enabled
 
 
 def pytest_configure(config):
