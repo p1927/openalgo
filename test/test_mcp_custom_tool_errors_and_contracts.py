@@ -18,11 +18,18 @@ import json
 from pathlib import Path
 
 import anyio
+import pytest
 from mcp.server.fastmcp import FastMCP
 from mcp.shared.memory import create_connected_server_and_client_session
 
 CUSTOM_TOOLS = Path(__file__).resolve().parent.parent / "mcp" / "custom_tools.py"
 TOOL_GUARD = Path(__file__).resolve().parent.parent / "mcp" / "agent_order_guard.py"
+
+
+@pytest.fixture(autouse=True)
+def _stdio_transport(monkeypatch):
+    """These are the stdio server's tools; importing blueprints/mcp_http elsewhere leaves this set."""
+    monkeypatch.delenv("OPENALGO_MCP_IN_APP", raising=False)
 
 
 def _load(path=CUSTOM_TOOLS, name="_custom_tools_errors_under_test"):
