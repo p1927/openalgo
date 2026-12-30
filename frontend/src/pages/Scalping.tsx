@@ -40,6 +40,7 @@ import { findLegSL, type SLState, slKey, useTrailingSL } from '@/hooks/useTraili
 import { useUnderWay } from '@/hooks/useUnderWay'
 import { unsetStopNotice } from '@/lib/basketExecution'
 import { PHONE_QUERY, XL_UP_QUERY } from '@/lib/breakpoints'
+import { MISSING } from '@/lib/classes'
 import { clearStopNotice } from '@/lib/orderNotice'
 import { priceDecimals } from '@/lib/scalpingPrice'
 import { buildPositionRows, readPositions } from '@/lib/scalpingRows'
@@ -672,7 +673,11 @@ export default function Scalping() {
   )
   // Summary reflects the displayed rows (scalping book), not raw account totals.
   const netQty = positionRows.reduce((a, r) => a + r.netQty, 0)
-  const mtm = positionRows.reduce((a, r) => a + r.totalPnl, 0)
+  // null when any leg's P&L is unknown: a part sum would read as the day's total
+  const mtm = positionRows.reduce<number | null>(
+    (a, r) => (a === null || r.totalPnl === null ? null : a + r.totalPnl),
+    0
+  )
 
   // Set-SL dialog targets one (symbol, exchange, product) leg at a time. The
   // product is carried on the target so a per-row SL edits the correct MIS/NRML SL.
@@ -1522,8 +1527,8 @@ export default function Scalping() {
       </span>
       <span className="text-xs whitespace-nowrap text-text-2">
         MTM:{' '}
-        <span className={cn('font-mono text-lg font-semibold tabular-nums', signTone(mtm))}>
-          {mtm.toFixed(2)}
+        <span className={cn('font-mono text-lg font-semibold tabular-nums', signTone(mtm ?? 0))}>
+          {mtm?.toFixed(2) ?? MISSING}
         </span>
       </span>
     </div>
