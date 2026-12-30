@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
+import { StaleMark } from '@/components/ui/stale-mark'
 import { useViewHost } from '@/lib/agent/viewScope'
 import { TrendLine, Unreadable, useOnScreen } from '../live'
 import { nearMonthLine } from '../nearMonth'
@@ -103,6 +104,7 @@ function Row({
         ) : (
           <span className="font-mono text-[13px] leading-4 font-semibold tabular-nums text-foreground">
             {price(ltp)}
+            <StaleMark stale={row.quote?.stale} />
           </span>
         )}
         <ChangeChip

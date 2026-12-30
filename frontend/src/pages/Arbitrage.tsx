@@ -72,7 +72,8 @@ function extractQuote(sd: SymbolData | undefined): Quote | undefined {
   return {
     bid: rawBid && rawBid > 0 ? rawBid : undefined,
     ask: rawAsk && rawAsk > 0 ? rawAsk : undefined,
-    ltp: d.ltp && d.ltp > 0 ? d.ltp : undefined,
+    // An old replay price is no price to compute from or prefill an order with (D671).
+    ltp: d.ltp && d.ltp > 0 && !d.stale ? d.ltp : undefined,
     ts: sd.lastUpdate,
   }
 }

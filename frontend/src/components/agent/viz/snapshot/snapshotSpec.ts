@@ -128,6 +128,8 @@ export interface QuoteValues {
   bid?: number
   ask?: number
   oi?: number
+  /** Replay only: `ltp` was an old price when read (D752). */
+  stale?: boolean
 }
 
 /** Read a quote object, or `null` when it is not one. */
@@ -144,6 +146,7 @@ export function readQuoteValues(value: unknown): QuoteValues | null {
     bid: nonZero(row.bid),
     ask: nonZero(row.ask),
     oi: nonZero(row.oi),
+    stale: row.stale === true || undefined,
   }
 }
 
