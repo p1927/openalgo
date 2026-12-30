@@ -24,11 +24,36 @@ _WORDS = {
 }  # fmt: skip
 _STATUS = {word: status for status, words in _WORDS.items() for word in words}
 
+# Words a strategy's stored row or a placement reply may carry. Recovery reads them on top of
+# the book's words; they are never applied to a broker's order book.
+_RECOVERY_WORDS = {
+    "complete": ("fill", "trade", "success", "successful"),
+    "open": ("submitted", "trigger pending amo", "modify", "queued", "placed", "received",
+             "amo req received"),
+    "cancelled": ("cancel",),
+    "rejected": ("reject", "failure", "error", "invalid"),
+}  # fmt: skip
+_RECOVERY_STATUS = {word: status for status, words in _RECOVERY_WORDS.items() for word in words}
+_NOT_YET_AT_EXCHANGE = frozenset({"pending", "queued", "validation pending", "transit"})
+
+
+def _word(raw: Any) -> str:
+    return " ".join(str(raw or "").strip().lower().replace("_", " ").split())
+
+
+def lifecycle_status(raw: Any) -> str | None:
+    """``pending``, ``open``, ``complete``, ``cancelled`` or ``rejected``; None for an unknown word."""
+    word = _word(str(raw or "").replace("-", " "))
+    if word in _NOT_YET_AT_EXCHANGE:
+        return "pending"
+    status = _STATUS.get(word) or _RECOVERY_STATUS.get(word)
+    return "open" if status == "trigger pending" else status
+
 
 def book_status(raw: Any) -> str:
     """``raw`` in OpenAlgo's words, or itself lowercased when the word is not known."""
     text = str(raw or "").strip().lower()
-    return _STATUS.get(" ".join(text.replace("_", " ").split()), text)
+    return _STATUS.get(_word(text), text)
 
 
 def _stated_quantity(value: Any) -> int | float | None:

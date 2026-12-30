@@ -32,7 +32,10 @@ def _plain(status_key, qty_key, fill_key, id_key="orderid", **extra):
 
 
 def _delta(status, filled):
-    return {"state": status, "size": QTY, "id": "1", "order_type": "limit_order", "product_id": 1}
+    row = {"state": status, "size": QTY, "id": "1", "order_type": "limit_order", "product_id": 1}
+    if filled not in (None, ""):
+        row["unfilled_size"] = QTY - filled
+    return row
 
 
 def _nubra(status, filled):
@@ -147,20 +150,30 @@ BROKERS = {
     "dhan": (
         ("TRADED", "TRANSIT", "TRIGGER_PENDING", "REJECTED", "CANCELLED", "EXPIRED"),
         _plain(
-            "orderStatus", "quantity", None, "orderId", orderType="LIMIT", transactionType="BUY"
+            "orderStatus",
+            "quantity",
+            "filledQty",
+            "orderId",
+            orderType="LIMIT",
+            transactionType="BUY",
         ),
         _listed,
         False,
-        False,
+        True,
     ),
     "dhan_sandbox": (
         ("TRADED", "PART_TRADED", "TRIGGER_PENDING", "REJECTED", "CANCELLED", "EXPIRED"),
         _plain(
-            "orderStatus", "quantity", None, "orderId", orderType="LIMIT", transactionType="BUY"
+            "orderStatus",
+            "quantity",
+            "filledQty",
+            "orderId",
+            orderType="LIMIT",
+            transactionType="BUY",
         ),
         _listed,
         False,
-        False,
+        True,
     ),
     "fivepaisa": (
         ("Fully Executed", "Xmitted", None, "Rejected By Exch", "Cancelled", None),
@@ -220,10 +233,10 @@ BROKERS = {
     ),
     "mstock": (
         ("Traded", "O-Modified", "Trigger Pending", "Rejected", "O-Cancelled", None),
-        _plain("status", "quantity", None, transactiontype="BUY"),
+        _plain("status", "quantity", "filledshares", transactiontype="BUY"),
         _listed,
         False,
-        False,
+        True,
     ),
     "nubra": (
         ("executed", "open", None, "rejected", "cancelled", "expired"),
@@ -234,10 +247,10 @@ BROKERS = {
     ),
     "nuvama": (
         ("complete", "validation pending", "trigger pending", "rejected", "cancelled", None),
-        _plain("sts", "ntQty", None, "ordID"),
+        _plain("sts", "ntQty", "flQty", "ordID"),
         lambda rows: {"data": {"ord": rows}},
         True,
-        False,
+        True,
     ),
     "paytm": (
         ("Successful", "Open", "Pending", "Rejected", "Cancelled", None),
@@ -397,3 +410,16 @@ def test_a_filled_quantity_nobody_states_is_left_out(monkeypatch, broker, blank)
     cancelled = BROKERS[broker][0][4]
     out = _read(monkeypatch, broker, cancelled, blank)
     assert out.get("filled_quantity") is None
+
+
+def test_delta_reads_a_fill_from_the_unfilled_size_but_not_on_a_cancel(monkeypatch):
+    assert _read(monkeypatch, "deltaexchange", "open", PART)["filled_quantity"] == PART
+    assert "filled_quantity" not in _read(monkeypatch, "deltaexchange", "cancelled", PART)
+
+
+def test_strategy_recovery_reads_the_same_words_as_the_book():
+    from services.strategy_module.recovery import normalise_order_status
+
+    words = ("Fully Executed", "SUCCESS", "trigger-pending", "transit", "Error", "zz_new_state")
+    want = ["complete", "complete", "open", "pending", "rejected", "open"]
+    assert [normalise_order_status(w) for w in words] == want
