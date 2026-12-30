@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: no exit is sent for a position closed by hand
+
+- A leg's stop, target, Close or Stop run checks the position book first. If the account no longer holds the
+  quantity, nothing is sent, so the exit cannot open a new position. Stop run or Close ends a leg the book lists at
+  zero with no order.
+
 ### Fixed: logging in to another account of the same broker no longer leaves stops silently dropped
 
 - While Live strategies, OpenScript runs, Python strategies or scalping protection run, a login to a different account
