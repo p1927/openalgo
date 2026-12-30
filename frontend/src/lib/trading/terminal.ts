@@ -1290,6 +1290,7 @@ export class TradingTerminal {
   /** The bar the OHLC readout is currently showing; replayed into the export. */
   private legendBar: Bar | null = null
   private legendTime: number | null = null
+  private priceStale = false
   /**
    * Canvas primitives that are interaction affordances rather than chart
    * content. They are detached for the duration of a screenshot and re-attached
@@ -2190,6 +2191,13 @@ export class TradingTerminal {
     return null
   }
 
+  /** Whether this symbol's latest price is an old one; the library's own feed drops the flag. */
+  setPriceStale(stale: boolean): void {
+    if (stale === this.priceStale) return
+    this.priceStale = stale
+    this.setLegend(this.legendBar)
+  }
+
   private setLegend(bar: Bar | null) {
     this.legendBar = bar
     if (!this.sym) {
@@ -2271,6 +2279,7 @@ export class TradingTerminal {
       volumeHidden: !this.volumeOn,
       openInterest: this.chart?.statusLineOptions().openInterest,
       hasOpenInterest: this.chart?.hasOpenInterest,
+      stale: this.priceStale && bar?.time === this.shownBars.at(-1)?.time,
     })
     if (isProfileKind(this.ctype)) {
       runs.splice(2, 0, { text: CHART_TYPES[this.ctype].label, tone: 'meta' })

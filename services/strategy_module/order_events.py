@@ -365,35 +365,60 @@ def report_flip_outgoing_exit_rejected(
         )
 
 
-def report_pending_stop_exit_failed(
+def report_held_exit_ended(
     run_id: int,
     leg_id: Any,
     ended: str,
     broker_order_id: str | None = None,
+    reason: str | None = None,
 ) -> None:
-    """Record that a pending stop still owns a retryable held position."""
+    """Tell the owner that an exit the broker accepted died and the position is still held."""
     try:
         run = store.get_run(run_id)
-        if run is None or run.stopped_at is not None or run.stop_requested_reason is None:
+        if run is None or run.stopped_at is not None:
             return
         strategy = store.get_strategy_unscoped(run.strategy_id)
         if strategy is None:
             return
+        stopping = run.stop_requested_reason is not None
+        order = f" order {broker_order_id}" if broker_order_id else ""
+        because = f" ({reason.rstrip('.')})" if reason else ""
         store.record_event(
             run.strategy_id,
             strategy.user_id,
-            "run_stop_failed",
+            "run_stop_failed" if stopping else "leg_exit_rejected",
             (
-                f"Stop exit{f' order {broker_order_id}' if broker_order_id else ''} for leg "
-                f"{leg_id} was {ended}. The position remains open and managed, and the stop "
-                "is retryable."
+                f"{'Stop exit' if stopping else 'Exit'}{order} for leg {leg_id} was "
+                f"{ended}{because}. The position remains open and managed, and "
+                f"{'the stop' if stopping else 'the exit'} is retryable."
             ),
             run_id=run_id,
             leg_id=leg_id,
             severity="critical",
         )
     except Exception:
-        logger.exception("Could not record a pending-stop exit failure for run %s", run_id)
+        logger.exception("Could not record a dead exit for run %s", run_id)
+
+
+def _report_dead_entry(run_id: int, leg_id: Any, ended: str, symbol: str, reason: str | None) -> None:
+    """Tell the owner that an accepted entry died with nothing filled."""
+    try:
+        run = store.get_run(run_id)
+        strategy = store.get_strategy_unscoped(run.strategy_id) if run is not None else None
+        if strategy is None:
+            return
+        because = f" ({reason.rstrip('.')})" if reason else ""
+        store.record_event(
+            run.strategy_id,
+            strategy.user_id,
+            "leg_entry_rejected",
+            f"Entry on leg {leg_id} {symbol} was {ended} by the broker with nothing filled{because}.",
+            run_id=run_id,
+            leg_id=leg_id,
+            severity="critical",
+        )
+    except Exception:
+        logger.exception("Could not record a dead entry for run %s", run_id)
 
 
 def _report_unpriced_fill(
@@ -836,6 +861,8 @@ def _apply_frame(order_id: str, row: Any, event: Any) -> None:
                     if owns_entry and leg.get("entry_status") != "complete":
                         leg["entry_status"] = ended
                         leg["status"] = "rejected"
+                if owns_entry:
+                    _report_dead_entry(run_id, leg_id, ended, order_symbol, rejection)
                 engine.reconcile_pending_stop(run_id)
             elif not is_entry:
                 if not should_apply:
@@ -864,13 +891,11 @@ def _apply_frame(order_id: str, row: Any, event: Any) -> None:
                         ended,
                         broker_order_id,
                     )
-                if owner_still_held:
-                    report_pending_stop_exit_failed(
-                        run_id,
-                        leg_id,
-                        ended,
-                        broker_order_id,
-                    )
+                # An outgoing flip side was reported above unless a stop is pending.
+                if owner_still_held and (
+                    exit_owner != "superseded" or store.get_run(run_id).stop_requested_reason
+                ):
+                    report_held_exit_ended(run_id, leg_id, ended, broker_order_id, rejection)
                 if (
                     fold.cumulative_filled_qty <= 0
                     and exit_owner is None
