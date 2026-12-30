@@ -285,7 +285,11 @@ def _settle_cancelled(
     ok, trades = engine.order_dispatch.fetch_tradebook(mode, api_key, binding)
     if not ok:
         return _refuse("Could not check the broker's trade book. Try again")
-    traded = sum(float(t["quantity"]) for t in trades["data"] if str(t.get("orderid")) == order_id)
+    mine = [t["quantity"] for t in trades["data"] if str(t.get("orderid")) == order_id]
+    # A null quantity is a fill of unknown size (Paytm): the owner states it, but never as nothing.
+    if None in mine and filled == 0:
+        return _refuse("The broker's trade book shows part of this order traded")
+    traded = sum(float(q) for q in mine if q is not None)
     if filled < traded:
         return _refuse(f"The broker's trade book shows {int(traded)} of this order traded")
 
