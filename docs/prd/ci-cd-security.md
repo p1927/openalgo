@@ -113,14 +113,14 @@ It reads `frontend/package-lock.json` only and installs nothing. Dev packages ar
   rev: v1.5.0
   hooks:
     - id: detect-secrets
-      args: ['--baseline', '.secrets.baseline']
+      args: ['--no-verify', '--baseline', '.secrets.baseline']
       exclude: package-lock\.json|uv\.lock
 ```
 
 **Generating Baseline:**
 ```bash
 # Initial baseline generation
-uv run detect-secrets scan --exclude-files 'package-lock\.json|uv\.lock' > .secrets.baseline
+uv run detect-secrets scan --no-verify --exclude-files 'package-lock\.json|uv\.lock' > .secrets.baseline
 
 # After reviewing false positives, audit and mark:
 uv run detect-secrets audit .secrets.baseline

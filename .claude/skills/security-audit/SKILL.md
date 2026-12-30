@@ -99,9 +99,16 @@ of noisy.
 **detect-secrets candidates.** High false-positive rate on this repo. The
 repository commits `.secrets.baseline` (the pre-commit hook reads it too), and
 the audit reports only candidates absent from it. Add a false positive with
-`detect-secrets scan --baseline .secrets.baseline`, label it with
+`detect-secrets scan --no-verify --baseline .secrets.baseline`, label it with
 `detect-secrets audit .secrets.baseline`, and commit the file; a candidate
-labelled as a real secret stays reported until it is removed and rotated.
+labelled as a real secret stays reported until it is removed and rotated. A new
+fake token in a test can instead carry `pragma: allowlist secret` on its line.
+
+**Never verify.** Without `--no-verify`, detect-secrets sends each candidate to
+the service that issued it (it posts to a found Slack webhook and calls Telegram
+`getMe` with a found bot token) and hides the ones that service rejects. A
+baseline that lists the verification filter makes `detect-secrets audit` do the
+same, so keep that filter out of `.secrets.baseline`.
 
 **Credentials in browser storage.** The check resolves a `setItem` key through
 the named constant it is usually passed as, reads the stored value too, and

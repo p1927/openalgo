@@ -5,11 +5,14 @@ the operator's .env, databases or a live app.
 """
 
 import json
+import re
 import secrets
 from pathlib import Path
 from types import ModuleType
+from urllib.parse import urlsplit
 
 import pytest
+import yaml
 
 from utils.env_check import COMPROMISED_APP_KEYS, PLACEHOLDER_APP_KEY, PLACEHOLDER_FERNET_SALT
 
@@ -216,3 +219,94 @@ def test_a_credential_stored_under_a_named_key_is_reported(
         (row[2].replace("\\", "/"), row[3]) for row in rows if "browser storage" in row[1]
     )
     assert stored == [("frontend/src/session.ts", 3), ("frontend/src/stores/authStore.ts", 3)]
+
+
+# detect-secrets verifies what it finds unless told not to: its Slack plugin posts to a found
+# webhook URL, its Telegram plugin calls getMe with a found bot token.
+ROOT = SKILL.parents[2]
+
+
+def _hosts_reached_by_a_scan(
+    flags: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> list[str]:
+    """The hosts detect-secrets calls when it scans a file holding made-up tokens with ``flags``.
+
+    Every request is recorded and refused, so nothing leaves the machine.
+    """
+    import requests
+    from detect_secrets import pre_commit_hook
+    from detect_secrets.settings import cache_bust
+
+    reached: list[str] = []
+
+    def refuse(
+        self: requests.Session, method: str, url: str, *args: object, **kwargs: object
+    ) -> None:
+        reached.append(urlsplit(url).hostname or "")
+        raise requests.exceptions.ConnectionError("refused by the test")
+
+    monkeypatch.setattr(requests.sessions.Session, "request", refuse)
+    webhook = "/".join(
+        ["https://hooks.slack.com/services", "T" + "0" * 8, "B" + "1" * 8, "aB3" * 8]
+    )
+    bot = "123456789:" + "Ab1_" * 8 + "Abc"
+    _write(tmp_path, "fixture.py", f'hook = "{webhook}"\nbot = "{bot}"\n')
+    monkeypatch.chdir(tmp_path)
+
+    cache_bust()
+    try:
+        # The hook entry point scans in this process, so the recorder sees every call.
+        assert pre_commit_hook.main([*flags, "fixture.py"]) == 1, "the tokens were not found"
+    finally:
+        cache_bust()
+    return reached
+
+
+def test_the_audit_scan_sends_no_candidate_anywhere(
+    audit: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    commands: list[list[str]] = []
+
+    def record(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        commands.append(cmd)
+        return 0, '{"results": {}}', ""
+
+    monkeypatch.setattr(audit, "run", record)
+    audit.check_detect_secrets()
+    flags = commands[0][commands[0].index("scan") + 1 :]
+    # The baseline holds a hash per triaged candidate; scanned, each one is a candidate itself.
+    assert re.search(flags[flags.index("--exclude-files") + 1], ".secrets.baseline")
+
+    assert _hosts_reached_by_a_scan(flags, monkeypatch, tmp_path) == []
+
+
+def test_the_pre_commit_hook_sends_no_candidate_anywhere(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    (hook,) = [h for repo in config["repos"] for h in repo["hooks"] if h["id"] == "detect-secrets"]
+    _write(tmp_path, ".secrets.baseline", (ROOT / ".secrets.baseline").read_text(encoding="utf-8"))
+    monkeypatch.setattr(
+        "detect_secrets.pre_commit_hook.raise_exception_if_baseline_file_is_unstaged",
+        lambda f: None,
+    )
+
+    assert _hosts_reached_by_a_scan(hook["args"], monkeypatch, tmp_path) == []
+
+
+def test_auditing_the_baseline_sends_no_candidate_anywhere() -> None:
+    # `detect-secrets audit` takes no flag: it verifies whenever the baseline lists the filter.
+    baseline = json.loads((ROOT / ".secrets.baseline").read_text(encoding="utf-8"))
+
+    assert not [f for f in baseline["filters_used"] if "verification" in f["path"]]
+
+
+@pytest.mark.parametrize(
+    "document", [".claude/skills/security-audit/SKILL.md", "docs/prd/ci-cd-security.md"]
+)
+def test_documented_scan_commands_do_not_verify(document: str) -> None:
+    lines = (ROOT / document).read_text(encoding="utf-8").splitlines()
+
+    assert [
+        line for line in lines if "detect-secrets scan" in line and "--no-verify" not in line
+    ] == []

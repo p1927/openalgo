@@ -216,9 +216,12 @@ def check_secrets_not_committed():
 
 
 def check_detect_secrets():
+    # --no-verify: verification hands each candidate to its issuer (a POST to a found Slack
+    # webhook, getMe with a found Telegram token) and drops the ones the issuer rejects.
+    # The baseline holds a hash per triaged candidate; scanned, each one is a candidate itself.
     rc, out, err = run([
-        "uv", "run", "--group", "dev", "detect-secrets", "scan", "--exclude-files",
-        r"(\.venv|frontend/(node_modules|dist)|tmp/|db/|log/|uv\.lock|package-lock\.json)",
+        "uv", "run", "--group", "dev", "detect-secrets", "scan", "--no-verify", "--exclude-files",
+        r"(\.venv|frontend/(node_modules|dist)|tmp/|db/|log/|uv\.lock|package-lock\.json|\.secrets\.baseline)",
     ])
     if rc < 0:
         add("Secrets: detect-secrets scan", "HIGH", "ERROR", f"could not run ({err})",
@@ -241,7 +244,7 @@ def check_detect_secrets():
             f"{total} candidates across {len(results)} files not in .secrets.baseline",
             "Triage each. Real leak -> rotate AND purge from git history; "
             "false positive -> add it to .secrets.baseline with "
-            "detect-secrets scan --baseline .secrets.baseline, then audit it",
+            "detect-secrets scan --no-verify --baseline .secrets.baseline, then audit it",
             "; ".join(f"{f} ({len(v)})" for f, v in list(results.items())[:6]))
     else:
         add("Secrets: no plaintext secrets in tree", "HIGH", "PASS",
