@@ -186,7 +186,7 @@ class TestRolloverClock:
 
 class TestStandInWindows:
     @staticmethod
-    def _starved(monkeypatch, answers):
+    def _starved(monkeypatch, module_sleep, answers):
         """A stand-in whose every answer takes 2 s of a 1 s window."""
         from evals.cache import proxy_standin
 
@@ -196,22 +196,23 @@ class TestStandInWindows:
             now[0] += 2.0
             return answers.pop(0) if answers else []
 
+        # module_sleep first: it gives the module its own `time`, so both fakes stay inside it.
+        module_sleep(proxy_standin, lambda _seconds: None)
         monkeypatch.setattr(proxy_standin.time, "monotonic", lambda: now[0])
-        monkeypatch.setattr(proxy_standin.time, "sleep", lambda _seconds: None)
         standin = proxy_standin.StandIn(Path("."))
         monkeypatch.setattr(standin, "ask", ask)
         return standin
 
-    def test_a_delivery_a_starved_stand_in_reports_late_is_not_lost(self, monkeypatch):
-        standin = self._starved(monkeypatch, [[], [], ["topic"]])
+    def test_a_delivery_a_starved_stand_in_reports_late_is_not_lost(self, monkeypatch, module_sleep):
+        standin = self._starved(monkeypatch, module_sleep, [[], [], ["topic"]])
 
         assert standin.heard_within(1.0) == ["topic"]
 
-    def test_a_delivery_that_never_comes_still_ends_the_window(self, monkeypatch):
+    def test_a_delivery_that_never_comes_still_ends_the_window(self, monkeypatch, module_sleep):
         from evals.cache.proxy_standin import MIN_POLLS
 
         answers = [[]] * 100
-        standin = self._starved(monkeypatch, answers)
+        standin = self._starved(monkeypatch, module_sleep, answers)
 
         assert standin.heard_within(1.0) == []
         assert len(answers) == 100 - MIN_POLLS
