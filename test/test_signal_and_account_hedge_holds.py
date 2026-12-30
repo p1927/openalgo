@@ -323,7 +323,7 @@ def test_a_whole_run_stop_is_not_held_by_the_account_and_buys_back_first(broker,
 
 @pytest.mark.parametrize("side", ["long", "short"])
 def test_an_exit_after_a_hand_close_sends_nothing(broker, side):
-    """Trade D768: the Positions page closed it, so the exit would open the opposite position."""
+    """Trade D771: the Positions page closed it, so the exit would open the opposite position."""
     broker.fill_at_once = True
     sid = _make()
     leg_id, symbol = (1, LONG) if side == "long" else (2, SHORT)
