@@ -118,7 +118,7 @@ from services.openscript_run_config import (
     run_mode_of,
 )
 from services.openscript_running import all_running, mark_running, mark_stopped
-from services.unprotected_alert import strategy_died
+from services.unprotected_alert import close_failed, scan_log, strategy_died
 from utils import runtime
 from utils.logging import get_logger
 from utils.shutdown import register_shutdown_hook
@@ -521,9 +521,15 @@ def _forget_finished_locked() -> list[str]:
         if over:
             del RUNNING_RUNS[run_id]
             finished.append(run_id)
+            # Fork (Trade D989): its last lines may say an exit never reached the server.
+            scan_log(
+                held.get("user_id"), str(held.get("script") or run_id), held.get("log_file") or ""
+            )
             # Fork (Trade D981, scripts): a stop pops its run first, so this one ended by itself.
             # An adopted run leaves no exit code, so that counts as a failure.
-            code = None if isinstance(process, Adopted) else getattr(process, "poll", lambda: None)()
+            code = (
+                None if isinstance(process, Adopted) else getattr(process, "poll", lambda: None)()
+            )
             if code != 0:
                 strategy_died(
                     held.get("user_id"),
@@ -940,6 +946,9 @@ def _spawn_claimed(
     return True, f"{script} started at {started.strftime('%H:%M:%S IST')}"
 
 
+_NOT_A_FAILED_CLOSE = frozenset({"That run is not running", "That run is already stopping"})
+
+
 def stop_run(script_or_run_id: str, forget: bool = True, close: bool = False) -> tuple[bool, str]:
     """End one run and reap its process.
 
@@ -1001,7 +1010,17 @@ def stop_run(script_or_run_id: str, forget: bool = True, close: bool = False) ->
                 return False, CLOSING_MESSAGE
             CLOSING_RUNS.add(run_id)
         try:
-            return _stop_run_claimed(run_id, forget, close)
+            held = RUNNING_RUNS.get(run_id) or {}
+            stopped, why = _stop_run_claimed(run_id, forget, close)
+            # Fork (Trade D989): the page shows why, and may not be open.
+            if not stopped and held and why not in _NOT_A_FAILED_CLOSE:
+                close_failed(
+                    held.get("user_id"),
+                    str(held.get("script") or run_id),
+                    why,
+                    str(held.get("log_file") or ""),
+                )
+            return stopped, why
         finally:
             with PROCESS_LOCK:
                 CLOSING_RUNS.discard(run_id)
@@ -1254,6 +1273,12 @@ def running_runs() -> list[dict]:
     with PROCESS_LOCK:
         _forget_finished_locked()
         return [_status_locked(run_id, held) for run_id, held in RUNNING_RUNS.items()]
+
+
+def scan_run_logs() -> None:
+    """Read the running runs' logs for a request that never reached the server (Trade D989)."""
+    for run_id, held in list(RUNNING_RUNS.items()):
+        scan_log(held.get("user_id"), str(held.get("script") or run_id), held.get("log_file") or "")
 
 
 def reap_finished_runs() -> list[str]:

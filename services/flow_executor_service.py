@@ -50,6 +50,7 @@ from services.flow_queued_legs import (
     queue_later_entries,
 )
 from services.risk.models import is_price
+from services.unprotected_alert import judge_cancel
 from utils import real_threading as _real_threading
 from utils.constants import (
     CRYPTO_EXCHANGES,
@@ -1754,7 +1755,17 @@ class NodeExecutor:
         self.log(
             f"Cancel result: {result}", "info" if result.get("status") == "success" else "error"
         )
+        self._tell_failed_cancel("cancelorder", result, orderid=order_id)
         return result
+
+    def _tell_failed_cancel(self, path: str, result: dict, **asked) -> None:
+        """Trade D989: a cancel that failed may leave an order resting; the log is not enough."""
+        body = {
+            "apikey": getattr(self.client, "api_key", None),
+            "strategy": "A Flow workflow",
+            **asked,
+        }
+        judge_cancel(path, body, result, result.get("code"))
 
     def execute_cancel_all_orders(self, node_data: dict) -> dict:
         """Execute Cancel All Orders node"""
@@ -1763,6 +1774,7 @@ class NodeExecutor:
         self.log(
             f"Cancel all result: {result}", "info" if result.get("status") == "success" else "error"
         )
+        self._tell_failed_cancel("cancelallorder", result)
         # Every other action node stores its result. Without this an
         # outputVariable set on this node stayed undefined, and the downstream
         # {{...}} that read it resolved to its own literal text.

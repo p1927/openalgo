@@ -46,7 +46,7 @@ from database.market_calendar_db import (
     get_market_hours_status,
     is_market_open,
 )
-from services.unprotected_alert import strategy_died
+from services.unprotected_alert import scan_log, strategy_died
 from utils import runtime, stream_registry
 from utils.constants import CRYPTO_EXCHANGES
 from utils.db_sessions import releases_scoped_sessions
@@ -295,12 +295,23 @@ def _run_market_hours_enforcer():
     market_hours_enforcer()
 
 
+def _scan_strategy_logs():
+    """Trade D989: today's newest log of each strategy, running or just ended."""
+    today = get_ist_time().strftime("%Y%m%d")
+    for strategy_id, config in snapshot_strategy_configs():
+        logs = sorted(LOGS_DIR.glob(f"{strategy_id}_{today}_*.log"))
+        for log_file in logs[-2:]:
+            scan_log(config.get("user_id"), str(config.get("name") or strategy_id), log_file)
+
+
 @releases_scoped_sessions
 def _run_dead_process_reaper():
     cleanup_dead_processes()
+    _scan_strategy_logs()
     # Fork (Trade D981, scripts): an OpenScript run that died is otherwise noticed only when asked about.
-    from services.openscript_runner_service import reap_finished_runs
+    from services.openscript_runner_service import reap_finished_runs, scan_run_logs
 
+    scan_run_logs()
     reap_finished_runs()
 
 

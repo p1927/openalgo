@@ -84,7 +84,7 @@ def signals(df):
 
 
 # =============================================================================
-# openalgo-strategy-kit 1.0.4 BEGIN
+# openalgo-strategy-kit 1.0.5 BEGIN
 #
 # The engine that runs the settings and signals above. Every strategy the
 # python-strategy skill builds carries this same block, so change the strategy
@@ -114,7 +114,7 @@ import numpy as np  # noqa: F811 (a strategy may import it above too)
 import pandas as pd  # noqa: F811 (a strategy may import it above too)
 from openalgo import api as _OpenAlgoClient
 
-KIT_VERSION = "1.0.4"
+KIT_VERSION = "1.0.5"
 IST = ZoneInfo("Asia/Kolkata")
 SIGNAL_COLUMNS = ("long_entry", "long_exit", "short_entry", "short_exit")
 log = logging.getLogger("strategy")
@@ -655,6 +655,21 @@ def lost(reply, symbol):
     return True
 
 
+def unsent(reply, symbol, why_):
+    """OpenAlgo reads this line from the log and tells the trader, once it can: an exit it
+    never answered is in no order book of its own."""
+    if not isinstance(reply, dict):
+        return
+    gateway = reply.get("error_type") == "http_error" and reply.get("code") in (502, 503, 504)
+    if gateway or reply.get("error_type") in ("connection_error", "timeout_error", "unknown_error"):
+        log.error(
+            "NEEDS-YOU[exit-unsent] %s: the %s order got no answer from OpenAlgo (%s).",
+            symbol,
+            why_,
+            why(reply),
+        )
+
+
 def unfinished(client, name, key):
     """The earlier order for this symbol, while the broker has not said it is over."""
     order_id = UNFINISHED.get(key)
@@ -743,6 +758,7 @@ def flatten(client, name, symbol, exchange, product, why_, held_side="BUY", wait
         quantity=0,
         position_size=0,
     )
+    unsent(reply, symbol, why_)
     if lost(reply, symbol):
         return Fill("unknown")
     if not ok(reply):
@@ -1312,6 +1328,6 @@ def main():
         raise SystemExit(1) from None
 
 
-# openalgo-strategy-kit 1.0.4 END
+# openalgo-strategy-kit 1.0.5 END
 if __name__ == "__main__":
     main()

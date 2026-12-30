@@ -761,6 +761,19 @@ def wall_clock_ms() -> int:
     return int(time.time() * 1000)
 
 
+def _say_unsent(answered, symbol: str) -> None:
+    """Trade D989: the parent reads this line and tells the trader an exit got no answer."""
+    if not isinstance(answered, dict):
+        return
+    # No error_type and no code is our own report of a call that raised.
+    raised = answered.get("outcome_unknown") and not {"code", "error_type"} & answered.keys()
+    if raised or answered.get("error_type") in ("connection_error", "timeout_error", "unknown_error"):
+        say(
+            f"NEEDS-YOU[exit-unsent] {symbol}: an order while holding got no answer from "
+            f"OpenAlgo ({answered.get('message')})."
+        )
+
+
 def _sandbox_only(destination: str | None) -> dict:
     """What an order against a Sandbox position carries: the platform then refuses it in Live
     mode, so a switch made after the destination was read cannot send it to the broker."""
@@ -2650,6 +2663,9 @@ class Session:
             )
         except Exception as unreachable:  # noqa: BLE001 - the outcome is not known
             answered = {"status": "error", "message": str(unreachable), "outcome_unknown": True}
+
+        if held_before:
+            _say_unsent(answered, self.options.symbol)
 
         if may_be_placed(answered):
             reason = answered.get("message") if isinstance(answered, dict) else answered
