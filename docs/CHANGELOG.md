@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Sandbox: a strategy run ends the legs expiry settled
+
+- **A Sandbox strategy run no longer stays open on a contract that expired**:
+  settlement ends the leg at the settlement price, with no order.
+
 ### Closing one holding OpenAlgo cannot close
 
 - **A close of one position that finds nothing, while positions show it open,
