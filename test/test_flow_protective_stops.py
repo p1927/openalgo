@@ -455,3 +455,80 @@ def test_a_shared_stop_that_places_every_leg_in_the_end_records_no_failure(monke
     )
     assert sent.count(("BUY", CE)) == sent.count(("BUY", FAR)) == 1
     assert message == ""
+
+
+_OPT = {
+    "priceType": "SL-M",
+    "triggerPrice": 150,
+    "underlying": "NIFTY",
+    "expiryDate": "30DEC30",
+    "offset": "ATM",
+    "optionType": "CE",
+    "action": "BUY",
+}
+
+
+def _option_stops(symbol):
+    """The smart and option node shapes of one stop on ``symbol`` (options resolve to it)."""
+    return {
+        "smart": {"type": "smartOrder", "data": {**LEG, **SL, "symbol": symbol, "action": "BUY"}},
+        "options": {"type": "optionsOrder", "data": {**_OPT, "quantity": 2}},
+        "multi": {
+            "type": "optionsMultiOrder",
+            "data": {
+                "strategy": "custom",
+                "underlying": "NIFTY",
+                "expiryDate": "30DEC30",
+                "legs": [{**_OPT, "quantity": 2}],
+            },
+        },
+    }
+
+
+def _resolves_to(monkeypatch, symbol):
+    monkeypatch.setattr(flow.NodeExecutor, "_resolve_lot_size", lambda *a: 65)
+    for module in ("option_symbol_service", "options_multiorder_service"):
+        monkeypatch.setattr(
+            f"services.{module}.get_option_symbol",
+            lambda **k: (True, {"status": "success", "symbol": symbol, "exchange": "NFO"}, 200),
+        )
+
+
+@pytest.mark.parametrize("shape", ["smart", "options", "multi"])
+def test_a_smart_or_option_stop_behind_a_failed_node_runs_for_the_fill(monkeypatch, shape):
+    _resolves_to(monkeypatch, CE)
+    stops, message = _run(monkeypatch, 130, [{"id": "c", **_option_stops(CE)[shape]}])
+    assert stops == [("BUY", CE, 130, "SL-M")]
+    assert f"BUY stop placed for 130 {CE}" in message
+    assert "not run" not in message
+
+
+@pytest.mark.parametrize("shape", ["smart", "options", "multi"])
+@pytest.mark.parametrize(
+    "symbol, held", [(PE, None), (CE, [])], ids=["refused leg", "nothing open"]
+)
+def test_a_smart_or_option_stop_never_opens_a_position(monkeypatch, shape, symbol, held):
+    _resolves_to(monkeypatch, symbol)
+    later = [{"id": "c", **_option_stops(symbol)[shape]}]
+    stops, message = _run(monkeypatch, 130, later, positions=held)
+    assert stops == []
+    assert f"stop on {symbol} not sent" in message
+
+
+def test_an_option_stop_with_an_unknown_contract_is_not_sent(monkeypatch):
+    _resolves_to(monkeypatch, CE)
+    monkeypatch.setattr(
+        "services.option_symbol_service.get_option_symbol",
+        lambda **k: (False, {"status": "error", "message": "no quote"}, 500),
+    )
+    stops, message = _run(monkeypatch, 130, [{"id": "c", **_option_stops(CE)["options"]}])
+    assert stops == []
+    assert "contract is unknown (no quote)" in message
+
+
+def test_a_smart_stop_with_no_quantity_is_named_and_not_sent(monkeypatch):
+    node = {"id": "c", **_option_stops(CE)["smart"]}
+    node["data"] = {**node["data"], "quantity": 0, "positionSize": 130}
+    stops, message = _run(monkeypatch, 130, [node])
+    assert stops == []
+    assert f"BUY stop on {CE} not sent: it asks for no quantity" in message

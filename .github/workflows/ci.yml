@@ -437,6 +437,17 @@ jobs:
             test/test_multileg_hedge_guard.py \
             test/test_flow_partial_legs.py \
             test/test_flow_protective_stops.py \
+            test/test_flow_builder_skill.py \
+            test/test_flow_custom_legs.py \
+            test/test_flow_default_product.py \
+            test/test_flow_final_fix.py \
+            test/test_flow_lifecycle_guards.py \
+            test/test_flow_market_hours.py \
+            test/test_flow_mcx_options.py \
+            test/test_flow_qa_regressions.py \
+            test/test_flow_webhook_payload.py \
+            test/test_flow_webhook_rate_limit.py \
+            test/test_flow_workflow_validator.py \
             test/test_multileg_hedge_adversarial.py \
             test/test_signal_and_account_hedge_holds.py \
             test/test_tradebook_order_time.py \
