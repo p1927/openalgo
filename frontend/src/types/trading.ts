@@ -91,7 +91,8 @@ export interface Trade {
   symbol: string
   exchange: string
   action: 'BUY' | 'SELL'
-  quantity: number
+  /** null when the broker does not say how much of the order traded. */
+  quantity: number | null
   average_price: number
   /** null when the broker does not say how much of the order traded. */
   trade_value: number | null

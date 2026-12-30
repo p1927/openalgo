@@ -532,7 +532,7 @@ export default function TradeBook() {
                   </TableCell>
                   <TableCell className="text-right font-mono tabular-nums max-md:order-[7]">
                     <PhoneLabel>Qty</PhoneLabel>
-                    {trade.quantity}
+                    {trade.quantity ?? '—'}
                   </TableCell>
                   <TableCell className="text-right font-mono tabular-nums max-md:order-[8] max-md:ml-auto">
                     <PhoneLabel>Price</PhoneLabel>

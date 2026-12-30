@@ -446,6 +446,7 @@ jobs:
             test/test_noren_trade_book_fill.py \
             test/test_order_book_status_and_fill.py \
             test/test_order_update_unstated_fill.py \
+            test/test_unstated_fill_consumers.py \
             test/sandbox/test_expiry_reference_cache.py \
             test/sandbox/test_carried_expiry_day_margin.py \
             test/test_eval_gate_fork_fixes.py \
@@ -527,6 +528,7 @@ jobs:
             test/test_atomic_write.py \
             test/test_atomic_write_inplace_fallback.py \
             test/test_openscript_damaged_state.py \
+            test/test_empty_store_check.py \
             test/test_basket_require_analyze.py \
             test/test_bot_config_unread.py \
             test/test_broker_credentials.py \
