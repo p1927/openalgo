@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: an unexplained holding no longer proves a cancel filled nothing
+
+- **A cancel with no filled quantity and no trade is read as zero only when the
+  position book equals what the open runs hold**; a holding no run owns, or a
+  sibling run's, can no longer hide a fill and get the exit sent twice.
+
 ### Strategies: a failed scheduled start is on the Events tab
 
 - **A scheduled start that fails before a run exists** now writes why to the
