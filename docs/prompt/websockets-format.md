@@ -379,7 +379,9 @@ format (mapped from the broker's own symbology, e.g. `NHPC-EQ` → `NHPC`,
 MARKET/LIMIT/SL/SL-M, `product` CNC/NRML/MIS; `order_status` is lowercase
 `open` / `trigger pending` / `complete` / `rejected` / `cancelled` (plus broker extras such as
 `expired`); `rejection_reason` carries the broker's full RMS/OMS text when
-rejected; `mode` is `live` (broker) or `analyze` (sandbox).
+rejected; `mode` is `live` (broker) or `analyze` (sandbox). `filled_quantity` and
+`pending_quantity` are left out when the broker's message states none; a missing
+field means unknown, not 0.
 
 Sources: dedicated broker order feeds (Zerodha, Dhan, Fyers, Upstox,
 AliceBlue, Definedge, IndMoney, Angel One, Nubra, Arrow, IIFL Capital, Kotak),

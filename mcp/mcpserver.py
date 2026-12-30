@@ -1120,7 +1120,8 @@ def calculate_margin(positions: list[dict[str, Any]]) -> str:
         For Options: [{"symbol": "NIFTY25NOV2525500CE", "exchange": "NFO", "action": "BUY", "product": "NRML", "pricetype": "MARKET", "quantity": "75"}]
 
     Returns:
-        JSON with total_margin_required, span_margin, and exposure_margin
+        JSON with total_margin_required, span_margin, and exposure_margin (null where the broker gives no
+        breakdown). "estimate": true marks the paper simulator's rule of thumb, not an exchange or broker margin.
     """
     try:
         response = client.margin(positions=positions)

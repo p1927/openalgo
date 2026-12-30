@@ -48,7 +48,8 @@ def calculate_margin_api(positions, auth, api_key=None):
         else:
             skipped_count += 1
 
-    if not transformed_positions:
+    # a leg that could not be mapped is not left out: the rest is not the basket's margin
+    if not transformed_positions or len(transformed_positions) != len(positions):
         error_response = {
             "status": "error",
             "message": "No valid positions to calculate margin. Check if symbols are valid.",
@@ -108,10 +109,10 @@ def calculate_margin_api(positions, auth, api_key=None):
         if standardized_response.get("status") == "success":
             data = standardized_response.get("data", {})
             logger.info("")
-            logger.info(f"Total Margin Required:   Rs. {data.get('total_margin_required', 0):,.2f}")
-            logger.info(f"SPAN Margin:             Rs. {data.get('span_margin', 0):,.2f}")
-            logger.info(f"Exposure Margin:         Rs. {data.get('exposure_margin', 0):,.2f}")
-            logger.info(f"Spread Benefit:          Rs. {data.get('spread_benefit', 0):,.2f}")
+            logger.info(f"Total Margin Required:   Rs. {data.get('total_margin_required')}")
+            logger.info(f"SPAN Margin:             Rs. {data.get('span_margin')}")
+            logger.info(f"Exposure Margin:         Rs. {data.get('exposure_margin')}")
+            logger.info(f"Spread Benefit:          Rs. {data.get('spread_benefit')}")
         logger.info("=" * 80)
 
         return response, standardized_response

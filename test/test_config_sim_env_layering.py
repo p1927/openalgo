@@ -58,8 +58,15 @@ def test_openalgo_env_cannot_shadow_stale_sim_replay_speed(tmp_path, monkeypatch
 
     assert os.environ["NSE_REPLAY_SPEED"] == "2"
 
-    # And the canonical reader agrees -- no ValueError from the now-disallowed 60x.
-    from trade_integrations.stock_simulator.config import load_sim_config
+    # And the canonical reader agrees -- no ValueError from the now-disallowed 60x. Only where Trade
+    # is importable (a standalone OpenAlgo has no trade_integrations); its hub stays in the test dir.
+    try:
+        from trade_integrations.stock_simulator.config import load_sim_config
+    except ModuleNotFoundError as missing:
+        if missing.name != "trade_integrations":
+            raise
+        return
+    monkeypatch.setenv("TRADE_STACK_HUB_DIR", str(tmp_path / "hub"))
 
     assert load_sim_config().speed == 2.0
 

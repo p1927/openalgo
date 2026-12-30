@@ -8,6 +8,157 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Added: an order or a Flow run sent twice after a lost reply is placed once
+
+- The order API takes an optional `idempotency_key`; a repeat is answered with the first reply and places
+  nothing. See "Retrying an order safely" in the API docs. Without a key nothing changes.
+- The web order dialogs, baskets, scalping, the chart's Buy and Sell, and Flow's Run Now send one, and use it
+  again only when they got no clear answer, within five minutes and until the page is reloaded.
+- Existing installs: `upgrade/migrate_order_idempotency.py` (the app also creates the table at startup).
+
+### Fixed: a Flow stop with no clear answer is not sent a second time
+
+- When a stop order's reply is lost, or it waits for approval, a later stop of the same run goes out only for
+  what the entries hold beyond every stop the run already sent there; with no entry, none goes. The run log
+  says to check the order book.
+- A multi-leg options node whose whole reply is lost blocks only stops on the same side as its own.
+- A multi-leg or options stop keeps its split size, so a stop above the exchange freeze quantity is not
+  refused for going out as one order.
+
+### Fixed: an order update that states no filled quantity no longer says 0
+
+- `order_update` messages (WebSocket and Socket.IO) leave `filled_quantity`, and a `pending_quantity` that
+  depended on it, out when the broker's push or postback states none. Clients that read the field as
+  required must treat a missing one as unknown, not as nothing filled.
+- A cancel pushed without the figure is checked against the trade and position books before a strategy
+  run acts on it. A part-filled update of unknown size is no longer booked as the whole order.
+- A watch or routine on a cancelled order says nothing about its fill when the broker gave no figure.
+- An IIFL Capital trade message with no quantity is ignored.
+
+### Fixed: Strategy Builder, Portfolio and the agent payoff describe only what is still held
+
+- Positional Greeks leave closed legs out, and show "--" when a held leg has no Greek instead of a partial sum.
+- A held leg with no entry price hides max profit, max loss, breakevens and totals, and says why. An expired leg
+  that was not closed is named.
+- The P&L tab and Strategy Portfolio no longer count an unquoted leg as zero: the total says how many legs it leaves
+  out.
+- "Margin Req." shows "--" when a held leg cannot be sent to the broker's margin calculation, instead of the margin
+  of the other legs.
+- A leg closed at a price of 0 is charged as closed.
+- The agent's payoff of open positions draws the quantity held (not rounded to whole lots) and leaves off, and names,
+  a leg with no price.
+
+### Fixed: the weekly security scan can now fail
+
+- A high-severity bandit finding, a pip-audit advisory or an npm advisory fails the weekly run; all three still upload
+  their reports.
+- Bandit no longer scans `.venv`, `test`, `frontend` or `node_modules`: the old exclusions matched nothing.
+
+### Fixed: an entry or GTT whose broker reply was lost says it may have been placed
+
+- A GTT sent but never answered now says to check before placing it again, instead of "Failed to place GTT".
+- On Scalping such an entry is included in Positions and Close All, and if a stop or target was preset a notice says
+  that none was set.
+- A Sandbox GTT that triggers and has its order refused now reaches the "Needs you" channels, once a day, instead of
+  only the log.
+
+### Fixed: a refused Analyze-mode order or cancel now says why, and a failed Action Center load no longer reads as empty
+
+- On Scalping and the chart dock, an order, modify, cancel or close refused before it reaches the sandbox (a bad
+  value, a lapsed login, a server fault) shows the reason instead of nothing.
+- Action Center shows the failure, with no counts and no Approve All, when the orders cannot be read, and Refresh no
+  longer reports success.
+
+### Strategies: a run ended by a leg's stop or target says so
+
+- The run's stop reason is `leg_sl`, `leg_target`, `leg_trail` or `expiry` instead of `manual`.
+
+### Fixed: an expired broker session no longer reads as a price of zero or a sent order
+
+- Quotes, depth and history answered with nothing but zeros after the broker refused the token now say "log in again".
+- A Noren (Flattrade, Shoonya, Zebu, TradeSmart) order on a dead session is refused instead of reported as sent.
+- The book pages, Telegram, the reduce-only refusal, Flow price alerts and the PnL tracker show the failure and why.
+
+### Strategies: no exit is sent for a position closed by hand
+
+- A leg's stop, target, Close or Stop run checks the position book first. If the account no longer holds the
+  quantity, nothing is sent, so the exit cannot open a new position. Stop run or Close ends a leg the book lists at
+  zero with no order.
+
+### Added: remove credentials from error records stored earlier
+
+- `uv run upgrade/scrub_stored_credentials.py` counts stored error rows that still hold a token or API key, and
+  `--apply` masks them. It is not part of `migrate_all.py`; stop OpenAlgo and run it yourself.
+
+### Fixed: logging in to another account of the same broker no longer leaves stops silently dropped
+
+- While Live strategies, OpenScript runs, Python strategies or scalping protection run, a login to a different account
+  of the same broker is now refused, as a login to another broker already is. Stop them first, then switch.
+- Applies where the broker reports the account at login. Signing out keeps the last account for this check.
+
+### Fixed: a cancel or modify reply that cannot be read is no longer reported as done
+
+- Arrow, Alpaca, Sahi, Dhan, Dhan sandbox, Nubra and Angel count a cancel only when the reply confirms it. A gateway
+  page or an error body on a 200 now returns an error, so the order is treated as still resting.
+- Nubra and Sahi modify follow the same rule.
+
+### Strategies: an unexplained holding no longer proves a cancel filled nothing
+
+- **A cancel with no filled quantity and no trade is read as zero only when the
+  position book equals what the open runs hold**; a holding no run owns, or a
+  sibling run's, can no longer hide a fill and get the exit sent twice.
+
+### Scheduled runs: stops and one-time runs happen when set
+
+- **A one-time Flow runs at its chosen IST time**, not at midnight, and a time
+  that has passed is refused.
+- **A Python or OpenScript strategy whose scheduled stop did not run is stopped**,
+  and is not restarted after a restart of the server.
+- **A strategy waiting for master contracts is not started** after the trader
+  pressed Stop, or after its stop time.
+- **A Chartink square-off still runs when the scheduler wakes late** (up to five
+  minutes), and a square-off time already passed at restart is logged.
+- **The Flow editor shows "Only during market hours" off** for a schedule node
+  that the scheduler does not gate.
+
+### Strategies: a failed scheduled start is on the Events tab
+
+- **A scheduled start that fails before a run exists** now writes why to the
+  strategy's Events.
+
+### Strategies: a lost or withheld order is not called rejected
+
+- **The start warning tells lost replies and unsent legs apart from rejections**,
+  a signal entry with a lost reply says the order may be at the broker, and a
+  stop waiting on such an order says to Resolve it.
+
+### Strategies: settle a cancelled order by hand
+
+- **A too-high filled quantity is refused:** the position book must show what the strategies would
+  hold. If it shows more, settling needs you to say you hold the difference outside them.
+
+- **A cancelled order whose filled quantity the broker does not state** can now be
+  Resolved in the Orders tab: check the order in the broker's app and enter what
+  filled (0 to the order quantity). A figure the trade or position book
+  contradicts is refused. Nothing is sent by resolving.
+
+### Strategies: Close leg says what really happened
+
+- **Closing the last open leg no longer reports the run stopped** while another
+  order of the run is still unconfirmed.
+- **A close whose broker reply was lost says the order may be at the broker**,
+  not that the exit was refused.
+
+### Strategies: square-off on every trading day
+
+- **An intraday strategy is squared off on every weekday**, whatever days the
+  scheduler starts it on.
+
+### Strategies: a breached stop no longer repeats on every tick
+
+- **A stop or target that stays breached is retried at once, then after 1, 2, 4
+  seconds up to a minute**, and written to Events once per episode.
+
 ### Basket, split and options multi-order
 
 - **A sliced buy-back must be filled in every slice before a sell goes out.** The

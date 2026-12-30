@@ -5,10 +5,9 @@ from broker.indmoney.api.rate_limiter import rate_limited_request
 from broker.indmoney.mapping.margin_data import parse_margin_response, transform_margin_positions
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
+from utils.margin_amounts import known_sum
 
 logger = get_logger(__name__)
-
-
 
 
 def calculate_margin_api(positions, auth):
@@ -30,7 +29,7 @@ def calculate_margin_api(positions, auth):
     # Transform positions to IndMoney format
     transformed_positions = transform_margin_positions(positions)
 
-    if not transformed_positions:
+    if len(transformed_positions) != len(positions):
         error_response = {
             "status": "error",
             "message": "No valid positions to calculate margin. Check if symbols are valid.",
@@ -55,7 +54,7 @@ def calculate_margin_api(positions, auth):
 
     # IndMoney API processes single orders, so we need to calculate margin for each position
     # and aggregate the results
-    aggregated_margin = {"total_margin_required": 0, "span_margin": 0, "exposure_margin": 0}
+    priced_legs = []
 
     failed_positions = []
     successful_count = 0
@@ -94,10 +93,7 @@ def calculate_margin_api(positions, auth):
             if standardized_response.get("status") == "success":
                 data = standardized_response.get("data", {})
 
-                # Aggregate only the three essential margin components
-                aggregated_margin["total_margin_required"] += data.get("total_margin_required", 0)
-                aggregated_margin["span_margin"] += data.get("span_margin", 0)
-                aggregated_margin["exposure_margin"] += data.get("exposure_margin", 0)
+                priced_legs.append(data)
 
                 successful_count += 1
             else:
@@ -112,10 +108,11 @@ def calculate_margin_api(positions, auth):
             continue
 
     # Prepare final response
-    if successful_count == 0:
+    # The legs that did answer are not the basket's margin.
+    if successful_count != len(transformed_positions):
         error_response = {
             "status": "error",
-            "message": f"Failed to calculate margin for all positions. Failed: {', '.join(failed_positions)}",
+            "message": f"No margin: IndMoney did not price: {', '.join(map(str, failed_positions))}",
         }
 
         class MockResponse:
@@ -125,7 +122,13 @@ def calculate_margin_api(positions, auth):
         return MockResponse(), error_response
 
     # Create success response matching OpenAlgo standard format
-    final_response = {"status": "success", "data": aggregated_margin}
+    data = {
+        key: known_sum(leg.get(key) for leg in priced_legs)
+        for key in ("total_margin_required", "span_margin", "exposure_margin")
+    }
+    if len(priced_legs) > 1:
+        data["margin_note"] = "Sum of single-order margins: no hedge benefit, so it errs high"
+    final_response = {"status": "success", "data": data}
 
     # Create a mock response object for successful aggregation
     class MockResponse:

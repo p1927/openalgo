@@ -3,6 +3,7 @@ from typing import Any
 
 from database.auth_db import get_auth_token_broker
 from services.broker_busy import BrokerBusyError, broker_busy_result
+from utils.broker_session_refused import guard_book_read
 from utils.logging import get_logger
 from utils.position_read import says_no_positions
 from utils.sandbox_routing import has_own_paper_venue
@@ -68,6 +69,7 @@ def import_broker_module(broker_name: str) -> dict[str, Any] | None:
         return None
 
 
+@guard_book_read("trade book")
 def get_tradebook_with_auth(
     auth_token: str, broker: str, original_data: dict[str, Any] = None
 ) -> tuple[bool, dict[str, Any], int]:

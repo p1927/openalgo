@@ -28,6 +28,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from math import isfinite
 
+from sandbox.charges import SEGMENTS_BY_KEY
+from utils.logging import get_logger
+
+logger = get_logger(__name__)
+
 _CHARGE_BASES = frozenset({"turnover", "buy", "sell", "order"})
 
 
@@ -154,6 +159,18 @@ class CostSchedule:
         return replace(self, charges=tuple(updated))
 
 
+def _exchange_txn_rate(exchange: str) -> float:
+    """The venue's cash transaction rate today, from Trade's dated presets; the published
+    schedule of sandbox/charges.py on a standalone install."""
+    try:
+        from broker.stock_simulator.api._trade_path import trade_dated_rates
+
+        return trade_dated_rates("nse_equity", exchange=exchange, symbol="")["exchange_rate"]
+    except Exception:
+        logger.warning("No dated exchange rate; charging the current schedule", exc_info=True)
+        return float(SEGMENTS_BY_KEY["equity_delivery"].exchange_txn[exchange]) / 100
+
+
 def india_delivery(exchange: str = "NSE") -> CostSchedule:
     """
     NSE/BSE cash delivery.
@@ -161,7 +178,7 @@ def india_delivery(exchange: str = "NSE") -> CostSchedule:
     Every rate is the published statutory schedule; the exchange transaction
     fee is the only line that differs between the two venues.
     """
-    txn = 0.0000375 if exchange.upper() == "BSE" else 0.0000307
+    txn = _exchange_txn_rate(exchange.upper())
     return CostSchedule(
         name=f"India delivery ({exchange.upper()})",
         currency="INR",
@@ -180,7 +197,7 @@ def india_delivery(exchange: str = "NSE") -> CostSchedule:
             Charge(
                 key="exchange_txn", label="Exchange txn charge", basis="turnover",
                 rate=txn, taxed=True,
-                note="NSE 0.00307%, BSE 0.00375% of turnover",
+                note=f"{exchange.upper()} {round(txn * 100, 6)}% of turnover",
             ),
             Charge(
                 key="sebi", label="SEBI charges", basis="turnover",

@@ -1,4 +1,4 @@
-"""Order-book and position-book fields shared by the Symphony XTS plugins.
+"""Order-book, trade-book and position-book fields shared by the Symphony XTS plugins.
 
 compositedge, fivepaisaxts, ibulls, iifl, jainamxts, rmoney and wisdom all map
 the same XTS interactive answers (https://symphonyfintech.com/xts-trading-front-end-api-v2/),
@@ -14,7 +14,7 @@ and each had the same three defects, fixed here once:
 import math
 from decimal import Decimal, InvalidOperation
 
-from utils.position_read import broker_display_name
+from utils.position_read import broker_display_name, says_no_positions
 
 
 def exact_order_id(value):
@@ -77,9 +77,25 @@ def traded_average_price(position, net_quantity):
     return 0.0
 
 
+def trade_fill(trade):
+    """The quantity and price of one XTS trade-book row.
+
+    Each row is one fill: XTS states it in LastTradedQuantity and
+    LastTradedPrice. OrderQuantity is the whole order, so a part-filled order
+    counted it on every fill. A row without the fill fields keeps the
+    order-level ones.
+    """
+    quantity, price = trade.get("LastTradedQuantity"), trade.get("LastTradedPrice")
+    if quantity in (None, "") or price in (None, ""):
+        quantity, price = trade.get("OrderQuantity"), trade.get("OrderAverageTradedPrice")
+    return int(float(quantity or 0)), float(price or 0.0)
+
+
 def require_success(data, broker, book):
     """Raise for any answer XTS does not mark a success: it is not an empty book."""
     if isinstance(data, dict) and data.get("type") == "success":
+        return
+    if says_no_positions(data, ("description",), orders=True):
         return
     reason = data.get("description") if isinstance(data, dict) else None
     raise ValueError(

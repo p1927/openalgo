@@ -21,7 +21,7 @@ import {
 } from '@/components/scalping/ScalpParts'
 import { SetSLDialog } from '@/components/scalping/SetSLDialog'
 import { CONTROL_H, DIVIDER, MICRO, OFF, RULE, TRIGGER_H } from '@/components/scalping/scalpLook'
-import { apiErrorMessage } from '@/components/trading/dock/orderActions'
+import { apiErrorMessage, shownBySandbox } from '@/components/trading/dock/orderActions'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -38,7 +38,9 @@ import { useOrderEventRefresh } from '@/hooks/useOrderEventRefresh'
 import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { findLegSL, type SLState, slKey, useTrailingSL } from '@/hooks/useTrailingSL'
 import { useUnderWay } from '@/hooks/useUnderWay'
+import { unsetStopNotice } from '@/lib/basketExecution'
 import { PHONE_QUERY, XL_UP_QUERY } from '@/lib/breakpoints'
+import { MISSING } from '@/lib/classes'
 import { clearStopNotice } from '@/lib/orderNotice'
 import { priceDecimals } from '@/lib/scalpingPrice'
 import { buildPositionRows, readPositions } from '@/lib/scalpingRows'
@@ -671,7 +673,11 @@ export default function Scalping() {
   )
   // Summary reflects the displayed rows (scalping book), not raw account totals.
   const netQty = positionRows.reduce((a, r) => a + r.netQty, 0)
-  const mtm = positionRows.reduce((a, r) => a + r.totalPnl, 0)
+  // null when any leg's P&L is unknown: a part sum would read as the day's total
+  const mtm = positionRows.reduce<number | null>(
+    (a, r) => (a === null || r.totalPnl === null ? null : a + r.totalPnl),
+    0
+  )
 
   // Set-SL dialog targets one (symbol, exchange, product) leg at a time. The
   // product is carried on the target so a per-row SL edits the correct MIS/NRML SL.
@@ -812,8 +818,8 @@ export default function Scalping() {
       // Order placement notifications (success AND broker/sandbox rejection) are
       // shown ONCE by the global SocketProvider — order_event in live mode,
       // analyzer_update in analyzer mode. We don't toast success here (latency is
-      // in the header). We only toast an error in LIVE mode, where the backend
-      // emits no socket event on failure, or on a transport error (no response).
+      // in the header). We toast every failure the sandbox did not answer
+      // (shownBySandbox): live mode, a transport error, or a refusal before it.
       // The live LTP from the WS feed — sent so the sandbox engine can price the fill
       // without its own (slow, retry-prone) per-order quote fetch. Ignored in live mode.
       const legLtp = marketDataRef.current.get(`${leg.exchange}:${leg.symbol}`)?.data?.ltp
@@ -835,15 +841,16 @@ export default function Scalping() {
           attachPredefinedSL(leg, action, quantity, s.product)
           // Books refresh from this order's SocketIO event (order_event / analyzer_update)
           // via useOrderEventRefresh — no manual refetch here, to avoid a double refresh.
-        } else if (s.appMode === 'live') {
+        } else if (!shownBySandbox(res)) {
           showToast.error(res.message ?? 'Order failed', 'orders')
         }
       } catch (e) {
         setLastLatencyMs(Math.round(performance.now() - t0))
-        // A 409 refusal (mode switched to live) publishes no analyzer event: say it here.
-        const status = (e as { response?: { status?: number } }).response?.status
-        const handledGlobally = s.appMode === 'analyzer' && status !== undefined && status !== 409
-        if (!handledGlobally) showToast.error(apiErrorMessage(e), 'orders')
+        if (!shownBySandbox(e)) showToast.error(apiErrorMessage(e), 'orders')
+        const cfg = predefRef.current
+        const unset = unsetStopNotice(e, cfg.slOn || cfg.tgtOn)
+        // No category and no timeout: this one must be read.
+        if (unset) showToast.error(unset, undefined, { duration: Number.POSITIVE_INFINITY })
       }
     },
     [attachPredefinedSL]
@@ -855,8 +862,8 @@ export default function Scalping() {
   // even when one-click is off — disarming must never disable your stops.
   // Success/rejection toasts for close-all and cancel-all are shown globally by
   // SocketProvider (close_position_event / cancel_order_event / analyzer_update).
-  // We only surface an error here when the global handler won't (live mode or a
-  // transport error), to avoid duplicate notifications.
+  // We only surface an error here when the global handler won't (see
+  // shownBySandbox), to avoid duplicate notifications.
   const { underWay: closing, track: trackClose } = useUnderWay()
   const doCloseAll = useCallback(async () => {
     try {
@@ -878,15 +885,14 @@ export default function Scalping() {
   const doCancelAll = useCallback(async () => {
     try {
       const res = await scalpingApi.cancelAll()
-      if (res.status !== 'success' && appMode === 'live') {
+      if (res.status !== 'success' && !shownBySandbox(res)) {
         showToast.error(res.message ?? 'Cancel all failed', 'orders')
       }
     } catch (e) {
-      const handledGlobally = appMode === 'analyzer' && !!(e as { response?: unknown }).response
-      if (!handledGlobally) showToast.error(apiErrorMessage(e), 'orders')
+      if (!shownBySandbox(e)) showToast.error(apiErrorMessage(e), 'orders')
     }
     refreshBooks()
-  }, [refreshBooks, appMode])
+  }, [refreshBooks])
 
   // Close a single position-book row (risk-reducing, opposite side, live net qty).
   const doCloseRow = useCallback(
@@ -1521,8 +1527,8 @@ export default function Scalping() {
       </span>
       <span className="text-xs whitespace-nowrap text-text-2">
         MTM:{' '}
-        <span className={cn('font-mono text-lg font-semibold tabular-nums', signTone(mtm))}>
-          {mtm.toFixed(2)}
+        <span className={cn('font-mono text-lg font-semibold tabular-nums', signTone(mtm ?? 0))}>
+          {mtm?.toFixed(2) ?? MISSING}
         </span>
       </span>
     </div>

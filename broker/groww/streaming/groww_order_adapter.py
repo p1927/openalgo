@@ -45,6 +45,7 @@ from database.auth_db import get_auth_token
 from database.token_db import get_oa_symbol
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
+from utils.order_status import stated_quantity
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter, to_openalgo_symbol
 
 logger = get_logger(__name__)
@@ -326,8 +327,8 @@ class GrowwOrderUpdateAdapter(BaseOrderUpdateAdapter):
             "orderid": push["growwOrderId"],
             "order_status": order_status,
             "quantity": int(push.get("qty") or 0),
-            "filled_quantity": int(push.get("filledQty") or 0),
-            "pending_quantity": int(push.get("remainingQty") or 0),
+            "filled_quantity": stated_quantity(push.get("filledQty")),
+            "pending_quantity": stated_quantity(push.get("remainingQty")),
             "rejection_reason": (push.get("remark") or "") if order_status == "rejected" else "",
         }
         if detail:

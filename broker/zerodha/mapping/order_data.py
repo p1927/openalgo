@@ -296,6 +296,7 @@ def transform_tradebook_data(tradebook_data):
             # adapter) already expect that exact key.
             "tradeid": trade.get("trade_id", ""),
             "timestamp": trade.get("fill_timestamp") or trade.get("order_timestamp", ""),
+            **({} if trade.get("fill_timestamp") else {"order_time": True}),
         }
         transformed_data.append(transformed_trade)
     return transformed_data

@@ -65,7 +65,7 @@ def _require_read(response):
         "true",
         "success",
     ):
-        if not says_no_positions(response, ("message",)):
+        if not says_no_positions(response, ("message",), orders=True):
             raise ValueError(f"mStock did not return the book: {response.get('message')}")
 
 
@@ -264,6 +264,7 @@ def transform_order_data(orders):
             "product": order.get("producttype", ""),
             "orderid": order.get("orderid", ""),
             "order_status": order_status,
+            "filled_quantity": order.get("filledshares"),
             "timestamp": order.get("updatetime", ""),
         }
 
@@ -422,6 +423,7 @@ def transform_tradebook_data(tradebook_data):
             "trade_value": trade_value,
             "orderid": trade.get("ORDER_NUMBER", ""),  # ORDER_NUMBER field from Type B API
             "timestamp": trade.get("ORDER_DATE_TIME", ""),  # ORDER_DATE_TIME field from Type B API
+            "order_time": True,  # the order's time, not the fill's
         }
         transformed_data.append(transformed_trade)
 

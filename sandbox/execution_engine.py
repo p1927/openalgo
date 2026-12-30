@@ -36,8 +36,10 @@ from database.sandbox_db import (
 from database.token_db import get_symbol_info
 from sandbox import depth_fill, replay_range, session_boundary
 from sandbox.book_day import roll_position_day
-from sandbox.price_bands import circuit_locked
 from sandbox.charges import CHARGE_COLUMNS, NO_CHARGES, Charges
+from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
+from sandbox.position_locks import forget_loaded_positions
+from sandbox.price_bands import circuit_locked
 from sandbox.replay_pass import (
     end_previous_pass,
     held_contract_refusal,
@@ -45,7 +47,6 @@ from sandbox.replay_pass import (
     of_this_pass,
 )
 from sandbox.session_boundary import LAPSED_REASON, day_order_lapsed
-from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.logging import get_logger
 
@@ -248,7 +249,8 @@ class ExecutionEngine:
             orders_processed = 0
             for position, order in enumerate(pending_orders, start=1):
                 quote = quote_cache.get((order.symbol, order.exchange))
-                if quote:
+                # (the sweep before these quotes may have filled or cancelled it)
+                if quote and order.order_status in PENDING_ORDER_STATUSES:
                     self._process_order(order, quote)
                     orders_processed += 1
 
@@ -404,6 +406,10 @@ class ExecutionEngine:
 
         except Exception as e:
             logger.debug(f"Exception in multiquotes fetch: {str(e)}")
+
+        # Fork (Trade): the replay clock may have entered a new bar since the last sweep; a level an earlier bar
+        # reached fills before these quotes are judged (a failure here means they are not judged at all).
+        replay_range.sweep_new_bar(self)
 
         return quote_cache
 
@@ -627,7 +633,10 @@ class ExecutionEngine:
         last traded price; once resting it fills at its limit (``_process_order``).
         """
         if order.price_type not in ("LIMIT", "SL"):
-            self._process_order(order, quote)
+            self._process_order(order, quote)  # carries the same stale guard
+            return
+        if quote_looks_stale(quote):
+            logger.warning(f"Deferring order {order.orderid} ({order.symbol}): stale quote (issue #1638)")
             return
         price = taker_price(order.action, quote)
         if within_limit(order, price) and price > 0:
@@ -817,8 +826,10 @@ class ExecutionEngine:
             # ponytail: judged at the clock's now, so a level a replayed bar crossed just before the
             # close but swept after it is cancelled too; pass the bar's instant here to fill those.
             from broker.stock_simulator.api.expiry_reference import expiry_reference_now
+            from sandbox.book_day import booking_instant
 
-            now = expiry_reference_now()
+            # A replayed bar of a finished day fills as of its own instant
+            now = booking_instant() or expiry_reference_now()
             if day_order_lapsed(order, now):
                 from sandbox.order_manager import OrderManager
 
@@ -845,6 +856,7 @@ class ExecutionEngine:
             # position, so a second fill must not start before this one has written it.
             self._position_lock.acquire()
             locked = True
+            forget_loaded_positions()
             filled_before = order.filled_quantity or 0
             pending = order.quantity - filled_before
             quantity = pending

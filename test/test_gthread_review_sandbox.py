@@ -298,3 +298,39 @@ def test_a_leg_never_waits_for_another_order_on_its_position():
     assert SandboxGTT.query.filter_by(gtt_id=gtt_id).first().gtt_status == "active"
     db_session.remove()
     assert funds_of(USER) == before, "margin moved for a leg that did not fire"
+
+
+def test_a_trigger_whose_order_is_refused_tells_the_trader_once_a_day(monkeypatch):
+    """A protective GTT that did not go out must not be a log line only: the position is unprotected."""
+    from database.sandbox_db import db_session
+    from events.agent_events import NeedsYouEvent
+    from sandbox.gtt_manager import fire_leg, try_claim_trigger
+    from sandbox.order_manager import OrderManager
+    from utils.event_bus import bus
+
+    told = []
+    real_publish = bus.publish
+    monkeypatch.setattr(
+        bus,
+        "publish",
+        lambda event: (
+            told.append(event) if isinstance(event, NeedsYouEvent) else real_publish(event)
+        ),
+    )
+    monkeypatch.setattr(
+        OrderManager,
+        "place_order",
+        lambda self, *a, **k: (False, {"message": "Insufficient holdings"}, 400),
+    )
+    gtt_id, leg_id = _gtt_leg()
+
+    assert fire_leg(leg_id, execution_price=95.0) is False
+    db_session.remove()
+    assert try_claim_trigger(leg_id), "the trigger stays armed"
+    db_session.remove()
+    assert fire_leg(leg_id, execution_price=95.0) is False
+
+    [event] = told
+    assert event.username == USER
+    assert gtt_id in event.subject
+    assert "SELL 10 ZEEL" in event.text and "Insufficient holdings" in event.text

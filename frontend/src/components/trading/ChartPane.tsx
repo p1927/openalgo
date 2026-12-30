@@ -73,6 +73,10 @@ function CameraIcon({ className }: { className?: string }) {
  * this mark; it is drawn at the toolbar's line weight so the set still reads as
  * one. The dashed rule and the dot survive 16px.
  */
+/** `EXCHANGE:SYMBOL`; an expression has no exchange of its own. */
+const chartKey = (view: SymbolView) =>
+  view.exchange ? `${view.exchange}:${view.symbol}` : view.symbol
+
 function IndicatorIcon({ className }: { className?: string }) {
   return (
     <svg
@@ -606,7 +610,7 @@ export function ChartPane({
         if (!current) return
         setSym(view)
         setQty(1)
-        symbolCbRef.current?.(paneId, `${view.exchange}:${view.symbol}`)
+        symbolCbRef.current?.(paneId, chartKey(view))
         if (preparedRef.current) workspaceCbRef.current?.()
       },
       onBrandingChange: (link) => current && setBranding(link),
@@ -745,9 +749,9 @@ export function ChartPane({
   }, [isSimulator, paneId, apiKey, wsUrl, linkGroup, initialWorkspacePane])
 
   // An old replay price is marked on the readout (D752). Only the simulator serves one.
-  const priced = sym && !sym.synthetic ? [sym] : []
+  const priced = sym ? (sym.legs ?? [sym]) : []
   const isStale = useStaleContracts(priced, isSimulator)
-  const priceStale = priced.length > 0 && isStale(sym!.symbol, sym!.exchange)
+  const priceStale = priced.some((c) => isStale(c.symbol, c.exchange))
   // biome-ignore lint/correctness/useExhaustiveDependencies: a recreated terminal loads a new `sym`, and needs the flag again
   useEffect(() => {
     terminalRef.current?.setPriceStale(priceStale)
@@ -1247,7 +1251,7 @@ export function ChartPane({
               </span>
               {/* The exchange code as a neutral tag on the band's ground: the
                 surface with a hairline, as controls on the band are. */}
-              {sym && (
+              {sym?.exchange && (
                 <span className="rounded-sm border border-line bg-surface px-1.5 py-px font-mono text-xs font-medium text-text-2">
                   {sym.exchange}
                 </span>
@@ -1707,7 +1711,7 @@ export function ChartPane({
         {dataExport && (
           <Suspense fallback={null}>
             <ChartDataDialog
-              source={`${sym ? `${sym.exchange}:${sym.symbol}` : 'This chart'}, ${interval}`}
+              source={`${sym ? chartKey(sym) : 'This chart'}, ${interval}`}
               studies={dataExport.studies}
               comparisons={dataExport.comparisons}
               onDownload={downloadCsv}

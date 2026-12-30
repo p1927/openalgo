@@ -165,6 +165,7 @@ def transform_order_data(orders):
             "product": order.get("product", ""),
             "orderid": order.get("order_id", ""),
             "order_status": normalize_order_status(order.get("status")),
+            "filled_quantity": order.get("filled_quantity"),
             "timestamp": order.get("order_timestamp", ""),
         }
 
@@ -190,6 +191,7 @@ def transform_tradebook_data(tradebook_data):
             "trade_value": trade.get("quantity", 0) * trade.get("average_price", 0.0),
             "orderid": trade.get("order_id", ""),
             "timestamp": trade.get("order_timestamp", ""),
+            "order_time": True,  # the order's time, not the fill's
         }
         transformed_data.append(transformed_trade)
     return transformed_data

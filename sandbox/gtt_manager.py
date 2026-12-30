@@ -26,7 +26,7 @@ both; ``sum`` blocks both for users who prefer the conservative reading.
 """
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select, update
@@ -779,13 +779,16 @@ class GTTManager:
 # -- claim / fire (module level: evaluators are not per-user) ---------------
 
 
-def try_claim_trigger(leg_id: int) -> bool:
+def try_claim_trigger(leg_id: int, at: datetime | None = None) -> bool:
     """Atomically claim a leg for firing. Exactly one caller can win.
 
     The polling engine, the WebSocket engine and the boot catch-up scan can all
     see the same crossed trigger within milliseconds of each other. The claim is
     a single conditional UPDATE, so the database - not application ordering -
     decides the winner. Losers get ``rowcount == 0`` and must do nothing.
+
+    Fork (Trade): a replay GTT past its ``expires_at`` at ``at`` (IST; None: now) is not claimed, so a
+    replay that jumped past the expiry does not fire it on a level traded afterwards.
 
     Returns:
         True if this caller now owns the leg and must call ``fire_leg``.
@@ -800,10 +803,18 @@ def try_claim_trigger(leg_id: int) -> bool:
             .filter(SandboxGTTLeg.id == leg_id)
             .first()
         )
+        if gtt and is_explicit(gtt.replay_run_id) and gtt.expires_at and _past_expiry(gtt, at):
+            return False
         # A claim spends the leg, so not while its order would be refused (held from live time).
         product = db_session.query(SandboxGTTLeg.product).filter(SandboxGTTLeg.id == leg_id).scalar()
         if gtt and held_contract_refusal(run_id, gtt.user_id, gtt.symbol, gtt.exchange, product):
             return False
+        # A trigger set before a split/bonus is at the old price: this cancels it, so the claim fails.
+        if gtt and product == "CNC" and not is_explicit(gtt.replay_run_id):
+            from sandbox.corporate_actions import apply_corporate_actions
+
+            if apply_corporate_actions(gtt.user_id, gtt.symbol, gtt.exchange):
+                return False
 
         # Exclusivity is per GTT, not per leg. Claiming only on
         # leg_status='pending' lets both legs of an OCO be claimed at once by
@@ -1141,6 +1152,7 @@ def _fire_claimed_leg(leg, gtt, leg_id: int, execution_price, quote) -> bool:
             _compensate_failed_fire(
                 gtt, leg_id, released if released_ok else Decimal("0.00"), order_committed=False
             )
+            _tell_refused(gtt, leg, str(message))
             return False
 
         orderid = response.get("orderid") if isinstance(response, dict) else None
@@ -1186,6 +1198,8 @@ def _fire_claimed_leg(leg, gtt, leg_id: int, execution_price, quote) -> bool:
             released if locals().get("released_ok") else Decimal("0.00"),
             order_committed=bool(locals().get("orderid")),
         )
+        if not locals().get("orderid"):
+            _tell_refused(gtt, leg, "it could not be placed")
         return False
 
 
@@ -1275,6 +1289,37 @@ def _publish_triggered(gtt: SandboxGTT, orderid, order: dict) -> None:
         )
     except Exception as e:
         logger.exception(f"Error publishing GTTTriggeredEvent for {gtt.gtt_id}: {e}")
+
+
+#: GTTs already told of today: a refused trigger is tried again on every price.
+_told_refused: dict[str, date] = {}
+
+
+def _tell_refused(gtt: SandboxGTT, leg: SandboxGTTLeg, reason: str) -> None:
+    """A trigger fired and no order went in: tell the "Needs you" channels, once per GTT a day."""
+    today = datetime.now(IST).date()
+    if _told_refused.get(gtt.gtt_id) == today:
+        return
+    _told_refused[gtt.gtt_id] = today
+    try:
+        from events.agent_events import NeedsYouEvent
+        from utils.event_bus import bus
+
+        bus.publish(
+            NeedsYouEvent(
+                username=gtt.user_id,
+                bot=gtt.strategy or "GTT",
+                kind="failed",
+                origin="engine",
+                subject=f"Sandbox GTT {gtt.gtt_id} triggered but its order was refused",
+                text=(
+                    f"{leg.action} {leg.quantity} {gtt.symbol} was not placed: {reason}. "
+                    "Check the position, then place the order yourself or change the GTT."
+                ),
+            )
+        )
+    except Exception:
+        logger.exception(f"GTT {gtt.gtt_id}: the refused trigger was not announced")
 
 
 def _publish_expired(gtt: SandboxGTT) -> None:
@@ -1376,11 +1421,27 @@ def reclaim_stranded_parents() -> int:
     """
     recovered = 0
     try:
-        stranded = SandboxGTT.query.filter(SandboxGTT.gtt_status == "triggered").all()
+        cutoff = _now() - timedelta(seconds=_claim_timeout_seconds())
+        stranded = (
+            SandboxGTT.query.filter(SandboxGTT.gtt_status == "triggered").populate_existing().all()
+        )
         for gtt in stranded:
-            legs = gtt.legs or []
+            legs = (
+                SandboxGTTLeg.query.filter_by(gtt_id=gtt.gtt_id)
+                .order_by(SandboxGTTLeg.leg_number)
+                .populate_existing()
+                .all()
+            )
             if any(leg.triggered_order_id for leg in legs):
                 continue  # marker present; the order exists
+
+            # A claim inside its timeout is a fire under way in another thread, not a crash (Trade):
+            # re-arming it places a second order. reclaim_stranded_legs hands back an older one.
+            if any(
+                leg.leg_status == "triggering" and leg.claimed_at and leg.claimed_at >= cutoff
+                for leg in legs
+            ):
+                continue
 
             # The marker is written after the order, so its absence proves
             # nothing. Ask the order table directly - a row correlated to one of
@@ -1507,20 +1568,27 @@ def get_active_legs() -> list:
         return []
 
 
-def _past_expiry(gtt) -> bool:
+def _past_expiry(gtt, at: datetime | None = None) -> bool:
     """Is this GTT's own ``expires_at`` behind it? An explicit replay's GTT lapses by the replay clock while its
-    pass runs (Trade D745; another pass's is cancelled by ``end_previous_pass``); any other by the wall clock."""
+    pass runs (Trade D745; another pass's is cancelled by ``end_previous_pass``), judged at replay instant
+    ``at`` (a replayed bar's) when given; any other by the wall clock."""
     if not is_explicit(gtt.replay_run_id):
         return gtt.expires_at < _now()
     from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 
-    return of_current_pass(gtt) and gtt.expires_at < expiry_reference_now().astimezone(IST).replace(tzinfo=None)
+    at = at or expiry_reference_now().astimezone(IST).replace(tzinfo=None)
+    return of_current_pass(gtt) and gtt.expires_at < at
 
 
 def expire_due_gtts() -> int:
     """Flip past-expiry active GTTs to ``expired`` and release their margin."""
     expired = 0
     try:
+        # A level a replayed bar reached before the expiry fires first: the clock may have jumped past both.
+        from sandbox import replay_range
+        from sandbox.execution_engine import ExecutionEngine
+
+        replay_range.sweep_new_bar(ExecutionEngine())
         live = SandboxGTT.query.filter(
             SandboxGTT.gtt_status == "active", SandboxGTT.expires_at.isnot(None)
         ).all()

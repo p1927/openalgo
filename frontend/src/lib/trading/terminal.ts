@@ -227,6 +227,7 @@ export interface DrawStats {
 }
 
 import type { AgentChartCommand } from '@/lib/agent/stream'
+import { intentOf, sayIfReplayed, sendKeyed } from '@/lib/orderIdempotency'
 import { type AppMode, type ThemeMode, useThemeStore } from '@/stores/themeStore'
 import {
   type AlertChart,
@@ -359,14 +360,29 @@ export function orderFeedFetch(isPaper: () => boolean, closes = false): typeof f
       // A queued close is checked against the position again when it is approved.
       ...(closes && { reduce_only: true }),
     }
-    const res = await fetch(
-      input,
-      newOrder && Object.keys(extra).length
-        ? { ...init, body: JSON.stringify({ ...JSON.parse(String(init?.body)), ...extra }) }
-        : read
-          ? { ...init, signal: AbortSignal.timeout(READ_TIMEOUT_MS) }
-          : init
-    )
+    let res: Response
+    if (newOrder) {
+      const order = { ...JSON.parse(String(init?.body)), ...extra }
+      res = await sendKeyed(
+        intentOf('/api/v1/placeorder', order),
+        (key) =>
+          fetch(input, { ...init, body: JSON.stringify({ ...order, idempotency_key: key }) }),
+        (reply) => reply.status >= 500 || reply.status === 408,
+        () => true // fetch throws only when no reply arrived
+      )
+      if (res.ok)
+        sayIfReplayed(
+          await res
+            .clone()
+            .json()
+            .catch(() => null)
+        )
+    } else {
+      res = await fetch(
+        input,
+        read ? { ...init, signal: AbortSignal.timeout(READ_TIMEOUT_MS) } : init
+      )
+    }
     if (newOrder && res.status === 409) void useThemeStore.getState().syncAppMode()
     if (newOrder && res.ok) {
       const body = await res
@@ -437,6 +453,8 @@ export interface SymbolView {
    * refuses it by name rather than trusting that alias to hold.
    */
   synthetic?: boolean
+  /** The contracts an expression chart is priced from. */
+  legs?: Array<{ symbol: string; exchange: string }>
   productOptions: string[]
   product: string
 }
@@ -1148,6 +1166,16 @@ function nextPaint(): Promise<void> {
       })
     )
   })
+}
+
+/** The fill toast. A price nobody stated arrives as 0 (a MARKET order's own price too): none is shown. */
+export function filledNotice(
+  side: string,
+  qty: number,
+  price: number,
+  fmt: (p: number) => string
+): string {
+  return `filled: ${side} ${qty}${price > 0 ? ` @ ${fmt(price)}` : ''}`
 }
 
 export class TradingTerminal {
@@ -2084,7 +2112,7 @@ export class TradingTerminal {
     const point = volumePoint(
       bar,
       this.rawBars.at(-2)?.close,
-      bar.volume ?? 0,
+      bar.volume ?? NaN, // unknown is a gap, not 0 (D410)
       this.volumeCandleStyle(),
       settings['volume.colorByDirection'] === true
     )
@@ -2132,7 +2160,7 @@ export class TradingTerminal {
       volumePoint(
         bar,
         prices[index - 1]?.close,
-        byTime?.get(bar.time) ?? bar.volume ?? 0,
+        byTime?.get(bar.time) ?? bar.volume ?? NaN,
         style,
         settings['volume.colorByDirection'] === true
       )
@@ -2279,7 +2307,9 @@ export class TradingTerminal {
       volumeHidden: !this.volumeOn,
       openInterest: this.chart?.statusLineOptions().openInterest,
       hasOpenInterest: this.chart?.hasOpenInterest,
-      stale: this.priceStale && bar?.time === this.shownBars.at(-1)?.time,
+      // Today's flag says nothing about a replayed bar.
+      stale:
+        this.priceStale && !this.replayOwnsDisplay() && bar?.time === this.shownBars.at(-1)?.time,
     })
     if (isProfileKind(this.ctype)) {
       runs.splice(2, 0, { text: CHART_TYPES[this.ctype].label, tone: 'meta' })
@@ -7290,6 +7320,7 @@ export class TradingTerminal {
       freezeQty: 1,
       quoteOnly: true,
       synthetic: true,
+      legs: expr.symbols.map((leg) => resolveLeg(leg, this.exprLegExchange)),
       hasOpenInterest: false,
       productOptions: [],
       product: '',
@@ -7300,6 +7331,8 @@ export class TradingTerminal {
     this.noMoreHistory = false // the feed pages every leg
     this.expr = expr
     this.unreported(opts, () => this.buildChart())
+    // Or the pane keeps naming, and flagging, the instrument it showed before.
+    this.cb.onSymbolLoaded(this.sym)
     this.connectExpressionLive(expr)
     return true
   }
@@ -8381,7 +8414,7 @@ export class TradingTerminal {
         this.toast(`rejected: ${e.rejectionReason || 'see order book'}`, 'err')
       if (e.status === 'complete')
         this.toast(
-          `filled: ${e.action} ${e.quantity} @ ${this.fmt(e.averagePrice || e.price)}`,
+          filledNotice(e.action, e.quantity, e.averagePrice || e.price, (p) => this.fmt(p)),
           'ok'
         )
       if (!working) this.pollBook() // fills/cancels move the position book too

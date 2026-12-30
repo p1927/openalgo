@@ -33,6 +33,7 @@ from collections.abc import Callable
 from typing import Any
 
 from utils.broker_backpressure import BrokerBusyError
+from utils.httpx_client import watch_for_refused_token
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -155,6 +156,10 @@ EMPTY_BOOK_MESSAGE_FIELDS: dict[str, tuple[str, ...]] = {
     "samco": ("statusMessage",),
 }
 
+#: Extra wordings for an empty ORDER or TRADE book. Not used for positions: a refused position
+#: read must stay a failed read.
+_EMPTY_ORDER_MARKERS = ("no orders", "no order found", "no trades", "no trade found")
+
 _PREVIEW_CHARS = 300
 
 
@@ -166,11 +171,17 @@ class PositionReadError(Exception):
     it sent one.
     """
 
-    def __init__(self, broker: str, detail: str = "", reason: str = ""):
+    def __init__(self, broker: str, detail: str = "", reason: str = "", refused: bool = False):
         self.broker = broker
         self.detail = detail
         self.reason = reason
-        super().__init__(position_read_failed_message(broker))
+        # Fork (Trade D763): a refused token is fixed by logging in, not by trying again.
+        super().__init__(
+            f"OpenAlgo could not read your open position from {broker_display_name(broker)}, "
+            f"so no order was sent. {session_ended_message(broker)}"
+            if refused
+            else position_read_failed_message(broker)
+        )
 
 
 class PositionBookUnreadable(Exception):
@@ -184,6 +195,12 @@ class PositionBookUnreadable(Exception):
 def broker_display_name(broker: str) -> str:
     """Return the name a trader knows the broker by."""
     return BROKER_DISPLAY_NAMES.get(broker, broker)
+
+
+def session_ended_message(broker: str) -> str:
+    """The sentence for a token the broker refused (fork, Trade D763)."""
+    name = broker_display_name(broker)
+    return f"Your {name} session has expired. Log in to {name} again in OpenAlgo."
 
 
 def position_read_failed_message(broker: str) -> str:
@@ -235,7 +252,9 @@ def _broker_reason(response: Any) -> str:
     return ""
 
 
-def says_no_positions(response: Any, fields: tuple[str, ...] = MESSAGE_FIELDS) -> bool:
+def says_no_positions(
+    response: Any, fields: tuple[str, ...] = MESSAGE_FIELDS, *, orders: bool = False
+) -> bool:
     """True when the message of a response that is not a success means "no positions".
 
     Args:
@@ -255,7 +274,8 @@ def says_no_positions(response: Any, fields: tuple[str, ...] = MESSAGE_FIELDS) -
         if not isinstance(value, str) or len(value) > _EMPTY_BOOK_MAX_CHARS:
             continue
         text = value.lower()
-        if any(marker in text for marker in _EMPTY_BOOK_MARKERS):
+        markers = _EMPTY_BOOK_MARKERS + (_EMPTY_ORDER_MARKERS if orders else ())
+        if any(marker in text for marker in markers):
             return True
     return False
 
@@ -302,7 +322,8 @@ def read_position_book(
     """
     name = broker_display_name(broker)
     try:
-        response = fetch()
+        with watch_for_refused_token() as refused:
+            response = fetch()
     except (PositionReadError, BrokerBusyError):
         # A read the broker pacer refused under the gthread worker was never
         # sent. It keeps its own sentence and its busy answer, which the
@@ -311,7 +332,9 @@ def read_position_book(
         raise
     except Exception as exc:
         logger.exception(f"{name} position book could not be read, no order sent")
-        raise PositionReadError(broker, f"{type(exc).__name__}: {exc}") from exc
+        raise PositionReadError(
+            broker, f"{type(exc).__name__}: {exc}", refused=bool(refused)
+        ) from exc
 
     try:
         ok = bool(is_ok(response))
@@ -336,7 +359,7 @@ def read_position_book(
 
     detail = _preview(response)
     logger.error(f"{name} position book read failed, no order sent. Response: {detail}")
-    raise PositionReadError(broker, detail, _broker_reason(response))
+    raise PositionReadError(broker, detail, _broker_reason(response), refused=bool(refused))
 
 
 def refuse_smart_order_on_read_failure(func: Callable) -> Callable:

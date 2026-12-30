@@ -22,6 +22,7 @@ import json
 from database.auth_db import get_auth_token, get_user_id
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
+from utils.order_status import push_fill
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter, to_openalgo_symbol
 
 logger = get_logger(__name__)
@@ -181,7 +182,6 @@ class AliceBlueOrderUpdateAdapter(BaseOrderUpdateAdapter):
         order_status = _STATUS_MAP.get(raw_status, raw_status or "open")
 
         qty = int(data.get("qty") or 0)
-        fillshares = int(data.get("fillshares") or 0)
 
         # Symbol -> OpenAlgo format (get_oa_symbol on Noren tsym, same as the
         # REST orderbook mapping), falling back to the broker symbol.
@@ -199,8 +199,7 @@ class AliceBlueOrderUpdateAdapter(BaseOrderUpdateAdapter):
             "pricetype": _PRICETYPE_MAP.get(data.get("prctyp", ""), data.get("prctyp", "")),
             "product": data.get("pcode", ""),
             "order_status": order_status,
-            "filled_quantity": fillshares,
-            "pending_quantity": max(qty - fillshares, 0),
+            **push_fill(data.get("fillshares"), qty),
             "average_price": float(data.get("avgprc") or 0),
             "rejection_reason": data.get("rejreason", "") if raw_status == "rejected" else "",
         }

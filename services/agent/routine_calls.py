@@ -261,7 +261,7 @@ def _order(event: Any) -> Happening | None:
             "exchange": state.exchange,
             "action": state.action,
             "quantity": state.quantity,
-            "filled": state.filled,
+            **({} if state.filled is None else {"filled": state.filled}),
             "average price": state.average_price or "",
             "reason": state.reason,
             "mode": _mode(event),

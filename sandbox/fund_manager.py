@@ -31,6 +31,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sqlalchemy import Float, inspect, select, type_coerce, update
 
 from database.sandbox_db import (
+    SandboxConfig,
     SandboxDayFigures,
     SandboxFunds,
     SandboxHoldings,
@@ -40,14 +41,23 @@ from database.sandbox_db import (
 )
 from database.strategy_book_db import clear_sandbox_book
 from database.token_db import get_symbol_info
-from sandbox.book_day import ZERO, record_day_figures, replay_day, today_figures
-from utils.logging import get_logger
+from sandbox.book_day import (
+    ZERO,
+    figures_day,
+    live_session_day,
+    record_day_figures,
+    replay_day,
+    today_figures,
+)
 from sandbox.margin_rule import (
     MarginRuleError,
+    exchange_floor,
     expiry_day_elm,
     positive_price,
     short_option_margin,
 )
+from sandbox.session_boundary import as_db_utc
+from utils.logging import get_logger
 from utils.symbol_utils import is_future, is_option
 
 logger = get_logger(__name__)
@@ -159,6 +169,9 @@ def write_funds_if_unchanged(user_id, snapshot: FundsSnapshot, new_values: dict)
     if replayed:  # a replay's booking is its day's alone: the live day's columns stay
         changes.pop("today_realized_pnl", None)
         changes.pop("today_charges", None)
+    elif any(booked) and figures_day(user_id) not in (None, live_session_day()):
+        # the columns are an earlier session's (its reset never ran): start over
+        changes.update(today_realized_pnl=booked[0], today_charges=booked[1])
     stmt = update(SandboxFunds).where(SandboxFunds.user_id == user_id)
     for name in _MONEY_COLUMNS:
         column = getattr(SandboxFunds, name)
@@ -343,33 +356,37 @@ class FundManager:
             return None
 
     def _check_and_reset_funds(self, funds):
-        """Check if funds need to be reset (every Sunday at midnight IST)"""
+        """Run the last scheduled reset (reset_day at reset_time, IST) if it was missed.
+
+        Also after its day, when the app was down then. Not for a time that passed before the
+        schedule was saved: setting a reset day never wipes the account at once (Trade).
+        """
         try:
-            # Check if auto-reset is disabled
             reset_day = get_config("reset_day", "Never")
             if reset_day.lower() == "never":
                 return  # Skip reset check entirely
 
             ist = pytz.timezone("Asia/Kolkata")
             now = datetime.now(ist)
-            last_reset = funds.last_reset_date
+            days = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+            hour, minute = map(int, get_config("reset_time", "00:00").split(":"))
+            back = timedelta(days=(now.weekday() - days.index(reset_day.lower())) % 7)
+            due = now.replace(hour=hour, minute=minute, second=0, microsecond=0) - back
+            if due > now:
+                due -= timedelta(days=7)
 
+            last_reset = funds.last_reset_date
             # Make last_reset timezone aware if it isn't
             if last_reset.tzinfo is None:
                 last_reset = ist.localize(last_reset)
-
-            # Check if it's the configured reset day and we haven't reset today
-            reset_time_str = get_config("reset_time", "00:00")
-
-            if now.strftime("%A") == reset_day:
-                reset_hour, reset_minute = map(int, reset_time_str.split(":"))
-                reset_time_today = now.replace(
-                    hour=reset_hour, minute=reset_minute, second=0, microsecond=0
-                )
-
-                # If current time is past reset time and last reset was before today's reset time
-                if now >= reset_time_today and last_reset < reset_time_today:
-                    self._reset_funds(funds)
+            if last_reset >= due:
+                return
+            saved = db_session.query(SandboxConfig.updated_at).filter(
+                SandboxConfig.config_key.in_(["reset_day", "reset_time"])
+            )
+            if any(at > as_db_utc(due) for (at,) in saved):
+                return
+            self._reset_funds(funds)
 
         except Exception as e:
             logger.exception(f"Error checking fund reset for user {self.user_id}: {e}")
@@ -386,7 +403,9 @@ class FundManager:
         ).all()
         gtts = SandboxGTT.query.filter_by(user_id=self.user_id, gtt_status="active").all()
         for orderid in [order.orderid for order in orders]:
-            OrderManager(self.user_id).cancel_order(orderid, "Cancelled: the sandbox funds were reset")
+            OrderManager(self.user_id).cancel_order(
+                orderid, "Cancelled: the sandbox funds were reset"
+            )
         for gtt_id in [gtt.gtt_id for gtt in gtts]:
             GTTManager(self.user_id).cancel_gtt(gtt_id)
 
@@ -468,10 +487,18 @@ class FundManager:
         )
         for position in rows:
             pnl = Decimal(str(position.pnl or 0))
+            if (
+                position.product == "CNC"
+                and position.quantity < 0
+                and position.exchange in ("NSE", "BSE")
+            ):
+                continue  # shares sold from a holding, awaiting T+1: the price is fixed
             if position.exchange in ("NSE", "BSE"):
                 paid_in_full = position.product != "MIS" and position.quantity > 0
             else:
-                paid_in_full = position.quantity > 0 and is_option(position.symbol, position.exchange)
+                paid_in_full = position.quantity > 0 and is_option(
+                    position.symbol, position.exchange
+                )
             net += max(pnl, Decimal("0")) if paid_in_full else pnl
         return max(-net, Decimal("0")) + self._unpaid_expiry_elm()
 
@@ -483,16 +510,20 @@ class FundManager:
         """
         owed = Decimal("0")
         p = SandboxPositions
-        rows = db_session.query(p.symbol, p.exchange, p.quantity, p.margin_blocked).filter(
-            p.user_id == self.user_id, p.quantity < 0
-        )
-        for symbol, exchange, quantity, blocked in rows:
+        rows = db_session.query(
+            p.symbol, p.exchange, p.quantity, p.average_price, p.margin_blocked
+        ).filter(p.user_id == self.user_id, p.quantity < 0)
+        for symbol, exchange, quantity, average, blocked in rows:
             # A strike of 1 only asks whether the contract owes any ELM today.
             if not is_option(symbol, exchange) or not expiry_day_elm(symbol, exchange, 1, 1):
                 continue
             strike = get_symbol_info(symbol, exchange).strike
             required = short_option_margin(
-                strike, -quantity, Decimal("0"), get_config("option_sell_notional_leverage", "16")
+                strike,
+                -quantity,
+                Decimal(str(average or 0)) * -quantity,
+                get_config("option_sell_notional_leverage", "16"),
+                exchange_floor(symbol, exchange, True),
             ) + expiry_day_elm(symbol, exchange, strike, -quantity)
             owed += max(required - Decimal(str(blocked or 0)), Decimal("0"))
         return owed
@@ -728,11 +759,15 @@ class FundManager:
             logger.exception(f"Error releasing margin for user {self.user_id}: {e}")
             return False, f"Error releasing margin: {str(e)}"
 
-    def stage_transfer_margin_to_holdings(self, amount, description="", log=True):
+    def stage_transfer_margin_to_holdings(self, amount, description="", log=True, cost=None):
         """:meth:`transfer_margin_to_holdings` without the commit.
 
         T+1 settlement stages every transfer and commits once with the holding
         and position changes they belong to.
+
+        ``cost`` (Trade): what the shares cost. ``amount`` is then what the position
+        had reserved, at the margin price; the difference goes to or from the
+        available balance, so a fill away from that price is still paid for.
 
         Returns:
             ``(ok, message)``. Nothing is committed.
@@ -740,6 +775,18 @@ class FundManager:
         amount = Decimal(str(amount))
 
         def compute(funds):
+            if cost is not None:
+                released = min(max(amount, ZERO), funds["used_margin"])
+                return (
+                    True,
+                    f"Delivery paid: ₹{cost}",
+                    {
+                        "used_margin": funds["used_margin"] - released,
+                        "available_balance": funds["available_balance"]
+                        + released
+                        - Decimal(str(cost)),
+                    },
+                )
             if amount <= 0:
                 return False, f"Transfer amount must be positive, got {amount}", None
 
@@ -819,7 +866,7 @@ class FundManager:
             if realized_pnl:  # recorded only: the proceeds already carry it
                 pnl = Decimal(str(realized_pnl))
                 new_values["realized_pnl"] = funds["realized_pnl"] + pnl
-                new_values["today_realized_pnl"] = (funds["today_realized_pnl"] or 0) + pnl
+                new_values["today_realized_pnl"] = (funds["today_realized_pnl"] or ZERO) + pnl
                 new_values["total_pnl"] = new_values["realized_pnl"] + funds["unrealized_pnl"]
             return True, f"Sale proceeds credited: ₹{amount}", new_values
 
@@ -994,7 +1041,10 @@ class FundManager:
                     quantity,
                     trade_value,
                     get_config("option_sell_notional_leverage", "16"),
+                    exchange_floor(symbol, exchange, True),
                 ) + expiry_day_elm(symbol, exchange, symbol_obj.strike, quantity)
+            elif is_future(symbol, exchange):
+                margin = max(margin, trade_value * exchange_floor(symbol, exchange, False))
 
             logger.debug(
                 f"Margin for {symbol} {exchange} {product} {action}: ₹{margin} (Trade value: ₹{trade_value}, Leverage: {leverage}x)"
@@ -1093,8 +1143,8 @@ def rebase_starting_capital(new_capital) -> int:
     """Move every funds row onto a new starting capital, keeping its margin and P&L.
 
     For each row, total capital becomes ``new_capital`` and the available
-    balance becomes ``new_capital - used_margin + total_pnl - total_charges``
-    (the charges already paid stay paid: total_pnl is gross). Each row is
+    balance moves by the difference, so what is reserved, paid for holdings,
+    realized and charged stays as it is. Each row is
     written as a compare-and-set against a fresh read, so a margin block that
     commits while this runs is kept rather than overwritten by a balance
     computed from before it. All rows are committed together.
@@ -1118,17 +1168,14 @@ def rebase_starting_capital(new_capital) -> int:
     ]
 
     def compute(funds):
-        # Calculate what the new available balance should be
-        # New available = new_capital - used_margin + total_pnl - total_charges
         return (
             True,
             "",
             {
                 "total_capital": new_capital,
-                "available_balance": new_capital
-                - funds["used_margin"]
-                + funds["total_pnl"]
-                - (funds["total_charges"] or Decimal("0.00")),
+                "available_balance": funds["available_balance"]
+                + new_capital
+                - funds["total_capital"],
             },
         )
 
@@ -1145,7 +1192,7 @@ def rebase_starting_capital(new_capital) -> int:
 
 
 def reserved_margin(user_id):
-    """Everything that holds used_margin: open positions, resting orders and active GTTs.
+    """Everything that holds used_margin: open positions, resting orders and GTTs.
 
     Leave one out and reconcile_margin(auto_fix=True) credits its margin back after any fill.
     """
@@ -1162,8 +1209,11 @@ def reserved_margin(user_id):
         .populate_existing()
         .all()
     )
+    # Whatever its status: a trigger being fired is "triggered" while it still holds its margin
     held += (
-        SandboxGTT.query.filter_by(user_id=user_id, gtt_status="active").populate_existing().all()
+        SandboxGTT.query.filter(SandboxGTT.user_id == user_id, SandboxGTT.margin_blocked > 0)
+        .populate_existing()
+        .all()
     )
     return sum((Decimal(str(row.margin_blocked or 0)) for row in held), Decimal("0"))
 

@@ -137,11 +137,11 @@ MODE_CHANGE_SLOW_MESSAGE = (
 def _write_analyze_mode_only(requested: bool, warnings: list[str] | None = None) -> bool:
     """The Telegram mode buttons outside gthread: write the mode and nothing else."""
     from database.settings_db import set_analyze_mode
-    from services.analyzer_service import warn_live_left_behind, was_analyze_mode
+    from services.analyzer_service import warn_left_behind, was_analyze_mode
 
     was_analyze = was_analyze_mode()
     set_analyze_mode(requested)
-    if requested and not was_analyze and (warning := warn_live_left_behind()):
+    if warning := warn_left_behind(was_analyze, requested):
         if warnings is not None:
             warnings.append(warning)
     return requested
@@ -270,6 +270,14 @@ def _stop_python_strategy(strategy_id: str) -> tuple[bool, str]:
     from blueprints.python_strategy import stop_strategy_process
 
     return stop_strategy_process(strategy_id)
+
+
+def _failed(what: str, response) -> str:
+    """Fork (Trade D763): the failure with the server's reason, so "log in again" is seen."""
+    said = str((response or {}).get("message") or "")
+    # Some replies go out as Markdown, which these characters would break.
+    said = said.translate(str.maketrans("", "", "*_`["))[:300]
+    return f"Failed to fetch {what}" + (f": {said}" if said else "")
 
 
 class TelegramBotService:
@@ -2007,7 +2015,7 @@ Once paired, any other message goes to your bot.
         response = await loop.run_in_executor(None, client.orderbook)
 
         if not response or response.get("status") != "success":
-            await update.message.reply_text("Failed to fetch orderbook")
+            await update.message.reply_text(_failed("orderbook", response))
             return
 
         orders = response.get("data", {}).get("orders", [])
@@ -2137,7 +2145,7 @@ Once paired, any other message goes to your bot.
         response = await loop.run_in_executor(None, client.tradebook)
 
         if not response or response.get("status") != "success":
-            await update.message.reply_text("Failed to fetch tradebook")
+            await update.message.reply_text(_failed("tradebook", response))
             return
 
         trades = response.get("data", [])
@@ -2150,28 +2158,39 @@ Once paired, any other message goes to your bot.
             return
 
         message = "*TRADEBOOK*\n━━━━━━━━━━━━━━━\n\n"
-        total_buy_value = 0
-        total_sell_value = 0
+        # Fork (Trade): a null value is a fill of unknown size, and so is its side's total.
+        totals: dict[str, float | None] = {"BUY": 0.0, "SELL": 0.0}
+        for trade in trades:
+            side = "BUY" if trade.get("action") == "BUY" else "SELL"
+            if "trade_value" in trade and trade["trade_value"] is None:
+                totals[side] = None
+                continue
+            try:
+                if totals[side] is not None:
+                    totals[side] += float(trade.get("trade_value", 0))
+            except (ValueError, TypeError):
+                pass
+
+        def money(value: float | None) -> str:
+            return "unknown" if value is None else f"{cs}{value:,.2f}"
 
         for trade in trades[:10]:  # Limit to 10 trades
             action_emoji = "[BUY]" if trade.get("action") == "BUY" else "[SELL]"
 
             # Handle trade_value (might be string from some brokers)
             try:
-                trade_value = float(trade.get("trade_value", 0))
+                trade_value = trade.get("trade_value", 0)
+                trade_value = None if trade_value is None else float(trade_value)
             except (ValueError, TypeError):
                 trade_value = 0.0
-
-            if trade.get("action") == "BUY":
-                total_buy_value += trade_value
-            else:
-                total_sell_value += trade_value
 
             # Handle quantity and average_price formatting
             try:
                 quantity = int(trade.get("quantity", 0))
             except (ValueError, TypeError):
                 quantity = trade.get("quantity", 0)
+            if quantity is None:
+                quantity = "unknown qty"
 
             try:
                 avg_price = float(trade.get("average_price", 0))
@@ -2183,7 +2202,7 @@ Once paired, any other message goes to your bot.
                 f"{action_emoji} *{trade.get('symbol', 'N/A')}* ({trade.get('exchange', 'N/A')})\n"
                 f"├ {trade.get('action', 'N/A')} {quantity} @ {avg_price_str}\n"
                 f"├ Product: {trade.get('product', 'N/A')}\n"
-                f"├ Value: {cs}{trade_value:,.2f}\n"
+                f"├ Value: {money(trade_value)}\n"
                 f"├ Time: {trade.get('timestamp', 'N/A')}\n"
                 f"└ Order ID: `{trade.get('orderid', 'N/A')}`\n\n"
             )
@@ -2195,8 +2214,8 @@ Once paired, any other message goes to your bot.
         message += (
             "*Summary*\n"
             f"├ Total Trades: {len(trades)}\n"
-            f"├ Buy Value: {cs}{total_buy_value:,.2f}\n"
-            f"└ Sell Value: {cs}{total_sell_value:,.2f}"
+            f"├ Buy Value: {money(totals['BUY'])}\n"
+            f"└ Sell Value: {money(totals['SELL'])}"
         )
 
         await update.message.reply_text(message, parse_mode=ParseMode.MARKDOWN)
@@ -2225,7 +2244,7 @@ Once paired, any other message goes to your bot.
         response = await loop.run_in_executor(None, client.positionbook)
 
         if not response or response.get("status") != "success":
-            await update.message.reply_text("Failed to fetch positions")
+            await update.message.reply_text(_failed("positions", response))
             return
 
         positions = response.get("data", [])
@@ -2321,7 +2340,7 @@ Once paired, any other message goes to your bot.
         response = await loop.run_in_executor(None, client.holdings)
 
         if not response or response.get("status") != "success":
-            await update.message.reply_text("Failed to fetch holdings")
+            await update.message.reply_text(_failed("holdings", response))
             return
 
         holdings = response.get("data", {}).get("holdings", [])
@@ -2422,7 +2441,7 @@ Once paired, any other message goes to your bot.
         response = await loop.run_in_executor(None, client.funds)
 
         if not response or response.get("status") != "success":
-            await update.message.reply_text("Failed to fetch funds")
+            await update.message.reply_text(_failed("funds", response))
             return
 
         funds = response.get("data", {})
@@ -2482,7 +2501,7 @@ Once paired, any other message goes to your bot.
         response = await loop.run_in_executor(None, client.funds)
 
         if not response or response.get("status") != "success":
-            await update.message.reply_text("Failed to fetch P&L")
+            await update.message.reply_text(_failed("P&L", response))
             return
 
         message = self._format_pnl_funds(response, cs=cs)
@@ -2729,7 +2748,7 @@ Once paired, any other message goes to your bot.
     def _format_orderbook(self, response: dict, cs: str = "₹") -> str:
         """Format orderbook response into message"""
         if not response or response.get("status") != "success":
-            return "Failed to fetch orderbook"
+            return _failed("orderbook", response)
 
         orders = response.get("data", {}).get("orders", [])
         if not orders:
@@ -2769,7 +2788,7 @@ Once paired, any other message goes to your bot.
     def _format_tradebook(self, response: dict, cs: str = "₹") -> str:
         """Format tradebook response into message"""
         if not response or response.get("status") != "success":
-            return "Failed to fetch tradebook"
+            return _failed("tradebook", response)
 
         trades = response.get("data", [])
         if not trades:
@@ -2782,6 +2801,8 @@ Once paired, any other message goes to your bot.
                 quantity = int(trade.get("quantity", 0))
             except Exception:
                 quantity = trade.get("quantity", 0)
+            if quantity is None:
+                quantity = "unknown qty"
             try:
                 avg_price = float(trade.get("average_price", 0))
                 avg_price_str = f"{cs}{avg_price:,.2f}"
@@ -2799,7 +2820,7 @@ Once paired, any other message goes to your bot.
     def _format_positions(self, response: dict, cs: str = "₹") -> str:
         """Format positions response into message"""
         if not response or response.get("status") != "success":
-            return "Failed to fetch positions"
+            return _failed("positions", response)
 
         positions = response.get("data", [])
         active_positions = [pos for pos in positions if pos.get("quantity", 0) != 0]
@@ -2826,7 +2847,7 @@ Once paired, any other message goes to your bot.
     def _format_holdings(self, response: dict, cs: str = "₹") -> str:
         """Format holdings response into message"""
         if not response or response.get("status") != "success":
-            return "Failed to fetch holdings"
+            return _failed("holdings", response)
 
         holdings = response.get("data", {}).get("holdings", [])
         if not holdings:
@@ -2849,7 +2870,7 @@ Once paired, any other message goes to your bot.
     def _format_funds(self, response: dict, cs: str = "₹") -> str:
         """Format funds response into message"""
         if not response or response.get("status") != "success":
-            return "Failed to fetch funds"
+            return _failed("funds", response)
 
         funds = response.get("data", {})
         try:
@@ -2875,7 +2896,7 @@ Once paired, any other message goes to your bot.
         button previously summed positionbook day-P&L, which disagreed with /pnl).
         """
         if not response or response.get("status") != "success":
-            return "Failed to fetch P&L"
+            return _failed("P&L", response)
 
         funds = response.get("data", {})
 
@@ -3138,23 +3159,9 @@ Once paired, any other message goes to your bot.
                 await query.edit_message_text("Failed to connect to OpenAlgo")
                 return
 
-            await query.edit_message_text("Closing all positions and stopping strategies...")
+            await query.edit_message_text("Stopping strategies and closing all positions...")
 
-            close_msg = ""
-            try:
-                loop = asyncio.get_event_loop()
-                response = await loop.run_in_executor(None, client.closeposition)
-                if response and response.get("status") == "success":
-                    close_msg = f"{response.get('message', 'All positions closed')}"
-                    if response.get("warning"):  # plain text: a symbol must not break Markdown
-                        await context.bot.send_message(chat_id=chat_id, text=response["warning"])
-                else:
-                    err = response.get("message", "Unknown error") if response else "No response"
-                    close_msg = f"Failed to close positions: {err}"
-            except Exception as e:
-                logger.exception(f"Error in confirm_closeall_with_strategies (close): {e}")
-                close_msg = "Error closing positions. Check server logs."
-
+            # Fork: stopped first, or a strategy that sees the book flat enters again.
             stop_msg = ""
             try:
                 running_ids = [
@@ -3189,6 +3196,21 @@ Once paired, any other message goes to your bot.
             except Exception as e:
                 logger.exception(f"Error in confirm_closeall_with_strategies (stop): {e}")
                 stop_msg = "Error stopping strategies. Check server logs."
+
+            close_msg = ""
+            try:
+                loop = asyncio.get_event_loop()
+                response = await loop.run_in_executor(None, client.closeposition)
+                if response and response.get("status") == "success":
+                    close_msg = f"{response.get('message', 'All positions closed')}"
+                    if response.get("warning"):  # plain text: a symbol must not break Markdown
+                        await context.bot.send_message(chat_id=chat_id, text=response["warning"])
+                else:
+                    err = response.get("message", "Unknown error") if response else "No response"
+                    close_msg = f"Failed to close positions: {err}"
+            except Exception as e:
+                logger.exception(f"Error in confirm_closeall_with_strategies (close): {e}")
+                close_msg = "Error closing positions. Check server logs."
 
             await context.bot.send_message(
                 chat_id=chat_id,

@@ -68,6 +68,7 @@ SYMBOLS = [
 CAPITAL = Decimal("10000000.00")
 
 _prepared = False
+_charges_off = False
 
 
 def set_charges(enabled: bool) -> None:
@@ -76,7 +77,16 @@ def set_charges(enabled: bool) -> None:
     from sandbox.charges import CHARGES_ENABLED_KEY
 
     assert set_configs({CHARGES_ENABLED_KEY: "true" if enabled else "false"})
+    global _charges_off
+    _charges_off = not enabled
     db_session.remove()
+
+
+def restore_charges() -> None:
+    """Put the switch back to its default (on) if a test here left it off."""
+    if _charges_off:
+        set_charges(True)
+        release_sessions()
 
 
 def seed_symbols(specs=None) -> None:

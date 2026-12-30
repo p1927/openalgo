@@ -76,6 +76,8 @@ export interface ProfileSession {
   endTime: number
   rowSize: number
   volume: VolumeProfileSessionResult | null
+  /** Some bar's volume is unknown, so there is no volume profile (D410). */
+  volumeUnknown: boolean
   market: MarketProfileResult | null
   initialBalanceAvailable: boolean
   developing: DevelopingPoint[]
@@ -130,7 +132,8 @@ function groupBars(
       key = `${openingDay.getUTCFullYear()}-${openingDay.getUTCMonth() + 1}`
     }
     const group = groups.get(key) ?? []
-    group.push({ ...bar, volume: Number.isFinite(bar.volume) && bar.volume! > 0 ? bar.volume : 0 })
+    const known = Number.isFinite(bar.volume) && bar.volume! >= 0
+    group.push({ ...bar, volume: known ? bar.volume : undefined })
     groups.set(key, group)
   }
   if (settings.kind !== 'tpo' || settings.periodCount === 1) return groups
@@ -223,7 +226,9 @@ function volumeFor(
   rowSize: number,
   valueAreaPercent: number
 ): VolumeProfileSessionResult | null {
-  if (!bars.some((bar) => (bar.volume ?? 0) > 0)) return null
+  // One unknown bar leaves the session's distribution and total unknown, not smaller (D410).
+  if (bars.some((bar) => bar.volume === undefined)) return null
+  if (!bars.some((bar) => bar.volume! > 0)) return null
   return (
     computeVolumeProfileSessions(bars, {
       session: 'composite',
@@ -531,6 +536,7 @@ export class ProfileSessionStore {
         market,
         initialBalanceAvailable,
         volume,
+        volumeUnknown: group.some((bar) => bar.volume === undefined),
         developing,
       })
     }
@@ -540,6 +546,11 @@ export class ProfileSessionStore {
       if (this.sessions.length === 0 && this.settings.sessionMode === 'custom') {
         this.warning =
           'No supplied bars fall within the custom session hours. Adjust the session start and end.'
+      } else if (
+        this.settings.kind === 'session-volume-profile' &&
+        this.sessions.some((session) => session.volumeUnknown)
+      ) {
+        this.warning = 'Volume is unknown for some bars, so their sessions have no volume profile.'
       } else if (
         this.settings.kind === 'session-volume-profile' &&
         this.sessions.length > 0 &&

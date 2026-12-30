@@ -37,6 +37,88 @@ _scheduler_lock = threading.Lock()
 IST = pytz.timezone("Asia/Kolkata")
 
 
+def capture_daily_pnl_snapshot():
+    """Capture end-of-day P&L snapshot for all users"""
+    from datetime import date
+    from decimal import Decimal
+
+    try:
+        from database.sandbox_db import (
+            SandboxDailyPnL,
+            SandboxFunds,
+            db_session,
+        )
+
+        today = date.today()
+
+        # Skip weekends and market holidays (issue #876): the cron
+        # fires every day, and on a non-trading day nothing has moved,
+        # so the snapshot just clones the previous session's numbers
+        # into a new dated row -- the "PnL copied to Saturday/Sunday"
+        # duplication. is_market_holiday covers weekends, exchange
+        # holidays, and correctly stays False for special sessions
+        # (e.g. Muhurat trading on a Saturday). A 24/7 crypto instance
+        # trades every day, so it snapshots weekends too.
+        from sandbox.catch_up_processor import is_pnl_snapshot_day
+
+        if not is_pnl_snapshot_day(today):
+            logger.debug(f"Skipping daily P&L snapshot for {today}: not a trading day")
+            return
+
+        # Get all users with funds
+        all_funds = SandboxFunds.query.all()
+
+        for funds in all_funds:
+            user_id = funds.user_id
+
+            # Today's realized P&L and the charges paid today. The P&L
+            # figures stay gross; the day's net is total_mtm - charges.
+            from sandbox.book_day import live_today_figures, mark_account
+
+            realized_pnl, charges = live_today_figures(funds)
+            positions_unrealized, holdings_unrealized, sold, portfolio_value = mark_account(funds)
+            realized_pnl += sold  # booked to funds at T+1, after this row is written
+
+            # Total MTM = Realized + Unrealized (positions + holdings)
+            total_mtm = realized_pnl + positions_unrealized + holdings_unrealized
+
+            # Check if snapshot already exists for today
+            existing = SandboxDailyPnL.query.filter_by(user_id=user_id, date=today).first()
+
+            if existing:
+                # Update existing snapshot
+                existing.realized_pnl = realized_pnl
+                existing.positions_unrealized_pnl = positions_unrealized
+                existing.holdings_unrealized_pnl = holdings_unrealized
+                existing.total_mtm = total_mtm
+                existing.charges = charges
+                existing.available_balance = funds.available_balance
+                existing.used_margin = funds.used_margin
+                existing.portfolio_value = portfolio_value
+            else:
+                # Create new snapshot
+                snapshot = SandboxDailyPnL(
+                    user_id=user_id,
+                    date=today,
+                    realized_pnl=realized_pnl,
+                    positions_unrealized_pnl=positions_unrealized,
+                    holdings_unrealized_pnl=holdings_unrealized,
+                    total_mtm=total_mtm,
+                    charges=charges,
+                    available_balance=funds.available_balance,
+                    used_margin=funds.used_margin,
+                    portfolio_value=portfolio_value,
+                )
+                db_session.add(snapshot)
+
+        db_session.commit()
+        logger.info(f"Daily P&L snapshot captured for {len(all_funds)} users")
+
+    except Exception as e:
+        db_session.rollback()
+        logger.exception(f"Error capturing daily P&L snapshot: {e}")
+
+
 def _schedule_square_off_jobs(scheduler):
     """Schedule square-off jobs for all exchanges based on config"""
     from sandbox.squareoff_manager import SquareOffManager
@@ -172,109 +254,6 @@ def _schedule_square_off_jobs(scheduler):
     # This captures the end-of-day P&L for historical reporting
     try:
         import os
-        from datetime import date
-        from decimal import Decimal
-
-        def capture_daily_pnl_snapshot():
-            """Capture end-of-day P&L snapshot for all users"""
-            try:
-                from database.sandbox_db import (
-                    SandboxDailyPnL,
-                    SandboxFunds,
-                    SandboxHoldings,
-                    SandboxPositions,
-                    db_session,
-                )
-
-                today = date.today()
-
-                # Skip weekends and market holidays (issue #876): the cron
-                # fires every day, and on a non-trading day nothing has moved,
-                # so the snapshot just clones the previous session's numbers
-                # into a new dated row -- the "PnL copied to Saturday/Sunday"
-                # duplication. is_market_holiday covers weekends, exchange
-                # holidays, and correctly stays False for special sessions
-                # (e.g. Muhurat trading on a Saturday). A 24/7 crypto instance
-                # trades every day, so it snapshots weekends too.
-                from sandbox.catch_up_processor import is_pnl_snapshot_day
-
-                if not is_pnl_snapshot_day(today):
-                    logger.debug(f"Skipping daily P&L snapshot for {today}: not a trading day")
-                    return
-
-                # Get all users with funds
-                all_funds = SandboxFunds.query.all()
-
-                for funds in all_funds:
-                    user_id = funds.user_id
-
-                    # Calculate positions unrealized P&L
-                    positions = (
-                        SandboxPositions.query.filter_by(user_id=user_id)
-                        .filter(SandboxPositions.quantity != 0)
-                        .all()
-                    )
-                    positions_unrealized = sum(Decimal(str(p.pnl or 0)) for p in positions)
-
-                    # Calculate holdings unrealized P&L
-                    holdings = (
-                        SandboxHoldings.query.filter_by(user_id=user_id)
-                        .filter(SandboxHoldings.quantity != 0)
-                        .all()
-                    )
-                    holdings_unrealized = sum(Decimal(str(h.pnl or 0)) for h in holdings)
-
-                    # Get today's realized P&L
-                    realized_pnl = Decimal(str(funds.today_realized_pnl or 0))
-
-                    # Brokerage and statutory charges paid today. The P&L
-                    # figures stay gross; the day's net is total_mtm - charges.
-                    charges = Decimal(str(funds.today_charges or 0))
-
-                    # Total MTM = Realized + Unrealized (positions + holdings)
-                    total_unrealized = positions_unrealized + holdings_unrealized
-                    total_mtm = realized_pnl + total_unrealized
-
-                    # Portfolio value
-                    portfolio_value = Decimal(str(funds.available_balance or 0)) + Decimal(
-                        str(funds.used_margin or 0)
-                    )
-
-                    # Check if snapshot already exists for today
-                    existing = SandboxDailyPnL.query.filter_by(user_id=user_id, date=today).first()
-
-                    if existing:
-                        # Update existing snapshot
-                        existing.realized_pnl = realized_pnl
-                        existing.positions_unrealized_pnl = positions_unrealized
-                        existing.holdings_unrealized_pnl = holdings_unrealized
-                        existing.total_mtm = total_mtm
-                        existing.charges = charges
-                        existing.available_balance = funds.available_balance
-                        existing.used_margin = funds.used_margin
-                        existing.portfolio_value = portfolio_value
-                    else:
-                        # Create new snapshot
-                        snapshot = SandboxDailyPnL(
-                            user_id=user_id,
-                            date=today,
-                            realized_pnl=realized_pnl,
-                            positions_unrealized_pnl=positions_unrealized,
-                            holdings_unrealized_pnl=holdings_unrealized,
-                            total_mtm=total_mtm,
-                            charges=charges,
-                            available_balance=funds.available_balance,
-                            used_margin=funds.used_margin,
-                            portfolio_value=portfolio_value,
-                        )
-                        db_session.add(snapshot)
-
-                db_session.commit()
-                logger.info(f"Daily P&L snapshot captured for {len(all_funds)} users")
-
-            except Exception as e:
-                db_session.rollback()
-                logger.exception(f"Error capturing daily P&L snapshot: {e}")
 
         # Schedule snapshot at 23:59 IST (before midnight reset)
         snapshot_trigger = CronTrigger(hour=23, minute=59, timezone=IST)

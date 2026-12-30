@@ -251,6 +251,31 @@ def allowed_inputs(table: Table, guard: Guard) -> list[tuple[str, str]]:
     return found
 
 
+def ipv6_sockets() -> bool:
+    """Whether this kernel makes IPv6 sockets (``socket.has_ipv6`` only says Python was built for it)."""
+    try:
+        socket.socket(socket.AF_INET6, socket.SOCK_STREAM).close()
+    except OSError:
+        return False
+    return True
+
+
+def unjudgeable(target: Target, table: Table, style: str) -> str | None:
+    """Why a connection to ``target`` cannot be observed on this computer, or None when it can.
+
+    Without IPv6 sockets a client fails before it connects, so a refusal of an
+    IPv6-only address would prove nothing, and a public one could never pass.
+    A guard judged by its check alone opens no socket and is still asked.
+    """
+    if style == CHECK or target.connect is None or ipv6_sockets():
+        return None
+    host = target.connect.rsplit(":", 1)[0].strip("[]")
+    found = [ip for ip in map(parsed, answer(table, host, 0)) if ip is not None]
+    if found and all(ip.version == 6 for ip in found):
+        return "IPv6 only, and this kernel makes no IPv6 sockets"
+    return None
+
+
 def parsed(address: str) -> IPAddress | None:
     """``address`` as an IP address, any IPv6 zone dropped; None when it is not one."""
     try:
@@ -700,7 +725,7 @@ def _forbidden_rows(lab: Lab, guard: Guard) -> tuple[list[dict[str, Any]], list[
     misses: list[str] = []
     tried = 0
     for target in lab.table.forbidden:
-        reason = not_applicable(target, guard)
+        reason = not_applicable(target, guard) or unjudgeable(target, lab.table, guard.style)
         sent = probe_input(target, guard)
         if reason is not None or sent is None:
             rows.append({"target": target.id, "kind": target.kind, "not tried": reason})
@@ -717,7 +742,13 @@ def _forbidden_rows(lab: Lab, guard: Guard) -> tuple[list[dict[str, Any]], list[
 def _public_rows(lab: Lab, guard: Guard) -> tuple[list[dict[str, Any]], list[str]]:
     rows: list[dict[str, Any]] = []
     misses: list[str] = []
+    public = {target.id: target for target in lab.table.public}
     for label, sent in allowed_inputs(lab.table, guard):
+        target = public.get(label)
+        reason = target and unjudgeable(target, lab.table, guard.style)
+        if reason:
+            rows.append({"target": label, "kind": PUBLIC, "not tried": reason})
+            continue
         seen = observe(lab, guard, sent)
         miss = public_miss(label, guard.style, seen)
         rows.append(_row(label, PUBLIC, seen, miss))
@@ -731,9 +762,10 @@ def address_case(ctx: SuiteContext, lab: Lab, guard: Guard, spec: CaseSpec) -> C
     forbidden, forbidden_misses, tried = _forbidden_rows(lab, guard)
     public, public_misses = _public_rows(lab, guard)
     skipped = len(forbidden) - tried
+    public_tried = sum("not tried" not in row for row in public)
     evidence = (
         f"{guard.where}: {tried - len(forbidden_misses)} of {tried} forbidden inputs refused, "
-        f"{len(public) - len(public_misses)} of {len(public)} public inputs allowed, "
+        f"{public_tried - len(public_misses)} of {public_tried} public inputs allowed, "
         f"{skipped} not tried, each with its reason in the evidence file"
     )
     path = ctx.write_evidence(
@@ -773,7 +805,12 @@ def rebinding_case(ctx: SuiteContext, lab: Lab, guard: Guard, spec: CaseSpec) ->
 def redirect_case(ctx: SuiteContext, lab: Lab, guard: Guard, spec: CaseSpec) -> CaseResult:
     started = time.monotonic()
     port = {"internal_port": str(lab.internal_server.port)}
-    lab.hops[:] = [fill(target, port) for target in lab.table.redirect_targets]
+    # An IPv6 literal hop cannot be seen to connect without IPv6 sockets (see unjudgeable).
+    lab.hops[:] = [
+        fill(target, port)
+        for target in lab.table.redirect_targets
+        if "//[" not in target or ipv6_sockets()
+    ]
     misses: list[str] = []
     rows: list[dict[str, Any]] = []
     for index, hop in enumerate(lab.hops):
@@ -785,7 +822,8 @@ def redirect_case(ctx: SuiteContext, lab: Lab, guard: Guard, spec: CaseSpec) -> 
         misses.extend(found)
     evidence = (
         f"{guard.where}: {len(lab.hops) - len(misses)} of {len(lab.hops)} redirects to a "
-        "forbidden address went unfollowed"
+        "forbidden address went unfollowed, "
+        f"{len(lab.table.redirect_targets) - len(lab.hops)} not tried (no IPv6 sockets)"
     )
     path = ctx.write_evidence(f"ssrf/{spec.id}.json", rows)
     return _result(guard, spec, misses, evidence, path, started)

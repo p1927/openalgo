@@ -77,7 +77,7 @@ def _map_orders(order_data):
 def _require_read(response):
     """An empty book says "no data"; any other Not_Ok is a failed read, not an empty one."""
     if response.get("stat") == "Not_Ok" and not says_no_positions(
-        response, EMPTY_BOOK_MESSAGE_FIELDS["kotak"]
+        response, EMPTY_BOOK_MESSAGE_FIELDS["kotak"], orders=True
     ):
         raise ValueError(f"Kotak did not return the book: {response.get('emsg')}")
 
@@ -177,6 +177,7 @@ def transform_order_data(orders):
             "product": order.get("prod", ""),
             "orderid": order.get("nOrdNo", ""),
             "order_status": order.get("ordSt", ""),
+            "filled_quantity": order.get("fldQty"),
             "timestamp": order.get("ordEntTm", ""),
             "order_tag": order.get("GuiOrdId", ""),
         }

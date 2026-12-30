@@ -90,6 +90,13 @@ def register(mcpserver):
     RISK_BROKER_STRUCTURED = mcpserver.RISK_BROKER_STRUCTURED
     RISK_EXTERNAL_TEXT = mcpserver.RISK_EXTERNAL_TEXT
 
+    def _us_refused_in_replay() -> str | None:
+        from trade_integrations.stock_simulator.integration import replay_explicitly_armed
+
+        if replay_explicitly_armed():
+            return "Error: a replay is armed, so today's US prices would be from after its time. Nothing is read."
+        return None
+
     @tool('marketdata', title='Get US Equity Quote', risk=RISK_BROKER_STRUCTURED)
     def get_us_quote(symbol: str) -> str:
         """
@@ -116,10 +123,8 @@ def register(mcpserver):
                     "Error: Alpaca is not configured. Set ALPACA_API_KEY and "
                     "ALPACA_API_SECRET in the trade stack .env file."
                 )
-            from trade_integrations.stock_simulator.integration import replay_explicitly_armed
-
-            if replay_explicitly_armed():
-                return "Error: a replay is armed, so today's US prices would be from after its time. No quote."
+            if refused := _us_refused_in_replay():
+                return refused
             clean = symbol.strip().upper()
             quote = fetch_alpaca_quote(clean)
             if quote and quote.get("ltp") is not None:
@@ -148,6 +153,8 @@ def register(mcpserver):
                     "Error: Alpaca is not configured. Set ALPACA_API_KEY and "
                     "ALPACA_API_SECRET in the trade stack .env file."
                 )
+            if refused := _us_refused_in_replay():  # equity and buying power are marked at today's prices
+                return refused
             return json.dumps(fetch_alpaca_account(), indent=2, default=str)
         except Exception as e:
             logger.exception("get_us_paper_account failed: %s", e)

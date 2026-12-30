@@ -114,8 +114,15 @@ jobs:
             test/test_ci_security_scan.py \
             test/test_manual_scripts_not_collected.py \
             test/test_tests_reach_no_network.py \
+            test/test_tests_leave_the_stack_alone.py \
+            test/test_conftest_exported_broker.py \
             test/test_history_service_source_validation.py \
             test/test_historify_custom_timeframes.py \
+            test/test_historify_unknown_volume.py \
+            test/test_chain_unknown_volume.py \
+            test/test_candle_volume_unknown_totals.py \
+            test/test_history_day_total_volume.py \
+            test/test_endpoint_auth_gaps.py \
             test/test_gthread_historify_writes.py \
             test/test_gthread_hosts_historify_jobs.py \
             test/test_rate_limits_simple.py \
@@ -128,9 +135,11 @@ jobs:
             test/test_market_calendar_validation.py \
             test/test_market_timings_ist.py \
             test/test_admin_client_error_url.py \
+            test/test_admin_freeze_upload.py \
             test/test_core_credential_logging.py \
             test/test_multi_option_greeks_regression.py \
             test/test_history_format.py \
+            test/test_history_unknown_volume.py \
             test/test_precompress_assets.py \
             test/test_broker_credential_logging.py \
             test/test_option_symbol_service_validation.py \
@@ -165,6 +174,7 @@ jobs:
             test/test_position_read_failure.py \
             test/test_paytm_cancel_order_errors.py \
             test/test_flow_scheduler_resilience.py \
+            test/test_scheduled_paths.py \
             test/test_latency_groups.py \
             test/sandbox/test_charges.py \
             test/test_migrate_sandbox_charges.py \
@@ -254,15 +264,24 @@ jobs:
             test/test_migrate_agent_mcp_connectors.py \
             test/test_attribution_names.py \
             test/test_outbound_chat_redaction.py \
+            test/test_apikey_unreadable.py \
+            test/test_day_loss_limit_across_modes.py \
+            test/test_paper_book_across_modes.py \
+            test/test_stored_record_redaction.py \
             test/test_broker_order_ops_a_to_j.py \
             test/test_broker_order_ops_k_to_z.py \
             test/test_cancel_all_partial_is_not_success.py \
+            test/test_empty_order_book_wording.py \
             test/test_broker_close_matching_k_to_z.py \
             test/test_broker_close_matching_a_to_j.py \
             test/test_close_one_matches_exactly.py \
             test/test_replay_books_follow_day.py \
+            test/test_replay_quote_after_new_bar.py \
+            test/test_margin_never_partial.py \
             test/test_redaction_review.py \
+            test/test_scrub_stored_credentials.py \
             test/test_analyze_switch_warning.py \
+            test/test_market_socket_disconnect.py \
             test/test_flow_close_unresolved_symbol.py \
             test/test_sandbox_book_day.py \
             test/test_agent_vault.py \
@@ -328,6 +347,7 @@ jobs:
             test/test_alerts_formatting.py \
             test/test_alerts_routing.py \
             test/test_alerts_webhooks.py \
+            test/test_webhook_alert_dedupe.py \
             test/test_migrate_agent.py \
             test/test_migrate_agent_usage_source.py \
             test/test_agent_turn_context.py \
@@ -417,11 +437,34 @@ jobs:
         run: |
           uv run pytest \
             test/test_multileg_hedge_guard.py \
+            test/test_flow_partial_legs.py \
+            test/test_flow_protective_stops.py \
+            test/test_flow_builder_skill.py \
+            test/test_flow_custom_legs.py \
+            test/test_flow_default_product.py \
+            test/test_flow_final_fix.py \
+            test/test_flow_lifecycle_guards.py \
+            test/test_flow_market_hours.py \
+            test/test_flow_mcx_options.py \
+            test/test_flow_qa_regressions.py \
+            test/test_flow_webhook_payload.py \
+            test/test_flow_webhook_rate_limit.py \
+            test/test_flow_workflow_validator.py \
             test/test_multileg_hedge_adversarial.py \
             test/test_signal_and_account_hedge_holds.py \
+            test/test_tradebook_order_time.py \
+            test/test_paytm_tradebook_value.py \
+            test/test_replay_mis_booking_instant.py \
+            test/test_flow_partly_sent_exit.py \
+            test/test_noren_trade_book_fill.py \
+            test/test_order_book_status_and_fill.py \
+            test/test_order_update_unstated_fill.py \
+            test/test_unstated_fill_consumers.py \
+            test/test_lot_defaults.py \
             test/sandbox/test_expiry_reference_cache.py \
             test/sandbox/test_carried_expiry_day_margin.py \
             test/test_eval_gate_fork_fixes.py \
+            test/test_conftest_argument_order.py \
             test/test_historify_metadata_enrich.py \
             test/test_strategy_owner_alert.py \
             test/test_stream_redaction.py \
@@ -441,6 +484,7 @@ jobs:
             test/test_close_event_carries_warning.py \
             test/test_fractional_order_size.py \
             test/test_hedge_refused_replies.py \
+            test/test_broker_session_expired_reads.py \
             test/test_indmoney_book_reads.py \
             test/test_indmoney_broker_fixes.py \
             test/test_indmoney_funds_failed_read.py \
@@ -460,14 +504,20 @@ jobs:
             test/test_review_r4_sidecars.py \
             test/test_samco_carried_positions.py \
             test/test_sandbox_exchange_rules.py \
+            test/test_sandbox_threads_end_with_their_test.py \
             test/test_simulator_control_status_codes.py \
             test/test_stock_simulator_recorded_depth.py \
             test/test_upstox_gtt_book_direction.py \
+            test/test_margin_mapper_unknown.py \
             test/sandbox/test_expiry_settled_once.py \
             test/sandbox/test_failed_fill.py \
             test/sandbox/test_stale_book_flag.py \
             test/sandbox/test_fill_margin.py \
+            test/sandbox/test_split_adjustment.py \
             test/sandbox/test_margin_open_loss.py \
+            test/sandbox/test_account_invariants.py \
+            test/sandbox/test_account_random.py \
+            test/sandbox/test_account_day_edges.py \
             test/sandbox/test_fill_price_realism.py \
             test/sandbox/test_depth_part_fill.py \
             test/sandbox/test_engine_thread_sessions.py \
@@ -493,11 +543,15 @@ jobs:
             test/test_approval_and_retry_alerts.py \
             test/test_atomic_write.py \
             test/test_atomic_write_inplace_fallback.py \
+            test/test_openscript_damaged_state.py \
+            test/test_empty_store_check.py \
             test/test_basket_require_analyze.py \
+            test/test_bot_config_unread.py \
             test/test_broker_credentials.py \
             test/test_broker_env_sync_master_contract.py \
             test/test_broker_env_sync_stock_simulator.py \
             test/test_broker_switch_while_logged_in.py \
+            test/test_cancel_reply_is_the_brokers_answer.py \
             test/test_cancel_rejected_is_still_live.py \
             test/test_chart_window_replay_clock.py \
             test/test_default_broker.py \
@@ -507,6 +561,7 @@ jobs:
             test/test_greeks_replay_clock.py \
             test/test_history_service_alpaca.py \
             test/test_idempotency_key_schema.py \
+            test/test_order_idempotency.py \
             test/test_indmoney_close_all.py \
             test/test_lost_leg_marked_unknown.py \
             test/test_market_calendar_2027.py \
@@ -517,6 +572,8 @@ jobs:
             test/test_pending_order_expiry.py \
             test/test_pending_order_status.py \
             test/test_pending_order_decision_race.py \
+            test/test_pending_repeat_orders.py \
+            test/test_semi_auto_queued_reply.py \
             test/test_portfolio_ledger_restx.py \
             test/test_portfolio_ledger_routes.py \
             test/test_portfolio_ledger_service.py \
@@ -533,6 +590,7 @@ jobs:
             test/test_sandbox_freeze_quantity.py \
             test/test_sandbox_routing_and_book_user.py \
             test/test_sandbox_reserved_strategy_name.py \
+            test/test_entry_lost_reply.py \
             test/test_scalping_order_require_analyze.py \
             test/test_scheduler_registry_restx.py \
             test/test_scheduler_registry_service.py \
@@ -943,6 +1001,7 @@ jobs:
           test/test_alerts_formatting.py
           test/test_alerts_routing.py
           test/test_alerts_webhooks.py
+          test/test_webhook_alert_dedupe.py
           test/test_migrate_agent.py
           test/test_migrate_agent_usage_source.py
           test/test_agent_turn_context.py

@@ -124,9 +124,9 @@ function syncVolume(widget: Widget, series: SeriesApi | null): void {
     widget.series.getData().map((bar) => ({
       time: bar.time,
       open: 0,
-      high: bar.volume ?? 0,
+      high: bar.volume ?? NaN, // unknown is a gap, not 0
       low: 0,
-      close: bar.volume ?? 0,
+      close: bar.volume ?? NaN,
     }))
   )
 }

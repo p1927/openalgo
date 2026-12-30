@@ -97,7 +97,7 @@ class OrderSchema(IdempotencyKeyMixin, Schema):
         return _coerce_quantity_to_int(data)
 
 
-class SmartOrderSchema(Schema):
+class SmartOrderSchema(IdempotencyKeyMixin, Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     strategy = fields.Str(required=True)
     exchange = fields.Str(required=True, validate=validate.OneOf(VALID_EXCHANGES))
@@ -244,7 +244,7 @@ class BasketOrderSchema(IdempotencyKeyMixin, Schema):
     expires_at = fields.Str()
 
 
-class SplitOrderSchema(Schema):
+class SplitOrderSchema(IdempotencyKeyMixin, Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     strategy = fields.Str(required=True)
     exchange = fields.Str(required=True, validate=validate.OneOf(VALID_EXCHANGES))
@@ -279,7 +279,7 @@ class SplitOrderSchema(Schema):
         return _coerce_quantity_to_int(data)
 
 
-class OptionsOrderSchema(Schema):
+class OptionsOrderSchema(IdempotencyKeyMixin, Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     strategy = fields.Str(required=True)
     underlying = fields.Str(
@@ -378,7 +378,7 @@ class OptionsMultiOrderLegSchema(Schema):
             raise ValidationError("A leg needs one of offset, strike or symbol.", "offset")
 
 
-class OptionsMultiOrderSchema(Schema):
+class OptionsMultiOrderSchema(IdempotencyKeyMixin, Schema):
     """Schema for options multi-order with multiple legs sharing common underlying"""
 
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))

@@ -304,7 +304,7 @@ def _order_type(order, trigger_paise):
 
 def _require_read(response):
     """A reply without "orders" ({} for an unparseable one, or an error) was not read."""
-    if isinstance(response, dict) and "orders" not in response and not says_no_positions(response):
+    if isinstance(response, dict) and "orders" not in response and not says_no_positions(response, orders=True):
         raise ValueError(f"Nubra did not return the book: {response.get('message') or response.get('error')}")
 
 
@@ -354,7 +354,7 @@ def map_order_data(order_data):
             "producttype": reverse_map_product_type(order.get("deliveryType", "")),
             "ordertype": ordertype,
             "quantity": order.get("orderQty", 0) or 0,
-            "filledshares": order.get("filledQty", 0) or 0,
+            "filledshares": order.get("filledQty"),
             "averageprice": filled_price_paise / 100 if filled_price_paise else 0.0,
             "price": order_price_paise / 100 if order_price_paise else 0.0,
             "triggerprice": trigger_paise / 100 if trigger_paise else 0.0,
@@ -452,6 +452,7 @@ def transform_order_data(orders):
             "product": order.get("producttype", ""),
             "orderid": order.get("orderid", ""),
             "order_status": order.get("status", ""),
+            "filled_quantity": order.get("filledshares"),
             "timestamp": order.get("updatetime", ""),
         })
 
@@ -495,6 +496,7 @@ def map_trade_data(trade_data):
             "tradevalue": trade_value,
             "orderid": str(order.get("intentOrderId", "")),
             "filltime": _last_timestamp(order),
+            **({} if (order.get("timestamps") or {}).get("filledAt") else {"order_time": True}),
         })
 
     return normalized_trades
@@ -516,6 +518,7 @@ def transform_tradebook_data(tradebook_data):
             "trade_value": trade.get("tradevalue", 0),
             "orderid": trade.get("orderid", ""),
             "timestamp": trade.get("filltime", ""),
+            **({"order_time": True} if trade.get("order_time") else {}),
         }
         transformed_data.append(transformed_trade)
     return transformed_data

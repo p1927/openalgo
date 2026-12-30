@@ -9,6 +9,7 @@ out as ``charges.total``, ``charges.brokerage``, ``charges.taxes`` and
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -197,9 +198,9 @@ def test_a_delivery_buy_line_by_line():
             "stamp_duty": 19.0,  # 0.015% on the buy is 18.75, to the nearest rupee
         },
         "other_charges": {
-            "transaction": 3.71,  # 0.00297%
+            "transaction": 3.84,  # 0.00307%
             "clearing": 0.0,
-            "ipft": 0.13,  # 0.0001%
+            "ipft": 0.0,  # Rs 0.01 a crore does not show
             "sebi_turnover": 0.13,  # 10 per crore
         },
     }
@@ -243,12 +244,17 @@ def test_the_exchange_levy_is_listed_apart_and_not_charged_twice():
         symbol=OPTION, exchange="NFO", product="NRML", action="SELL", quantity=10000, price=100
     )["charges"]["other_charges"]
 
-    assert other["transaction"] == 350.3  # 0.03503%
-    assert other["ipft"] == 5.0  # 0.0005%
+    assert other["transaction"] == 355.3  # 0.03553%, IPFT's Rs 0.01 a crore not reaching a paisa
+    assert other["ipft"] == 0.0
     assert D(str(other["transaction"])) + D(str(other["ipft"])) == paid.exchange_charges
 
 
-def test_an_exchange_with_no_levy_reports_none():
+def test_an_exchange_with_no_levy_reports_none(monkeypatch):
+    # The BSE rate is dated: hold the day before the 2027-01-01 cut.
+    monkeypatch.setattr(
+        "broker.stock_simulator.api.expiry_reference.expiry_reference_date",
+        lambda _key: date(2026, 12, 31),
+    )
     other = charges(exchange="BSE")["charges"]["other_charges"]
 
     assert other["ipft"] == 0.0

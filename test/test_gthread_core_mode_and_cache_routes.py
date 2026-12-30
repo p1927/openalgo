@@ -95,6 +95,9 @@ def sandbox(monkeypatch):
     fake = FakeSandbox()
     monkeypatch.setattr(analyzer_service, "get_analyze_mode", fake.get_analyze_mode)
     monkeypatch.setattr(analyzer_service, "set_analyze_mode", fake.set_analyze_mode)
+    # an empty paper book: what it leaves open is test_paper_book_across_modes.py's subject
+    monkeypatch.setattr(analyzer_service, "paper_still_trades", lambda: False)
+    monkeypatch.setattr(analyzer_service, "warn_left_behind", lambda *_a: None)
     monkeypatch.setattr(execution_thread, "start_execution_engine", fake.start_engine)
     monkeypatch.setattr(execution_thread, "stop_execution_engine", fake.stop_engine)
     monkeypatch.setattr(squareoff_thread, "start_squareoff_scheduler", fake.start_scheduler)

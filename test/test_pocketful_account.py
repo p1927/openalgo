@@ -583,6 +583,7 @@ def test_the_margin_service_reports_an_http_200_refusal_as_a_failure(monkeypatch
 
     monkeypatch.setattr(margin_api, "pocketful_request", Broker(answer(MARGIN_ERROR_DOC)))
     monkeypatch.setattr(service, "executor", SimpleNamespace(submit=lambda *a, **k: None))
+    monkeypatch.setattr(service, "get_symbol_info", margin_data.get_symbol_info)  # the fixture's master
 
     ok, body, status = service.calculate_margin_with_auth(CALENDAR, TOKEN, "pocketful", {})
 

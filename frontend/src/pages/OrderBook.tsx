@@ -82,6 +82,7 @@ import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { failedChange } from '@/lib/basketExecution'
 import { PHONE_QUERY } from '@/lib/breakpoints'
 import { keyedRows } from '@/lib/rowKeys'
+import { serverMessage } from '@/lib/serverMessage'
 import { cn, makeFormatCurrency, sanitizeCSV } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 import { onModeChange } from '@/stores/themeStore'
@@ -324,8 +325,8 @@ export default function OrderBook() {
         } else {
           setError(response.message || 'Failed to fetch orders')
         }
-      } catch {
-        setError('Failed to fetch orders')
+      } catch (error) {
+        setError(serverMessage(error, 'Failed to fetch orders'))
       } finally {
         setIsLoading(false)
         setIsRefreshing(false)

@@ -314,7 +314,10 @@ def test_a_device_get_reaches_its_service_with_the_key_in_args(client, monkeypat
         headers=bearer(token),
     )
     assert resp.status_code == 403
-    assert resp.get_json() == {"status": "error", "message": "Invalid openalgo apikey"}
+    assert resp.get_json() == {
+        "status": "error",
+        "message": "Your broker session has ended. Log in to your broker again in OpenAlgo.",
+    }
     [(api_key, in_args, interval, raw_query)] = seen
     assert api_key == ACCOUNT_KEY
     assert in_args == ACCOUNT_KEY

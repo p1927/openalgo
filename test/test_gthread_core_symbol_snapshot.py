@@ -23,6 +23,7 @@ import inspect
 import textwrap
 import threading
 import time
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,8 +34,15 @@ import database.symbol as symbol_module
 import database.token_db_enhanced as tde
 
 ROWS_PER_EXPIRY = 5000
-EXPIRIES_A = ("30-DEC-27", "27-JAN-28")
-EXPIRIES_B = ("24-FEB-28", "30-MAR-28")
+
+
+def _expiry(weeks):
+    """A contract expiry ``weeks`` from today: a passed expiry drops out of the lists under test."""
+    return (date.today() + timedelta(weeks=weeks)).strftime("%d-%b-%y").upper()
+
+
+EXPIRIES_A = (_expiry(52), _expiry(56))
+EXPIRIES_B = (_expiry(60), _expiry(65))
 
 
 def _rows(expiries, underlyings=("NIFTY", "BANKNIFTY")):

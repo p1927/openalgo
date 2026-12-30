@@ -5,6 +5,10 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 FORBIDDEN_LOG_PATTERNS = {
+    "broker/tradejini/api/order_api.py": (
+        'f"cancel_order - Received auth: {auth}"',
+        'f"modify_order - Received auth: {auth}"',
+    ),
     "broker/fivepaisa/api/auth_api.py": (
         'f"The Request Token response is :{totp_data}"',
         'f"The Access Token response is :{token_data}"',

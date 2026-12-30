@@ -40,6 +40,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useOrderEventRefresh } from '@/hooks/useOrderEventRefresh'
 import { usePageVisibility } from '@/hooks/usePageVisibility'
 import { PHONE_QUERY } from '@/lib/breakpoints'
+import { serverMessage } from '@/lib/serverMessage'
 import { cn, makeFormatCurrency, sanitizeCSV } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 import { onModeChange } from '@/stores/themeStore'
@@ -129,8 +130,8 @@ export default function Holdings() {
         } else {
           setError(response.message || 'Failed to fetch holdings')
         }
-      } catch {
-        setError('Failed to fetch holdings')
+      } catch (error) {
+        setError(serverMessage(error, 'Failed to fetch holdings'))
       } finally {
         setIsLoading(false)
         setIsRefreshing(false)
@@ -252,7 +253,7 @@ export default function Holdings() {
     <EmptyState
       icon={Wallet}
       title="No holdings found"
-      description="Connect a broker to start tracking your portfolio."
+      description="Delivery (CNC) holdings appear here once they settle."
     />
   )
 

@@ -62,7 +62,8 @@ def calculate_margin_api(positions, auth):
     # Transform positions to RMoney XTS format
     portfolio = transform_margin_positions(positions)
 
-    if not portfolio:
+    # a leg that could not be mapped is not left out: the rest is not the basket's margin
+    if not portfolio or len(portfolio) != len(positions):
         error_response = {
             "status": "error",
             "message": "No valid positions to calculate margin. Check if symbols are valid.",

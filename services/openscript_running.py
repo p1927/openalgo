@@ -42,6 +42,7 @@ from typing import Any
 import pytz
 
 from services.openscript_deployment import is_deployment_id
+from utils.atomic_write import set_aside_unreadable
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -83,9 +84,11 @@ def all_running() -> dict[str, dict[str, Any]]:
         stored = json.loads(text)
     except ValueError:
         logger.exception("The OpenScript running state at %s does not read as JSON", STATE_FILE)
+        set_aside_unreadable(STATE_FILE)
         return {}
 
     if not isinstance(stored, dict):
+        set_aside_unreadable(STATE_FILE)
         return {}
 
     out: dict[str, dict[str, Any]] = {}

@@ -8,7 +8,12 @@ from importlib import import_module
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, session, url_for
 from marshmallow import ValidationError
 
-from database.auth_db import get_api_key_for_tradingview, get_auth_token, get_auth_token_broker
+from database.auth_db import (
+    ApiKeyUnreadable,
+    get_api_key_for_tradingview,
+    get_auth_token,
+    get_auth_token_broker,
+)
 from database.settings_db import analyze_mode_pinned, get_analyze_mode, paper_trading
 from database.strategy_book_db import LIVE, SANDBOX, BookMode, StrategyBookUnavailable
 from database.strategy_book_undecided import settle_undecided
@@ -27,6 +32,8 @@ from utils import runtime
 from utils.freeze_slices import partly_sent
 from utils.latency_monitor import track_latency
 from utils.logging import get_logger
+from utils.order_outcome import leg_accepted
+from utils.order_status import normalise_book_rows
 from utils.position_read import says_no_positions
 from utils.session import check_session_validity
 
@@ -452,7 +459,7 @@ def export_orderbook():
                 return redirect(url_for("auth.logout"))
 
             order_data = mapping_funcs["map_order_data"](order_data=order_data)
-            order_data = mapping_funcs["transform_order_data"](order_data)
+            order_data = normalise_book_rows(mapping_funcs["transform_order_data"](order_data))
 
         csv_data = generate_orderbook_csv(order_data)
         return Response(
@@ -573,6 +580,14 @@ def export_positions():
         return "Error exporting positions", 500
 
 
+def _key_after_send(username: str) -> str | None:
+    """The key, once an order may be at the broker: unreadable costs the log, not the reply."""
+    try:
+        return get_api_key_for_tradingview(username)
+    except ApiKeyUnreadable:
+        return None
+
+
 @orders_bp.route("/close_position", methods=["POST"])
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
@@ -680,7 +695,7 @@ def close_position():
 
         def log_failed_exit(message, response_data):
             """A refused, partly sent or unanswered Exit belongs in the API log, as placesmartorder's does."""
-            api_key = get_api_key_for_tradingview(login_username)
+            api_key = _key_after_send(login_username)
             if not api_key:
                 return
             from events import OrderFailedEvent
@@ -716,7 +731,7 @@ def close_position():
             status_code = 200
 
             # Publish event for logging, socketio, and telegram (fixes missing API log)
-            api_key = get_api_key_for_tradingview(login_username)
+            api_key = _key_after_send(login_username)
             from services.reduce_only_service import leftover_stops
 
             warning = leftover_stops(
@@ -756,7 +771,7 @@ def close_position():
 
                 response_data["closed_quantity"] = response["closed_quantity"]
                 name_stops_after_partial(
-                    response_data, get_api_key_for_tradingview(login_username),
+                    response_data, _key_after_send(login_username),
                     auth_token, broker_name, False, order_data,
                 )
             if res and hasattr(res, "status") and isinstance(res.status, int) and res.status >= 400:
@@ -1159,6 +1174,10 @@ def _pending_order_already_handled(order_id, login_username):
     return bool(order is not None and order.user_id == login_username and order.status != "pending")
 
 
+#: What to do after an approval that was placed only in part.
+_CHECK_WHAT_IS_OPEN = "Check the order book and positions before sending anything again"
+
+
 @orders_bp.route("/action-center/approve/<int:order_id>", methods=["POST"])
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
@@ -1221,10 +1240,16 @@ def approve_pending_order_route(order_id):
         )
 
         if exec_success:
+            not_placed = response_data.get("not_placed")
             return jsonify(
                 {
-                    "status": "success",
-                    "message": "Order approved and executed successfully"
+                    "status": "warning" if not_placed else "success",
+                    "message": (
+                        f"Order approved, but not all of it was placed. {not_placed}. "
+                        + _CHECK_WHAT_IS_OPEN
+                        if not_placed
+                        else "Order approved and executed successfully"
+                    )
                     + (f". {response_data['warning']}" if response_data.get("warning") else ""),
                     "broker_order_id": response_data.get("broker_order_id")
                     or response_data.get("orderid")
@@ -1399,14 +1424,17 @@ def _buy_order_ids(order, response_data) -> list:
     elif order.api_type == "optionsmultiorder":
         rows = [row for row in rows if str(row.get("action") or "").upper() == "BUY"]
     rows = [leaf for row in rows for leaf in row.get("split_results") or [row]]
-    if not all(row.get("status") == "success" and row.get("orderid") for row in rows):
+    if not all(map(leg_accepted, rows)):
         return []
     return [order_id for row in rows for order_id in row.get("orderids") or [row["orderid"]]]
 
 
 def _buys_filled(order_ids: list, user_id: str) -> bool:
     """The basket's fill check, on this user's session. Unreadable is not filled."""
-    api_key = get_api_key_for_tradingview(user_id)
+    try:
+        api_key = get_api_key_for_tradingview(user_id)
+    except ApiKeyUnreadable:
+        return False
     auth_token, broker = get_auth_token_broker(api_key) if api_key else (None, None)
     return bool(auth_token) and hedge_filled(order_ids, api_key, auth_token, broker)
 
@@ -1422,7 +1450,11 @@ def approve_all_pending_orders():
     """Approve and execute all pending orders"""
     login_username = session["user"]
 
-    from database.action_center_db import approve_pending_order, get_pending_orders
+    from database.action_center_db import (
+        approve_pending_order,
+        find_earlier_twin,
+        get_pending_orders,
+    )
     from extensions import socketio
     from services.pending_order_execution_service import (
         ALREADY_SUBMITTING_MESSAGE,
@@ -1442,6 +1474,7 @@ def approve_all_pending_orders():
     # Track results
     approved_count = 0
     executed_count = 0
+    partial = []  # executed, but not every leg of it was placed
     failed_executions = []
     # Fork: entries past their expiry are withdrawn first and never sent.
     waiting = []
@@ -1506,6 +1539,18 @@ def approve_all_pending_orders():
             failed_executions.append({"order_id": order.id, "error": _LEFT_PENDING_MESSAGE})
             continue
 
+        # Fork (Trade D849): a script that sends its order again while the first one waits
+        # must not have both sent by one click. The later one stays pending.
+        twin = find_earlier_twin(order)
+        if twin is not None:
+            message = (
+                f"Left pending: identical to order {twin}, which was still waiting when this "
+                "one arrived. Approve it by itself if you want both."
+            )
+            failed_executions.append({"order_id": order.id, "error": message})
+            buy_failed = buy_failed or "BUY" in sides
+            continue
+
         # Approve the order
         success = approve_pending_order(order.id, login_username, login_username)
 
@@ -1523,6 +1568,8 @@ def approve_all_pending_orders():
 
         if exec_success:
             executed_count += 1
+            if response_data.get("not_placed"):
+                partial.append((order.id, response_data["not_placed"]))
             if "BUY" in sides:
                 ids = _buy_order_ids(order, response_data)
                 buy_failed = buy_failed or not ids
@@ -1548,6 +1595,13 @@ def approve_all_pending_orders():
             "none were sent again. Check the Action Center."
         )
         status = "warning"
+    elif partial:
+        message = (
+            f"Approved {approved_count} orders. {executed_count} sent to the broker, "
+            f"{len(partial)} of them only in part"
+            + (f", {len(failed_executions)} failed" if failed_executions else "")
+        )
+        status = "warning"
     elif approved_count == executed_count and not failed_executions:
         message = f"Successfully approved and executed all {approved_count} orders"
         status = "success"
@@ -1569,6 +1623,12 @@ def approve_all_pending_orders():
         )
 
     # The page shows only ``message``, so every failure says why here; a long batch is capped.
+    for order_id, not_placed in partial[:5]:
+        message += f". Order {order_id}: {not_placed}"
+    if len(partial) > 5:
+        message += f". {len(partial) - 5} more placed only in part"
+    if partial:
+        message += f". {_CHECK_WHAT_IS_OPEN}"
     for failed in failed_executions[:5]:
         message += f". Order {failed['order_id']}: {str(failed['error']).rstrip('.')}"
     if len(failed_executions) > 5:

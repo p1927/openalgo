@@ -912,7 +912,7 @@ def cancel_all_orders_api(data, auth):
             f"Failed to fetch order book for cancel-all: "
             f"{order_book_response.get('message', 'unknown error')}"
         )
-        if says_no_positions(order_book_response, ("message",)):
+        if says_no_positions(order_book_response, ("message",), orders=True):
             return [], []
         raise RuntimeError(
             f"Motilal did not return the order book: {order_book_response.get('message')}"

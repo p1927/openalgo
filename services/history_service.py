@@ -9,6 +9,7 @@ from database.token_db import get_token
 from services.broker_busy import BrokerBusyError, broker_busy_result
 from utils import real_threading
 from utils.broker_backpressure import check_queue_wait
+from utils.broker_session_refused import guard_market_read
 from utils.constants import VALID_EXCHANGES
 from utils.logging import get_logger
 
@@ -28,6 +29,11 @@ logger = get_logger(__name__)
 _MIN_HISTORY_INTERVAL = 0.35  # 350ms between calls (~3 req/sec, evenly spaced)
 _next_history_slot: float = 0.0
 _history_slot_lock = real_threading.Lock()
+
+
+def _records(df: pd.DataFrame) -> list[dict]:
+    """The rows as JSON-safe records: an unknown value is null, never NaN (which no browser can parse)."""
+    return df.astype(object).where(df.notna(), None).to_dict(orient="records")
 
 
 def _enforce_rate_limit(*, background: bool = False):
@@ -111,6 +117,7 @@ def import_broker_module(broker_name: str) -> Any | None:
         return None
 
 
+@guard_market_read("price history")
 def get_history_with_auth(
     auth_token: str,
     feed_token: str | None,
@@ -172,7 +179,7 @@ def get_history_with_auth(
         if "oi" not in df.columns:
             df["oi"] = 0
 
-        return True, {"status": "success", "data": df.to_dict(orient="records")}, 200
+        return True, {"status": "success", "data": _records(df)}, 200
     except BrokerBusyError as e:
         return broker_busy_result(e, f"History request for {exchange}:{symbol}")
     except Exception as e:
@@ -248,7 +255,7 @@ def get_history_from_db(
         columns = ["timestamp", "open", "high", "low", "close", "volume", "oi"]
         df = df[columns]
 
-        return True, {"status": "success", "data": df.to_dict(orient="records")}, 200
+        return True, {"status": "success", "data": _records(df)}, 200
 
     except Exception as e:
         logger.exception(f"Error fetching history from DB: {e}")

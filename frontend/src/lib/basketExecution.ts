@@ -192,8 +192,22 @@ function refused(err: unknown): boolean {
   return status !== undefined && status >= 400 && status < 500 && status !== 408
 }
 
+export const NO_STOP_NOTICE =
+  'No stop or target was set for this order. If it reached the broker, check Positions and set the stop or close it.'
+
+/** What to add when an entry that wanted a stop got no clear answer: it may be open with none. */
+export function unsetStopNotice(err: unknown, stopWanted: boolean): string | null {
+  return stopWanted && !refused(err) ? NO_STOP_NOTICE : null
+}
+
 export const UNKNOWN_CHANGE_NOTICE =
   'No clear answer from the server: the request may have gone through. Check the order book and positions before sending it again.'
+
+/** `failedChange` for an axios failure: the server's sentence, else the error's own words when it refused. */
+export function failedRequest(error: unknown, fallback: string): string {
+  const err = error as { response?: { data?: { message?: string } } } | null
+  return failedChange(error, err?.response?.data?.message, fallback)
+}
 
 /**
  * What to say when a change to an order or a position (modify, cancel, close, approve) failed: the server's

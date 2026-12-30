@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 import uuid
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -51,6 +51,8 @@ from database.market_calendar_db import (
 from utils import runtime, stream_registry
 from utils.constants import CRYPTO_EXCHANGES
 from utils.db_sessions import releases_scoped_sessions
+from utils.logging import redact_text
+from utils.schedule_window import missed_stop
 from utils.session import check_session_validity, is_session_expiry_disabled
 from utils.shutdown import register_shutdown_hook
 
@@ -1859,6 +1861,17 @@ def is_within_schedule_time(strategy_id: str) -> bool:
         return False
 
 
+def _missed_scheduled_stop(config: dict, started_at, margin: timedelta = timedelta(0)) -> bool:
+    """True if this scheduled strategy's stop time passed after ``started_at``."""
+    return bool(config.get("is_scheduled")) and missed_stop(
+        started_at,
+        datetime.now(IST),
+        config.get("schedule_days"),
+        config.get("schedule_stop"),
+        margin,
+    )
+
+
 def market_hours_enforcer():
     """
     Per-minute exchange-aware enforcer. For each scheduled strategy:
@@ -1868,9 +1881,11 @@ def market_hours_enforcer():
     - If the strategy's exchange has a session today and the strategy was
       previously paused, try to resume (only if today is in schedule_days
       and current time falls inside the effective schedule window).
-    - We do NOT stop on time-of-day boundaries — that is the scheduled stop
-      cron's job and the user's schedule_stop. This avoids fighting users
-      who deliberately leave a strategy running across the bell.
+    - A running strategy whose schedule_stop passed since it started, and is
+      still up two minutes later, is stopped: the scheduled stop did not run.
+    - We do NOT otherwise stop on time-of-day boundaries — that is the
+      scheduled stop cron's job. A strategy with no schedule_stop is left
+      running across the bell.
     """
     from services.scheduler_run_log_buffer import append_log
 
@@ -1889,6 +1904,13 @@ def market_hours_enforcer():
 
         for strategy_id, config in snapshot_strategy_configs():
             if not config.get("is_scheduled"):
+                continue
+
+            if _missed_scheduled_stop(
+                config, config.get("last_started"), timedelta(minutes=2)
+            ) and _is_strategy_running(strategy_id, config):
+                append_log(job_id, f"stopping {strategy_id}: its scheduled stop did not run")
+                scheduled_stop_strategy(strategy_id)
                 continue
 
             exch = normalize_exchange(config.get("exchange"))
@@ -3541,7 +3563,6 @@ def save_strategy(strategy_id):
 # Cleanup on shutdown
 def cleanup_on_exit():
     """Clean up all running processes on application exit"""
-    logger.info("Cleaning up running strategies...")
     # Snapshot under the lock, stop outside it: stop_strategy_process takes the
     # lock itself and waits for each process, so holding it across the loop
     # would serialise shutdown behind every termination in turn. Starts are
@@ -3549,6 +3570,11 @@ def cleanup_on_exit():
     with PROCESS_LOCK:
         _SHUTTING_DOWN.set()
         strategy_ids = list(RUNNING_STRATEGIES.keys())
+    # Nothing to stop logs nothing: this also runs at the exit of a process that only imported the
+    # module, where the log stream may already be closed (a test run's captured stderr).
+    if not strategy_ids:
+        return
+    logger.info("Cleaning up running strategies...")
     keep_record = _SHUTDOWN_KEEPS_RECORDS.is_set()
     for strategy_id in strategy_ids:
         try:
@@ -3791,7 +3817,8 @@ def _mark_restart_failed(strategy_id: str, config: dict, error_message: str) -> 
             return False
         config["is_running"] = False
         config["is_error"] = True
-        config["error_message"] = error_message
+        # Stored and shown on the page: a broker error may carry a key or a token.
+        config["error_message"] = redact_text(error_message)
         config["error_time"] = get_ist_time().isoformat()
         config["pid"] = None
     return True
@@ -3819,6 +3846,22 @@ def _restore_strategy_states_locked():
     restored_count = 0
     error_count = 0
     stopped_by_trader = 0
+
+    # A stop that passed while the server was down is made now, not after the next one.
+    for strategy_id, config in snapshot_strategy_configs():
+        if not (
+            config.get("is_running")
+            and _missed_scheduled_stop(config, config.get("last_started"))
+        ):
+            continue
+        logger.warning(
+            f"Strategy {strategy_id} passed its {config.get('schedule_stop')} IST stop while "
+            "the server was down; it is not restarted"
+        )
+        if config.get("pid") and restore_running_strategy_process(strategy_id, config):
+            stop_strategy_process(strategy_id)
+        else:
+            _update_config(strategy_id, {"is_running": False, "pid": None})
 
     for strategy_id, config in snapshot_strategy_configs():
         if (
@@ -3932,6 +3975,7 @@ def check_and_start_pending_strategies():
                     "Waiting for master contracts" in config.get("error_message", "")
                     or "Master contract dependency not met" in config.get("error_message", "")
                 )
+                error_time = config.get("error_time")
                 if pending:
                     # Clear error state and try to start
                     config.pop("is_error", None)
@@ -3940,17 +3984,25 @@ def check_and_start_pending_strategies():
             if not pending:
                 continue
 
+            if _missed_scheduled_stop(config, error_time):
+                logger.info(
+                    f"Strategy {strategy_id} passed its stop time while waiting for master "
+                    "contracts; it starts at its next scheduled time"
+                )
+                _update_config(strategy_id, {"is_running": False, "pid": None})
+                continue
+
             logger.info(
                 f"Attempting to start strategy {strategy_id} after master contract became ready"
             )
 
-            success, message = start_strategy_process(strategy_id)
+            success, message = _start_unless_stopped_by_trader(strategy_id)
             if success:
                 started_count += 1
                 logger.info(
                     f"Successfully started strategy {strategy_id} after master contract ready"
                 )
-            else:
+            elif message != MANUAL_STOP_REFUSAL:
                 failed_count += 1
                 logger.error(
                     f"Failed to start strategy {strategy_id} even after master contract ready: {message}"

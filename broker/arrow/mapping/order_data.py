@@ -112,6 +112,7 @@ def transform_order_data(orders):
                 "order_status": _STATUS_MAP.get(
                     order.get("orderStatus"), order.get("orderStatus", "")
                 ),
+                "filled_quantity": order.get("cumulativeFillQty"),
                 "timestamp": order.get("orderTime") or order.get("requestTime", ""),
             }
         )
@@ -140,6 +141,7 @@ def transform_tradebook_data(tradebook_data):
                 "trade_value": float(quantity) * float(avg_price),
                 "orderid": trade.get("orderNo") or trade.get("id", ""),
                 "timestamp": trade.get("fillTime") or trade.get("orderTime", ""),
+                **({} if trade.get("fillTime") else {"order_time": True}),
             }
         )
     return transformed
