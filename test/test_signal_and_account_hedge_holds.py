@@ -51,6 +51,8 @@ class Broker:
             "order_status": "open",
             "quantity": int(order["quantity"]),
             "filled_quantity": 0,
+            "exchange": order["exchange"],
+            "product": order["product"],
         }
         if self.fill_at_once:
             self.fill(order_id)
@@ -80,8 +82,9 @@ class Broker:
         net = {}
         for order in self.orders.values():
             sign = 1 if order["action"] == "BUY" else -1
-            net[order["symbol"]] = net.get(order["symbol"], 0) + sign * order["filled_quantity"]
-        rows = [{"symbol": s, "exchange": "NFO", "product": "NRML", "quantity": q} for s, q in net.items()]
+            key = (order["symbol"], order["exchange"], order["product"])
+            net[key] = net.get(key, 0) + sign * order["filled_quantity"]
+        rows = [{"symbol": s, "exchange": e, "product": p, "quantity": q} for (s, e, p), q in net.items()]
         return True, {"data": rows + self.others}
 
 
@@ -126,8 +129,8 @@ def broker(monkeypatch, module_sleep):
     purge()
 
 
-def _make(name="Signal spread"):
-    legs = [
+def _make(name="Signal spread", product="NRML", legs=None):
+    legs = legs or [
         {"id": i, "symbol": symbol, "exchange": "NFO", "side": side, "qty": 65, "segment": "options",
          "trail": {"x": 0, "y": 0}}
         for i, symbol, side in ((1, LONG, "both"), (2, SHORT, "short"))
@@ -142,7 +145,7 @@ def _make(name="Signal spread"):
             "strategy_kind": "signal",
             "direction": "both",
             "strategy_type": "positional",
-            "product": "NRML",
+            "product": product,
             "legs": legs,
         },
     )
@@ -363,6 +366,41 @@ def test_two_runs_shorts_with_one_bought_back_by_hand_exit_only_one(broker):
         broker.push()
 
     assert broker.sent == [("BUY", SHORT)]
+
+
+@pytest.mark.parametrize("product", ["NRML", "CNC"])
+@pytest.mark.parametrize("settled", [False, True])
+def test_a_cash_leg_stop_is_not_held_as_closed_outside(broker, product, settled):
+    """An NRML strategy trades cash as CNC, and T+1 moves CNC shares out of the position book."""
+    broker.fill_at_once = True
+    leg = {"id": 1, "symbol": "SBIN", "exchange": "NSE", "side": "long", "qty": 10,
+           "segment": "cash", "trail": {"x": 0, "y": 0}}  # fmt: skip
+    sid = _make(product=product, legs=[leg])
+    assert _signal(sid, "long_entry", 1).ok
+    broker.push()
+    broker.sent.clear()
+    if settled:  # in holdings now; the book may still list the contract at nothing
+        broker.others = [{"symbol": "SBIN", "exchange": "NSE", "product": "CNC", "quantity": -10}]
+    run_id = _run_id(sid)
+    strategy = store.strategy_to_dict(store.get_strategy(sid, USER))
+
+    [out] = engine._exit_legs(run_id, strategy, [1], "exit_close_all", "sandbox", "k", USER)
+
+    assert out["ok"], out
+    assert broker.sent == [("SELL", "SBIN")]
+
+
+def test_a_derivative_leg_of_a_cnc_strategy_is_looked_up_as_nrml(broker):
+    broker.fill_at_once = True
+    leg = {"id": 1, "symbol": LONG, "exchange": "NFO", "side": "long", "qty": 65,
+           "segment": "options", "trail": {"x": 0, "y": 0}}  # fmt: skip
+    sid = _make(product="CNC", legs=[leg])
+    assert _signal(sid, "long_entry", 1).ok
+    broker.push()
+    broker.sent.clear()
+
+    assert _signal(sid, "long_exit", 1).ok
+    assert broker.sent == [("SELL", LONG)]
 
 
 def test_a_held_long_does_not_say_there_is_no_short_to_buy_back(broker):

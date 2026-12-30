@@ -1195,6 +1195,12 @@ def _end_squared_off_legs(
         )
 
 
+def _exit_product(run_id: int, leg: dict[str, Any]) -> str:
+    """The product this leg's orders carry: the strategy's, spelled for the leg's venue."""
+    strategy = store.get_strategy_unscoped(store.get_run(run_id).strategy_id)
+    return order_dispatch.product_for_exchange(str(strategy.product), leg["exchange"])
+
+
 def _held_outside(
     run_id: int,
     leg: dict[str, Any],
@@ -1204,10 +1210,12 @@ def _held_outside(
 ) -> tuple[float, bool] | None:
     """(how much of the leg's direction the account still has for it to close, whether the book lists
     the contract), counted over the position book with what other runs hold the other way added back.
-    None when the book cannot be read: a stop is not withheld on a failed read."""
+    None when the book cannot be read: a stop is not withheld on a failed read. None for delivery
+    (CNC) too: T+1 moves those shares to holdings, and the broker refuses a sale it cannot cover."""
     try:
-        run = store.get_run(run_id)
-        product = str(store.get_strategy_unscoped(run.strategy_id).product)
+        product = _exit_product(run_id, leg)
+        if product == "CNC":
+            return None
         ok, response = order_dispatch.fetch_positions(mode, api_key, binding)
         if not ok:
             raise ValueError(str(response.get("message") or "position book not read"))
@@ -1277,7 +1285,7 @@ def _end_closed_outside_legs(
         found = _held_outside(run_id, leg, mode, api_key, binding)
         if found is None or found[0] > 0 or not found[1]:
             continue
-        product = str(store.get_strategy_unscoped(store.get_run(run_id).strategy_id).product)
+        product = _exit_product(run_id, leg)
         replay_end.close_without_order(
             run_id,
             leg,
