@@ -1,0 +1,82 @@
+"""Which trading day the sandbox books' "today" is: the replayed day under a stock_simulator replay
+(Trade D741), else the live session. The one answer for day P&L, day charges, the position rows'
+today figure and the Trade Book. The session day itself is ``session.session_day``.
+
+Live reads keep the funds row's ``today_*`` columns, which the SESSION_EXPIRY_TIME reset zeroes.
+A replay reads ``sandbox_day_figures``, which every change to those columns is also added to and
+nothing but a funds reset clears: seeking or re-arming within a replay day cannot lift its loss,
+and arming a replay resets nothing of the live day's.
+"""
+
+from datetime import date, datetime
+from decimal import Decimal
+
+from sqlalchemy import insert, update
+
+from database.sandbox_db import SandboxDayFigures, SandboxTrades, db_session
+from sandbox import replay_range
+from services.strategy_module.session import IST, session_day
+
+ZERO = Decimal("0.00")
+
+
+def replay_day() -> date | None:
+    """The replayed trading day, or None in live time."""
+    now = replay_range.replay_now()
+    return None if now is None else session_day(datetime.fromtimestamp(now, IST))
+
+
+def record_day_figures(user_id: str, realized: Decimal, charges: Decimal) -> None:
+    """Add a change of the funds row's day figures to its trading day; the caller commits."""
+    if not realized and not charges:
+        return
+    day = replay_day() or session_day(datetime.now(IST))
+    # Statements, not a flush: the caller's half-built fill stays pending until its commit.
+    # The funds write before this holds the write lock, so no other writer adds the row in between.
+    table = SandboxDayFigures
+    added = db_session.execute(
+        update(table)
+        .where(table.user_id == user_id, table.day == day)
+        .values(realized_pnl=table.realized_pnl + realized, charges=table.charges + charges),
+        execution_options={"synchronize_session": False},
+    )
+    if not added.rowcount:
+        db_session.execute(
+            insert(table).values(user_id=user_id, day=day, realized_pnl=realized, charges=charges)
+        )
+
+
+def today_figures(funds) -> tuple[Decimal, Decimal]:
+    """(realized P&L, charges) of the books' today, for a funds row."""
+    day = replay_day()
+    if day is None:
+        return Decimal(str(funds.today_realized_pnl or 0)), Decimal(str(funds.today_charges or 0))
+    row = (
+        SandboxDayFigures.query.filter_by(user_id=funds.user_id, day=day).populate_existing().first()
+    )
+    return (row.realized_pnl, row.charges) if row else (ZERO, ZERO)
+
+
+def of_another_day(position, day: date | None) -> bool:
+    """Under a replay (``day``), was the row last filled on another trading day? Its today figure
+    is then not today's. The row's own timestamps are wall time, so its last trade says."""
+    if day is None:
+        return False
+    last = (
+        SandboxTrades.query.filter_by(
+            user_id=position.user_id,
+            symbol=position.symbol,
+            exchange=position.exchange,
+            product=position.product,
+        )
+        .order_by(SandboxTrades.id.desc())
+        .first()
+    )
+    # both stamps are stored as IST wall time
+    return bool(last) and session_day(last.broker_timestamp or last.trade_timestamp) != day
+
+
+def roll_position_day(position) -> None:
+    """Call before a fill's trade row is added: a new replay day starts the row's figure at zero."""
+    if of_another_day(position, replay_day()):
+        position.today_realized_pnl = ZERO

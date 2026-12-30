@@ -18,7 +18,7 @@ from datetime import time as dt_time
 from decimal import Decimal
 
 import pytz
-from sqlalchemy import update
+from sqlalchemy import func, update
 
 # Add parent directory to path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -34,6 +34,7 @@ from database.token_db import get_symbol_info
 from sandbox.fund_manager import FundManager
 from sandbox.holdings_manager import HoldingsManager
 from sandbox.position_locks import holds_position_lock, position_lock  # noqa: F401 (re-exported)
+from sandbox.book_day import of_another_day, replay_day, roll_position_day
 from sandbox.session_boundary import (
     IST,
     day_order_lapsed,
@@ -410,6 +411,7 @@ def close_position_row(position, price, reason) -> Decimal:
         contract_value=positions._get_contract_value(position.symbol, position.exchange),
     )
     total_realized_pnl = Decimal(str(position.accumulated_realized_pnl or 0)) + close_pnl
+    roll_position_day(position)
 
     logger.info(
         f"{reason}: {position.symbol} qty={quantity}, avg={avg_price}, price={price}, "
@@ -724,10 +726,14 @@ class PositionManager:
             except Exception:
                 _cv_map = {}
 
+            day = replay_day()  # under a replay, "today" is the replayed day (book_day.py)
             for position in positions:
+                stale = of_another_day(position, day)
+                if stale and not position.quantity:
+                    continue  # closed on another replay day, as yesterday's flat row is in live time
                 # A flat row's pnl column holds its realized figure: it has nothing unrealized.
                 unrealized_pnl = Decimal(str(position.pnl)) if position.quantity else Decimal("0.00")
-                today_realized = Decimal(str(position.today_realized_pnl or 0))
+                today_realized = Decimal(str(0 if stale else position.today_realized_pnl or 0))
 
                 # For open positions: total_pnl_today = today's realized + unrealized
                 # For closed positions (qty=0): total_pnl_today = today's realized only
@@ -784,6 +790,8 @@ class PositionManager:
                         else None,
                         "total_pnl_today": float(position_total_pnl_today),
                         "lot_size": pos_cv,  # contract_value multiplier (e.g. 0.01 for ETHUSD.P)
+                        # The replayed day these figures are of; absent in live time
+                        **({"trading_day": day.isoformat()} if day else {}),
                     }
                 )
 
@@ -1279,11 +1287,14 @@ class PositionManager:
             # sandbox/session_boundary.py.
             session_start = last_session_expiry_local(session_expiry_str, datetime.now(IST))
 
+            day = replay_day()
+            if day is None:
+                today = SandboxTrades.trade_timestamp >= session_start
+            else:  # every fill of the replayed day, whenever it was replayed
+                stamp = func.coalesce(SandboxTrades.broker_timestamp, SandboxTrades.trade_timestamp)
+                today = func.date(stamp) == day.isoformat()
             trades = (
-                SandboxTrades.query.filter(
-                    SandboxTrades.user_id == self.user_id,
-                    SandboxTrades.trade_timestamp >= session_start,
-                )
+                SandboxTrades.query.filter(SandboxTrades.user_id == self.user_id, today)
                 .order_by(SandboxTrades.trade_timestamp.desc())
                 .all()
             )
