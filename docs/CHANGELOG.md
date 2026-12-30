@@ -24,6 +24,11 @@ fix, live in [docs/releases](releases/).
   dropped frame, a restart) still arms or releases the stop. An order whose
   status cannot be read is reported as unconfirmed.
 
+### Strategy stops on a replay
+
+- **A stale replay price no longer fires a strategy's stop or target.** The
+  exit it raised could not fill; the next real price is judged instead.
+
 ### Strategies: a cancel with no filled quantity
 
 - **A cancelled order whose broker states no filled quantity is no longer read as
