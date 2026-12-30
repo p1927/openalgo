@@ -225,10 +225,9 @@ def resolve(
             _record(strategy_id, user_id, run_id, leg_id, f"order row {order_row_id} was not sent")
             return {"ok": True, "status": after.status}
 
-        order_id = _text(broker_order_id)
-        if not order_id:
+        ids = [part for part in (_text(p) for p in _text(broker_order_id).split(",")) if part]
+        if not ids:
             return _refuse("The broker order id is required")
-        ids = [part for part in (_text(p) for p in order_id.split(",")) if part]
         order_id = ids[0]
         slices = None
         if len(ids) > 1:

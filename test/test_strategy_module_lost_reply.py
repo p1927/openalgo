@@ -156,6 +156,12 @@ def test_an_order_that_may_be_in_flight_is_refused(lost, monkeypatch):
     assert not _resolve(lost, outcome="not_sent")["ok"]
 
 
+def test_an_order_id_of_only_commas_is_refused(lost, monkeypatch):
+    _book(monkeypatch, [])
+    result = _resolve(lost, outcome="filled", broker_order_id=" , ")
+    assert not result["ok"]
+
+
 def test_an_id_for_another_contract_is_refused(lost, monkeypatch):
     _book(monkeypatch, [_entry(quantity=150)])
 
