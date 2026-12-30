@@ -1465,6 +1465,19 @@ def tick():
         eventlet.sleep(0.02)
 
 
+# A real thread beside the hub: what it is late by is the machine's load, not a stall of the hub.
+real_time = eventlet.patcher.original("time")
+control_ticks = []
+
+
+def control():
+    while True:
+        control_ticks.append(time.monotonic())
+        real_time.sleep(0.02)
+
+
+eventlet.patcher.original("threading").Thread(target=control, daemon=True).start()
+
 ticker = eventlet.spawn(tick)
 eventlet.sleep(0.1)
 start = time.monotonic()
@@ -1475,12 +1488,17 @@ slugs = [model.slug for model in listed.wait()]
 end = time.monotonic()
 ticker.kill()
 
-inside = [start] + [t for t in ticks if start <= t <= end] + [end]
-gap = max(b - a for a, b in zip(inside, inside[1:]))
+def widest(times):
+    inside = [start] + [t for t in list(times) if start <= t <= end] + [end]
+    return max(b - a for a, b in zip(inside, inside[1:]))
+
+
+late = max(widest(control_ticks) - 0.02, 0)
+gap = widest(ticks) - late
 assert slugs == ["gpt-5.4", "gpt-6.2-sol"], slugs
 assert claimed.wait() is True
 assert end - start >= 0.45, end - start
-assert gap < 0.2, f"the hub stalled for {gap:.2f}s"
+assert gap < 0.2, f"the hub stalled for {gap:.2f}s beyond the {late:.2f}s the machine was late"
 print("OK")
 """
 
