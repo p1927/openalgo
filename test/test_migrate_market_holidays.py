@@ -137,7 +137,7 @@ def test_the_muhurat_it_adds_is_the_published_session(calendar):
     _first_calendar(calendar)
     calendar.correct_2026_calendar()
 
-    assert all(action == "current" for _exchange, action in calendar.plan_muhurat_2026())
+    assert all(action == "current" for _exchange, action in calendar.plan_muhurat())
 
 
 @pytest.mark.parametrize("first_calendar", [True, False])
