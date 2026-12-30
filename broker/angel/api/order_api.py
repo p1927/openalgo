@@ -519,8 +519,8 @@ def cancel_order(orderid, auth):
 
     data = json.loads(response.text)
 
-    # Check if the request was successful
-    if data.get("status"):
+    # Check if the request was successful. A refusal can carry the text "error" as its status.
+    if data.get("status") in (True, "true") and 200 <= response.status < 300:
         # Return a success response
         return {"status": "success", "orderid": orderid}, 200
     else:
