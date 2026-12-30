@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Telegram: alerts that must arrive
+
+- **A needs-you or stop-exit alert is saved before it is sent and retried every
+  minute for a day.** It waited for some later alert to get through, was dropped
+  after an hour, and one being sent during a restart was lost.
+
 ### Strategies: no new entry after Stop
 
 - **A stop or kill switch during a start now stops the remaining entries.** Legs

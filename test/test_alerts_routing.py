@@ -322,9 +322,13 @@ def _drain(bus, timeout: float = 5.0) -> None:
     never touches zero between an order event and its alert.
     """
     deadline = time.monotonic() + timeout
-    while bus.stats()["pending"] and time.monotonic() < deadline:
+    def waiting() -> int:
+        stats = bus.stats()
+        return stats["pending"] + stats["critical_pending"]
+
+    while waiting() and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert bus.stats()["pending"] == 0, "the bus did not drain"
+    assert waiting() == 0, "the bus did not drain"
 
 
 def test_one_order_event_reaches_every_channel_exactly_once(wired):
