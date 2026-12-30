@@ -412,17 +412,50 @@ def test_the_bot_thread_never_calls_the_strategy_host_directly():
         assert "_in_app_world" in body, name
 
 
-def test_the_mode_toggle_emits_through_the_any_thread_helper(monkeypatch):
-    import extensions
-    from services import analyzer_service
+@pytest.mark.parametrize("data", ["mode_analyze", "mode_live"])
+@pytest.mark.parametrize("gthread", [True, False])
+def test_the_mode_toggle_emits_through_the_any_thread_helper(monkeypatch, gthread, data):
+    """A real press on both paths: apply_analyze_mode and _write_analyze_mode_only."""
+    import contextlib
 
-    assert "socketio.emit(" not in _function_source("button_callback")
-    # The buttons switch through apply_analyze_mode or this; both end in tell_screens.
-    assert "tell_screens(" in inspect.getsource(tg._write_analyze_mode_only)
-    sent = []
-    monkeypatch.setattr(extensions, "emit_from_any_thread", lambda *args: sent.append(args))
-    analyzer_service.tell_screens(True)
-    assert sent == [("app_mode_changed", {"analyze_mode": True})]
+    import extensions
+    from database import settings_db
+    from services import analyzer_service
+    from utils import runtime
+
+    mode, sent, direct, said = {}, [], [], []
+    for module in (settings_db, analyzer_service):
+        monkeypatch.setattr(module, "set_analyze_mode", lambda value: mode.update(on=value))
+    monkeypatch.setattr(analyzer_service, "get_analyze_mode", lambda: mode["on"])
+    monkeypatch.setattr(analyzer_service, "was_analyze_mode", lambda: False)
+    monkeypatch.setattr(analyzer_service, "warn_left_behind", lambda was, now: None)
+    monkeypatch.setattr(analyzer_service, "mode_transition", lambda t: contextlib.nullcontext())
+    monkeypatch.setattr(analyzer_service, "_reconcile_sandbox", lambda *a, **k: None)
+    monkeypatch.setattr(runtime, "gthread_active", lambda: gthread)
+    monkeypatch.setattr(extensions, "emit_from_any_thread", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(extensions.socketio, "emit", lambda *a, **k: direct.append(a))
+    monkeypatch.setattr(tg, "_linked_owner", lambda user_id: True)
+    monkeypatch.setattr(tg, "log_command", lambda *a, **k: None)
+
+    async def answer():
+        pass
+
+    async def edit(text, **kwargs):
+        said.append(text)
+
+    query = types.SimpleNamespace(
+        answer=answer,
+        edit_message_text=edit,
+        data=data,
+        from_user=types.SimpleNamespace(id=1),
+        message=types.SimpleNamespace(chat=types.SimpleNamespace(id=2)),
+    )
+    bot = tg.TelegramBotService.__new__(tg.TelegramBotService)
+    asyncio.run(bot.button_callback(types.SimpleNamespace(callback_query=query), None))
+
+    assert "Mode Changed" in said[-1]
+    assert sent == [("app_mode_changed", {"analyze_mode": data == "mode_analyze"})]
+    assert not direct
 
 
 def test_the_bot_thread_and_its_lock_are_real_threading():
