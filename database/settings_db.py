@@ -250,7 +250,7 @@ def get_analyze_mode():
         db_session.commit()
 
     # Store in cache
-    mode = settings.analyze_mode
+    mode = settings.analyze_mode is not False  # NULL: nobody chose Live (Trade D934)
     _settings_cache.fill(cache_key, mode, generation)
     return mode
 
