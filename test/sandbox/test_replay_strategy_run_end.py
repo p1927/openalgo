@@ -200,3 +200,25 @@ def test_a_live_run_keeps_its_leg_when_the_sandbox_closes_the_same_contract(mark
     assert state.get_run_state(run_id)["legs"]["1"]["status"] == "open"
     assert _exit_rows(run_id) == []
     assert sent == []
+
+
+@pytest.mark.parametrize("kind", ["batch", "signal"])
+def test_expiry_settlement_ends_the_leg_and_its_stop_sends_nothing(market, monkeypatch, kind):
+    """Settlement closes the position with no order, as the end of a replay does."""
+    from sandbox import position_manager
+
+    monkeypatch.setattr(replay_pass, "may_settle_expired", lambda row: True)
+    monkeypatch.setattr(position_manager, "get_expiry_settlement_price", lambda row: Decimal("120"))
+    _strategy_id, run_id = _run_holding_a_leg(kind)
+    position = SandboxPositions.query.filter_by(user_id=USER, symbol="ZEEL").one()
+
+    assert position_manager.settle_expired_position(position)
+
+    assert _exit_rows(run_id) == [("exit_expiry", "SELL", 10, "complete", 120.0)]
+    if kind == "batch":
+        assert store.get_run(run_id).stopped_at is not None
+        assert state.get_run_state(run_id) is None
+    else:
+        leg = state.get_run_state(run_id)["legs"]["1"]
+        assert (leg["status"], leg["qty"], leg["realized_pnl"]) == ("closed", 0, 200.0)
+    assert SandboxOrders.query.filter_by(user_id=USER).count() == 1  # the entry alone

@@ -1,13 +1,15 @@
-"""End the legs of a Sandbox run whose positions the end of a replay closed (Trade D632).
+"""End the legs of a Sandbox run whose positions the sandbox closed with no order (Trade D632).
 
-``sandbox/replay_pass.py`` closes an explicit replay's positions with no order, so no fill
-reaches the run: it would keep the leg open, and its next stop or square-off would open a new
-position the other way. Each such leg gets an exit row and its fill here, at the price the
-sandbox closed it, through the same path a broker's order update takes.
+The end of an explicit replay (``sandbox/replay_pass.py``) and expiry settlement
+(``sandbox/position_manager.py``) close positions without an order, so no fill reaches the run:
+it would keep the leg open, and its next stop or square-off would open a new position the other
+way, or be refused for an expired contract and never end. Each such leg gets an exit row and its
+fill here, at the price the sandbox closed it, through the same path a broker's order update takes.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 from database import strategy_module_db as store
@@ -45,17 +47,39 @@ def settle(current_pass: str | None, run_ids: list[int] | None = None) -> None:
             logger.exception("Could not end the replayed legs of run %s", run_id)
 
 
-def _settle_run(run_id: int, current_pass: str | None) -> None:
+def end_expired(user_id: str, symbol: str, exchange: str, product: str, price: float) -> None:
+    """End every leg on a position expiry settlement has just closed at ``price``. Never raises."""
+    for run_id in state.active_run_ids():
+        try:
+            for leg, owner, superseded in _held(run_id):
+                if (leg["symbol"], leg["exchange"]) != (symbol, exchange):
+                    continue
+                entry = _sandbox_order(owner.get("entry_order_id"))
+                if entry is None or (entry.user_id, entry.product) != (user_id, product):
+                    continue
+                why = "was settled when its contract expired"
+                _close_leg(run_id, leg, owner, superseded, entry, price, "exit_expiry", why)
+        except Exception:
+            logger.exception("Could not end the expired legs of run %s", run_id)
+
+
+def _held(run_id: int) -> Iterator[tuple[dict[str, Any], dict[str, Any], bool]]:
+    """``(leg, owner, superseded)`` for every position a running Sandbox run holds."""
     run = store.get_run(run_id)
     if run is None or run.stopped_at is not None or run.mode != "sandbox":
-        return
+        return  # a Live run's legs are at its broker, never in the sandbox
     snapshot = state.get_run_state(run_id) or {}
     for leg in list((snapshot.get("legs") or {}).values()):
         # The outgoing side of a flip first: it is the older position.
         if leg.get("superseded"):
-            _end(run_id, leg, leg["superseded"], True, current_pass)
+            yield leg, leg["superseded"], True
         if leg.get("status") == "open" and leg.get("entry_status") == "complete":
-            _end(run_id, leg, leg, False, current_pass)
+            yield leg, leg, False
+
+
+def _settle_run(run_id: int, current_pass: str | None) -> None:
+    for leg, owner, superseded in _held(run_id):
+        _end(run_id, leg, owner, superseded, current_pass)
 
 
 def _sandbox_order(row_id: Any) -> SandboxOrders | None:
@@ -87,6 +111,21 @@ def _end(
     if position is not None and position.quantity and position.replay_run_id == stamp:
         return  # not closed yet; the next end_previous_pass() closes it
     price = float(position.ltp) if position is not None and position.ltp else 0.0
+    why = "was closed when its replay ended"
+    _close_leg(run_id, leg, owner, superseded, entry, price, KIND, why)
+
+
+def _close_leg(
+    run_id: int,
+    leg: dict[str, Any],
+    owner: dict[str, Any],
+    superseded: bool,
+    entry: SandboxOrders,
+    price: float,
+    kind: str,
+    why: str,
+) -> None:
+    """Record the exit of one position of a leg that the sandbox closed with no order."""
     leg_id = leg["leg_id"]
     position_ref = owner.get("position_ref")
 
@@ -101,24 +140,26 @@ def _end(
             status="cancelled",
             avg_fill_price=None,
             filled_qty=None,
-            reject_reason="Its replay ended",
+            reject_reason="Its position was closed without an order",
         )
         state.release_order_exit(run_id, leg_id, in_flight, position_ref)
 
     if superseded:
         claim = state.claim_superseded_exit(run_id, leg_id, owner["position"])
     else:
-        claim = state.claim_leg_exit(run_id, leg_id, KIND)
+        claim = state.claim_leg_exit(run_id, leg_id, kind)
     if claim is None:
         return  # another thread is ending or exiting it
     token = claim["claim_token"] if superseded else claim["exit_claim_token"]
     quantity = int(owner["qty"])
     action = order_dispatch.exit_action(owner["position"])
-    broker_order_id = f"REPLAYEND-{run_id}-{state.new_position_ref()}"
+    # As the Trade Book names these closes.
+    prefix = "EXPIRY" if kind == "exit_expiry" else "REPLAYEND"
+    broker_order_id = f"{prefix}-{run_id}-{state.new_position_ref()}"
     row = store.record_order(
         run_id,
         leg_id,
-        KIND,
+        kind,
         {
             "symbol": leg["symbol"],
             "exchange": leg["exchange"],
@@ -148,8 +189,7 @@ def _end(
         strategy_id,
         strategy.user_id if strategy is not None else entry.user_id,
         "leg_exit_placed",
-        f"The {leg['symbol']} position of leg {leg_id} was closed when its replay ended. "
-        "No order was sent.",
+        f"The {leg['symbol']} position of leg {leg_id} {why}. No order was sent.",
         run_id=run_id,
         leg_id=leg_id,
     )
