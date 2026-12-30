@@ -1044,6 +1044,11 @@
    "crosses_processes": false
   },
   {
+   "id": "sandbox/replay_pass.py:_last_seen",
+   "role": "state",
+   "why": "Last instant of each replay run's clock seen by this process, to book an ended pass's close to its day (Trade D749)."
+  },
+  {
    "id": "services/agent/channel_approvals.py:_held",
    "role": "state",
    "why": "Approvals waiting for an answer from a chat app."
