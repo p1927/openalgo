@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional, Tuple
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode, one_destination
 from events import AnalyzerErrorEvent, PositionClosedEvent
-from services.reduce_only_service import add_leftover_stops, hedge_uncovered_by
+from services.reduce_only_service import CloseAllGuard, add_leftover_stops, hedge_uncovered_by
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.freeze_slices import exit_report
@@ -25,9 +25,10 @@ CLOSE_ALL_UNDER_WAY = (
     "Check your positions before pressing it again."
 )
 # Fork (Trade D743, D746): one live Close All in flight per account, this one or Scalping's. Two read the same
-# book and each sends every exit.
-# ponytail: keyed by broker (one account per broker login) and held in this process (gunicorn has one worker).
-# A second press after the first returned but before the book moved is not caught.
+# book and each sends every exit. A press after the first returned but before the books moved is CloseAllGuard's
+# (D751).
+# ponytail: keyed by broker (one account per broker login) and held in this process (gunicorn has one worker),
+# so a restart forgets what was sent.
 _closing_all: dict[str, threading.Lock] = {}
 # Scalping's Close Alls under way per broker. They share one claim: its monitor keeps them off each other's legs.
 _scalping_closes: dict[str, int] = {}
@@ -294,13 +295,16 @@ def close_position_with_auth(
         # Use the dynamically imported module's function to close all positions
         api_key = position_data.get("apikey", "")
         try:
-            with exit_report() as not_closed:
+            guard = CloseAllGuard(broker, original_data.get("apikey"), auth_token, analyze)
+            with exit_report(guard) as not_closed:
                 response_code, status_code = broker_module.close_all_positions(api_key, auth_token)
         finally:  # an error, a timeout or a killed request never keeps the next one out
             under_way.release()
         # Many plugins report success over a refused or partly sent square-off.
-        if not_closed and status_code == 200:
-            status_code = 500
+        if (not_closed and status_code == 200) or guard.held_back:
+            if status_code == 200:
+                status_code = 409 if guard.held_back else 500
+            not_closed = [*not_closed, *guard.notes]
             response_code = {
                 "message": f"Not every position was closed. {'; '.join(not_closed)}. Check your positions."
             }

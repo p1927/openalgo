@@ -386,6 +386,7 @@ jobs:
             test/test_scalping_stop_changes.py \
             test/test_scalping_stop_alerts.py \
             test/test_scalping_stop_close.py \
+            test/test_scalping_stop_keeps_hedge.py \
             test/test_scalping_stop_press.py \
             test/test_scalping_stop_runs.py \
             -v --timeout=60
@@ -431,6 +432,7 @@ jobs:
             test/test_paper_and_scalping_buy_backs_first.py \
             test/test_close_one_and_close_all_once.py \
             test/test_close_all_guard_gaps.py \
+            test/test_close_all_repeat_and_hedge.py \
             test/test_close_event_carries_warning.py \
             test/test_fractional_order_size.py \
             test/test_hedge_refused_replies.py \
