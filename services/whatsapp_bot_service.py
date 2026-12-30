@@ -1931,10 +1931,14 @@ class WhatsAppBotService:
         if err:
             self.send_sync(chat, err)
             return
+        from database.settings_db import mode_label, read_analyze_mode
+
         try:
+            before = read_analyze_mode()
             resp = client.closeposition()
+            mode = before if read_analyze_mode() == before else None  # switched while it ran
             said = UNCLEAR_MESSAGE if may_be_placed(resp) else self._format_dict(resp)
-            self.send_sync(chat, f"Close-all response:\n{said}")
+            self.send_sync(chat, f"Close-all response ({mode_label(mode)}):\n{said}")
         except Exception as e:
             self.send_sync(chat, f"Close-all failed: {e}")
 

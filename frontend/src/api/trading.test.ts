@@ -25,12 +25,12 @@ describe('the mode a close is meant for', () => {
     ])
   })
 
-  it('is left out when the caller does not', async () => {
+  it('is the one the screen shows when the caller does not', async () => {
     await tradingApi.closePosition('SBIN', 'NSE', 'MIS')
     await tradingApi.closeAllPositions()
     expect(sent()).toEqual([
-      '/close_position {"symbol":"SBIN","exchange":"NSE","product":"MIS"}',
-      '/close_all_positions {}',
+      '/close_position {"symbol":"SBIN","exchange":"NSE","product":"MIS","mode":"sandbox"}',
+      '/close_all_positions {"mode":"sandbox"}',
     ])
   })
 })

@@ -147,6 +147,13 @@ def read_analyze_mode() -> bool | None:
         return None
 
 
+def mode_label(analyze: bool | None) -> str:
+    """The mode as a message to the trader names it. None (not known) is never shown as paper."""
+    if analyze is None:
+        return "mode unknown: check OpenAlgo"
+    return "Analyze (sandbox) mode" if analyze else "Live mode"
+
+
 def one_destination(send):
     """Run ``send`` in one venue: the mode as it is now, unless a caller already pinned one."""
 

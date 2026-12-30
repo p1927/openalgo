@@ -138,10 +138,11 @@ MODE_CHANGE_SLOW_MESSAGE = (
 def _write_analyze_mode_only(requested: bool, warnings: list[str] | None = None) -> bool:
     """The Telegram mode buttons outside gthread: write the mode and nothing else."""
     from database.settings_db import set_analyze_mode
-    from services.analyzer_service import warn_left_behind, was_analyze_mode
+    from services.analyzer_service import tell_screens, warn_left_behind, was_analyze_mode
 
     was_analyze = was_analyze_mode()
     set_analyze_mode(requested)
+    tell_screens(requested)
     if warning := warn_left_behind(was_analyze, requested):
         if warnings is not None:
             warnings.append(warning)
@@ -2943,7 +2944,7 @@ Once paired, any other message goes to your bot.
             return
 
         # Fork (Trade D710): the buttons carry the mode they were offered in.
-        from database.settings_db import get_analyze_mode
+        from database.settings_db import get_analyze_mode, mode_label
 
         is_analyze = await asyncio.get_event_loop().run_in_executor(None, get_analyze_mode)
         asked = ":analyze" if is_analyze else ":live"
@@ -2967,7 +2968,8 @@ Once paired, any other message goes to your bot.
         await update.message.reply_text(
             "*Close All Positions*\n"
             "━━━━━━━━━━━━━━━\n\n"
-            "This will close ALL open positions across all strategies.\n\n"
+            f"This will close ALL open positions across all strategies, in {mode_label(is_analyze)}."
+            "\n\n"
             "Choose *Close all + Stop strategies* to also stop every running "
             "Python strategy after closing positions.\n\n"
             "Are you sure?",
@@ -3398,16 +3400,6 @@ Once paired, any other message goes to your bot.
                     await query.edit_message_text(MODE_CHANGE_SLOW_MESSAGE)
                     log_command(user.id, callback_data, chat_id)
                     return
-
-                # Sync mode to frontend via SocketIO. This runs on the bot's real
-                # thread, so the emit goes through the helper that hands it to
-                # the hub under eventlet instead of touching green queues here.
-                try:
-                    from extensions import emit_from_any_thread
-
-                    emit_from_any_thread("app_mode_changed", {"analyze_mode": new_mode})
-                except Exception:
-                    pass
 
                 mode_label = "Analyze Mode" if new_mode else "Live Mode"
                 if warnings:
