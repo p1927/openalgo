@@ -363,3 +363,14 @@ def test_two_runs_shorts_with_one_bought_back_by_hand_exit_only_one(broker):
         broker.push()
 
     assert broker.sent == [("BUY", SHORT)]
+
+
+def test_a_held_long_does_not_say_there_is_no_short_to_buy_back(broker):
+    """Another holder's short nets this long flat in the book: the hold must say so."""
+    sid = _long_only(broker)
+    strategy = store.strategy_to_dict(store.get_strategy(sid, USER))
+    broker.others = [_other(LONG, -65)]
+
+    [out] = engine._exit_legs(_run_id(sid), strategy, [1], "exit_sl", "sandbox", "k", USER)
+
+    assert out["held_back"] and "offsets it, or it was closed outside" in out["error"]
