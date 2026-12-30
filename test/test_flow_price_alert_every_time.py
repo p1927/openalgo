@@ -57,3 +57,55 @@ def test_every_time_alerts_fire_on_the_change(condition, prices, levels, met):
 
 def test_a_one_shot_entering_alert_fires_when_already_inside():
     assert runs("entering_channel", [95], trigger="once", **CHANNEL) == [0]
+
+
+@pytest.mark.parametrize(
+    "condition,prices,levels",
+    [
+        ("exiting_channel", [100, 120, 121, 122], CHANNEL),
+        ("crossing_down", [101, 93, 92, 91], {}),
+    ],
+)
+def test_a_change_met_while_the_workflow_was_busy_is_sent_on_the_next_poll(
+    monkeypatch, condition, prices, levels
+):
+    """The first run answers 'already running', so nothing was sent: the exit is not lost."""
+    from types import SimpleNamespace
+
+    from services import flow_price_monitor_service as service
+
+    quotes, runs_started = iter(prices), []
+
+    class _Now:
+        def submit(self, fn):
+            fn()
+
+    def execute_workflow(workflow_id, webhook_data=None, api_key=None):
+        runs_started.append(webhook_data["trigger_price"])
+        return {"already_running": True} if len(runs_started) == 1 else {"status": "success"}
+
+    client = SimpleNamespace(
+        get_quotes=lambda **kw: {"status": "success", "data": {"ltp": next(quotes)}}
+    )
+    monkeypatch.setattr(service, "get_flow_client", lambda api_key: client)
+    monkeypatch.setattr(service, "_WORKFLOW_POOL", _Now())
+    monkeypatch.setattr("services.flow_executor_service.execute_workflow", execute_workflow)
+    monitor = FlowPriceMonitor()
+    monkeypatch.setattr(monitor, "_workflow_is_active", lambda workflow_id: True)
+    alert = PriceAlert(
+        workflow_id=991,
+        symbol="SBIN",
+        exchange="NSE",
+        condition=condition,
+        target_price=100.0,
+        trigger="every_time",
+        api_key="k",
+        **levels,
+    )
+    monitor._alerts[991] = alert
+    try:
+        for _ in prices:
+            monitor._check_alert(alert)
+    finally:
+        monitor._alerts.pop(991, None)
+    assert runs_started == prices[1:3]

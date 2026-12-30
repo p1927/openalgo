@@ -330,6 +330,7 @@ class FlowPriceMonitor:
                     f"(price: {current_price}, target: {alert.target_price})"
                 )
 
+                before = alert.last_price
                 if alert.trigger == "every_time":
                     # Keep watching; record the price so an edge-triggered
                     # crossing needs a fresh cross rather than re-firing.
@@ -340,7 +341,7 @@ class FlowPriceMonitor:
                 # worker and lost: submit() usually keeps the GIL, so the alert
                 # was gone before the pool thread read it and the run was
                 # dropped as "no longer registered".
-                self._trigger_workflow(alert, current_price)
+                self._trigger_workflow(alert, current_price, before)
             else:
                 alert.last_price = current_price
 
@@ -436,7 +437,9 @@ class FlowPriceMonitor:
         )
         return False
 
-    def _trigger_workflow(self, alert: PriceAlert, trigger_price: float):
+    def _trigger_workflow(
+        self, alert: PriceAlert, trigger_price: float, price_before: float | None = None
+    ):
         """Queue one execution for this alert, at most one at a time.
 
         Coalesced deliberately. The pool's queue is unbounded, so an every_time
@@ -500,6 +503,9 @@ class FlowPriceMonitor:
                 # `already_running` means this event never reached the graph.
                 # Anything else did run, whatever the broker made of it.
                 executed = not result.get("already_running")
+                if not executed and not one_shot:
+                    # Nothing was sent: the change is still to be acted on at the next poll.
+                    alert.last_price = price_before
 
             except Exception as e:
                 logger.exception(f"Failed to execute workflow {workflow_id}: {e}")

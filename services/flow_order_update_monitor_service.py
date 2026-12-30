@@ -308,9 +308,10 @@ class FlowOrderUpdateMonitor:
         # Whether the workflow actually ran. A one-shot watch is only spent by
         # a run that reached the graph.
         executed = False
+        unstarted = False  # nothing ran, so it does not count toward the runaway cap
 
         def run_workflow():
-            nonlocal executed
+            nonlocal executed, unstarted
             try:
                 # A queued run can sit behind a slow execution while the user
                 # deactivates or deletes the workflow. execute_workflow does not
@@ -326,6 +327,7 @@ class FlowOrderUpdateMonitor:
                     )
                     return
                 if self._is_own(watch.workflow_id, event):  # its id arrived after the claim
+                    unstarted = True
                     return
                 if not self._workflow_is_active(watch.workflow_id):
                     logger.info(
@@ -356,6 +358,7 @@ class FlowOrderUpdateMonitor:
                 )
                 # `already_running` means this event never reached the graph.
                 executed = not result.get("already_running")
+                unstarted = not executed
             except Exception:
                 logger.exception(f"Failed to execute workflow {watch.workflow_id}")
             finally:
@@ -373,6 +376,8 @@ class FlowOrderUpdateMonitor:
                             f"{watch.workflow_id}: the run did not execute."
                         )
                 else:
+                    if unstarted and watch.run_starts:
+                        watch.run_starts.pop()  # still claimed, so the last start is this one
                     watch.triggered = False
                 # No app context here, so teardown_appcontext never runs and
                 # every scoped session this workflow touched would stay bound
