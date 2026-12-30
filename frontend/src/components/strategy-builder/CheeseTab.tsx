@@ -203,7 +203,7 @@ export function CheeseTab({
         style={{ gridTemplateColumns: GRID_COLS }}
       >
         <div />
-        <div className="text-left">Call Edge</div>
+        <div className="text-left">Call Gap</div>
         <div className="text-left">Call LTP</div>
         <div className="flex items-center justify-center gap-1">
           <Select value={selectedUnderlying} onValueChange={onUnderlyingChange}>
@@ -239,7 +239,7 @@ export function CheeseTab({
           </Select>
         </div>
         <div className="text-right">Put LTP</div>
-        <div className="text-right">Put Edge</div>
+        <div className="text-right">Put Gap</div>
         <div />
       </div>
 
@@ -633,7 +633,7 @@ export function CheeseTab({
               fwd = spot
             </span>
           )}
-          <span className="pl-1 text-[9px] text-muted-foreground">Edge threshold</span>
+          <span className="pl-1 text-[9px] text-muted-foreground">Gap threshold</span>
           <button
             type="button"
             aria-label="Lower threshold"
