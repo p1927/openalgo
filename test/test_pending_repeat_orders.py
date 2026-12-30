@@ -97,3 +97,77 @@ def test_an_identical_order_queued_after_the_first_was_decided_is_sent(monkeypat
     later = _queue()
 
     assert _approve_all(monkeypatch)[0] == [later]
+
+
+def _approvable(monkeypatch):
+    """``execute_approved_order`` for real, the broker's order entry faked; returns what reached it."""
+    import database.auth_db as auth_db
+    import services.place_order_service as place
+
+    sent = []
+    monkeypatch.setattr(execution, "get_api_key_for_tradingview", lambda user: "k")
+    monkeypatch.setattr(execution, "get_auth_token", lambda user: "token")
+    monkeypatch.setattr(execution, "get_analyze_mode", lambda: True)
+
+    class _Query:
+        def filter_by(self, **_):
+            return self
+
+        def first(self):
+            return type("Auth", (), {"broker": "zerodha"})()
+
+    monkeypatch.setattr(auth_db, "Auth", type("Stub", (), {"query": _Query()}))
+
+    def send(order_data, **_):
+        sent.append(order_data["quantity"])
+        return True, {"status": "success", "orderid": "77"}, 200
+
+    monkeypatch.setattr(place, "place_order", send)
+
+    def approve(order_id):
+        assert db.approve_pending_order(order_id, "alice", "alice")
+        return execution.execute_approved_order(order_id)
+
+    return approve, sent
+
+
+@pytest.mark.parametrize("second_first", [False, True], ids=["oldest-first", "newest-first"])
+def test_an_agents_repeat_cannot_be_approved_once_its_twin_was_sent(monkeypatch, second_first):
+    """A kill while an agent's close was being queued, then the same close queued again (Trade D860): the close
+    is not reduce-only when another agent holds the other side, so only this stops the second send."""
+    approve, sent = _approvable(monkeypatch)
+    first, repeat = _queue(strategy="aa_1", action="SELL"), _queue(strategy="aa_1", action="SELL")
+    one, other = (repeat, first) if second_first else (first, repeat)
+
+    assert approve(one)[0]
+    ok, body, status = approve(other)
+
+    assert (ok, status) == (False, 409) and f"order {one}" in body["message"], body
+    assert sent == ["1"]
+    assert db.get_pending_order_by_id(other).broker_status == "blocked"
+
+
+def test_a_persons_own_repeat_is_still_approvable_by_itself(monkeypatch):
+    approve, sent = _approvable(monkeypatch)
+    first, repeat = _queue(), _queue()
+    assert approve(first)[0] and approve(repeat)[0]
+    assert sent == ["1", "1"]
+
+
+def test_an_agents_repeated_basket_close_is_refused_too(monkeypatch):
+    """What Trade's bridge sends is a basket."""
+    import services.basket_order_service as basket
+
+    approve, _ = _approvable(monkeypatch)
+    sent = []
+    monkeypatch.setattr(
+        basket, "place_basket_order",
+        lambda basket_data, **_: sent.append(1) or (True, {"status": "success", "results": [{"symbol": "SBIN", "status": "success", "orderid": "9"}]}, 200),
+    )
+    data = {"apikey": "k", "strategy": "aa_1", "orders": [{k: ORDER[k] for k in ("symbol", "exchange", "product")}
+                                                          | {"action": "SELL", "quantity": "1", "pricetype": "MARKET"}]}
+    first, repeat = (router.queue_order("k", dict(data), "basketorder")[1]["pending_order_id"] for _ in range(2))
+
+    ok, body, _ = approve(first)
+    assert ok, body
+    assert approve(repeat)[2] == 409 and sent == [1]

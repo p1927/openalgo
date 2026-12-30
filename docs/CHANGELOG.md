@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: an agent's repeated order cannot be approved after its twin was sent
+
+- In Semi-Auto, when two identical orders of an autonomous agent waited together and one was sent, approving the
+  other is refused and it is marked blocked. Repeats from people and scripts can still be approved one by one.
+
 ### Fixed: exits, cancels and GTT changes are not repeated by a resend
 
 - The cancel, cancel all, modify, close and GTT APIs take `idempotency_key` too, and the web screens send it on

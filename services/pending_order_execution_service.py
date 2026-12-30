@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from database.action_center_db import (
+    find_sent_twin,
     NO_ACTION,
     SUBMITTING,
     claim_pending_order_for_execution,
@@ -230,6 +231,13 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
             # These three also check it on the branch that picks the pipe.
             if queued_analyze and api_type in ("placeorder", "smartorder", "basketorder"):
                 order_data["require_analyze"] = True
+
+        # Fork (Trade D860): an agent's repeat that waited beside one already sent is a duplicate, never an order.
+        if (twin := find_sent_twin(pending_order)) is not None:
+            message = f"Not sent: identical to order {twin}, which was already sent while this one waited."
+            update_broker_status(pending_order_id, None, "blocked")
+            logger.warning(f"Approved order {pending_order_id} not sent: {message}")
+            return False, {"status": "error", "message": message}, 409
 
         # Get the user's API key (needed for order_data validation and broker functions)
         api_key = get_api_key_for_tradingview(user_id)

@@ -181,6 +181,31 @@ def find_earlier_twin(order):
     return None
 
 
+def find_sent_twin(order):
+    """For an autonomous agent's order (Trade D860): the id of an identical one that waited together with it and was
+    sent, or None. An agent never means both, so approving the second by hand is refused. A person's or a script's
+    repeat stays approvable by itself (D849)."""
+    ignore = ("idempotency_key", "expires_at")
+    data = _stored(order)
+    if data is None or not str(data.get("strategy") or "").startswith("aa_"):
+        return None
+    content = _content(data, ignore)
+    rows = PendingOrder.query.filter(
+        PendingOrder.user_id == order.user_id,
+        PendingOrder.api_type == order.api_type,
+        PendingOrder.id != order.id,
+        PendingOrder.status == "approved",
+        # a later row was queued while this one still waited; an earlier one must have been decided after it arrived
+        or_(PendingOrder.id > order.id, PendingOrder.approved_at >= order.created_at),
+    )
+    for row in rows.order_by(PendingOrder.id):
+        stored = _stored(row)
+        if (row.broker_status not in ("rejected", "blocked") and stored is not None
+                and _content(stored, ignore) == content):
+            return row.id
+    return None
+
+
 def get_pending_orders(user_id, status=None):
     """
     Get pending orders for a user, optionally filtered by status
