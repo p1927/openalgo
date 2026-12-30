@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from services.flow_openalgo_client import FlowOpenAlgoClient, get_flow_client
+from services.risk.models import is_price
 from utils.env_config import env_int
 from utils.logging import get_logger
 
@@ -309,11 +310,11 @@ class FlowPriceMonitor:
                 return
             alert.failure = ""
 
-            data = result.get("data", {})
-            current_price = float(data.get("ltp", 0) if data else 0)
-
-            if current_price <= 0:
+            data = result.get("data") or {}
+            # Fork (Trade): NaN passed a "<= 0" test and then read as outside every channel.
+            if not is_price(data.get("ltp")):
                 return
+            current_price = float(data["ltp"])
 
             condition_met = self._evaluate_condition(alert, current_price)
 

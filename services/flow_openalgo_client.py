@@ -472,9 +472,10 @@ class FlowOpenAlgoClient:
         if result.get("status") != "success":
             return result
 
-        positions = result.get("data", [])
-        if not positions:
-            return {"status": "success", "quantity": 0, "pnl": 0}
+        positions = result.get("data")
+        # Fork (Trade): no list is an unread book, not a flat one.
+        if not isinstance(positions, list):
+            return {"status": "error", "message": "the position book could not be read"}
 
         for pos in positions:
             if pos.get("symbol") == symbol and pos.get("exchange") == exchange:
@@ -484,8 +485,8 @@ class FlowOpenAlgoClient:
                     continue
                 return {
                     "status": "success",
-                    "quantity": pos.get("quantity", 0),
-                    "pnl": pos.get("pnl", 0),
+                    "quantity": pos.get("quantity"),
+                    "pnl": pos.get("pnl"),
                 }
 
         return {"status": "success", "quantity": 0, "pnl": 0}
