@@ -7,9 +7,10 @@ still reads Semi-Auto, so this walk can never place an order.
 
 Every derivative SELL entry is held back (:class:`ShortHold`) and queued only at the end of
 the run, and only if every order node that could buy its hedge was queued too. Otherwise
-nothing sold is queued. A SELL that the position book shows is a reduce-only exit is not held.
+nothing sold is queued, and neither is a sell whose queued hedge was rejected meanwhile (D855). A SELL that the position book shows is a reduce-only exit is not held.
 """
 
+import json
 from typing import Any
 
 from services.basket_order_service import _DERIVATIVE_EXCHANGES
@@ -255,6 +256,36 @@ def _same_contract(node: dict, held: list[tuple[str, str, dict]], nodes: dict) -
     return str(data.get("symbol", "")).upper() in sold - {""}
 
 
+def _rejected_hedge(client: Any, context: Any, method: str, order: dict) -> str | None:
+    """Trade D855: D854's rule for a sell not queued yet, counting buys lost since the run began."""
+    from database.action_center_db import PendingOrder
+    from services.order_router_service import verify_api_key
+    from services.pending_order_hedge import lost_hedge
+
+    raw = order.get("orders") or order.get("legs") or [order]
+    legs = []
+    for row, found in zip(raw, _resolved(client, method, order), strict=False):
+        leg = {**row, **(found or {})}
+        leg["product"] = leg.get("product") or leg.get("product_type")
+        legs.append(leg)
+    data = {
+        "orders": legs,
+        "underlying": order.get("underlying"),
+        "queued_analyze": bool(client.analyze),
+    }
+    api_type = (
+        "optionsmultiorder"  # an unresolved option has an index exchange, or none
+        if method.startswith("options")
+        else "smartorder"
+        if method == "place_smart_order"
+        else "basketorder"
+    )
+    # Never added to the session: id 0 is no row's.
+    row = PendingOrder(id=0, api_type=api_type, created_at=context.started_at)
+    row.order_data = json.dumps(data, default=str)
+    return lost_hedge(row, verify_api_key(client.api_key))  # the id queue_order stores
+
+
 def queue_held_shorts(
     executor: Any, context: Any, nodes: list, edge_map: dict, branching: tuple, start_id: str
 ) -> None:
@@ -298,6 +329,9 @@ def queue_held_shorts(
             )
         elif order_mode_for_api_key(client.api_key) is not OrderMode.SEMI_AUTO:
             why = "the account is no longer shown in Semi-Auto"
+        else:
+            # ponytail: a rejection in the milliseconds between this and the insert is missed
+            why = _rejected_hedge(client, context, method, order) or ""
         if not why:
             result = getattr(client, method)(**order)
             ids = is_queued(result)
