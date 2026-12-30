@@ -181,6 +181,7 @@ def test_a_live_build_lists_a_contract_with_no_recorded_tape(tmp_path, monkeypat
         lambda: SimpleNamespace(
             list_expiries=lambda underlying, **kw: [expiry.isoformat()],
             get_raw_option_chain=chain,
+            list_contracts=lambda underlying: [],
         ),
     )
 
