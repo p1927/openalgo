@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { StrategyLeg } from '@/lib/strategyMath'
-import { buildBasketOrders, rowFromLeg } from './basketExecution'
+import { buildBasketOrders, NO_STOP_NOTICE, rowFromLeg, unsetStopNotice } from './basketExecution'
 
 function leg(o: Partial<StrategyLeg> = {}): StrategyLeg {
   return {
@@ -167,4 +167,13 @@ describe('D9 one basket path', () => {
     walk(join(__dirname, '..'))
     expect(hits.sort()).toEqual(['api/trading.ts', 'lib/basketExecution.ts'])
   }, 60000)
+})
+
+describe('unsetStopNotice', () => {
+  it('speaks only when a stop was wanted and the order may have been placed', () => {
+    expect(unsetStopNotice(new Error('Network Error'), true)).toBe(NO_STOP_NOTICE)
+    expect(unsetStopNotice({ response: { status: 502 } }, true)).toBe(NO_STOP_NOTICE)
+    expect(unsetStopNotice({ response: { status: 400 } }, true)).toBeNull()
+    expect(unsetStopNotice(new Error('Network Error'), false)).toBeNull()
+  })
 })
