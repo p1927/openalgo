@@ -1,4 +1,4 @@
-"""A paper holding across a split or bonus: adjusted once, never on a guessed ratio (Trade D825)."""
+"""A paper holding across a split or bonus: adjusted once, never on a guessed ratio (Trade D827)."""
 
 from datetime import datetime, timedelta
 from decimal import Decimal

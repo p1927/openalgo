@@ -1,6 +1,6 @@
 # sandbox/corporate_actions.py
 """
-Splits and bonuses on paper delivery shares (Trade D825).
+Splits and bonuses on paper delivery shares (Trade D827).
 
 The one place a ratio touches the sandbox. ``sandbox_holdings.split_adjusted_through`` says which
 ex-dates a holding already counts; a ratio is applied only to a later ex-date and moves that date in
