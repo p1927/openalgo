@@ -35,6 +35,7 @@ from database.sandbox_db import (
 )
 from database.token_db import get_symbol_info
 from sandbox import depth_fill, replay_range, session_boundary
+from sandbox.book_day import roll_position_day
 from sandbox.price_bands import circuit_locked
 from sandbox.charges import CHARGE_COLUMNS, NO_CHARGES, Charges
 from sandbox.replay_pass import (
@@ -817,7 +818,10 @@ class ExecutionEngine:
             # close but swept after it is cancelled too; pass the bar's instant here to fill those.
             from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 
-            now = expiry_reference_now()
+            from sandbox.book_day import booking_instant
+
+            # A replayed bar of a finished day fills as of its own instant
+            now = booking_instant() or expiry_reference_now()
             if day_order_lapsed(order, now):
                 from sandbox.order_manager import OrderManager
 
@@ -916,6 +920,15 @@ class ExecutionEngine:
             # Brokerage and statutory charges for this fill, under the plan
             # saved on /sandbox/commissions.
             charges = self._charges_for_fill(order, execution_price, quantity)
+
+            held = SandboxPositions.query.filter_by(
+                user_id=order.user_id,
+                symbol=order.symbol,
+                exchange=order.exchange,
+                product=order.product,
+            ).first()
+            if held:  # before this fill's trade row, which would say the row is today's
+                roll_position_day(held)
 
             # Create trade record
             trade = SandboxTrades(

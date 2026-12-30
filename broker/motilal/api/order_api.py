@@ -14,12 +14,19 @@ from broker.motilal.mapping.transform_data import (
     transform_data,
     transform_modify_order_data,
 )
+from broker.motilal.mapping.order_data import _map_order_status
 from database.auth_db import get_auth_token
 from database.token_db import get_br_symbol, get_symbol, get_symbol_info, get_token
 from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import carries_book, refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import (
+    carries_book,
+    read_position_book,
+    refuse_close_all_on_read_failure,
+    refuse_smart_order_on_read_failure,
+    says_no_positions,
+)
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 
@@ -698,7 +705,7 @@ def cancel_order(orderid, auth):
     return {
         "status": "error",
         "message": f"{message} (errorcode: {errorcode})" if errorcode else message,
-    }, response.status
+    }, response.status if response.status != 200 else 400
 
 
 def _resolve_lastmodifiedtime(order_details):
@@ -889,7 +896,7 @@ def modify_order(data, auth):
     return {
         "status": "error",
         "message": f"{message} (errorcode: {errorcode})" if errorcode else message,
-    }, response.status
+    }, response.status if response.status != 200 else 400
 
 
 def cancel_all_orders_api(data, auth):
@@ -905,7 +912,11 @@ def cancel_all_orders_api(data, auth):
             f"Failed to fetch order book for cancel-all: "
             f"{order_book_response.get('message', 'unknown error')}"
         )
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+        if says_no_positions(order_book_response, ("message",), orders=True):
+            return [], []
+        raise RuntimeError(
+            f"Motilal did not return the order book: {order_book_response.get('message')}"
+        )
 
     # Filter orders that are still live and therefore cancellable.
     # Motilal statuses (doc 32): Unknown, Sent, Confirm, Cancel, Partial,
@@ -913,7 +924,7 @@ def cancel_all_orders_api(data, auth):
     orders_to_cancel = [
         order
         for order in order_book_response.get("data", [])
-        if order.get("orderstatus", "").lower() in ["confirm", "sent", "open", "partial"]
+        if _map_order_status(order.get("orderstatus", "")) == "open"
     ]
     # logger.debug(f"{orders_to_cancel}")
     canceled_orders = []

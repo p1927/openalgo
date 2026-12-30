@@ -148,6 +148,7 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
     This should return the NetQty which represents the net position (positive for long, negative for short).
     """
     # Convert Trading Symbol from OpenAlgo Format to Broker Format Before Search in OpenPosition
+    token = get_token(tradingsymbol, exchange)
     tradingsymbol = get_br_symbol(tradingsymbol, exchange)
     positions_data = _get_cached_positions(auth)
 
@@ -172,7 +173,18 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
             pos_symbol = position.get("TradingSymbol", position.get("tradingsymbol", ""))
             pos_product = position.get("ProductType", position.get("producttype", ""))
 
-            if pos_symbol == tradingsymbol and pos_product == producttype:
+            # XTS names an F&O position its own way, so match by instrument
+            # id, and by name only when the row carries none.
+            pos_token = position.get("ExchangeInstrumentId", position.get("ExchangeInstrumentID"))
+            if pos_token not in (None, "") and token:
+                same_instrument = str(pos_token) == str(token)
+            else:
+                same_instrument = pos_symbol == tradingsymbol
+            segment = position.get("ExchangeSegment")
+            if segment and XTS_SEGMENT_EXCHANGE.get(segment, segment) != exchange:
+                continue
+
+            if same_instrument and pos_product == producttype:
                 # Find the correct NetQty field
                 for field in possible_qty_fields:
                     if field in position:
@@ -181,8 +193,8 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
                         break
                 else:
                     # If no standard field found, log all available fields
-                    logger.warning(
-                        f"NetQty field not found. Available fields: {list(position.keys())}"
+                    raise PositionReadError(
+                        "ibulls", f"no quantity field in {list(position.keys())}"
                     )
                 break
 
@@ -521,7 +533,7 @@ def cancel_order(orderid, auth):
     data = json.loads(response.text)
 
     # Check if the request was successful
-    if data.get("status"):
+    if data.get("type") == "success":
         # Return a success response
         return {"status": "success", "orderid": orderid}, 200
     else:
@@ -529,12 +541,13 @@ def cancel_order(orderid, auth):
         return {
             "status": "error",
             "message": data.get("message", "Failed to cancel order"),
-        }, response.status
+        }, response.status if response.status != 200 else 400
 
 
 def modify_order(data, auth):
     # Assuming you have a function to get the authentication token
     AUTH_TOKEN = auth
+    order_id = data.get("orderid")
 
     # Get the shared httpx client with connection pooling
     client = get_httpx_client()
@@ -563,13 +576,27 @@ def modify_order(data, auth):
     logger.debug(f"Response of modify order :{response.status}")
     data = json.loads(response.text)
 
-    if data.get("status") == "true" or data.get("message") == "SUCCESS":
-        return {"status": "success", "orderid": data["data"]["orderid"]}, 200
+    if data.get("type") == "success":
+        result = data.get("result") if isinstance(data.get("result"), dict) else {}
+        orderid = result.get("AppOrderID") or order_id
+        return {"status": "success", "orderid": str(orderid)}, 200
     else:
         return {
             "status": "error",
             "message": data.get("message", "Failed to modify order"),
-        }, response.status
+        }, response.status if response.status != 200 else 400
+
+
+# XTS order statuses still working at the exchange (Order Status enum, XTS v2 docs).
+_CANCELLABLE_STATUSES = {
+    "New",
+    "Open",
+    "Replaced",
+    "PartiallyFilled",
+    "PendingNew",
+    "PendingReplace",
+    "Trigger Pending",
+}
 
 
 def cancel_all_orders_api(data, auth):
@@ -580,14 +607,14 @@ def cancel_all_orders_api(data, auth):
     order_book_response = get_order_book(AUTH_TOKEN)
     logger.debug(f"Order book response: {order_book_response}")
     if order_book_response.get("type") != "success":
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+        raise RuntimeError("Order book not read, no order cancelled")
 
     orders = order_book_response.get("result", [])
 
     # Filter orders that are in 'open' or 'trigger_pending' state
     # logger.debug(f"Orders: {orders}")
     orders_to_cancel = [
-        order for order in orders if order["OrderStatus"] in ["New", "Trigger Pending"]
+        order for order in orders if order["OrderStatus"] in _CANCELLABLE_STATUSES
     ]
     logger.debug(f"Orders to cancel: {orders_to_cancel}")
     canceled_orders = []

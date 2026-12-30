@@ -19,6 +19,8 @@ logger = get_logger(__name__)
 
 # Square-off orders the broker did not take, collected for the caller of a plugin's close-all.
 _NOT_CLOSED: ContextVar[list[str] | None] = ContextVar("exit_not_closed", default=None)
+# What a close-all may send (services/reduce_only_service.CloseAllGuard), None to send it all.
+_GUARD: ContextVar[Any] = ContextVar("exit_guard", default=None)
 
 
 def _lot_size(symbol: str, exchange: str) -> int:
@@ -156,12 +158,18 @@ def place_exit(place: Callable, order_data: dict[str, Any], auth: str, held: Any
         held = float(held)
         selling = str(order_data.get("action", "")).upper() == "SELL"
         reducing = float(order_data["quantity"]) <= abs(held) and selling == (held > 0)
+    guard = _GUARD.get() if squaring_off else None
+    answer = None
+    if guard is not None:
+        answer, order_data, place = guard.claim(place, order_data)
     sizes = (
         exit_slices(order_data.get("symbol"), order_data.get("exchange"), int(float(order_data["quantity"])))
-        if reducing
+        if reducing and answer is None
         else []
     )
-    if len(sizes) > 1:
+    if answer is not None:  # nothing goes to the broker
+        res, response, orderid = answer
+    elif len(sizes) > 1:
         res, response, orderid = send_exit_slices(place, order_data, auth, sizes)
     else:
         res, response, orderid = place(order_data, auth)
@@ -178,7 +186,8 @@ def place_native_exit(place: Callable, payload: dict[str, Any], auth: str, quant
     def send(data, auth):
         return place({**payload, quantity_key: data["quantity"]}, auth)
 
-    return place_exit(send, {**exit_order, "quantity": payload[quantity_key]}, auth)
+    product = payload.get("productType") or payload.get("product")
+    return place_exit(send, {"product": product, **exit_order, "quantity": payload[quantity_key]}, auth)
 
 
 XTS_SEGMENT_EXCHANGE = {
@@ -203,10 +212,14 @@ def place_xts_exit(place: Callable, payload: dict[str, Any], auth: str):
 
 
 @contextmanager
-def exit_report():
-    """Collects what a close-all did not close, since many plugins drop the broker's answer in that loop."""
+def exit_report(guard: Any = None):
+    """Collects what a close-all did not close, since many plugins drop the broker's answer in that loop.
+
+    `guard` decides what each of its square-off orders may send."""
     token = _NOT_CLOSED.set([])
+    guarded = _GUARD.set(guard)
     try:
         yield _NOT_CLOSED.get()
     finally:
+        _GUARD.reset(guarded)
         _NOT_CLOSED.reset(token)

@@ -14,6 +14,7 @@ from sqlalchemy import (
     Column,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -230,6 +231,20 @@ class SandboxHoldings(Base):
     updated_at = Column(DateTime, nullable=False, default=func.now(), onupdate=func.now())
 
     __table_args__ = (UniqueConstraint("user_id", "symbol", "exchange", name="unique_holding"),)
+
+
+class SandboxDayFigures(Base):
+    """Day P&L and charges by trading day, what a replay reads (sandbox/book_day.py)."""
+
+    __tablename__ = "sandbox_day_figures"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(50), nullable=False, index=True)
+    day = Column(Date, nullable=False)
+    realized_pnl = Column(DECIMAL(15, 2), nullable=False, default=Decimal("0.00"))
+    charges = Column(DECIMAL(15, 2), nullable=False, default=Decimal("0.00"))
+
+    __table_args__ = (UniqueConstraint("user_id", "day", name="unique_day_figures"),)
 
 
 class SandboxFunds(Base):
@@ -471,6 +486,27 @@ class SandboxGTTLeg(Base):
         CheckConstraint("action IN ('BUY', 'SELL')", name="check_gtt_leg_action"),
         CheckConstraint("product IN ('CNC', 'NRML', 'MIS')", name="check_gtt_leg_product"),
     )
+
+
+class SandboxReplayMark(Base):
+    """Fork (Trade): from which replay instant bars may fill a resting order or GTT leg
+    (sandbox/replay_range.py). Persisted so a level that traded while the app was down still counts."""
+
+    __tablename__ = "sandbox_replay_marks"
+
+    key = Column(String(64), primary_key=True)  # orderid, or "gtt:<leg id>"
+    terms = Column(String(200), nullable=False)  # the terms it rested with; a change marks it afresh
+    since = Column(Float, nullable=False)  # replay epoch
+
+
+class SandboxReplaySeen(Base):
+    """Fork (Trade): the last replay instant (IST) each explicit pass was seen at, to the minute. An ended
+    pass's close is booked there (sandbox/replay_pass.py), also after a restart."""
+
+    __tablename__ = "sandbox_replay_seen"
+
+    run_id = Column(String(120), primary_key=True)
+    seen = Column(DateTime, nullable=False)
 
 
 def init_db():

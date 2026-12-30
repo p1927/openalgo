@@ -28,6 +28,7 @@ from utils.logging import get_logger
 from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
+from broker.flattrade.mapping.order_data import _is_empty_book as is_empty_book
 
 logger = get_logger(__name__)
 
@@ -92,12 +93,18 @@ def get_api_response(endpoint, auth, method="GET", payload="", retry_count=0):
 def get_order_book(auth):
     response = get_api_response("/PiConnectAPI/OrderBook", auth, method="POST")
     logger.debug(f"Flattrade OrderBook Response: {response}")
+    if isinstance(response, dict) and response.get("stat") == "Not_Ok" and not is_empty_book(response):
+        # "status" makes the book services report the failure, not an empty book.
+        return {**response, "status": "error", "message": response.get("emsg")}
     return response
 
 
 def get_trade_book(auth):
     response = get_api_response("/PiConnectAPI/TradeBook", auth, method="POST")
     logger.debug(f"Flattrade TradeBook Response: {response}")
+    if isinstance(response, dict) and response.get("stat") == "Not_Ok" and not is_empty_book(response):
+        # "status" makes the book services report the failure, not an empty book.
+        return {**response, "status": "error", "message": response.get("emsg")}
     return response
 
 
@@ -470,7 +477,7 @@ def cancel_order(orderid, auth):
         return {
             "status": "error",
             "message": data.get("message", "Failed to cancel order"),
-        }, res.status_code
+        }, res.status_code if res.status_code != 200 else 400
 
 
 def modify_order(data, auth):
@@ -513,7 +520,7 @@ def modify_order(data, auth):
         return {
             "status": "error",
             "message": response.get("emsg", "Failed to modify order"),
-        }, res.status_code
+        }, res.status_code if res.status_code != 200 else 400
 
 
 def cancel_all_orders_api(data, auth):
@@ -523,8 +530,10 @@ def cancel_all_orders_api(data, auth):
 
     order_book_response = get_order_book(AUTH_TOKEN)
     # logger.debug(f"{order_book_response}")
-    if order_book_response is None:
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+    if not isinstance(order_book_response, list):
+        if is_empty_book(order_book_response):
+            return [], []
+        raise RuntimeError(f"Order book not read, no order cancelled: {order_book_response}")
 
     # Filter orders still working at the exchange (OPEN / PENDING / TRIGGER_PENDING)
     orders_to_cancel = [

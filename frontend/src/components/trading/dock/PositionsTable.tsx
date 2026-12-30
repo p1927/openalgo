@@ -21,6 +21,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { StaleMark } from '@/components/ui/stale-mark'
 import type { SearchRow } from '@/lib/trading/terminal'
 import { cn } from '@/lib/utils'
 import { type DockPosition, positionKey } from './blotter'
@@ -121,6 +122,7 @@ export function PositionsTable({ positions, activeSymbol, onPick, onClose, isLoa
                 <td className={TD_NUM}>{fmt2(p.average_price)}</td>
                 <td className={cn(TD_NUM, !p.ltp && placeholderClass(active))}>
                   {p.ltp ? fmt2(p.ltp) : '--'}
+                  <StaleMark stale={p.stale} />
                 </td>
                 {/* The tone on the figure, not the cell, so a flat row's text-2 leaves it. */}
                 <td className={cn(TD_NUM, 'font-medium')}>

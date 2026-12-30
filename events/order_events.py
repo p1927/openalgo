@@ -110,6 +110,9 @@ class OrderUpdateEvent(OrderEvent):
     # True when the broker's message describes one fill, sized as that fill, and
     # not the order: its "complete" does not say the order is.
     fill_only: bool = False
+    # True when the source states no filled quantity at all: the 0 in
+    # filled_quantity is then not a fact that nothing traded.
+    filled_unstated: bool = False
 
 
 # -----------------------------------------------------------------------------

@@ -22,6 +22,7 @@ from __future__ import annotations
 import http.client
 import importlib.util
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -41,6 +42,19 @@ pytestmark = pytest.mark.skipif(
 )
 
 GRACEFUL = 8
+
+#: One library traceback eventlet's own monkey_patch logs at boot where httpx2 is installed:
+#: dnspython imports httpx2, which imports truststore, whose module-level
+#: ``super(ssl.SSLContext, ssl.SSLContext)`` eventlet's RLock walk cannot read.
+#: One frame, inside eventlet; the worker goes on. Any other traceback still fails.
+EVENTLET_SUPER_TRACEBACK = re.compile(
+    r"^An exception was thrown while monkey_patching for eventlet\. [^\n]*\n"
+    r"Traceback \(most recent call last\):\n"
+    r'  File "[^"\n]*[/\\]eventlet[/\\]patcher\.py", line \d+, in _upgrade_instances\n'
+    r"(?:    [^\n]*\n)+"
+    r"AttributeError: 'getset_descriptor' object has no attribute 'items'\n",
+    re.MULTILINE,
+)
 
 APP = textwrap.dedent(
     """
@@ -325,4 +339,24 @@ def test_the_eventlet_worker_boots_and_stops_with_the_same_hooks(tmp_path):
     assert elapsed < GRACEFUL + 5, log
     assert server.marked("drain")
     assert server.marked("shutdown"), log
-    assert "Traceback" not in log
+    assert "Traceback" not in EVENTLET_SUPER_TRACEBACK.sub("", log), log
+
+
+def test_only_eventlets_own_boot_traceback_is_let_through():
+    known = (
+        "An exception was thrown while monkey_patching for eventlet. to fix this error make "
+        "sure you run eventlet.monkey_patch() before importing any other modules.\n"
+        "Traceback (most recent call last):\n"
+        '  File "/venv/site-packages/eventlet/patcher.py", line 606, in _upgrade_instances\n'
+        "    for k, v in list(container_vars.items()):\n"
+        "                     ^^^^^^^^^^^^^^^^^^^^\n"
+        "AttributeError: 'getset_descriptor' object has no attribute 'items'\n"
+    )
+    assert EVENTLET_SUPER_TRACEBACK.sub("", known) == ""
+    for other in (
+        known.replace("'items'", "'keys'"),
+        known.replace("eventlet/patcher.py", "utils/runtime.py"),
+        known.replace("    for k, v", '  File "/app/utils/runtime.py", line 1, in f\n    for k, v'),
+        known + "Traceback (most recent call last):\nKeyError: 1\n",
+    ):
+        assert "Traceback" in EVENTLET_SUPER_TRACEBACK.sub("", other), other

@@ -765,6 +765,11 @@
    ]
   },
   {
+   "id": "database/strategy_module_db.py:_noted_run_books",
+   "role": "throttle",
+   "why": "(run, book) already recorded on the run row, so a tick reads the row at most once a minute (Trade D747)."
+  },
+  {
    "id": "database/strategy_module_db.py:_owner_told",
    "role": "throttle",
    "why": "The day each stop alert was last sent, so a retried stop is said once a day."
@@ -1037,6 +1042,11 @@
     "portfolio/data.py:clear_price_cache"
    ],
    "crosses_processes": false
+  },
+  {
+   "id": "sandbox/replay_pass.py:_last_seen",
+   "role": "state",
+   "why": "Last instant of each replay run's clock seen by this process, to book an ended pass's close to its day (Trade D749)."
   },
   {
    "id": "services/agent/channel_approvals.py:_held",
@@ -1861,6 +1871,16 @@
    "why": "A log-once gate."
   },
   {
+   "id": "services/close_position_service.py:_closing_all",
+   "role": "locks",
+   "why": "One Close All in flight per broker account (Trade D743); one lock per broker plugin."
+  },
+  {
+   "id": "services/close_position_service.py:_scalping_closes",
+   "role": "state",
+   "why": "Scalping Close Alls under way per broker, sharing the one claim (Trade D746); counted up and down under a lock."
+  },
+  {
    "id": "services/device_auth_service.py:_touched",
    "role": "throttle",
    "why": "Coalesces last-use writes per device."
@@ -2016,6 +2036,11 @@
    "lock": "intrinsic",
    "invalidated_by": [],
    "crosses_processes": false
+  },
+  {
+   "id": "services/strategy_module/ack_reconciliation.py:_last_polled",
+   "role": "throttle",
+   "why": "When each working order was last read from its broker."
   },
   {
    "id": "services/strategy_module/broadcast.py:_last_delta_at",

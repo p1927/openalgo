@@ -1236,7 +1236,7 @@ export default function ProfilePage() {
 
                 <Button
                   onClick={handleNgrokSave}
-                  disabled={!hasNgrokChanges || isSavingNgrok}
+                  disabled={!brokerCredentials || !hasNgrokChanges || isSavingNgrok}
                   size="lg"
                   className={ACTION}
                 >
@@ -2149,6 +2149,7 @@ export default function ProfilePage() {
                       <Input
                         className={FIELD}
                         type="password"
+                        autoComplete="new-password"
                         value={smtpPassword}
                         onChange={(e) => setSmtpPassword(e.target.value)}
                         placeholder={
@@ -2192,7 +2193,12 @@ export default function ProfilePage() {
                     <Label htmlFor="smtp_tls">Use TLS/SSL</Label>
                   </div>
 
-                  <Button type="submit" size="lg" className={ACTION} disabled={isSavingSmtp}>
+                  <Button
+                    type="submit"
+                    size="lg"
+                    className={ACTION}
+                    disabled={isSavingSmtp || !profileData}
+                  >
                     {isSavingSmtp ? (
                       <>
                         <RefreshCw className="h-4 w-4 animate-spin" />

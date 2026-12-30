@@ -792,6 +792,9 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
                     f"get_open_position - Checking OpenAlgo position: {pos_symbol} on {pos_exch}, qty: {pos_qty}"
                 )
 
+                if str(position.get("product", "")).upper() != reverse_map_product_type(mapped_product):
+                    continue
+
                 if pos_exch == exchange and pos_symbol == tradingsymbol and pos_qty != 0:
                     logger.debug(
                         f"get_open_position - Found matching OpenAlgo position: {pos_symbol} with quantity {pos_qty}"
@@ -849,6 +852,11 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
 
                 # First check if exchange matches
                 if pos_exch != exchange:
+                    continue
+
+                # Another product's row is another position: never size a close from it.
+                row_product = reverse_map_product_type(position.get("product", "")) or "MIS"
+                if row_product != reverse_map_product_type(mapped_product):
                     continue
 
                 # Check all possible symbol matches
@@ -1617,12 +1625,13 @@ def cancel_all_orders_api(data, auth):
         else:
             error_msg = f"Failed to get order book: {order_book_response.get('data', {}).get('msg', 'Unknown error')}"
             logger.error(f"cancel_all_orders_api - {error_msg}")
-            return [], []
+            # "Nothing cancelled" would read as success while the orders stay working.
+            raise RuntimeError("Order book not read, no order cancelled")
 
     except Exception as e:
         error_msg = f"Exception in cancel_all_orders_api: {str(e)}"
         logger.exception(f"cancel_all_orders_api - {error_msg}")
-        return [], []
+        raise
 
 
 def modify_order(data, auth):

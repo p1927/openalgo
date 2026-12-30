@@ -35,6 +35,7 @@ from utils.broker_backpressure import BrokerBusyError
 from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
+from utils.order_outcome import says_failed
 from utils.position_read import (
     PositionReadError,
     read_position_book,
@@ -48,7 +49,7 @@ logger = get_logger(__name__)
 LTP_BATCH_SIZE = 100
 
 # Order statuses that can still be cancelled or modified.
-WORKING_STATUSES = ("Open", "OpenPartial")
+WORKING_STATUSES = ("Open", "OpenPartial", "AwaitingTrigger")
 
 
 class _Response:
@@ -385,6 +386,11 @@ def close_all_positions(current_api_key, auth):
     return {"status": "success", "message": "All Open Positions SquaredOff"}, 200
 
 
+def _acknowledged(body) -> bool:
+    """An empty 2xx, or a body naming the order. A gateway page or an error body is neither."""
+    return body == {} or (bool(body.get("order_id")) and not says_failed(body))
+
+
 def cancel_order(orderid, auth):
     try:
         status, body = _call("DELETE", f"/v1/orders/{orderid}", auth, "order_write")
@@ -394,7 +400,7 @@ def cancel_order(orderid, auth):
         logger.exception(f"Error cancelling Sahi order {orderid}")
         return {"status": "error", "message": "Could not reach Sahi to cancel the order."}, 500
 
-    if status in (200, 204):
+    if status in (200, 204) and _acknowledged(body):
         return {"status": "success", "orderid": str(orderid)}, 200
     logger.error(f"Sahi refused cancel of {orderid}: HTTP {status} {body}")
     return {
@@ -418,7 +424,7 @@ def modify_order(data, auth):
         logger.exception(f"Error modifying Sahi order {orderid}")
         return {"status": "error", "message": "Could not reach Sahi to modify the order."}, 500
 
-    if status == 200:
+    if status == 200 and _acknowledged(body):
         return {"status": "success", "orderid": str(body.get("order_id") or orderid)}, 200
     logger.error(f"Sahi refused modify of {orderid}: HTTP {status} {body}")
     return {
@@ -430,7 +436,7 @@ def modify_order(data, auth):
 def cancel_all_orders_api(data, auth):
     book = get_order_book(auth)
     if book.get("status") == "error":
-        return [], []
+        raise RuntimeError(f"Sahi did not return the order book: {book.get('message')}")
 
     canceled, failed = [], []
     for order in book.get("orders", []):

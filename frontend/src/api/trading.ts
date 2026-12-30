@@ -26,6 +26,8 @@ export interface QuotesData {
   open: number
   prev_close: number
   volume: number
+  /** Replay only: `ltp` is an old price (no recent trade). */
+  stale?: boolean
 }
 
 export interface DepthLevel {

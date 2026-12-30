@@ -54,8 +54,10 @@ export default function ApiKey() {
   const [signedInDevices, setSignedInDevices] = useState<DeviceRow[]>([])
   const [alsoSignOutDevices, setAlsoSignOutDevices] = useState(false)
 
-  // Order mode state
-  const [orderMode, setOrderMode] = useState<'auto' | 'semi_auto'>('auto')
+  // Order mode state. null when the server could not read it: never a guessed mode.
+  const [orderMode, setOrderMode] = useState<'auto' | 'semi_auto' | null>(null)
+  // A failed read is not "no key": offering Generate then would replace a working key.
+  const [loadFailed, setLoadFailed] = useState(false)
   const [isTogglingMode, setIsTogglingMode] = useState(false)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: one-time API key load on mount; fetchApiKeyData has no reactive inputs // react-doctor-disable-next-line react-doctor/no-fetch-in-effect -- runs once on mount with no inputs, so no reply can be superseded, and a reply after unmount only sets state React ignores
@@ -63,8 +65,8 @@ export default function ApiKey() {
     fetchApiKeyData()
   }, [])
 
+  // Also re-reads after a failed write, which the server may have applied before the reply was lost.
   const fetchApiKeyData = async () => {
-    setIsLoading(true)
     try {
       const response = await fetch(`${API_BASE_URL}/apikey`, {
         credentials: 'include',
@@ -72,20 +74,14 @@ export default function ApiKey() {
           Accept: 'application/json',
         },
       })
-
-      if (response.ok) {
-        const contentType = response.headers.get('content-type')
-        if (contentType?.includes('application/json')) {
-          const data = await response.json()
-          setApiKey(data.api_key || null)
-          setHasApiKey(!!data.api_key)
-          setOrderMode(data.order_mode || 'auto')
-        } else {
-          // Backend returned HTML - this shouldn't happen now
-          showToast.error('Failed to load API key - please refresh', 'system')
-        }
-      }
+      const data = await readJsonReply(response)
+      if (data.status === 'error') throw new Error('API key read refused')
+      setApiKey(data.api_key || null)
+      setHasApiKey(!!data.api_key)
+      setOrderMode(data.order_mode ?? null)
+      setLoadFailed(false)
     } catch (_error) {
+      setLoadFailed(true)
       showToast.error('Failed to load API key', 'system')
     } finally {
       setIsLoading(false)
@@ -159,16 +155,17 @@ export default function ApiKey() {
         if (signOutDevices) await signOutAllDevices()
       } else {
         showToast.error(data.error || 'Failed to generate API key', 'system')
+        await fetchApiKeyData()
       }
     } catch (_error) {
       showToast.error('Failed to generate API key', 'system')
+      await fetchApiKeyData()
     } finally {
       setIsRegenerating(false)
     }
   }
 
-  const handleToggleOrderMode = async () => {
-    const newMode = orderMode === 'auto' ? 'semi_auto' : 'auto'
+  const handleToggleOrderMode = async (newMode: 'auto' | 'semi_auto') => {
     setIsTogglingMode(true)
 
     try {
@@ -194,9 +191,11 @@ export default function ApiKey() {
         )
       } else {
         showToast.error(data.error || 'Failed to update order mode', 'system')
+        await fetchApiKeyData()
       }
     } catch (_error) {
       showToast.error('Failed to update order mode', 'system')
+      await fetchApiKeyData()
     } finally {
       setIsTogglingMode(false)
     }
@@ -240,6 +239,23 @@ export default function ApiKey() {
             </CardContent>
           </Card>
         </div>
+      </div>
+    )
+  }
+
+  if (loadFailed) {
+    return (
+      <div className="space-y-4 p-4">
+        <Alert variant="warning">
+          <Info className="h-4 w-4" />
+          <AlertDescription>
+            Your API key and order mode could not be read. They may be unchanged on the server.
+          </AlertDescription>
+        </Alert>
+        <Button variant="outline" className={CONTROL} onClick={fetchApiKeyData}>
+          <RefreshCw />
+          Retry
+        </Button>
       </div>
     )
   }
@@ -331,7 +347,7 @@ export default function ApiKey() {
                       orderMode === 'auto' &&
                         'border-line bg-surface text-foreground hover:bg-surface'
                     )}
-                    onClick={() => orderMode !== 'auto' && handleToggleOrderMode()}
+                    onClick={() => orderMode !== 'auto' && handleToggleOrderMode('auto')}
                     disabled={isTogglingMode}
                   >
                     Auto Mode
@@ -344,7 +360,7 @@ export default function ApiKey() {
                       orderMode === 'semi_auto' &&
                         'border-line bg-surface text-foreground hover:bg-surface'
                     )}
-                    onClick={() => orderMode !== 'semi_auto' && handleToggleOrderMode()}
+                    onClick={() => orderMode !== 'semi_auto' && handleToggleOrderMode('semi_auto')}
                     disabled={isTogglingMode}
                   >
                     Semi-Auto
@@ -358,12 +374,16 @@ export default function ApiKey() {
 
               {/* Semi-Auto holds orders for someone to approve, which needs attention;
                   Auto is the quiet default. */}
-              <Alert variant={orderMode === 'semi_auto' ? 'warning' : 'default'}>
+              <Alert variant={orderMode === 'auto' ? 'default' : 'warning'}>
                 <Info className="h-4 w-4" />
                 <AlertDescription>
                   Current mode:{' '}
                   <strong className="font-semibold">
-                    {orderMode === 'semi_auto' ? 'Semi-Auto' : 'Auto'}
+                    {orderMode === 'semi_auto'
+                      ? 'Semi-Auto'
+                      : orderMode === 'auto'
+                        ? 'Auto'
+                        : 'Unknown'}
                   </strong>
                   {orderMode === 'semi_auto' ? (
                     <span>
@@ -377,8 +397,10 @@ export default function ApiKey() {
                       </Link>{' '}
                       for approval
                     </span>
-                  ) : (
+                  ) : orderMode === 'auto' ? (
                     <span> - All orders will execute immediately</span>
+                  ) : (
+                    <span> - the order mode could not be read</span>
                   )}
                 </AlertDescription>
               </Alert>

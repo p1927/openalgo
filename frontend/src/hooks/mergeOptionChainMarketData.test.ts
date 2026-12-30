@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { SymbolData } from '@/lib/MarketDataManager'
+import { MarketDataManager, type SymbolData } from '@/lib/MarketDataManager'
 import type { OptionChainResponse } from '@/types/option-chain'
 import { mergeOptionChainMarketData } from './useOptionChainLive'
 
@@ -89,5 +89,55 @@ describe('mergeOptionChainMarketData', () => {
     expect(ce?.ltp).toBe(105)
     expect(ce?.bid).toBe(100)
     expect(ce?.ask).toBe(110)
+  })
+})
+
+describe('stale flag of a socket tick (replay)', () => {
+  const symbol = 'NIFTY25AUG2624250CE'
+
+  // The shape the simulator adapter publishes for a strike that did not trade on the replay day.
+  const untraded = {
+    ltp: 40,
+    stale: true,
+    simulated: true,
+    bid: 39.95,
+    ask: 40.05,
+    bid_price: 39.95,
+    ask_price: 40.05,
+    bid_size: 100,
+    ask_size: 100,
+    depth: { buy: [{ price: 39.95, quantity: 100 }], sell: [{ price: 40.05, quantity: 100 }] },
+  }
+
+  function chainAfter(...ticks: object[]) {
+    MarketDataManager.resetInstance()
+    const manager = MarketDataManager.getInstance()
+    let latest: SymbolData | undefined
+    manager.subscribe(symbol, 'NFO', 'Depth', (update) => {
+      latest = update
+    })
+    for (const data of ticks) {
+      const message = { type: 'market_data', symbol, exchange: 'NFO', data }
+      ;(manager as unknown as { handleMessage: (e: MessageEvent) => void }).handleMessage(
+        new MessageEvent('message', { data: JSON.stringify(message) })
+      )
+    }
+    const cache = new Map([[`NFO:${symbol}`, latest as SymbolData]])
+    MarketDataManager.resetInstance()
+    return mergeOptionChainMarketData(polledChain(), 'NFO', cache, 0).chain[0].ce
+  }
+
+  it('marks the leg and gives it no book or Greeks, as the REST chain does', () => {
+    const ce = chainAfter(untraded)
+    expect(ce).toMatchObject({ ltp: 40, stale: true, bid: 0, ask: 0, bid_qty: 0, ask_qty: 0 })
+    expect(ce?.delta).toBeUndefined()
+  })
+
+  it('clears the mark when the strike trades', () => {
+    const { stale: _, ...traded } = untraded
+    const ce = chainAfter(untraded, { ...traded, ltp: 45 })
+    expect(ce?.ltp).toBe(45)
+    expect(ce?.stale).toBeFalsy()
+    expect(ce?.bid).toBeGreaterThan(0)
   })
 })

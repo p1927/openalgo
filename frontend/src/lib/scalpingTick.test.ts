@@ -68,3 +68,12 @@ describe('mergeTick', () => {
     expect(t?.change).toBeCloseTo(1)
   })
 })
+
+describe('mergeTick stale mark', () => {
+  const rest = { ltp: 90, stale: true } as Parameters<typeof mergeTick>[2]
+
+  it('is said by whichever source gave the price', () => {
+    expect(mergeTick({ ltp: 100 }, 1000, rest, 1000, 5000)?.stale).toBeFalsy()
+    expect(mergeTick({ ltp: 100 }, 0, rest, 10_000, 5000)?.stale).toBe(true)
+  })
+})

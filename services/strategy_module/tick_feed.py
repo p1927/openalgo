@@ -259,6 +259,8 @@ def _price_from(payload: Any) -> float | None:
         return None
     inner = payload.get("data")
     source = inner if isinstance(inner, dict) else payload
+    if source.get("stale"):  # Trade D671: an earlier close, not a print; no stop or target is judged on it
+        return None
     raw = source.get("ltp")
     if raw is None:
         raw = source.get("last_price")

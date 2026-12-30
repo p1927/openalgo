@@ -26,10 +26,12 @@ Failures and validation errors raise no alert, as before: they have no group.
 
 from __future__ import annotations
 
+from events.agent_events import NEEDS_YOU_TOPIC
 from events.alert_events import ALERT_TOPIC, AlertRaisedEvent
 from services.alerts import router
 from services.alerts.categories import ALERT_TOPICS
 from services.alerts.registry import CHANNELS
+from services.telegram_alert_service import telegram_alert_service
 from utils.event_bus import Event, bus
 from utils.logging import get_logger
 
@@ -55,5 +57,7 @@ def deliver_alert(alert: AlertRaisedEvent) -> None:
 def register() -> None:
     """Subscribe alerts to the bus. Called once, from ``subscribers.register_all``."""
     for topic in ALERT_TOPICS:
-        bus.subscribe(topic, raise_alert, f"alerts:raise:{topic}")
-    bus.subscribe(ALERT_TOPIC, deliver_alert, "alerts:deliver")
+        # a needs-you ping is never shed under load
+        bus.subscribe(topic, raise_alert, f"alerts:raise:{topic}", critical=topic == NEEDS_YOU_TOPIC)
+    bus.subscribe(ALERT_TOPIC, deliver_alert, "alerts:deliver", critical=True)
+    telegram_alert_service._schedule_retry()  # what a restart left queued

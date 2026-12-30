@@ -99,6 +99,7 @@ export function ScalpChart({
   const intervalSecRef = useRef<number>(INTERVAL_SEC[interval] ?? 60)
   const barStartVolRef = useRef<number | null>(null)
   const readyRef = useRef(false)
+  const staleRef = useRef(false)
 
   const [status, setStatus] = useState('')
 
@@ -187,6 +188,7 @@ export function ScalpChart({
         prevClose: idx > 0 ? arr[idx - 1].close : null,
         fmt: (n) => n.toFixed(decimals),
         fmtVolume: compactVolume,
+        stale: staleRef.current && idx === arr.length - 1,
       })
       // The volume readout is a show/hide switch on /charts. The scalper has
       // no such switch, so it renders as plain text rather than as a control
@@ -367,8 +369,14 @@ export function ScalpChart({
   // Update the forming candle (and its volume) from each live tick.
   const tick = data.get(`${exchange}:${symbol}`)?.data
   const ltp = tick?.ltp
+  const stale = !!tick?.stale
   const ts = tick?.timestamp
   const tickVol = typeof tick?.volume === 'number' ? tick.volume : null
+  useEffect(() => {
+    staleRef.current = stale
+    renderLegendRef.current()
+  }, [stale])
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: volumeBar reads refs only
   useEffect(() => {
     const candle = candleRef.current

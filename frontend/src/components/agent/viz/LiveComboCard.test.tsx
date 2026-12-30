@@ -451,3 +451,17 @@ describe('the drift line', () => {
     )
   })
 })
+
+describe('LiveComboCard on a stale replay price', () => {
+  it('marks the stale leg and the value made from it, and drops the mark on a fresh tick', () => {
+    render(<LiveComboCard spec={STRADDLE} />)
+    act(() => {
+      feed.push('NIFTY08SEP2623850CE', 'NFO', { ltp: 130.5, stale: true })
+    })
+    expect(screen.getAllByText('old price')).toHaveLength(2)
+    act(() => {
+      feed.push('NIFTY08SEP2623850CE', 'NFO', { ltp: 131, stale: false })
+    })
+    expect(screen.queryByText('old price')).toBeNull()
+  })
+})

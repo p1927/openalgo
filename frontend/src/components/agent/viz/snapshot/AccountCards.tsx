@@ -1,4 +1,5 @@
 import { type ReactNode, useMemo } from 'react'
+import { StaleMark } from '@/components/ui/stale-mark'
 import { cn } from '@/lib/utils'
 import { Stat, signed, TONE, toneOf, whole } from '../cards'
 import { Unreadable } from '../live'
@@ -196,6 +197,7 @@ export function PositionsCard(props: SnapshotCardBodyProps) {
                   </Td>
                   <Td numeric>
                     {orMissing(row.ltp === undefined ? undefined : price(row.ltp), NOT_REPORTED)}
+                    <StaleMark stale={row.stale} />
                   </Td>
                   <Td numeric>
                     {row.pnl === undefined ? (
@@ -296,6 +298,7 @@ export function HoldingsCard(props: SnapshotCardBodyProps) {
                   </Td>
                   <Td numeric>
                     {orMissing(row.ltp === undefined ? undefined : price(row.ltp), NOT_REPORTED)}
+                    <StaleMark stale={row.stale} />
                   </Td>
                   <Td numeric>
                     {row.pnl === undefined ? (
