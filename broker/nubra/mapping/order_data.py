@@ -495,6 +495,7 @@ def map_trade_data(trade_data):
             "tradevalue": trade_value,
             "orderid": str(order.get("intentOrderId", "")),
             "filltime": _last_timestamp(order),
+            **({} if (order.get("timestamps") or {}).get("filledAt") else {"order_time": True}),
         })
 
     return normalized_trades
@@ -516,6 +517,7 @@ def transform_tradebook_data(tradebook_data):
             "trade_value": trade.get("tradevalue", 0),
             "orderid": trade.get("orderid", ""),
             "timestamp": trade.get("filltime", ""),
+            **({"order_time": True} if trade.get("order_time") else {}),
         }
         transformed_data.append(transformed_trade)
     return transformed_data

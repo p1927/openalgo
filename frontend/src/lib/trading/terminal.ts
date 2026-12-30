@@ -2086,7 +2086,7 @@ export class TradingTerminal {
     const point = volumePoint(
       bar,
       this.rawBars.at(-2)?.close,
-      bar.volume ?? 0,
+      bar.volume ?? NaN, // unknown is a gap, not 0 (D410)
       this.volumeCandleStyle(),
       settings['volume.colorByDirection'] === true
     )
@@ -2134,7 +2134,7 @@ export class TradingTerminal {
       volumePoint(
         bar,
         prices[index - 1]?.close,
-        byTime?.get(bar.time) ?? bar.volume ?? 0,
+        byTime?.get(bar.time) ?? bar.volume ?? NaN,
         style,
         settings['volume.colorByDirection'] === true
       )

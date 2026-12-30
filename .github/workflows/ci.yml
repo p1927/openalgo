@@ -119,7 +119,9 @@ jobs:
             test/test_history_service_source_validation.py \
             test/test_historify_custom_timeframes.py \
             test/test_historify_unknown_volume.py \
+            test/test_chain_unknown_volume.py \
             test/test_candle_volume_unknown_totals.py \
+            test/test_history_day_total_volume.py \
             test/test_endpoint_auth_gaps.py \
             test/test_gthread_historify_writes.py \
             test/test_gthread_hosts_historify_jobs.py \
@@ -434,9 +436,12 @@ jobs:
             test/test_multileg_hedge_guard.py \
             test/test_multileg_hedge_adversarial.py \
             test/test_signal_and_account_hedge_holds.py \
+            test/test_tradebook_order_time.py \
+            test/test_replay_mis_booking_instant.py \
             test/sandbox/test_expiry_reference_cache.py \
             test/sandbox/test_carried_expiry_day_margin.py \
             test/test_eval_gate_fork_fixes.py \
+            test/test_conftest_argument_order.py \
             test/test_historify_metadata_enrich.py \
             test/test_strategy_owner_alert.py \
             test/test_stream_redaction.py \

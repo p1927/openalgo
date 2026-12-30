@@ -76,7 +76,7 @@ export interface OptionData {
   high: number
   low: number
   prev_close: number
-  volume: number
+  volume: number | null // null: unknown, not 0
   oi: number
   lotsize: number
   tick_size: number

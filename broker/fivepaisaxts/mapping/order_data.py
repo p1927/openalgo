@@ -270,6 +270,7 @@ def transform_tradebook_data(tradebook_data):
             "orderid": exact_order_id(trade.get("AppOrderID")),
             "timestamp": trade.get("LastExecutionTransactTime")
             or trade.get("OrderGeneratedDateTime", ""),
+            **({} if trade.get("LastExecutionTransactTime") else {"order_time": True}),
         }
         transformed_data.append(transformed_trade)
     return transformed_data

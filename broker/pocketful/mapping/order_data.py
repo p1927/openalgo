@@ -261,6 +261,7 @@ def transform_tradebook_data(tradebook_data):
                 "orderid": str(trade.get("oms_order_id") or ""),
                 "timestamp": _ist_text(trade.get("exchange_time"))
                 or _ist_text(trade.get("order_entry_time")),
+                **({} if _ist_text(trade.get("exchange_time")) else {"order_time": True}),
             }
         )
     return transformed
