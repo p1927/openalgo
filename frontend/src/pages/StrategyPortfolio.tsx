@@ -32,6 +32,7 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/page-loader'
 import { StaleMark } from '@/components/ui/stale-mark'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useFeedWord } from '@/hooks/useFeedWord'
 import { useMarketData } from '@/hooks/useMarketData'
 import { isLegClosed } from '@/lib/strategyMath'
 import { cn } from '@/lib/utils'
@@ -374,6 +375,7 @@ function legCount(entry: PortfolioEntry): { long: number; short: number } {
 }
 
 export default function StrategyPortfolio() {
+  const feedWord = useFeedWord()
   const navigate = useNavigate()
   const { apiKey } = useAuthStore()
   const [tab, setTab] = useState<Watchlist>('mytrades')
@@ -640,7 +642,7 @@ export default function StrategyPortfolio() {
         {streamingState === 'streaming' && (
           <span className={FEED_TAG}>
             <span aria-hidden="true" className="size-1.5 rounded-full bg-profit" />
-            Live
+            {feedWord}
           </span>
         )}
         {streamingState === 'paused' && (

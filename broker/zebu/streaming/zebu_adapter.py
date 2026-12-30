@@ -374,7 +374,7 @@ class ZebuWebSocketAdapter(BaseBrokerWebSocketAdapter):
         elif full_api_key:
             # Legacy format without ::: separator
             self.actid = full_api_key
-            self.logger.warning(f"BROKER_API_KEY missing ':::' separator, using as-is: {self.actid}")
+            self.logger.warning("BROKER_API_KEY missing ':::' separator, using it as-is")
         else:
             # Fallback to user_id if no API key is set
             self.actid = user_id

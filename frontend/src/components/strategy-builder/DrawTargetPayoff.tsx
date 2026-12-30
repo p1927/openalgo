@@ -124,6 +124,8 @@ export default function DrawTargetPayoff({
   const [targetMaxLoss, setTargetMaxLoss] = useState('')
   const [loading, setLoading] = useState(false)
   const [results, setResults] = useState<SynthesisResult[] | null>(null)
+  // False: the backend had no spot/IV/expiry, so its win_probability is a 0.5 placeholder.
+  const [winEstimated, setWinEstimated] = useState(true)
   const [applyingIndex, setApplyingIndex] = useState<number | null>(null)
   const svgRef = useRef<SVGSVGElement>(null)
   const draggingIndexRef = useRef<number | null>(null)
@@ -360,6 +362,7 @@ export default function DrawTargetPayoff({
         showToast.info('No leg combination matched that shape well — try a simpler curve')
         return
       }
+      setWinEstimated(response.data.win_probability_estimated !== false)
       setResults(response.data.results)
     } catch {
       showToast.error('Failed to reach the strategy synthesis service')
@@ -674,7 +677,9 @@ export default function DrawTargetPayoff({
                 <div>
                   <dt className="text-muted-foreground">Win chance</dt>
                   <dd className="font-semibold tabular-nums">
-                    {Math.round(result.win_probability * 100)}%
+                    {winEstimated
+                      ? `${Math.round(result.win_probability * 100)}%`
+                      : 'Not estimated'}
                   </dd>
                 </div>
                 <div>

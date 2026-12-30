@@ -6,6 +6,7 @@ import {
   type GammaDensityResponse,
   gammaDensityApi,
 } from '@/api/gamma-density'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   TOOL_COMBOBOX,
   TOOL_COMBOBOX_VALUE,
@@ -34,7 +35,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
+import { useFeedWord } from '@/hooks/useFeedWord'
+import { useReadTime, useReplayDayChanges, useReplaySimNow } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import Plot from '@/lib/Plot2D'
 import { PLOT_SANS, plotAxis, plotFrame, plotLook } from '@/lib/plotLook'
@@ -61,6 +63,7 @@ function formatNum(n: number | undefined | null, digits = 2): string {
 }
 
 export default function GammaDensity() {
+  const feedWord = useFeedWord()
   const { mode, appMode } = useThemeStore()
   const {
     toolsFnoExchanges: fnoExchanges,
@@ -125,6 +128,11 @@ export default function GammaDensity() {
   }, [selectedExchange, exchangeDefaults])
 
   const replayDayChanges = useReplayDayChanges()
+  const readTime = useReadTime(
+    lastUpdated,
+    useReplaySimNow(),
+    (at) => `${formatDateTimeIst(at)} IST`
+  )
 
   // Fetch expiries when underlying changes
   // biome-ignore lint/correctness/useExhaustiveDependencies: replayDayChanges re-runs the fetch
@@ -215,7 +223,10 @@ export default function GammaDensity() {
       // Density (Γ×OI), normalized to its own peak so it sits on a 0..1 axis
       const rawDensity = chain.map((c) => c[densityKey] || 0)
       const maxDensity = Math.max(...rawDensity, 1e-12)
-      const density = rawDensity.map((d) => d / maxDensity)
+      // A strike with unknown open interest has no point, not a 0 one
+      const density = rawDensity.map((d, i) =>
+        chain[i][densityKey] === null ? null : d / maxDensity
+      )
 
       // Convexity zone — Gaussian centred on spot, width = 1σ expected move
       const sigma = band?.sigma_move && band.sigma_move > 0 ? band.sigma_move : 0
@@ -358,7 +369,7 @@ export default function GammaDensity() {
         <h1 className="sr-only">Gamma Density</h1>
         {lastUpdated && (
           <Badge variant={autoRefresh ? 'default' : 'secondary'} className="uppercase">
-            {autoRefresh ? 'Live' : 'Snapshot'}
+            {autoRefresh ? feedWord : 'Snapshot'}
           </Badge>
         )}
         <p className="text-text-2 text-xs leading-4">
@@ -459,6 +470,8 @@ export default function GammaDensity() {
         </Button>
       </ToolControlBand>
 
+      <DataWarnings warnings={data?.warnings} />
+
       {/* Figures */}
       {hasData && (
         <ToolFigureStrip>
@@ -504,9 +517,7 @@ export default function GammaDensity() {
         Shaded band = ±1σ expected range. The density curve marks strikes where dealer Γ×OI is
         concentrated — spot gravitates to (long gamma) or accelerates away from (short gamma) these
         zones. Greeks use the Black-76 model (opengreeks).
-        {lastUpdated && (
-          <span className="ml-1">Last updated: {formatDateTimeIst(lastUpdated)} IST.</span>
-        )}
+        {lastUpdated && <span className="ml-1">Last updated: {readTime}.</span>}
       </p>
     </div>
   )

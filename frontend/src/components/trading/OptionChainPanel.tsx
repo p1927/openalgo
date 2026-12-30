@@ -24,6 +24,7 @@
 import { ChevronsUpDown } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { scalpingApi } from '@/api/scalping'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import { Button } from '@/components/ui/button'
 import {
   Command,
@@ -47,8 +48,9 @@ import {
 import { STALE_TITLE } from '@/components/ui/stale-mark'
 import { useMarketStatus } from '@/hooks/useMarketStatus'
 import { useOptionChainLive } from '@/hooks/useOptionChainLive'
-import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
+import { useReadTime, useReplayDayChanges, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
 import { MICRO, RULE_LINE as RULE } from '@/lib/classes'
+import { sideOi } from '@/lib/openInterestLots'
 import { putCallRatio } from '@/lib/putCallRatio'
 import { formatRatio } from '@/lib/trading/format'
 import { ChromeIcon } from '@/lib/trading/glyphs'
@@ -368,6 +370,9 @@ export function OptionChainPanel({ apiKey, onPick, activeSymbol }: Props) {
     }
   )
 
+  const { clock: simClock } = useSimulatorStatus({ enabled: Boolean(chain?.simulated) })
+  const readTime = useReadTime(lastUpdate, chain?.simulated ? simClock?.sim_now : undefined)
+
   // A replayed chain (`simulated`) moves while the real market is closed
   const marketOpen = Boolean(chain?.simulated) || isMarketOpen(prefs.exchange)
 
@@ -390,9 +395,9 @@ export function OptionChainPanel({ apiKey, onPick, activeSymbol }: Props) {
   )
 
   const pcr = useMemo(() => {
-    const ce = rows.reduce((sum, r) => sum + (r.ce?.oi ?? 0), 0)
-    const pe = rows.reduce((sum, r) => sum + (r.pe?.oi ?? 0), 0)
-    return putCallRatio(pe, ce)
+    const ce = sideOi(rows.map((r) => r.ce))
+    const pe = sideOi(rows.map((r) => r.pe))
+    return ce === null || pe === null ? null : putCallRatio(pe, ce)
   }, [rows])
 
   const chartLeg = (leg: OptionData | null) => {
@@ -645,6 +650,8 @@ export function OptionChainPanel({ apiKey, onPick, activeSymbol }: Props) {
         </span>
       </div>
 
+      <DataWarnings warnings={chain?.warnings} />
+
       <div className="min-h-0 flex-1 overflow-y-auto">
         {chainError && rows.length === 0 ? (
           <div className="flex flex-col items-center gap-2 p-6 text-center">
@@ -818,16 +825,12 @@ export function OptionChainPanel({ apiKey, onPick, activeSymbol }: Props) {
           the numbers above have stopped moving. */}
       {rows.length > 0 &&
         (chainError && lastUpdate ? (
-          <p className={cn(CAPTION, RULE, 'text-warning')}>
-            Not updating. Last loaded {lastUpdate.toLocaleTimeString()}
-          </p>
+          <p className={cn(CAPTION, RULE, 'text-warning')}>Not updating. Last loaded {readTime}</p>
         ) : marketOpen && !isStreaming && lastUpdate ? (
           // Streaming is the point of this panel. If the socket is not up the
           // numbers are still refreshed by the structural poll, just far more
           // slowly, and saying so beats letting them read as live.
-          <p className={cn(CAPTION, RULE, 'text-warning')}>
-            Not streaming. Last update {lastUpdate.toLocaleTimeString()}
-          </p>
+          <p className={cn(CAPTION, RULE, 'text-warning')}>Not streaming. Last update {readTime}</p>
         ) : !marketOpen ? (
           // The panel already backs the poll off to a minute when the market is
           // shut; saying so is what stops a static chain reading as a stalled

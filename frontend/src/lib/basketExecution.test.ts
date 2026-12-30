@@ -20,6 +20,8 @@ function leg(o: Partial<StrategyLeg> = {}): StrategyLeg {
     tickSize: 0.05,
     contractValid: true,
     ...o,
+    // the current price follows the case's price unless it says otherwise
+    marketPrice: o.marketPrice ?? o.price ?? 10.03,
   }
 }
 
@@ -30,6 +32,11 @@ describe('buildBasketOrders (the one shared gate)', () => {
       bad: null,
     })
     expect(buildBasketOrders([], 'NFO', 'LIMIT', 'NRML')).toEqual({ bad: null })
+  })
+
+  it('prices an option at its current price, not the premium it was saved at', () => {
+    expect(rowFromLeg(leg({ price: 200, marketPrice: 40 })).price).toBe(40)
+    expect(rowFromLeg({ ...leg({ price: 200 }), marketPrice: undefined }).price).toBeNull()
   })
 
   it('LIMIT with a missing or zero touch price refuses', () => {

@@ -54,6 +54,7 @@ import { failedChange } from '@/lib/basketExecution'
 import { PHONE_QUERY } from '@/lib/breakpoints'
 import { cn } from '@/lib/utils'
 import { useAlertStore } from '@/stores/alertStore'
+import { refuseWhileServerLost, useOnServerRecovered, useServerLost } from '@/stores/serverStore'
 import { showToast } from '@/utils/toast'
 
 interface PendingOrder {
@@ -266,6 +267,8 @@ export default function ActionCenterPage() {
   const [isApproving, setIsApproving] = useState<number | null>(null)
   const [isRejecting, setIsRejecting] = useState<number | null>(null)
   const [isApprovingAll, setIsApprovingAll] = useState(false)
+  // Approving sends an order: not from a list the server no longer answers for. Reject stays.
+  const serverLost = useServerLost()
 
   // The app-wide Socket.IO connection, for realtime updates
   const { socket } = useSocketContext()
@@ -316,6 +319,7 @@ export default function ActionCenterPage() {
   useEffect(() => {
     fetchData()
   }, [fetchData])
+  useOnServerRecovered(fetchData)
 
   // A send may finish, which refreshes this page through pending_order_updated,
   // or outlive SEND_SETTLE_MS. Look again then and show the longer-wait notice
@@ -404,6 +408,7 @@ export default function ActionCenterPage() {
   const handleApprove = async (orderId: number) => {
     setIsApproving(orderId)
     try {
+      refuseWhileServerLost()
       const response = await webClient.post<{ status: string; message: string }>(
         `/action-center/approve/${orderId}`,
         {}
@@ -483,6 +488,7 @@ export default function ActionCenterPage() {
   const handleApproveAll = async () => {
     setIsApprovingAll(true)
     try {
+      refuseWhileServerLost()
       const response = await webClient.post<{ status: string; message: string }>(
         '/action-center/approve-all',
         {}
@@ -568,7 +574,7 @@ export default function ActionCenterPage() {
       <Button
         className={cn('w-full max-md:h-11 md:w-auto', TABLET_TOOL)}
         onClick={handleApproveAll}
-        disabled={isApprovingAll}
+        disabled={isApprovingAll || serverLost}
       >
         {isApprovingAll ? <RefreshCw className="animate-spin" /> : <Check />}
         Approve All ({stats.total_pending})
@@ -884,7 +890,7 @@ export default function ActionCenterPage() {
                                   variant="outline"
                                   className={ROW_ACTION}
                                   onClick={() => handleApprove(order.id)}
-                                  disabled={isApproving === order.id}
+                                  disabled={isApproving === order.id || serverLost}
                                 >
                                   {isApproving === order.id ? (
                                     <RefreshCw className="animate-spin" />

@@ -3,6 +3,7 @@
 
 import type { Edge, Node } from '@xyflow/react'
 import { sayIfReplayed, sendKeyed } from '@/lib/orderIdempotency'
+import { refuseWhileServerLost } from '@/stores/serverStore'
 import { webClient } from './client'
 
 // =============================================================================
@@ -142,6 +143,7 @@ export async function activateWorkflow(id: number): Promise<{
   job_id?: string
   next_run?: string
 }> {
+  refuseWhileServerLost()
   const response = await webClient.post(`${FLOW_API_BASE}/workflows/${id}/activate`)
   return response.data
 }
@@ -163,6 +165,7 @@ export async function executeWorkflow(id: number): Promise<{
   execution_id?: number
   logs?: ExecutionLog[]
 }> {
+  refuseWhileServerLost()
   const path = `${FLOW_API_BASE}/workflows/${id}/execute`
   const response = await sendKeyed(
     path,
@@ -201,6 +204,7 @@ export async function getWebhookInfo(id: number): Promise<WebhookInfo> {
 export async function enableWebhook(
   id: number
 ): Promise<WebhookInfo & { status: string; message: string }> {
+  refuseWhileServerLost()
   const response = await webClient.post(`${FLOW_API_BASE}/workflows/${id}/webhook/enable`)
   return response.data
 }

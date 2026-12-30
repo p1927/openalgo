@@ -1,5 +1,6 @@
 import { Navigate, Outlet, useLocation } from 'react-router'
 import { AgentEvents } from '@/components/agent/AgentEvents'
+import { ServerConnection } from '@/components/layout/ServerConnection'
 import { SocketProvider } from '@/components/socket/SocketProvider'
 import { isPreBrokerPath } from '@/lib/brokerProfiles'
 import { useAuthStore } from '@/stores/authStore'
@@ -27,6 +28,7 @@ export function Layout() {
 
   return (
     <SocketProvider>
+      <ServerConnection />
       <AgentEvents />
       <AppChrome>
         <Outlet />

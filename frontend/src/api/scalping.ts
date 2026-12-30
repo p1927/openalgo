@@ -109,6 +109,8 @@ export const scalpingApi = {
       close: number
       volume: number | null
     }>
+    /** What the server says about these candles, e.g. built over unrecorded minutes */
+    warnings?: string[]
     message?: string
   }> => {
     const params: Record<string, string> = { symbol, exchange, interval }

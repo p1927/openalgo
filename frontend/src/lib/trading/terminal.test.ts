@@ -22,6 +22,7 @@ import { priceDp } from './format'
 import {
   buildOrderTicket,
   dedupeIndicators,
+  historyWarningFetch,
   ORDER_COOLDOWN_MS,
   OrderQueued,
   orderFeedFetch,
@@ -1221,5 +1222,22 @@ describe('the chart feed cancels and modifies in the mode it shows', () => {
   ])('%s from an Analyze chart says it is paper', async (path) => {
     expect((await sent(path, true)).require_analyze).toBe(true)
     expect(await sent(path, false)).not.toHaveProperty('require_analyze')
+  })
+})
+
+describe('the chart says what the history answer warned about', () => {
+  it('once per answer for a symbol, and leaves the bars to the feed', async () => {
+    const answer = { status: 'success', data: [], warnings: ['1 candle(s) are missing minutes'] }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json(answer))
+    )
+    const said: string[] = []
+    const fetching = historyWarningFetch((message) => said.push(message))
+    const ask = () => fetching('/api/v1/history', { method: 'POST', body: '{"symbol":"A"}' })
+    expect(await (await ask()).json()).toEqual(answer)
+    await ask()
+    vi.unstubAllGlobals()
+    expect(said).toEqual(['1 candle(s) are missing minutes'])
   })
 })

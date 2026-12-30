@@ -7,6 +7,7 @@ import { optionChainApi } from '@/api/option-chain'
 import { scalpingApi } from '@/api/scalping'
 import { type PortfolioEntry, strategyPortfolioApi, type Watchlist } from '@/api/strategy-portfolio'
 import { tradingApi } from '@/api/trading'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import { CheeseTab } from '@/components/strategy-builder/CheeseTab'
 import DrawTargetPayoff from '@/components/strategy-builder/DrawTargetPayoff'
 import { EditLegDialog } from '@/components/strategy-builder/EditLegDialog'
@@ -96,6 +97,7 @@ import {
   hasMultipleActiveExpiries,
   isLegClosed,
   isLegExecutable,
+  legsShape,
   nearestLegDays,
   netCredit,
   openLegs,
@@ -258,6 +260,7 @@ export default function StrategyBuilder() {
     executePlanOpen,
     setExecutePlanOpen,
   } = usePlanState()
+  const [planLegsKey, setPlanLegsKey] = useState('')
   const [activeTab, setActiveTab] = useState('payoff')
   // Within the Payoff tab: 'adjust' shows the read-only chart + strike
   // sliders (fine-tuning an existing strategy); 'draw' shows the
@@ -1167,6 +1170,11 @@ export default function StrategyBuilder() {
     return contracts
   }, [activeChain, liveSupplementalChains, requestIdentity, requiredSupplementalChainKeys])
 
+  const shownPlanNetPnl = useMemo(
+    () => (legsShape(legs) === planLegsKey ? planNetPnl : null),
+    [legs, planLegsKey, planNetPnl]
+  )
+
   const greeksByLeg = useMemo<Record<string, LegGreeks>>(() => {
     const greeks: Record<string, LegGreeks> = {}
     for (const leg of legs) {
@@ -1235,8 +1243,9 @@ export default function StrategyBuilder() {
         action: leg.side,
         quantity: String(leg.lots * leg.lotSize),
         product: 'NRML',
-        pricetype: leg.price > 0 ? 'LIMIT' : 'MARKET',
-        price: leg.price > 0 ? String(leg.price) : '0',
+        // At market, as the plan wizard asks: a saved or entry premium would misprice the margin.
+        pricetype: 'MARKET',
+        price: '0',
       }))
     )
   }, [legs, selectedExchange])
@@ -1310,7 +1319,12 @@ export default function StrategyBuilder() {
           res.data?.data?.margin_required ??
           null
         // A new basket never needs none: 0 is a figure the broker did not give.
-        if (res.status === 200 && res.data.status === 'success' && typeof total === 'number' && total > 0) {
+        if (
+          res.status === 200 &&
+          res.data.status === 'success' &&
+          typeof total === 'number' &&
+          total > 0
+        ) {
           setMarginRequired(total)
           setMarginIsEstimate(res.data.data?.estimate === true)
           marginSupportedRef.current = true
@@ -2011,6 +2025,7 @@ export default function StrategyBuilder() {
           }
         })
         setLegs(restored)
+        setPlanLegsKey(legsShape(restored))
         setStrikeAdjustBaseline(cloneLegs(restored))
         setLoadedEntry(null)
         setLoadedPlanName(String(rec.name || 'trade_plan'))
@@ -2029,6 +2044,8 @@ export default function StrategyBuilder() {
             score: s.score,
             pop: s.pop,
             rationale: s.rationale,
+            iv_assumed: s.iv_assumed,
+            carry_source: s.carry_source,
           }))
         )
         setPlanScenarios(((plan.scenarios || []) as PlanScenario[]).slice(0, 6))
@@ -2188,6 +2205,8 @@ export default function StrategyBuilder() {
         )}
       </div>
 
+      <DataWarnings warnings={activeChain?.warnings} />
+
       {/* Symbol header */}
       <SymbolHeader
         exchanges={fnoExchanges}
@@ -2322,7 +2341,7 @@ export default function StrategyBuilder() {
               isMarginLoading={isMarginLoading}
               marginSupported={marginSupported}
               planCharges={planCharges}
-              planNetPnl={planNetPnl}
+              planNetPnl={shownPlanNetPnl}
               isChargesLoading={isChargesLoading}
               atmStrike={atmStrike}
               strikeStep={strikeStep}
@@ -2627,7 +2646,7 @@ export default function StrategyBuilder() {
         planKind={planKind}
         stockOrder={stockOrder}
         charges={planCharges}
-        netPnl={planNetPnl}
+        netPnl={shownPlanNetPnl}
         apiKey={apiKey ?? ''}
       />
     </div>

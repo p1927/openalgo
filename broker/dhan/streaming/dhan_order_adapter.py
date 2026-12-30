@@ -103,7 +103,7 @@ class DhanOrderUpdateAdapter(BaseOrderUpdateAdapter):
             "UserType": "SELF",
         }
         ws.send(json.dumps(login_msg))
-        self.logger.info(f"Sent Dhan order-update LoginReq for client {self.client_id}")
+        self.logger.info("Sent Dhan order-update LoginReq")
 
     def normalize(self, raw_message):
         try:

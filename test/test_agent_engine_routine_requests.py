@@ -523,7 +523,9 @@ class TestRoutineManage:
 
         assert "schedule" not in manage and "when" in manage
         for event in (manage["event"], code["event"]):
-            fields = next(one for one in event["anyOf"] if one.get("type") == "object")
+            # agno lists ``| None`` as anyOf before Python 3.14, and as the object alone on it.
+            shapes = event.get("anyOf", [event])
+            fields = next(one for one in shapes if one.get("type") == "object")
             assert fields["additionalProperties"] == {"type": "string"}
 
 

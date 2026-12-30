@@ -341,9 +341,7 @@ class IiflcapitalWebSocket:
 
             self.connected = True
             self._reconnect_attempts = 0
-            self.logger.info(
-                f"IIFL Capital MQTT connected (client_id={self.client_id}, user={self.username})"
-            )
+            self.logger.info("IIFL Capital MQTT connected")
 
             if self.on_connect:
                 try:

@@ -38,6 +38,8 @@ function leg(overrides: Partial<StrategyLeg> = {}): StrategyLeg {
     exchange: 'NFO',
     tickSize: 0.05,
     ...overrides,
+    // the current price follows the case's price unless it says otherwise
+    marketPrice: overrides.marketPrice ?? overrides.price ?? 10.03,
   }
 }
 

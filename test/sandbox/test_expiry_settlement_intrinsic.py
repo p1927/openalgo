@@ -36,6 +36,21 @@ def test_index_option_settles_at_intrinsic(monkeypatch, symbol, expected):
     assert _settle(monkeypatch, symbol, 24150.5) == Decimal(expected)
 
 
+def test_from_7_december_2026_it_settles_on_the_published_price_not_the_close(monkeypatch):
+    # 29 Dec 2026: NIFTY closed 25274.85 and settled at 25177.65 (NSE F&O bhavcopy)
+    from trade_integrations.stock_simulator import quotes
+    from trade_integrations.stock_simulator.client import StockSimulatorClient
+
+    monkeypatch.setattr(pm, "get_config", lambda key, default=None: default)
+    monkeypatch.setattr("utils.stock_simulator_session.forces_sandbox_routing", lambda: True)
+    monkeypatch.setattr(quotes, "close_on", lambda *a, **k: 25274.85)
+    monkeypatch.setattr(
+        StockSimulatorClient, "get_final_settlement", lambda self, **k: {"data": {"price": 25177.65}}
+    )
+
+    assert pm.read_settlement_close("NIFTY29DEC2625000CE") == Decimal("177.65")
+
+
 def test_another_broker_or_a_missing_close_keeps_the_last_ltp(monkeypatch):
     assert _settle(monkeypatch, "NIFTY24MAR2624000CE", 24150.5, simulator=False) == Decimal(100)
     assert _settle(monkeypatch, "NIFTY24MAR2624000CE", None) == Decimal(100)

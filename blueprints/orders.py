@@ -112,7 +112,7 @@ def generate_orderbook_csv(order_data):
             order.get("product", ""),
             order.get("orderid", ""),
             order.get("order_status", ""),
-            order.get("timestamp", ""),
+            order.get("broker_timestamp") or order.get("timestamp", ""),
         ]
         writer.writerow(row)
 
@@ -149,7 +149,7 @@ def generate_tradebook_csv(trade_data):
             trade.get("average_price", ""),
             trade.get("trade_value", ""),
             trade.get("orderid", ""),
-            trade.get("timestamp", ""),
+            trade.get("broker_timestamp") or trade.get("timestamp", ""),
         ]
         writer.writerow(row)
 
@@ -1564,6 +1564,7 @@ def approve_all_pending_orders():
     from extensions import socketio
     from services.pending_order_execution_service import (
         ALREADY_SUBMITTING_MESSAGE,
+        RETURNED_TO_PENDING,
         execute_approved_order,
     )
 
@@ -1675,6 +1676,8 @@ def approve_all_pending_orders():
         elif gthread and response_data.get("message") == ALREADY_SUBMITTING_MESSAGE:
             already_handled.append(order.id)
         else:
+            if response_data.get(RETURNED_TO_PENDING):
+                approved_count -= 1  # never sent, and pending again
             buy_failed = buy_failed or "BUY" in sides
             failed_executions.append(
                 {"order_id": order.id, "error": response_data.get("message", "Unknown error")}
@@ -1709,8 +1712,11 @@ def approve_all_pending_orders():
     elif executed_count > 0:
         message = f"Approved {approved_count} orders. {executed_count} sent to the broker, {len(failed_executions)} failed"
         status = "warning"
-    else:
+    elif approved_count:
         message = f"Approved {approved_count} orders but all executions failed"
+        status = "error"
+    else:
+        message = "No order was sent"
         status = "error"
 
     if gthread and already_handled and approved_count:

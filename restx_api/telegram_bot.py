@@ -79,6 +79,10 @@ notification_model = api.model(
             "for it; username is not needed (default: false)",
             default=False,
         ),
+        "check": fields.Boolean(
+            description="With needs_you: answer whether an alert would be delivered, and send nothing",
+            default=False,
+        ),
     },
 )
 
@@ -501,6 +505,13 @@ class SendNotification(Resource):
                 )
 
             if data.get("needs_you"):
+                if data.get("check"):  # fork (Trade): would it be delivered anywhere? Nothing is sent
+                    if not any(c.status().ready for c in receivers(NEEDS_YOU, CHANNELS)):
+                        return make_response(
+                            jsonify({"status": "error", "message": "No alert channel is ready for Needs you"}),
+                            409,
+                        )
+                    return make_response(jsonify({"status": "success", "message": "Ready"}), 200)
                 message = data.get("message")
                 if not message:
                     return make_response(

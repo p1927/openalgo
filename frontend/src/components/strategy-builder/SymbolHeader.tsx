@@ -16,6 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { useFeedWord } from '@/hooks/useFeedWord'
 import { formatIndian } from '@/lib/trading/format'
 import { cn } from '@/lib/utils'
 
@@ -95,9 +96,10 @@ export function SymbolHeader({
   isRefreshing,
   connectionStatus,
 }: SymbolHeaderProps) {
+  const feedWord = useFeedWord()
   const statusLabel =
     connectionStatus === 'live'
-      ? 'Live'
+      ? feedWord
       : connectionStatus === 'refreshing'
         ? 'Refreshing'
         : connectionStatus === 'stale'

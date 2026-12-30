@@ -1256,8 +1256,8 @@ def test_tradejini_row_that_cannot_be_transformed_refuses(harness, monkeypatch):
 
     assert h.orders == []
     assert data["message"] == position_read_failed_message("tradejini")
-    # The Positions page keeps leaving the row out, as before.
-    assert h.module.get_positions("token") == {"status": "success", "data": []}
+    # Fork (Trade): the Positions page says so too, rather than show a shorter book.
+    assert h.module.get_positions("token")["status"] == "error"
 
 
 def test_tradejini_unexpected_error_after_the_read_refuses(harness, monkeypatch):

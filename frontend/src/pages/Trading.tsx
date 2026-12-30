@@ -89,7 +89,6 @@ import {
   workMain,
 } from '@/components/trading/phone/phoneStyles'
 import { isPanelId, type PanelId, RightRail } from '@/components/trading/RightRail'
-import { SimulatorModeBadge } from '@/components/trading/SimulatorModeBadge'
 import { LayoutGlyph } from '@/components/trading/shell/LayoutGlyph'
 import {
   ACCOUNT_HIT,
@@ -1792,7 +1791,6 @@ function TradingWorkspace({ account }: { account: string | null }) {
       <IndicatorTemplates key={account} {...workspaceCatalog} target={panelTarget} />
       <ToolbarDivider />
       {armedControl}
-      <SimulatorModeBadge />
     </>
   )
 

@@ -252,3 +252,52 @@ describe('previousClose', () => {
     expect(body.start_date).toBe('2026-08-10')
   })
 })
+
+describe('previousClose under a replay', () => {
+  /** Epoch seconds of IST midnight on `day`, as a daily bar is stamped. */
+  const at = (day: string) => Date.parse(`${day}T00:00:00+05:30`) / 1000
+  const answer = (...rows: Array<[string, number]>) => ({
+    data: {
+      status: 'success',
+      data: rows.map(([day, close]) => ({ close, timestamp: at(day) })),
+    },
+  })
+
+  beforeEach(() => {
+    post.mockReset()
+    localStorage.clear()
+    vi.setSystemTime(new Date('2026-08-30T10:00:00'))
+    vi.resetModules()
+  })
+
+  async function load() {
+    return (await import('./previousClose')).previousClose
+  }
+
+  it("asks for the days up to the replayed day, and skips that day's own bar", async () => {
+    post.mockResolvedValue(answer(['2026-06-29', 1282.2], ['2026-06-30', 1287]))
+    const resolve = await load()
+
+    await expect(resolve('k', 'RELIANCE', 'NSE', false, '2026-06-30')).resolves.toBe(1282.2)
+    expect(post).toHaveBeenCalledWith(
+      '/history',
+      expect.objectContaining({ start_date: '2026-06-10', end_date: '2026-06-30' })
+    )
+  })
+
+  it("takes the last bar when the replayed day's bar is not published", async () => {
+    post.mockResolvedValue(answer(['2026-06-26', 1250], ['2026-06-29', 1282.2]))
+    const resolve = await load()
+
+    await expect(resolve('k', 'RELIANCE', 'NSE', false, '2026-06-30')).resolves.toBe(1282.2)
+  })
+
+  it('does not serve a close cached for another day', async () => {
+    post.mockResolvedValueOnce(answer(['2026-08-28', 900], ['2026-08-30', 910]))
+    post.mockResolvedValueOnce(answer(['2026-06-29', 800], ['2026-06-30', 810]))
+    const resolve = await load()
+
+    await expect(resolve('k', 'INFY', 'NSE', false)).resolves.toBe(900)
+    await expect(resolve('k', 'INFY', 'NSE', false, '2026-06-30')).resolves.toBe(800)
+  })
+})

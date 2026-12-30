@@ -31,6 +31,7 @@ from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 from utils.position_read import (
+    says_no_positions,
     carries_book,
     refuse_close_all_on_read_failure,
     PositionReadError,
@@ -79,28 +80,27 @@ def get_order_book(auth):
 
     HDFC Sky splits the book across two calls (`type=pending` and
     `type=completed`); OpenAlgo's orderbook is a single list, so both are
-    fetched and merged. A failure on one half is logged and skipped rather
-    than sinking the whole book; when neither half can be read the book is
-    an error, never an empty list.
+    fetched and merged. When either half cannot be read the book is an
+    error: half a book hides resting orders.
     """
     orders = []
     failures = []
-    read_any_half = False
     for order_type in ("pending", "completed"):
         try:
             payload = _request("GET", "/oapi/v1/orders", auth, params={"type": order_type})
             if payload.get("status") != "success":
+                if says_no_positions(payload, orders=True):
+                    continue
                 reason = payload.get("message") or payload.get("error") or "no status in reply"
                 logger.warning(f"HDFC Sky {order_type} order book error: {reason}")
                 failures.append(str(reason))
                 continue
             rows = (payload.get("data") or {}).get("orders") or []
             orders.extend(rows)
-            read_any_half = True
         except Exception as e:
             logger.exception(f"Error fetching HDFC Sky {order_type} orders: {e}")
             failures.append(str(e))
-    if not read_any_half:
+    if failures:
         return {
             "status": "error",
             "message": f"Could not read the order book from HDFC Sky: {failures[0]}",
