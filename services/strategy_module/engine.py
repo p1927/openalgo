@@ -37,6 +37,7 @@ from services.analyzer_service import run_sandbox_for_run
 from services.strategy_module import (
     broker_binding,
     order_dispatch,
+    order_events,
     replay_end,
     risk_adapter,
     session,
@@ -1188,6 +1189,101 @@ def _end_squared_off_legs(
         )
 
 
+def _held_outside(
+    run_id: int,
+    leg: dict[str, Any],
+    mode: str,
+    api_key: str,
+    binding: order_dispatch.BrokerBinding | None,
+) -> tuple[float, bool] | None:
+    """(how much of the leg's direction the account still has for it to close, whether the book lists
+    the contract), counted over the position book with what other runs hold the other way added back.
+    None when the book cannot be read: a stop is not withheld on a failed read."""
+    try:
+        run = store.get_run(run_id)
+        product = str(store.get_strategy_unscoped(run.strategy_id).product)
+        ok, response = order_dispatch.fetch_positions(mode, api_key, binding)
+        if not ok:
+            raise ValueError(str(response.get("message") or "position book not read"))
+        rows = [
+            float(row["quantity"])
+            for row in response["data"]
+            if (row.get("symbol"), row.get("exchange"), row.get("product"))
+            == (leg["symbol"], leg["exchange"], product)
+        ]
+        side = 1 if leg["position"] == "B" else -1
+        opposite = sum(
+            abs(signed)
+            for signed, _ in order_events.held_by_runs(
+                leg["symbol"], leg["exchange"], product, mode
+            )
+            if signed * side < 0
+        )
+    except Exception:
+        logger.exception("Could not check that the account still holds %s", leg.get("symbol"))
+        return None
+    return side * sum(rows) + opposite, bool(rows)
+
+
+def _gone_hold(
+    run_id: int,
+    leg: dict[str, Any],
+    mode: str,
+    api_key: str,
+    binding: order_dispatch.BrokerBinding | None,
+    *,
+    reread: bool,
+) -> str | None:
+    """Why exiting this leg would open a position: it was closed outside the run (Trade D771)."""
+    key = ("gone", run_id, str(leg["leg_id"]))
+    reason = None if reread else _account_holds.get(key)
+    if reason:
+        return reason
+    found = _held_outside(run_id, leg, mode, api_key, binding)
+    quantity = int(leg.get("qty") or leg.get("quantity") or 0)
+    if found is None or found[0] >= quantity:
+        _account_holds.pop(key, None)
+        return None
+    reason = (
+        f"the account has only {max(found[0], 0):g} of its {quantity} to close, so it was closed "
+        "outside the strategy and an exit would open a new position. Close what is left by hand, "
+        "then stop the run"
+    )
+    _account_holds[key] = reason
+    return reason
+
+
+def _end_closed_outside_legs(
+    run_id: int,
+    leg_ids: list[Any],
+    mode: str,
+    api_key: str,
+    binding: order_dispatch.BrokerBinding | None,
+) -> None:
+    """End, with no order, each leg the position book lists but has nothing of (Trade D771). Only
+    for a stop or close someone asked for: a tick rule only holds, as the book can lag a fill."""
+    for leg_id in leg_ids:
+        leg = ((state.get_run_state(run_id) or {}).get("legs") or {}).get(str(leg_id))
+        if not leg or leg.get("status") != "open" or leg.get("entry_status") != "complete":
+            continue
+        if leg.get("exit_kind") or leg.get("superseded"):
+            continue
+        found = _held_outside(run_id, leg, mode, api_key, binding)
+        if found is None or found[0] > 0 or not found[1]:
+            continue
+        product = str(store.get_strategy_unscoped(store.get_run(run_id).strategy_id).product)
+        replay_end.close_without_order(
+            run_id,
+            leg,
+            leg,
+            False,
+            product,
+            0.0,
+            "exit_leg_manual",
+            "was already closed outside the strategy; its exit price is unverifiable",
+        )
+
+
 def sale_hold(
     run_id: int,
     leg: dict[str, Any],
@@ -1198,7 +1294,7 @@ def sale_hold(
     reread: bool = True,
 ) -> str | None:
     """Why ``leg`` may not be exited now, or None: a MIS position the broker has likely squared off
-    already, or (Fork, Trade D712, D714) a long that covers a short. The hedge rules never hold a buy-back.
+    already, one the account no longer holds (Trade D771), or (Fork, Trade D712, D714) a long that covers a short. The hedge rules never hold a buy-back.
 
     A stopping run is judged on its own shorts alone, so a whole-run square-off and the kill switch are
     never held by another run's positions. ``reread=False`` (a stop firing tick after tick) repeats a
@@ -1206,6 +1302,19 @@ def sale_hold(
     squared_off = _mis_hold(run_id, leg, mode, api_key, binding)
     if squared_off:
         return squared_off
+    covered = _hedge_hold(run_id, leg, mode, api_key, binding, reread)
+    return covered or _gone_hold(run_id, leg, mode, api_key, binding, reread=reread)
+
+
+def _hedge_hold(
+    run_id: int,
+    leg: dict[str, Any],
+    mode: str,
+    api_key: str,
+    binding: order_dispatch.BrokerBinding | None,
+    reread: bool,
+) -> str | None:
+    """Fork (Trade D712, D714): why selling this long would leave a short uncovered, or None."""
     if leg["position"] != "B" or leg["exchange"] not in DERIVATIVE_EXCHANGES:
         return None
     if (state.get_run_state(run_id) or {}).get("stopping"):
@@ -1663,7 +1772,7 @@ def _apply_fill(
         logger.debug("Run %s is flat but signal-mode; leaving it open for the session", run_id)
         return True
 
-    final_reason = requested_reason or "manual"
+    final_reason = requested_reason or store.flat_stop_reason(run_id)
     message = f"Run stopped ({final_reason})" if requested_reason else "All legs closed"
     _finalise(run_id, strategy_id, user_id, final_reason, message)
     return True
@@ -1710,6 +1819,8 @@ def _exit_legs(
     # other refusal, so the leg stays open, priced and exitable.
     binding = _binding_for(run_id, mode, api_key, user_id) if leg_ids else None
     _end_squared_off_legs(run_id, leg_ids, mode, api_key, binding)
+    if kind in ("exit_leg_manual", "exit_close_all"):
+        _end_closed_outside_legs(run_id, leg_ids, mode, api_key, binding)
     live_targets, unfilled_legs = state.claim_legs_for_exit(run_id, leg_ids, kind)
     targets: list[tuple[dict[str, Any], str]] = [(leg, "live") for leg in live_targets]
 

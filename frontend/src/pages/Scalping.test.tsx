@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   saveSL: vi.fn(),
   closeLeg: vi.fn(),
   closeAll: vi.fn(),
+  cancelAll: vi.fn(),
   getExpiry: vi.fn(async () => ({ status: 'success', data: [] as string[] })),
   getStrikes: vi.fn(async () => ({ status: 'success', data: [] })),
   replayDayChanges: 0,
@@ -52,6 +53,7 @@ vi.mock('@/api/scalping', () => {
       saveSL: mocks.saveSL,
       closeLeg: mocks.closeLeg,
       closeAll: mocks.closeAll,
+      cancelAll: mocks.cancelAll,
     },
   }
 })
@@ -68,6 +70,7 @@ vi.mock('@/hooks/useMarketData', () => ({
   }),
 }))
 
+import { useThemeStore } from '@/stores/themeStore'
 import Scalping from './Scalping'
 
 const openPage = (figures: Record<string, string>) => {
@@ -189,6 +192,22 @@ describe('a Close without an answer yet', () => {
       fireEvent.keyDown(window, { key: 'F6' })
     })
     expect(toasts.error).toHaveBeenCalledTimes(times * 2)
+  })
+
+  // Only what the sandbox answered is toasted by analyzer_update (D306: one rule, shownBySandbox).
+  it.each([
+    [{ status: 'error', message: 'Authentication error' }, 1],
+    [{ mode: 'analyze', status: 'error', message: 'Refused by the sandbox' }, 0],
+  ])('says in Analyze mode why Cancel all failed, unless the sandbox has: %o', async (data, times) => {
+    useThemeStore.setState({ appMode: 'analyzer' })
+    mocks.cancelAll.mockReset().mockRejectedValue({ response: { status: 401, data } })
+    toasts.error.mockClear()
+    await screen.findByRole('button', { name: 'Close' })
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'F7' })
+    })
+    expect(toasts.error).toHaveBeenCalledTimes(times)
+    useThemeStore.setState({ appMode: 'live' })
   })
 
   it('says which positions Close all has left out', async () => {

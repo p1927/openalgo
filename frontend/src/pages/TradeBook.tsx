@@ -52,6 +52,7 @@ import {
 import { useOrderEventRefresh } from '@/hooks/useOrderEventRefresh'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { keyedRows } from '@/lib/rowKeys'
+import { serverMessage } from '@/lib/serverMessage'
 import { cn, makeFormatCurrency, sanitizeCSV } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 import { onModeChange } from '@/stores/themeStore'
@@ -216,8 +217,8 @@ export default function TradeBook() {
         } else {
           setError(response.message || 'Failed to fetch trades')
         }
-      } catch {
-        setError('Failed to fetch trades')
+      } catch (error) {
+        setError(serverMessage(error, 'Failed to fetch trades'))
       } finally {
         setIsLoading(false)
         setIsRefreshing(false)

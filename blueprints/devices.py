@@ -31,6 +31,7 @@ from functools import wraps
 from flask import Blueprint, jsonify, request, session
 from werkzeug.exceptions import HTTPException
 
+from database.auth_db import ApiKeyUnreadable
 from limiter import limiter
 from services import device_auth_service as svc
 from utils.device_auth import device_auth_enabled, device_auth_ready, device_write_enabled
@@ -162,7 +163,12 @@ def _find_user(username: str):
 
 
 def _has_api_key(username: str) -> bool:
-    return svc._has_api_key(username)
+    """For the page's "generate a key" notice. An unreadable key is not a missing one, and
+    must not cost the page its device list and Revoke."""
+    try:
+        return svc._has_api_key(username)
+    except ApiKeyUnreadable:
+        return True
 
 
 def _needs_code(username: str) -> bool:

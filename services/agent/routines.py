@@ -509,7 +509,7 @@ def start_run(run: Run, start_turn: TurnStarter, now: datetime) -> TurnStart:
             run.opening
             or opening(run.name, run.task, run.scheduled_for, now, alone=alone, held_back=held_back)
         ) + f"\n\n{reports.RULES}"
-        agent_db.mark_run_chat(chat["id"], run.routine_id)
+        agent_db.mark_run_chat(chat["id"], run.routine_id, run.id)
         options = {key: value for key, value in run.options.items() if key not in DELIVERY_OPTIONS}
         options["search_words"] = run.search_words
         if run.options.get("send_to"):

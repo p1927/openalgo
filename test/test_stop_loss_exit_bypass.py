@@ -85,7 +85,8 @@ def venue(monkeypatch):
     # still wins over it, as in the app.
     monkeypatch.setattr(settings_db, "_settings_cache", SimpleNamespace(get=lambda *a: state.analyze))
     monkeypatch.setattr(basket, "get_auth_token_broker", lambda key: ("token", "zerodha"))
-    for module in (reduce_only, router, execution):
+    # settings_db too: require_live reads the switch there, not through an imported name
+    for module in (settings_db, reduce_only, router, execution):
         monkeypatch.setattr(module, "get_analyze_mode", lambda: state.analyze)
 
     def process(data, token, broker, original):
@@ -957,7 +958,7 @@ def test_a_basket_confirmed_live_is_refused_once_analyze_is_on(venue, mode, flag
     venue.mode = mode  # venue.analyze is True: switched after the caller checked
     order = _exit(reduce_only=True) if flags else _exit()
     ok, response, status = _send(order, require_live=True, **flags)
-    assert (ok, status) == (False, 409) and "nothing was sent" in response["message"], response
+    assert (ok, status) == (False, 409) and "now in Sandbox mode" in response["message"], response
     assert venue.sent == [] and venue.queued == []
 
 
