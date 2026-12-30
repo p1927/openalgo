@@ -118,6 +118,7 @@ from services.openscript_run_config import (
     run_mode_of,
 )
 from services.openscript_running import all_running, mark_running, mark_stopped
+from services.unprotected_alert import strategy_died
 from utils import runtime
 from utils.logging import get_logger
 from utils.shutdown import register_shutdown_hook
@@ -520,6 +521,15 @@ def _forget_finished_locked() -> list[str]:
         if over:
             del RUNNING_RUNS[run_id]
             finished.append(run_id)
+            # Fork (Trade D982): a stop pops its run first, so this one ended by itself.
+            # An adopted run leaves no exit code, so that counts as a failure.
+            code = None if isinstance(process, Adopted) else getattr(process, "poll", lambda: None)()
+            if code != 0:
+                strategy_died(
+                    held.get("user_id"),
+                    str(held.get("script") or run_id),
+                    "stopped with an error" if code is None else f"stopped (exit {code})",
+                )
 
     for run_id in finished:
         logger.info("The OpenScript run %s has finished", run_id)
@@ -899,6 +909,7 @@ def _spawn_claimed(
             "started_at": started,
             "log_file": str(log_file),
             "script": script,
+            "user_id": user_id,
             "symbol": symbol,
             "exchange": exchange,
             "interval": interval,
@@ -1411,6 +1422,7 @@ def _adopt(run_id: str, pid: int) -> bool:
             "started_at": _ist_now(),
             "log_file": str(logs[0]) if logs else None,
             "script": script,
+            "user_id": saved.get("user_id"),
             "symbol": saved.get("symbol", ""),
             "exchange": saved.get("exchange", ""),
             "interval": saved.get("interval", ""),

@@ -460,6 +460,7 @@ jobs:
             test/test_multileg_hedge_guard.py \
             test/test_flow_partial_legs.py \
             test/test_flow_protective_stops.py \
+            test/test_unprotected_alert.py \
             test/test_flow_builder_skill.py \
             test/test_flow_custom_legs.py \
             test/test_flow_default_product.py \

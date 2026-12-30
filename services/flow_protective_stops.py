@@ -22,15 +22,12 @@ import re
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from database.auth_db import verify_api_key
 from database.settings_db import analyze_mode_pinned
-from events.agent_events import NeedsYouEvent
 from services.flow_openalgo_client import FlowOpenAlgoClient, _may_be_sent
-from utils.event_bus import bus
+from services.unprotected_alert import tell_once
 from utils.logging import get_logger
 from utils.order_outcome import FILL_WAITS_S
 
@@ -715,10 +712,6 @@ def stop_guard(
         guard.refused.clear()
 
 
-#: (workflow id, IST day, words) already sent. A restart forgets it, so it is said once more.
-_owner_told: set[tuple] = set()
-
-
 def tell_owner_unprotected(client: Any, workflow_id: int, name: str, errors: list[dict]) -> None:
     """One Needs you ping per day for a flow stop or close that did not go out. The execution
     log reaches only an open page. Never breaks the run."""
@@ -726,22 +719,13 @@ def tell_owner_unprotected(client: Any, workflow_id: int, name: str, errors: lis
     if not said:
         return
     try:
-        key = (workflow_id, datetime.now(ZoneInfo("Asia/Kolkata")).date(), said)
-        if key in _owner_told:
-            return
-        from services.agent.outbound import redacted
-
-        bus.publish(
-            NeedsYouEvent(
-                username=verify_api_key(client.api_key),
-                bot=str(name or "Flow"),
-                kind="failed",
-                origin="engine",
-                subject="A stop or close in a flow did not go through",
-                text=redacted(said),
-            )
+        tell_once(
+            ("flow", workflow_id, said),
+            verify_api_key(client.api_key),
+            str(name or "Flow"),
+            "A stop or close in a flow did not go through",
+            said,
         )
-        _owner_told.add(key)
     except Exception:
         logger.exception("Could not alert the trader about a blocked stop of flow %s", workflow_id)
 
