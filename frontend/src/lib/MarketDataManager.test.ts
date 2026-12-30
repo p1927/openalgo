@@ -101,3 +101,79 @@ describe('MarketDataManager fallback sequencing', () => {
     })
   })
 })
+
+class FakeSocket {
+  static readonly CONNECTING = 0
+  static readonly OPEN = 1
+  static opened: FakeSocket[] = []
+  readyState = 0
+  onopen: (() => void) | null = null
+  onclose: ((event: { code: number; wasClean: boolean }) => void) | null = null
+  onerror: (() => void) | null = null
+  onmessage: (() => void) | null = null
+
+  constructor() {
+    FakeSocket.opened.push(this)
+  }
+
+  send(): void {}
+  close(): void {}
+}
+
+describe('MarketDataManager reconnect', () => {
+  let serverUp = true
+
+  function stubServer(): void {
+    serverUp = true
+    FakeSocket.opened = []
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', FakeSocket)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        serverUp
+          ? Promise.resolve(
+              new Response(
+                JSON.stringify({ status: 'success', csrf_token: 'c', websocket_url: 'ws://x' })
+              )
+            )
+          : Promise.reject(new Error('server down'))
+      )
+    )
+  }
+
+  afterEach(() => {
+    MarketDataManager.resetInstance()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('reconnects after the server closes cleanly, and keeps trying while it is down', async () => {
+    stubServer()
+    await MarketDataManager.getInstance().connect()
+    expect(FakeSocket.opened).toHaveLength(1)
+
+    serverUp = false
+    FakeSocket.opened[0].onclose?.({ code: 1001, wasClean: true })
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(FakeSocket.opened).toHaveLength(1)
+
+    serverUp = true
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(FakeSocket.opened).toHaveLength(2)
+  })
+
+  it('stays closed after the client disconnects or pauses', async () => {
+    stubServer()
+    const manager = MarketDataManager.getInstance()
+    for (const stop of [() => manager.pauseConnection(), () => manager.disconnect()]) {
+      await manager.connect()
+      const socket = FakeSocket.opened[FakeSocket.opened.length - 1]
+      stop()
+      const opened = FakeSocket.opened.length
+      socket.onclose?.({ code: 1000, wasClean: true })
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(FakeSocket.opened).toHaveLength(opened)
+    }
+  })
+})

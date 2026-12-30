@@ -904,6 +904,19 @@ def close_all():
     if not tracked:
         return jsonify({"status": "success", "message": "No scalping positions to close", "results": []})
 
+    # Live Close All and this one never run beside each other: each would sell what the other does (D745).
+    from services.close_position_service import CLOSE_ALL_UNDER_WAY, scalping_close_all_claim
+
+    if mode != "live":
+        return _close_tracked(auth_token, broker, api_key, mode, tracked)
+    with scalping_close_all_claim(broker) as is_ours:
+        if not is_ours:
+            return jsonify({"status": "error", "message": CLOSE_ALL_UNDER_WAY}), 409
+        return _close_tracked(auth_token, broker, api_key, mode, tracked)
+
+
+def _close_tracked(auth_token, broker, api_key, mode, tracked):
+    """The body of Scalping's Close All, run under its guard."""
     from services.scalping_exit import Leg, read_open_quantity_in_time, read_positions_in_time
     from services.scalping_risk_monitor_service import (
         CLOSE_UNDER_WAY,
@@ -930,8 +943,8 @@ def close_all():
         for p in positions:
             key = (p.get("symbol"), (p.get("exchange") or "").upper(), (p.get("product") or "").upper())
             try:
-                posmap[key] = int(float(p.get("quantity") or 0))
-            except (TypeError, ValueError):
+                posmap[key] = int(float(p.get("quantity")))
+            except (TypeError, ValueError, OverflowError):  # unreadable, which is not flat
                 posmap[key] = None
                 problem = problem or f"the broker gave no quantity for {p.get('symbol')}"
 
@@ -949,16 +962,22 @@ def close_all():
     bought_back: dict[tuple, bool] = {}
 
     def short_still_open(long_leg) -> bool:
-        """A tracked short this long covers that is not shown bought back, looked for as D714 does."""
+        """Whether a short of the account this long covers is not shown bought back (D743, D745).
+
+        Under any product, tracked or not. One of a size nobody can read counts as open. Only a
+        short this Close All buys back is waited for, as D714 does.
+        """
         group = option_group(long_leg.symbol, long_leg.exchange)
         if group is None:
             return False
         if group not in bought_back:
             shorts = [
-                s for s in legs
-                if option_group(s.symbol, s.exchange) == group and (posmap.get(leg_key(s)) or 0) < 0
+                Leg(*key)
+                for key, quantity in posmap.items()
+                if option_group(key[0], key[1]) == group and (quantity is None or quantity < 0)
             ]
-            for pause in FILL_WAITS_S:
+            ours = {leg_key(s) for s in legs}
+            for pause in FILL_WAITS_S if all(leg_key(s) in ours for s in shorts) else ():
                 time.sleep(pause)
                 left = [read_open_quantity_in_time(s, auth) for s in shorts]
                 shorts = [s for s, q in zip(shorts, left, strict=True) if q is None or q < 0]
