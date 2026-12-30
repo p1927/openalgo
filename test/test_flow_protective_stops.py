@@ -281,3 +281,36 @@ def test_a_refused_stop_does_not_cost_the_next_stop(monkeypatch, resting):
     assert sent.count(("BUY", PE)) == (0 if resting else 1)
     assert sent.count(("SELL", CE)) == sent.count(("SELL", PE)) == 1  # no entry resent
     assert "RMS" in message
+
+
+@pytest.mark.parametrize(
+    "order, resting", [(("a", "o"), False), (("o", "a"), False), (("a", "o"), True)]
+)
+def test_a_shared_stop_never_goes_for_a_leg_the_other_entry_had_refused(
+    monkeypatch, order, resting
+):
+    """Entries a [CE, PE refused] and o [FAR] share the stops; either may run first."""
+    far = "NIFTY30DEC3026000CE"
+    sent = _book(monkeypatch, lambda action, symbol: symbol == PE, _short(CE, far), resting)
+    rows = [
+        {**LEG, "symbol": s, "action": "BUY", "pricetype": "SL-M", "triggerPrice": 150}
+        for s in (CE, far, PE)
+    ]
+    _flow(
+        [
+            _entry("a", CE, PE),
+            _entry("o", far),
+            {"id": "b", "type": "basketOrder", "data": {"orders": rows}},
+        ],
+        [("s", order[0]), ("s", order[1]), ("a", "b"), ("o", "b")],
+    )
+    assert ("BUY", PE) not in sent  # nothing held there: a stop would open it
+    assert sent.count(("BUY", CE)) == 1
+    assert sent.count(("BUY", far)) >= 1
+
+
+def test_a_stop_behind_one_entry_still_rests_before_the_fill(monkeypatch):
+    """Not shared, so no proof: the stop of a resting entry is sent with it, as before."""
+    sent = _book(monkeypatch, lambda action, symbol: False, [], resting=True)
+    _flow([_entry("a", CE), _stop("c", CE)], [("s", "a"), ("a", "c")])
+    assert sent.count(("BUY", CE)) == 1

@@ -4447,7 +4447,7 @@ def execute_node_chain(
     elif node_type == "start":
         executor.log("Workflow started")
     elif node_type == "placeOrder":
-        with no_resend(executor, context.sent_stops.get(node_id)):  # Fork (Trade D816)
+        with no_resend(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
             result = executor.execute_place_order(node_data)
     elif node_type == "smartOrder":
         result = executor.execute_smart_order(node_data)
@@ -4464,10 +4464,10 @@ def execute_node_chain(
     elif node_type == "closePositions":
         result = executor.execute_close_positions(node_data)
     elif node_type == "basketOrder":
-        with no_resend(executor, context.sent_stops.get(node_id)):  # Fork (Trade D816)
+        with no_resend(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
             result = executor.execute_basket_order(node_data)
     elif node_type == "splitOrder":
-        with no_resend(executor, context.sent_stops.get(node_id)):  # Fork (Trade D816)
+        with no_resend(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
             result = executor.execute_split_order(node_data)
     elif node_type == "getQuote":
         result = executor.execute_get_quote(node_data)

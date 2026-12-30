@@ -7,7 +7,8 @@ quantity, never for an unfilled or unread fill, and only through the reduce-only
 can never open or enlarge a position. No entry is sent again and no other order node runs.
 
 A refused stop node gets the same pass for what the run's entries filled, so the stops wired after
-it are not lost with it.
+it are not lost with it. A stop node the run can reach without one of the entries wired before it
+sends only through the reduce-only proof: that entry may refuse, or not yet have sent, its leg.
 """
 
 import copy
@@ -40,6 +41,7 @@ _VALUE_NODES = {
     "mathExpression": "execute_math_expression",
     "getQuote": "execute_get_quote",
 }
+_TRIGGERS = ("start", "webhookTrigger", "priceAlert", "orderUpdateTrigger")
 _OPPOSITE = {"BUY": "SELL", "SELL": "BUY"}
 _FINISHED = ("complete", "rejected", "cancelled")
 
@@ -76,6 +78,36 @@ def _later_nodes(
             (behind if past else reachable).append(node)
             queue.append((node["id"], past))
     return reachable, behind
+
+
+def _reach(starts: list[str], edge_map: dict, without: str | None = None) -> set[str]:
+    seen: set[str] = set()
+    queue = [s for s in starts if s != without]
+    while queue:
+        current = queue.pop()
+        if current not in seen:
+            seen.add(current)
+            queue += [
+                t for e in edge_map.get(current, []) if (t := str(e.get("target"))) != without
+            ]
+    return seen
+
+
+def _around_an_entry(node_id: str, nodes: list, edge_map: dict) -> bool:
+    """Whether the run can reach ``node_id`` without one of the order nodes wired before it."""
+    targets = {str(e.get("target")) for edges in edge_map.values() for e in edges}
+    roots = [n["id"] for n in nodes if n.get("type") in _TRIGGERS] or [
+        n["id"] for n in nodes if n["id"] not in targets
+    ]
+    run = _reach(roots, edge_map)
+    return any(
+        n.get("type") in _SENDS_ORDERS
+        and n["id"] != node_id
+        and n["id"] in run
+        and node_id in _reach([n["id"]], edge_map)
+        and node_id in _reach(roots, edge_map, without=n["id"])
+        for n in nodes
+    )
 
 
 def _is_stop(node: dict, context: Any) -> bool:
@@ -300,9 +332,9 @@ class _StopsOnly:
 
 
 class _NotAgain:
-    """The run's client for a stop node that already stopped some legs after a failed entry, now
-    reached from another entry: those legs are not sent twice, and its other stops go only
-    through the reduce-only proof, since the failed entry's unfilled legs are in them too."""
+    """The run's client for a stop node shared by entries, or that already stopped some legs after
+    a failure: those legs are not sent twice, and its other stops go only through the reduce-only
+    proof, since a refused entry's unfilled legs may be in them."""
 
     def __init__(self, executor: Any, sent: set):
         self.client = executor.client
@@ -368,15 +400,21 @@ class _NotAgain:
             )
             for o in orders
         ]
-        ok = all(r.get("status") == "success" for r in results)
-        return {"status": "success" if ok else "error", "results": results}
+        why = "; ".join(str(r.get("error")) for r in results if r.get("status") != "success")
+        if why:
+            return {"status": "error", "error": why, "results": results}
+        return {"status": "success", "results": results}
 
 
 @contextmanager
-def no_resend(executor: Any, sent: set | None) -> Iterator[None]:
-    """Run one order node without repeating the legs in ``sent``."""
+def no_resend(
+    executor: Any, context: Any, node_id: str, nodes: list, edge_map: dict
+) -> Iterator[None]:
+    """Run one stop-capable order node: legs already stopped are not repeated, and a node the run
+    reaches around an entry sends its stops through the reduce-only proof."""
     client = executor.client
-    if sent:
+    sent = context.sent_stops.get(node_id, set())
+    if sent or _around_an_entry(node_id, nodes, edge_map):
         executor.client = _NotAgain(executor, sent)
     try:
         yield
