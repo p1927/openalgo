@@ -26,6 +26,7 @@ from database.latency_groups import (
     label_of,
     tags_in,
 )
+from database.redacted_columns import RedactedText
 from utils.thread_safe_cache import LockedTTLCache
 
 logger = logging.getLogger(__name__)
@@ -102,7 +103,7 @@ class OrderLatency(LatencyBase):
     request_body = Column(JSON)  # Original request
     response_body = Column(JSON)  # Broker response
     status = Column(String(20))  # SUCCESS, FAILED, PARTIAL
-    error = Column(String(500))  # Error message if any
+    error = Column(RedactedText(500))  # Error message if any
 
     @staticmethod
     def log_latency(

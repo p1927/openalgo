@@ -956,3 +956,22 @@ def get_all_configs():
     except Exception as e:
         logger.exception(f"Error fetching all configs: {e}")
         return {}
+
+
+def open_paper_book() -> tuple[list[str], list[str]]:
+    """The symbols the paper account holds, and those with a resting order or an active GTT.
+
+    Raises when the book cannot be read: unreadable is not flat.
+    """
+    try:
+        held = db_session.query(SandboxPositions.symbol).filter(SandboxPositions.quantity != 0)
+        orders = db_session.query(SandboxOrders.symbol).filter(
+            SandboxOrders.order_status.in_(("open", "trigger pending"))
+        )
+        gtts = db_session.query(SandboxGTT.symbol).filter(SandboxGTT.gtt_status == "active")
+        return (
+            sorted({row.symbol for row in held}),
+            sorted({row.symbol for row in [*orders, *gtts]}),
+        )
+    finally:
+        db_session.remove()

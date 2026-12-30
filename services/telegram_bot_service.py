@@ -137,11 +137,11 @@ MODE_CHANGE_SLOW_MESSAGE = (
 def _write_analyze_mode_only(requested: bool, warnings: list[str] | None = None) -> bool:
     """The Telegram mode buttons outside gthread: write the mode and nothing else."""
     from database.settings_db import set_analyze_mode
-    from services.analyzer_service import warn_live_left_behind, was_analyze_mode
+    from services.analyzer_service import warn_left_behind, was_analyze_mode
 
     was_analyze = was_analyze_mode()
     set_analyze_mode(requested)
-    if requested and not was_analyze and (warning := warn_live_left_behind()):
+    if warning := warn_left_behind(was_analyze, requested):
         if warnings is not None:
             warnings.append(warning)
     return requested

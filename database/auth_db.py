@@ -1395,26 +1395,29 @@ def upsert_api_key(user_id, api_key):
     return api_key_obj.id
 
 
-def get_api_key(user_id):
-    """Check if user has an API key"""
-    try:
-        api_key_obj = ApiKeys.query.filter_by(user_id=user_id).first()
-        return api_key_obj is not None
-    except Exception as e:
-        logger.exception(f"Error while querying the database for API key: {e}")
-        return None
+class ApiKeyUnreadable(Exception):
+    """The stored API key could not be read, which says nothing about whether one exists."""
 
 
 def get_api_key_for_tradingview(user_id):
-    """Get decrypted API key for TradingView configuration"""
+    """The account's decrypted API key, or None when it has none.
+
+    Raises:
+        ApiKeyUnreadable: The row could not be queried or decrypted. A caller must
+            never take this for "no key": it would replace a working one.
+    """
     try:
         api_key_obj = ApiKeys.query.filter_by(user_id=user_id).first()
-        if api_key_obj and api_key_obj.api_key_encrypted:
-            return decrypt_token(api_key_obj.api_key_encrypted)
-        return None
+        encrypted = api_key_obj.api_key_encrypted if api_key_obj else None
     except Exception as e:
         logger.exception(f"Error while querying the database for API key: {e}")
+        raise ApiKeyUnreadable("The API key could not be read") from e
+    if not encrypted:
         return None
+    api_key = decrypt_token(encrypted)
+    if not api_key:
+        raise ApiKeyUnreadable("The stored API key could not be decrypted")
+    return api_key
 
 
 def is_api_key_replaced(api_key):

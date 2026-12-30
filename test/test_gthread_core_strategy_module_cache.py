@@ -59,7 +59,7 @@ class FakeSession:
         return FakeQuery(self, columns[0])
 
     def all_rows(self, _query):
-        rows = [(pnl, None, True) for (pnl,) in self.rows]  # pnl, book_days, in the window
+        rows = [(pnl, None, True, "live") for (pnl,) in self.rows]  # pnl, book_days, in the window, mode
         if threading.get_ident() == self.reader:
             self.read_done.set()
             assert self.release.wait(10), "the test never released the reader"
