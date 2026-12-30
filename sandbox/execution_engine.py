@@ -818,7 +818,10 @@ class ExecutionEngine:
             # close but swept after it is cancelled too; pass the bar's instant here to fill those.
             from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 
-            now = expiry_reference_now()
+            from sandbox.book_day import booking_instant
+
+            # A replayed bar of a finished day fills as of its own instant
+            now = booking_instant() or expiry_reference_now()
             if day_order_lapsed(order, now):
                 from sandbox.order_manager import OrderManager
 

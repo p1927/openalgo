@@ -7,8 +7,10 @@ the first price that touched it.
 
 Those marks are stored (``sandbox_replay_marks``), so a restart does not lose what traded meanwhile.
 
-# ponytail: the bar already forming when the order is placed, modified or first seen is left to the
-# LTP, as are the bars of a finished replay day once the clock is on the next one.
+A step or a restart can carry the clock into a later day, so the bars are read from the oldest mark on. An
+order is judged only up to its own session's close, and what an earlier day's bar fills is booked to that day.
+
+# ponytail: the bar already forming when the order is placed, modified or first seen is left to the LTP.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from __future__ import annotations
 import heapq
 import threading
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 import pytz
@@ -150,8 +152,8 @@ def note_gtt(gtt) -> None:
         logger.exception(f"Could not read the replay clock for GTT {gtt.gtt_id}")
 
 
-def _bars(symbol: str, exchange: str) -> list[dict]:
-    """The 1m bars of the replayed day up to the replay clock, the forming one clipped."""
+def _bars(symbol: str, exchange: str, since_day: date | None = None) -> list[dict]:
+    """The 1m bars from ``since_day`` (default: the replayed day) up to the replay clock, the forming one clipped."""
     from database.auth_db import ApiKeys, decrypt_token
     from services.history_service import get_history
 
@@ -159,13 +161,16 @@ def _bars(symbol: str, exchange: str) -> list[dict]:
     if key is None:
         return []
     # A window ending today is moved by the replay's history to the day being replayed.
-    today = datetime.now(IST).date().isoformat()
+    start = end = datetime.now(IST).date()
+    now = replay_now()
+    if since_day is not None and now is not None and since_day < datetime.fromtimestamp(now, IST).date():
+        start, end = since_day, datetime.fromtimestamp(now, IST).date()  # a past window is served as asked
     ok, response, _status = get_history(
         symbol,
         exchange,
         "1m",
-        today,
-        today,
+        start.isoformat(),
+        end.isoformat(),
         api_key=decrypt_token(key.api_key_encrypted),
         background=True,
     )
@@ -242,7 +247,9 @@ def _judge_bars(engine) -> None:
 def _sweep(engine) -> None:
     global _swept_minute
     from sandbox import gtt_manager
+    from sandbox.book_day import booking_at
     from sandbox.replay_pass import end_previous_pass, of_this_pass
+    from sandbox.session_boundary import day_order_lapsed
     from sandbox.squareoff_manager import SquareOffManager
 
     run_id = end_previous_pass()
@@ -262,6 +269,8 @@ def _sweep(engine) -> None:
 
     bars_by_symbol: dict[tuple[str, str], list[dict]] = {}
     cuts = SquareOffManager().square_off_times
+    marked = [since for _terms_, since in _since.values() if since <= now]
+    since_day = datetime.fromtimestamp(min(marked), IST).date() if marked else None
     queue: list[tuple[float, int, SandboxOrders, dict]] = []
 
     def queue_next(turn: int, order, since: float) -> None:
@@ -271,7 +280,12 @@ def _sweep(engine) -> None:
             start = bar["timestamp"]
             if not since < start <= now:  # before it rested, or not replayed yet
                 continue
-            if cut and datetime.fromtimestamp(start, IST).time() >= cut:
+            at = datetime.fromtimestamp(start, IST)
+            if day_order_lapsed(order, at):
+                return  # its session closed before this bar
+            if cut and at.time() >= cut:
+                if at.date() < datetime.fromtimestamp(now, IST).date():
+                    continue
                 return  # squared off by then: the square-off job cancels the order
             if _touch(order, bar) is not None:
                 heapq.heappush(queue, (start, turn, order, bar))
@@ -286,7 +300,7 @@ def _sweep(engine) -> None:
             continue
         contract = (order.symbol, order.exchange)
         if contract not in bars_by_symbol:
-            bars_by_symbol[contract] = _bars(*contract)
+            bars_by_symbol[contract] = _bars(*contract, since_day)
         queue_next(turn, order, since)
 
     gtts: dict[str, list] = {}
@@ -294,7 +308,7 @@ def _sweep(engine) -> None:
         if of_this_pass(gtt, run_id):
             gtts.setdefault(gtt.gtt_id, []).append((leg, gtt))
     for turn, rows in enumerate(gtts.values(), start=len(orders)):
-        touch = _first_gtt_touch(rows, now, bars_by_symbol)
+        touch = _first_gtt_touch(rows, now, bars_by_symbol, since_day)
         if touch is not None:
             start, leg_id, price = touch
             heapq.heappush(queue, (start, turn, None, (leg_id, price)))
@@ -302,7 +316,8 @@ def _sweep(engine) -> None:
     while queue:  # by bar time: two levels met between looks fill in the order they traded
         start, turn, order, bar = heapq.heappop(queue)
         if order is None:  # a GTT leg: fire it, then its child waits like any order
-            child = _fire_leg(*bar, start)
+            with booking_at(_earlier_day(start, now)):
+                child = _fire_leg(*bar, start)
             if child is not None:
                 queue_next(turn, child, start)
             continue
@@ -312,7 +327,8 @@ def _sweep(engine) -> None:
             continue
         price = _touch(order, bar)
         bid, ask = _book(price)
-        engine._process_order(order, {"ltp": price, "bid": bid, "ask": ask})
+        with booking_at(_earlier_day(start, now)):
+            engine._process_order(order, {"ltp": price, "bid": bid, "ask": ask})
         db_session.refresh(order)
         if order.order_status not in ("open", "trigger pending"):
             continue
@@ -322,7 +338,13 @@ def _sweep(engine) -> None:
     _swept_minute = int(now // 60)
 
 
-def _first_gtt_touch(rows: list, now: float, bars_by_symbol: dict) -> tuple | None:
+def _earlier_day(start: float, now: float) -> datetime | None:
+    """The bar's instant when its day is over, to book what it fills there; None: book as of now."""
+    at = datetime.fromtimestamp(start, IST)
+    return at if at.date() < datetime.fromtimestamp(now, IST).date() else None
+
+
+def _first_gtt_touch(rows: list, now: float, bars_by_symbol: dict, since_day: date | None) -> tuple | None:
     """(bar time, leg id, price) of the leg of one GTT whose trigger a replayed bar reached first.
 
     Bar by bar, so an OCO's stop and target take the one that traded earlier. When one bar holds
@@ -342,7 +364,7 @@ def _first_gtt_touch(rows: list, now: float, bars_by_symbol: dict) -> tuple | No
 
     contract = (resting[0][1].symbol, resting[0][1].exchange)
     if contract not in bars_by_symbol:
-        bars_by_symbol[contract] = _bars(*contract)
+        bars_by_symbol[contract] = _bars(*contract, since_day)
     for bar in bars_by_symbol[contract]:
         touched = []
         for leg, _gtt, since in resting:
