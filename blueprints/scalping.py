@@ -714,6 +714,12 @@ def order():
     )
     # Record this instrument in the scalping list so Close-All / the position book
     # stay scoped to the scalping strategy (broker positions carry no strategy tag).
+    if not success and status_code >= 500:
+        # It may have been placed (the broker's reply was lost): Close All and the position
+        # book here must cover it if it was.
+        from database.scalping_db import track_symbol
+
+        track_symbol(symbol, exchange, product, mode=_current_mode())
     if success:
         from database.scalping_db import track_symbol
         from services.scalping_exit import Leg

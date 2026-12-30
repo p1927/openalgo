@@ -292,7 +292,7 @@ class BrokerData:
         # and ignored the clock, so a replay at 10:00 drew the finished close of its own day.
         from trade_integrations.stock_simulator.quotes import bar_tick, clip_forming_bars
 
-        frame = catalog.frame(symbol, exchange)
+        frame = catalog.frame(symbol, exchange, through=end)
         if frame.empty:
             return []
         day_frame = frame[(frame["day"] >= start) & (frame["day"] <= end)]
@@ -336,7 +336,7 @@ class BrokerData:
         until: datetime | None,
         bar_minutes: int,
     ) -> list[dict[str, Any]]:
-        frame = catalog.frame(symbol, exchange)
+        frame = catalog.frame(symbol, exchange, through=end)
         if frame.empty:
             return []
         day_frame = frame[(frame["day"] >= start) & (frame["day"] <= end)].copy()

@@ -1267,6 +1267,57 @@ def _gone_hold(
     return reason
 
 
+def _closed_outside_in_trades(
+    run_id: int,
+    leg: dict[str, Any],
+    mode: str,
+    api_key: str,
+    binding: order_dispatch.BrokerBinding | None,
+) -> bool:
+    """Whether a book listing none of this leg's contract is proof that it was closed outside the run
+    (Trade D771). A leg entered in an earlier session is long in the book. A live book can still list
+    at nothing a contract closed and re-entered today, so today's leg needs the trade book: its entry,
+    then orders no strategy placed closing its quantity."""
+    try:
+        row_id = leg.get("entry_order_id")
+        entry = store.get_order(row_id) if row_id else None
+        if entry is None or entry.placed_at is None:
+            return False
+        placed = entry.placed_at.replace(tzinfo=UTC).astimezone(session.IST)
+        if session.session_day(placed) < session.session_day(datetime.now(session.IST)):
+            return True
+        product = _exit_product(run_id, leg)
+        ok, response = order_dispatch.fetch_tradebook(mode, api_key, binding)
+        if not ok:
+            return False
+        trades = [
+            t
+            for t in response["data"]
+            if (t.get("symbol"), t.get("exchange"), t.get("product"))
+            == (leg["symbol"], leg["exchange"], product)
+        ]
+        # One broker's book, one format: its own times compare as text, except a 12-hour clock.
+        times = [str(t.get("timestamp") or "") for t in trades]
+        if any(not x or x.upper().endswith("M") for x in times):
+            return False
+        quantity = int(leg.get("qty") or leg.get("quantity") or 0)
+        mine = [t for t in trades if str(t.get("orderid")) == str(entry.broker_order_id)]
+        if not mine or sum(float(t["quantity"]) for t in mine) < quantity:
+            return False
+        entered = max(str(t["timestamp"]) for t in mine)
+        closing = order_dispatch.exit_action(leg["position"])
+        closed = sum(
+            float(t["quantity"]) * (1 if str(t.get("action")).upper() == closing else -1)
+            for t in trades
+            if str(t["timestamp"]) > entered
+            and store.get_order_by_broker_id(str(t.get("orderid"))) is None
+        )
+        return closed >= quantity
+    except Exception:
+        logger.exception("Could not check the trades of %s", leg.get("symbol"))
+        return False
+
+
 def _end_closed_outside_legs(
     run_id: int,
     leg_ids: list[Any],
@@ -1274,8 +1325,9 @@ def _end_closed_outside_legs(
     api_key: str,
     binding: order_dispatch.BrokerBinding | None,
 ) -> None:
-    """End, with no order, each leg the position book lists but has nothing of (Trade D771). Only
-    for a stop or close someone asked for: a tick rule only holds, as the book can lag a fill."""
+    """End, with no order, each leg the position book lists but has nothing of, once that is proven
+    (Trade D771). Only for a stop or close someone asked for: a tick rule only holds. Unproven, the
+    leg stays managed and its exit held."""
     for leg_id in leg_ids:
         leg = ((state.get_run_state(run_id) or {}).get("legs") or {}).get(str(leg_id))
         if not leg or leg.get("status") != "open" or leg.get("entry_status") != "complete":
@@ -1284,6 +1336,8 @@ def _end_closed_outside_legs(
             continue
         found = _held_outside(run_id, leg, mode, api_key, binding)
         if found is None or found[0] > 0 or not found[1]:
+            continue
+        if not _closed_outside_in_trades(run_id, leg, mode, api_key, binding):
             continue
         product = _exit_product(run_id, leg)
         replay_end.close_without_order(
