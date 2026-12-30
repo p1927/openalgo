@@ -2033,15 +2033,15 @@ def list_open_runs() -> list[SmStrategyRun]:
         return []
 
 
-def has_open_live_run() -> bool | None:
-    """True when a live-mode run has not stopped; None when it cannot be read."""
+def has_open_run(mode: str) -> bool | None:
+    """True when a run of ``mode`` has not stopped; None when it cannot be read."""
     try:
         query = db_session.query(SmStrategyRun.id).filter(
-            SmStrategyRun.stopped_at.is_(None), SmStrategyRun.mode == "live"
+            SmStrategyRun.stopped_at.is_(None), SmStrategyRun.mode == mode
         )
         return query.first() is not None
     except Exception:
-        logger.exception("Could not check for an open live run")
+        logger.exception("Could not check for an open %s run", mode)
         return None
 
 
