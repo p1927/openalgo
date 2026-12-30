@@ -772,6 +772,11 @@ export default function ActionCenterPage() {
                       </TableCell>
                       <TableCell className="font-mono font-medium max-xl:order-[1]">
                         {order.symbol}
+                        {order.status === 'rejected' && order.rejected_reason && (
+                          <p className="text-text-2 mt-1 max-w-xs font-sans text-xs whitespace-normal">
+                            {order.rejected_reason}
+                          </p>
+                        )}
                         {typeof order.raw_order_data.warning === 'string' && (
                           <p className="mt-1 max-w-xs whitespace-normal text-xs text-amber-600 dark:text-amber-400">
                             {order.raw_order_data.warning}
@@ -843,6 +848,14 @@ export default function ActionCenterPage() {
                           )}
 
                           {problem && <Badge variant="warning">{problem.badge}</Badge>}
+
+                          {/* Every decided row says which way: they share the All Orders tab. */}
+                          {order.status === 'rejected' && (
+                            <Badge variant="status-failed">Rejected</Badge>
+                          )}
+                          {order.status === 'approved' && !problem && !isClaimed(order) && (
+                            <Badge variant="secondary">Approved</Badge>
+                          )}
 
                           {/* The decisions sit together at the cell's right edge. */}
                           <div className="ml-auto flex items-center gap-1 pl-1 max-xl:gap-2">
