@@ -397,6 +397,9 @@ def api_config():
     """Get bot configuration for React frontend"""
     try:
         config = get_bot_config()
+        # {} is a failed read: answering with the defaults would let Save write them over.
+        if not config:
+            return jsonify({"status": "error", "message": "Could not read the configuration"}), 500
 
         # Don't expose the full token, just indicate if it's set
         return jsonify(

@@ -44,6 +44,22 @@ def _same_contract(entry: dict[str, Any], row: Any) -> bool:
     )
 
 
+def _states_filled(entry: dict[str, Any]) -> bool:
+    return any(entry.get(k) is not None for k in ("filled_quantity", "filledqty", "filled_qty"))
+
+
+def _cancelled_unproven(row_id: int, book: list[dict[str, Any]]) -> bool:
+    """Whether this working order is dead at the broker with no filled quantity to go by."""
+    row = store.get_order(row_id)
+    if row is None or row.status not in ("pending", "open") or not row.broker_order_id:
+        return False
+    entry = next((e for e in book if _text(e.get("orderid")) == str(row.broker_order_id)), None)
+    if entry is None:
+        return _from_earlier_session(row.placed_at)
+    status = order_events._normalise(entry.get("order_status"))
+    return status in order_events._CANCELLED and not _states_filled(entry)
+
+
 def _from_earlier_session(placed_at: datetime) -> bool:
     """Whether the order predates the broker's current order book."""
     from sandbox.session_boundary import IST, last_session_expiry_local
@@ -79,7 +95,9 @@ def resolve(
     broker does state always wins over the owner's. The position book must
     then show what the strategies would hold: less is refused, and more is
     refused unless ``confirm_extra_position`` states the owner holds it outside
-    them, since a too-high fill would otherwise leave it with no stop.
+    them, since a too-high fill would otherwise leave it with no stop. While
+    other cancels on the contract are stuck too, "less" leaves their legs out:
+    the books prove only the total, which the last one settled is checked on.
     """
     if outcome not in OUTCOMES:
         return _refuse(f"outcome must be one of: {', '.join(OUTCOMES)}")
@@ -233,9 +251,7 @@ def _settle_cancelled(
             )
     else:
         status = order_events._normalise(entry.get("order_status"))
-        stated = any(
-            entry.get(k) is not None for k in ("filled_quantity", "filledqty", "filled_qty")
-        )
+        stated = _states_filled(entry)
         ended = status in order_events._FILLED or status in order_events._DEAD
         if not ended:
             return _refuse(
@@ -275,14 +291,27 @@ def _settle_cancelled(
 
     # Whatever stays managed after this gets exits of its size, so the broker must hold it; and
     # what the broker holds beyond that would be left with no stop.
-    held = order_events.position_and_ledger(row, exchange, product, mode, api_key, binding)
+    held = order_events.position_and_ledger(
+        row,
+        exchange,
+        product,
+        mode,
+        api_key,
+        binding,
+        is_stuck=lambda other: _cancelled_unproven(other, book),
+    )
     if held is None:
         return _refuse("Could not check the broker's position book. Try again")
-    net, ledger = held
+    net, ledger, stuck = held
     ledger_after = ledger + (filled - recorded) * (1 if action == "BUY" else -1)
     side = 1 if (action == "BUY") == is_entry else -1
     managed = (filled > 0) if is_entry else (filled < qty)
-    short = managed and side * net < side * ledger_after
+    # Another stuck cancel on this side may have filled any part of its order, and its leg sends
+    # no exit until it is settled, so it need not be held yet: asking for it would make two such
+    # orders block each other. Everything that can send an exit must still be held, and the last
+    # one settled is checked against the whole.
+    unsettled = sum(side * q for q in stuck if side * q > 0)
+    short = managed and side * net < side * ledger_after - unsettled
     if short or (side * net > side * ledger_after and not confirm_extra):
         extra = (
             ""
