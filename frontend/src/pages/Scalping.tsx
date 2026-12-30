@@ -38,6 +38,7 @@ import { useOrderEventRefresh } from '@/hooks/useOrderEventRefresh'
 import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { findLegSL, type SLState, slKey, useTrailingSL } from '@/hooks/useTrailingSL'
 import { useUnderWay } from '@/hooks/useUnderWay'
+import { unsetStopNotice } from '@/lib/basketExecution'
 import { PHONE_QUERY, XL_UP_QUERY } from '@/lib/breakpoints'
 import { clearStopNotice } from '@/lib/orderNotice'
 import { priceDecimals } from '@/lib/scalpingPrice'
@@ -841,6 +842,10 @@ export default function Scalping() {
       } catch (e) {
         setLastLatencyMs(Math.round(performance.now() - t0))
         if (!shownBySandbox(e)) showToast.error(apiErrorMessage(e), 'orders')
+        const cfg = predefRef.current
+        const unset = unsetStopNotice(e, cfg.slOn || cfg.tgtOn)
+        // No category and no timeout: this one must be read.
+        if (unset) showToast.error(unset, undefined, { duration: Number.POSITIVE_INFINITY })
       }
     },
     [attachPredefinedSL]

@@ -668,6 +668,10 @@ def upsert_market_data(df: pd.DataFrame, symbol: str, exchange: str, interval: s
         if "oi" not in df.columns:
             df["oi"] = 0
 
+        # The table's volume is NOT NULL: a bar the source recorded no volume for is stored as 0, as the
+        # CSV / parquet imports do. ponytail: unknown and zero read alike here; a nullable column is the upgrade.
+        df["volume"] = pd.to_numeric(df["volume"], errors="coerce").fillna(0).astype("int64")
+
         # Ensure timestamp is integer (epoch seconds)
         if df["timestamp"].dtype != "int64":
             df["timestamp"] = pd.to_datetime(df["timestamp"]).astype("int64") // 10**9
