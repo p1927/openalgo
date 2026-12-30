@@ -497,6 +497,7 @@ jobs:
             test/test_atomic_write.py \
             test/test_atomic_write_inplace_fallback.py \
             test/test_basket_require_analyze.py \
+            test/test_bot_config_unread.py \
             test/test_broker_credentials.py \
             test/test_broker_env_sync_master_contract.py \
             test/test_broker_env_sync_stock_simulator.py \
