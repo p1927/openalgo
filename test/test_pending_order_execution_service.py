@@ -399,6 +399,7 @@ def test_approving_a_part_placed_basket_says_what_was_not_placed(monkeypatch):
         for symbol, action in (("BUY1", "BUY"), ("BUY2", "BUY"), ("SHORT", "SELL"))
     ]
     order_data = {"strategy": "s", "apikey": "test-api-key", "orders": legs}
+    monkeypatch.setattr(action_center_db, "find_earlier_twin", lambda order: None)  # fake rows
     _configure_execution(monkeypatch, "basketorder", order_data, "zerodha")
     kept = []
     monkeypatch.setattr(

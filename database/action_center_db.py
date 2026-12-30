@@ -5,7 +5,17 @@ import os
 from datetime import datetime
 
 import pytz
-from sqlalchemy import Column, DateTime, Index, Integer, String, Text, create_engine
+from sqlalchemy import (
+    Column,
+    DateTime,
+    Index,
+    Integer,
+    String,
+    Text,
+    and_,
+    create_engine,
+    or_,
+)
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import scoped_session, sessionmaker
 from sqlalchemy.pool import NullPool
@@ -106,6 +116,9 @@ def create_pending_order(user_id, api_type, order_data):
             user_id=user_id,
             api_type=api_type,
             order_data=order_data_json,
+            # Fork (Trade D848): to the microsecond and on approved_at's clock, so the
+            # twin check can tell which came first (func.now() is to the second on SQLite).
+            created_at=datetime.utcnow(),
             created_at_ist=get_ist_timestamp(),
             status="pending",
         )
@@ -122,6 +135,70 @@ def create_pending_order(user_id, api_type, order_data):
         logger.exception(f"Error creating pending order: {e}")
         db_session.rollback()
         return None
+
+
+# Fork (Trade D848): two rows with the same content.
+
+
+def _stored(row):
+    """A row's order as a dict, or None when it cannot be read: it then matches nothing."""
+    try:
+        data = json.loads(row.order_data)
+    except (ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _content(order_data, ignore=("idempotency_key",)):
+    return {key: value for key, value in order_data.items() if key not in ignore}
+
+
+def find_waiting_repeat(user_id, api_type, order_data):
+    """The id of the still-pending order this one is a resend of, or None.
+
+    A resend is the caller saying so (the same ``idempotency_key``, D389) with the
+    same content. Without a key, or once the first one is approved or rejected,
+    identical content is a separate order.
+    """
+    key = order_data.get("idempotency_key")
+    if not isinstance(key, str) or not 0 < len(key) <= 128:
+        return None
+    rows = PendingOrder.query.filter_by(user_id=user_id, api_type=api_type, status="pending")
+    for row in rows.order_by(PendingOrder.id):
+        stored = _stored(row)
+        if not stored or stored.get("idempotency_key") != key:
+            continue
+        if _content(stored) == _content(order_data):
+            return row.id
+    return None
+
+
+def find_earlier_twin(order):
+    """The id of an identical order that was still waiting when ``order`` was queued, or None.
+
+    Still pending, or approved since ``order`` arrived: the two waited together, so
+    one may be a resend of the other. Approve All sends only the first; nothing is
+    removed, and the later one can be approved by itself.
+    """
+    ignore = ("idempotency_key", "expires_at")
+    data = _stored(order)
+    if data is None:
+        return None
+    content = _content(data, ignore)
+    rows = PendingOrder.query.filter(
+        PendingOrder.user_id == order.user_id,
+        PendingOrder.api_type == order.api_type,
+        PendingOrder.id < order.id,
+        or_(
+            PendingOrder.status == "pending",
+            and_(PendingOrder.status == "approved", PendingOrder.approved_at >= order.created_at),
+        ),
+    )
+    for row in rows.order_by(PendingOrder.id):
+        stored = _stored(row)
+        if stored is not None and _content(stored, ignore) == content:
+            return row.id
+    return None
 
 
 def get_pending_orders(user_id, status=None):
