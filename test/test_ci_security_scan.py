@@ -1,11 +1,12 @@
 """Security scans run weekly in security.yml, not on every push.
 
-Their findings never failed a run, so the per-push job only cost runner time.
+The per-push job only cost runner time; the weekly run fails on findings.
 These assertions keep the scans in the weekly workflow and out of CI.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import yaml
@@ -61,3 +62,34 @@ def test_the_weekly_reports_are_kept():
     )
     paths = upload["with"]["path"].split()
     assert {"bandit.sarif", "bandit.json", "pip-audit.json", "npm-audit.json"} <= set(paths)
+
+
+def test_each_scanner_step_can_fail_and_later_scans_still_run():
+    (job,) = _load("security.yml")["jobs"].values()
+    steps = job["steps"]
+    scans = []
+    for scanner, gate in (
+        ("bandit", "uv run bandit -q -r ."),
+        ("pip-audit", "uv run pip-audit"),
+        ("npm audit", "npm audit --package-lock-only"),
+    ):
+        index, step = next((i, s) for i, s in enumerate(steps) if scanner in str(s.get("run", "")))
+        # The gate is the step's last command and its exit code is kept.
+        last = step["run"].strip().splitlines()[-1].strip()
+        assert last.startswith(gate) and "||" not in last, (scanner, last)
+        assert not step.get("continue-on-error"), scanner
+        scans.append(index)
+    for later in steps[scans[0] + 1 :]:
+        assert later.get("if") == "always()", later.get("name") or later.get("uses")
+
+
+def test_bandit_exclusions_match_the_paths_it_walks():
+    """``-r .`` walks ``./name/...``; bandit turns a bare directory ``name`` into ``name/*``."""
+    (job,) = _load("security.yml")["jobs"].values()
+    commands = _commands(job)
+    excluded = re.findall(r'-x "?([^\s"]+)', commands) + re.findall(
+        r'EXCLUDE="?([^\s"]+)', commands
+    )
+    paths = [name for value in excluded for name in value.split(",") if not name.startswith("$")]
+    assert {"./.venv", "./test", "./frontend", "./node_modules"} <= set(paths)
+    assert all(name.startswith("./") for name in paths), paths
