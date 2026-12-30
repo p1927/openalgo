@@ -78,7 +78,13 @@ def _history(delay: float, status: int = 200, prev_oi: float = 600.0):
         time.sleep(delay)
         if status != 200:
             return False, {"status": "error", "message": "busy"}, status
-        return True, {"data": [{"oi": prev_oi}, {"oi": 0}]}, 200
+        # Yesterday's bar and today's, dated: the previous day is read by date
+        now = time.time()
+        return (
+            True,
+            {"data": [{"timestamp": now - 86400, "oi": prev_oi}, {"timestamp": now, "oi": 0}]},
+            200,
+        )
 
     return get_history
 
@@ -133,14 +139,12 @@ def test_under_gthread_the_note_counts_what_was_loaded(stubs):
     loaded = body["oi_change_loaded"]
     assert 0 < loaded < 82
     assert body["message"] == ois._oi_change_note(loaded, 82)
-    changed = [
-        row for row in body["oi_chain"] if row["ce_oi_change"] != 0 or row["pe_oi_change"] != 0
-    ]
-    # A contract not reached shows no change, not its whole OI as a change.
-    assert sum((row["ce_oi_change"] != 0) + (row["pe_oi_change"] != 0) for row in changed) == loaded
-    for row in changed:
-        assert row["ce_oi_change"] in (0, 1000 - 600)
-        assert row["pe_oi_change"] in (0, 2000 - 600)
+    # A contract not reached has an unknown change (None), not its whole OI as a change.
+    changes = [(row["ce_oi_change"], row["pe_oi_change"]) for row in body["oi_chain"]]
+    assert sum((ce is not None) + (pe is not None) for ce, pe in changes) == loaded
+    for ce, pe in changes:
+        assert ce in (None, 1000 - 600)
+        assert pe in (None, 2000 - 600)
 
 
 def test_under_gthread_a_normal_fetch_is_complete_and_unchanged(stubs):
@@ -172,7 +176,7 @@ def test_without_gthread_there_is_no_budget(stubs):
 
 
 def test_without_gthread_refusals_are_retried_as_before(stubs):
-    """Unchanged: two retries with backoff, then a previous OI of zero."""
+    """Unchanged: two retries with backoff, then an unknown previous OI."""
     stubs.setattr(runtime, "gthread_active", lambda: False)
     slept = []
     fake_time = types.SimpleNamespace(monotonic=time.monotonic, sleep=slept.append)
@@ -189,7 +193,7 @@ def test_without_gthread_refusals_are_retried_as_before(stubs):
         [{"symbol": "A", "oi": 5}, {"symbol": "B", "oi": 5}], "NFO", "key"
     )
 
-    assert result == {"A": 0.0, "B": 0.0}
+    assert result == {"A": None, "B": None}
     assert calls == ["A", "A", "A", "B", "B", "B"]
     assert slept == [1.0, 2.0, 1.0, 2.0]
 

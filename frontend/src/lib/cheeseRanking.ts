@@ -84,7 +84,7 @@ interface CheeseLegQuote {
   delta: number | null
   bid: number
   ask: number
-  oi: number
+  oi: number | null
   lotsize: number
 }
 

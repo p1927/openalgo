@@ -13,7 +13,7 @@ from typing import Any
 
 from database.auth_db import get_auth_token_broker
 from database.token_db_enhanced import fno_search_symbols
-from services.oi_units import contract_expiry, oi_unit, units_per_oi
+from services.oi_units import contract_expiry, oi_unit, side_oi, units_per_oi
 from services.option_chain_service import get_option_chain
 from services.option_symbol_service import NO_SPOT_EXCHANGES, find_option_contract_futures
 from services.quotes_service import get_quotes, import_broker_module
@@ -166,25 +166,35 @@ def get_oi_data(
         spot_price = chain_response.get("underlying_ltp")
 
         # Compute PCR and totals from the full chain
-        total_ce_oi = 0
-        total_pe_oi = 0
         ce_volumes: list = []
         pe_volumes: list = []
         lot_size = None
 
         for item in full_chain:
             if item.get("ce"):
-                total_ce_oi += item["ce"].get("oi", 0) or 0
                 ce_volumes.append(item["ce"].get("volume"))
                 if lot_size is None and item["ce"].get("lotsize"):
                     lot_size = item["ce"]["lotsize"]
             if item.get("pe"):
-                total_pe_oi += item["pe"].get("oi", 0) or 0
                 pe_volumes.append(item["pe"].get("volume"))
                 if lot_size is None and item["pe"].get("lotsize"):
                     lot_size = item["pe"]["lotsize"]
 
-        pcr_oi = round(total_pe_oi / total_ce_oi, 2) if total_ce_oi > 0 else None
+        # A listed contract with no figure is unknown; a side the strike does not list holds none.
+        oi_chain = [
+            {
+                "strike": item["strike"],
+                **{f"{side}_oi": item[side].get("oi") if item.get(side) else 0 for side in ("ce", "pe")},
+            }
+            for item in full_chain
+        ]
+        total_ce_oi = side_oi(item.get("ce") for item in full_chain)
+        total_pe_oi = side_oi(item.get("pe") for item in full_chain)
+        missing_oi_legs = sum(
+            bool(item.get(side)) and item[side].get("oi") is None for item in full_chain for side in ("ce", "pe")
+        )
+
+        pcr_oi = round(total_pe_oi / total_ce_oi, 2) if total_ce_oi and total_pe_oi is not None else None
         # One unknown leg makes a side's total unknown: a partial sum is not the volume (D410).
         total_ce_volume = None if None in ce_volumes else sum(ce_volumes)
         total_pe_volume = None if None in pe_volumes else sum(pe_volumes)
@@ -193,23 +203,6 @@ def get_oi_data(
             if total_ce_volume and total_pe_volume is not None
             else None
         )
-
-        # Build OI chain for chart
-        oi_chain = []
-        for item in full_chain:
-            ce_oi = 0
-            pe_oi = 0
-            if item.get("ce"):
-                ce_oi = item["ce"].get("oi", 0) or 0
-            if item.get("pe"):
-                pe_oi = item["pe"].get("oi", 0) or 0
-            oi_chain.append(
-                {
-                    "strike": item["strike"],
-                    "ce_oi": ce_oi,
-                    "pe_oi": pe_oi,
-                }
-            )
 
         # Get futures price (single get_quotes call)
         # exchange is already the options exchange (NFO/BFO) from the frontend
@@ -233,6 +226,7 @@ def get_oi_data(
                 "pcr_volume": pcr_volume,
                 "total_ce_oi": total_ce_oi,
                 "total_pe_oi": total_pe_oi,
+                "missing_oi_legs": missing_oi_legs,
                 "atm_strike": atm_strike,
                 "expiry_date": expiry_date,
                 "chain": oi_chain,
@@ -303,6 +297,16 @@ def calculate_max_pain(
         chain = [item for item in chain if isinstance(item.get("strike"), (int, float)) and item["strike"] > 0]
         if not chain:
             return False, {"status": "error", "message": "No valid strike data available"}, 404
+
+        totals = (oi_response.get("total_ce_oi"), oi_response.get("total_pe_oi"))
+        if None in totals:
+            # A strike worked from the other legs alone would read the missing ones as 0.
+            missing = oi_response.get("missing_oi_legs")
+            message = f"Max pain is unknown: {missing} contract(s) in this chain have no open interest figure"
+            return False, {"status": "error", "message": message}, 404
+        if not any(totals):
+            # With no open interest every strike costs the writers nothing, and the first would "win".
+            return False, {"status": "error", "message": "There is no open interest in this chain"}, 404
 
         # Calculate pain at each strike
         pain_data = []
