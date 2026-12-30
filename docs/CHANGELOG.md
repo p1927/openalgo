@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: a breached stop no longer repeats on every tick
+
+- **A stop or target that stays breached is retried at once, then after 1, 2, 4
+  seconds up to a minute**, and written to Events once per episode.
+
 ### Strategies: success with no order id
 
 - **A live order the broker calls a success but gives no order id is treated as a
