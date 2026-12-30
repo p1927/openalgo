@@ -435,6 +435,7 @@ jobs:
             test/sandbox/test_expiry_reference_cache.py \
             test/sandbox/test_carried_expiry_day_margin.py \
             test/test_eval_gate_fork_fixes.py \
+            test/test_conftest_argument_order.py \
             test/test_historify_metadata_enrich.py \
             test/test_strategy_owner_alert.py \
             test/test_stream_redaction.py \
