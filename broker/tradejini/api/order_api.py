@@ -1466,7 +1466,6 @@ def cancel_order(orderid, auth):
     """
     try:
         logger.debug(f"cancel_order - Received orderid: {orderid}")
-        logger.debug(f"cancel_order - Received auth: {auth}")
 
         # Prepare query parameters
         params = {"orderId": orderid}
@@ -1647,7 +1646,6 @@ def modify_order(data, auth):
     """
     try:
         logger.debug(f"modify_order - Received data: {data}")
-        logger.debug(f"modify_order - Received auth: {auth}")
 
         # Get broker symbol token
         token = get_token(data["symbol"], data["exchange"])
