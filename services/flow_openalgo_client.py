@@ -115,7 +115,7 @@ class FlowOpenAlgoClient:
         held back or unanswered, and the run would go on to its next order node. It is a
         success only when the broker accepted every order (split slices included).
         """
-        from services.basket_order_service import leg_accepted
+        from utils.order_outcome import leg_accepted, shortfall
 
         result = self._handle_response(success, response, status_code)
         if result["status"] != "success":
@@ -130,14 +130,8 @@ class FlowOpenAlgoClient:
 
         def what(row: dict[str, Any]) -> str:
             name = row.get("symbol") or response.get("symbol") or f"leg {row.get('leg', '?')}"
-            if row.get("not_sent"):
-                state = "not sent"
-            elif row.get("outcome_unknown"):
-                state = "no clear answer, may be at the broker"
-            else:
-                state = "not placed"
             size = f" x{row['quantity']}" if row.get("quantity") else ""
-            return f"{name}{size} {state} ({row.get('message') or 'no reason'})"
+            return f"{name}{size} {shortfall(row)}"
 
         result["status"] = "error"
         result["message"] = (

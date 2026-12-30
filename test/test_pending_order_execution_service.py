@@ -434,4 +434,4 @@ def test_approving_a_part_placed_basket_says_what_was_not_placed(monkeypatch):
 
         assert body["status"] == "warning", body
         assert "BUY2: not placed (RMS: margin)" in body["message"]
-        assert "SHORT: not placed (Not sent" in body["message"]
+        assert "SHORT: not sent (Not sent" in body["message"]

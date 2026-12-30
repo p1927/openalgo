@@ -191,7 +191,7 @@ def shortfall(row: dict[str, Any]) -> str:
     missed = [part for part in parts if not leg_accepted(part)]
     if not missed:
         return ""
-    state = "not placed"
+    state = "not sent" if all(part.get("not_sent") for part in missed) else "not placed"
     if any(part.get("outcome_unknown") for part in missed):
         state = "not confirmed, it may be at the broker"
     if len(parts) > 1:
