@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from database import strategy_module_db as store
@@ -1099,6 +1100,99 @@ def _account_uncovers(
     )
 
 
+def _squared_off_mis(run_id: int, leg: dict[str, Any]) -> bool:
+    """Whether the broker's own MIS square-off may already have closed this leg's position: its
+    entry is from an earlier trading session, or its strategy's square-off time has passed."""
+    from services.strategy_module import scheduler
+
+    row_id = leg.get("entry_order_id")
+    entry = store.get_order(row_id) if row_id else None
+    if entry is None or entry.product != "MIS" or entry.placed_at is None:
+        return False
+    now = datetime.now(session.IST)
+    placed = entry.placed_at.replace(tzinfo=UTC).astimezone(session.IST)
+    if session.session_day(placed) < session.session_day(now):
+        return True
+    run = store.get_run(run_id)
+    strategy = store.get_strategy_unscoped(run.strategy_id) if run is not None else None
+    if strategy is None or strategy.strategy_type != "intraday":
+        return False
+    due = scheduler.squareoff_due(strategy, entry.placed_at)
+    return due is not None and now >= due + timedelta(minutes=1)
+
+
+def _held_at_broker(
+    leg: dict[str, Any], mode: str, api_key: str, binding: order_dispatch.BrokerBinding | None
+) -> float | None:
+    """The MIS quantity the position book shows in this leg's own direction; None if unreadable."""
+    try:
+        ok, response = order_dispatch.fetch_positions(mode, api_key, binding)
+        if not ok:
+            return None
+        net = sum(
+            float(row["quantity"])
+            for row in response["data"]
+            if (row.get("symbol"), row.get("exchange"), row.get("product"))
+            == (leg["symbol"], leg["exchange"], "MIS")
+        )
+    except Exception:
+        logger.exception("Could not read the position book for %s", leg.get("symbol"))
+        return None
+    return net if leg["position"] == "B" else -net
+
+
+def _mis_hold(
+    run_id: int,
+    leg: dict[str, Any],
+    mode: str,
+    api_key: str,
+    binding: order_dispatch.BrokerBinding | None,
+) -> str | None:
+    """Why exiting this MIS leg could open a new position instead of closing one, or None."""
+    if not _squared_off_mis(run_id, leg):
+        return None
+    held = _held_at_broker(leg, mode, api_key, binding)
+    if held is None:
+        why = "the position book could not be read"
+    elif held >= float(leg.get("qty") or leg.get("quantity") or 0):
+        return None
+    else:
+        why = "the position book does not show it"
+    return (
+        f"this intraday (MIS) position is past its square-off and {why}, so the broker may "
+        "already have closed it. Check the broker's app before placing any order"
+    )
+
+
+def _end_squared_off_legs(
+    run_id: int,
+    leg_ids: list[Any],
+    mode: str,
+    api_key: str,
+    binding: order_dispatch.BrokerBinding | None,
+) -> None:
+    """End, with no order, each overdue MIS leg the position book shows nothing of."""
+    for leg_id in leg_ids:
+        leg = ((state.get_run_state(run_id) or {}).get("legs") or {}).get(str(leg_id))
+        if not leg or leg.get("status") != "open" or leg.get("entry_status") != "complete":
+            continue
+        if leg.get("exit_kind") or not _squared_off_mis(run_id, leg):
+            continue
+        if _held_at_broker(leg, mode, api_key, binding) != 0:
+            continue
+        replay_end.close_without_order(
+            run_id,
+            leg,
+            leg,
+            False,
+            "MIS",
+            0.0,
+            "exit_eod",
+            "is not in the position book after its intraday square-off time, so the broker has "
+            "already closed it; its exit price is unverifiable",
+        )
+
+
 def sale_hold(
     run_id: int,
     leg: dict[str, Any],
@@ -1108,11 +1202,15 @@ def sale_hold(
     *,
     reread: bool = True,
 ) -> str | None:
-    """Fork (Trade D712, D714): why the long ``leg`` may not be sold now, or None. Never holds a buy-back.
+    """Why ``leg`` may not be exited now, or None: a MIS position the broker has likely squared off
+    already, or (Fork, Trade D712, D714) a long that covers a short. The hedge rules never hold a buy-back.
 
     A stopping run is judged on its own shorts alone, so a whole-run square-off and the kill switch are
     never held by another run's positions. ``reread=False`` (a stop firing tick after tick) repeats a
     recent account hold without another read."""
+    squared_off = _mis_hold(run_id, leg, mode, api_key, binding)
+    if squared_off:
+        return squared_off
     if leg["position"] != "B" or leg["exchange"] not in DERIVATIVE_EXCHANGES:
         return None
     if (state.get_run_state(run_id) or {}).get("stopping"):
@@ -1135,7 +1233,9 @@ def report_held_sale(
     strategy_id: int, user_id: str, run_id: int, leg: dict[str, Any], reason: str
 ) -> str:
     """Say once, not on every retry, that a long was not sold and what to do."""
-    message = f"Long on leg {leg['leg_id']} {leg['symbol']} not sold: {reason}"
+    side = "Short" if leg.get("position") == "S" else "Long"
+    verb = "bought back" if side == "Short" else "sold"
+    message = f"{side} on leg {leg['leg_id']} {leg['symbol']} not {verb}: {reason}"
     stopping = bool((state.get_run_state(run_id) or {}).get("stopping"))
     held_key = (run_id, str(leg["leg_id"]), stopping)
     today = store.ist_day()
@@ -1610,6 +1710,11 @@ def _exit_legs(
     # with the position still open.
     if mode == "sandbox":
         replay_end.end_gone_legs(run_id)
+    # The broker every exit below belongs to: the run's, never the session's.
+    # A refusal for a session on another broker releases the claim like any
+    # other refusal, so the leg stays open, priced and exitable.
+    binding = _binding_for(run_id, mode, api_key, user_id) if leg_ids else None
+    _end_squared_off_legs(run_id, leg_ids, mode, api_key, binding)
     live_targets, unfilled_legs = state.claim_legs_for_exit(run_id, leg_ids, kind)
     targets: list[tuple[dict[str, Any], str]] = [(leg, "live") for leg in live_targets]
 
@@ -1646,11 +1751,6 @@ def _exit_legs(
         }
         for leg in unfilled_legs
     ]
-
-    # The broker every exit below belongs to: the run's, never the session's.
-    # A refusal for a session on another broker releases the claim like any
-    # other refusal, so the leg stays open, priced and exitable.
-    binding = _binding_for(run_id, mode, api_key, user_id) if targets else None
 
     # Dispatch outside the lock. See the module docstring.
     # Fork (Trade D714): shorts are bought back first, and while the run is stopping no long
@@ -2399,6 +2499,28 @@ def close_leg(run_id: int, leg_id: Any, user_id: str) -> dict[str, Any]:
         return {"ok": True, "exits": exits, "run_stopped": True}
 
     return {"ok": True, "exits": exits, "run_stopped": False}
+
+
+def finish_rejected_run(run_id: int) -> None:
+    """Close a batch run whose every entry was rejected: it holds nothing and nothing will fill."""
+    run = store.get_run(run_id)
+    if run is None or run.stopped_at is not None or run.stop_requested_reason is not None:
+        return
+    strategy = store.get_strategy_unscoped(run.strategy_id)
+    if strategy is None or (strategy.strategy_kind or "batch") != "batch":
+        return  # a signal run stays open for its session
+    snapshot = state.get_run_state(run_id)
+    if snapshot is None or _run_requires_management(snapshot):
+        return
+    if not all(leg.get("status") == "rejected" for leg in snapshot["legs"].values()):
+        return
+    _finalise(
+        run_id,
+        int(run.strategy_id),
+        str(strategy.user_id),
+        "error",
+        "Every entry order was rejected",
+    )
 
 
 def _finalise(run_id: int, strategy_id: int, user_id: str, reason: str, message: str) -> bool:

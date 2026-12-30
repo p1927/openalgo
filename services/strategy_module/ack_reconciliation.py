@@ -1,8 +1,10 @@
-"""Repair broker acknowledgements preserved in append-only strategy events."""
+"""Repair lost broker acknowledgements, and read the working orders of open runs."""
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from database import strategy_module_db as store
@@ -40,6 +42,15 @@ class OpenRunAckRepairSummary:
 OPEN_RUN_REPAIR_BATCH = 50
 BROKER_STATUS_POLL_BATCH = 50
 _open_run_cursor = 0
+
+# A pushed order update is the fast path, and this read is what makes a fill certain: a
+# broker with no update stream, a dropped frame and a restart all lose the push.
+ORDER_POLL_GRACE_S = 5  # how long a new order is left to the push
+ORDER_POLL_EVERY_S = 15  # one broker read per working order, at most this often
+#: broker order id -> monotonic time of its last read / ids already reported unread.
+#: ponytail: in-memory and never pruned; a few hundred ids a day, cleared by a restart.
+_last_polled: dict[str, float] = {}
+_unread_reported: set[str] = set()
 
 _WORKING_STATUSES = frozenset(
     {"pending", "open", "working", "trigger pending", "trigger_pending"}
@@ -178,6 +189,54 @@ def _next_open_run_ids(limit: int) -> list[int]:
     return run_ids
 
 
+def _working_orders(run_id: int) -> list[dict[str, Any]]:
+    """This run's accepted orders that are due a broker read."""
+    now = time.monotonic()
+    due = []
+    for row in store.list_orders(run_id):
+        broker_order_id = str(row.get("broker_order_id") or "")
+        if not broker_order_id:
+            continue
+        if str(row.get("status") or "pending").strip().lower() not in _WORKING_STATUSES:
+            continue
+        placed = row.get("placed_at")
+        if placed:
+            age = (datetime.now(UTC) - datetime.fromisoformat(placed)).total_seconds()
+            if age < ORDER_POLL_GRACE_S:
+                continue
+        if now - _last_polled.get(broker_order_id, float("-inf")) < ORDER_POLL_EVERY_S:
+            continue
+        due.append(row)
+    return due
+
+
+def _report_unread(run: Any, user_id: str, row: dict[str, Any], why: str) -> None:
+    """Say once that a working order's state could not be read, so it is not silently trusted."""
+    broker_order_id = str(row.get("broker_order_id"))
+    if broker_order_id in _unread_reported:
+        return
+    is_entry = row.get("kind") == "entry"
+    store.record_event(
+        run.strategy_id,
+        user_id,
+        "leg_entry_placed" if is_entry else "leg_exit_placed",
+        (
+            f"Order {broker_order_id} ({row.get('action')} {row.get('qty')} {row.get('symbol')}) "
+            f"is unconfirmed: its status could not be read ({why}). "
+            + (
+                "No stop or target is watched on a fill that is not confirmed. "
+                if is_entry
+                else "The exit is not re-sent while it is unconfirmed. "
+            )
+            + "Check the broker's order book."
+        ),
+        run_id=run.id,
+        leg_id=row.get("leg_id"),
+        severity="warn",
+    )
+    _unread_reported.add(broker_order_id)
+
+
 def reconcile_open_runs(
     *,
     run_limit: int = OPEN_RUN_REPAIR_BATCH,
@@ -186,10 +245,10 @@ def reconcile_open_runs(
     """Repair a bounded rotating page of ordinary open runs.
 
     Accepted rows are first made attributable by their exact structured event.
-    A cached push frame is replayed immediately. If that frame has expired or
-    never arrived, at most ``status_poll_limit`` broker facts are read and
-    folded through the normal order-event path. No lock is held across broker
-    I/O, and the shared APScheduler job supplies the existing execution lane.
+    A cached push frame is replayed immediately. Then at most ``status_poll_limit``
+    broker facts are read for working orders (repaired ones at once, the rest as
+    they fall due) and folded through the normal order-event path. No lock is held
+    across broker I/O, and the shared APScheduler job supplies the execution lane.
     """
     bounded_runs = max(0, min(int(run_limit), OPEN_RUN_REPAIR_BATCH))
     bounded_polls = max(0, min(int(status_poll_limit), BROKER_STATUS_POLL_BATCH))
@@ -210,7 +269,11 @@ def reconcile_open_runs(
         repaired += repair.repaired
         already_bound += repair.already_bound
         unresolved += repair.unresolved
-        if not repair.working_broker_ids or polled >= bounded_polls:
+        if polled >= bounded_polls:
+            continue
+        working = {str(row["broker_order_id"]): row for row in _working_orders(run_id)}
+        broker_ids = list(dict.fromkeys([*repair.working_broker_ids, *working]))
+        if not broker_ids:
             continue
 
         run = store.get_run(run_id)
@@ -228,10 +291,11 @@ def reconcile_open_runs(
             else None
         )
 
-        for broker_order_id in repair.working_broker_ids:
+        for broker_order_id in broker_ids:
             if polled >= bounded_polls:
                 break
             polled += 1
+            _last_polled[broker_order_id] = time.monotonic()
             try:
                 status = order_dispatch.fetch_order_status(
                     mode=run_mode,
@@ -242,8 +306,13 @@ def reconcile_open_runs(
                 if status.ok and status.order is not None:
                     order_events.apply_order_snapshot(broker_order_id, status.order)
                     folded += 1
+                    _unread_reported.discard(broker_order_id)
                 else:
                     failed += 1
+                    if broker_order_id in working:
+                        _report_unread(
+                            run, str(strategy.user_id), working[broker_order_id], str(status.error)
+                        )
             except Exception:
                 logger.exception(
                     "Broker status fold failed for acknowledgement %s on run %s",

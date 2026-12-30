@@ -15,7 +15,7 @@ import pytest
 # restx_api first: see the note in test_strategy_module_order_dispatch.py.
 import restx_api  # noqa: F401
 from database import strategy_module_db as store
-from services.strategy_module import engine, order_events, state
+from services.strategy_module import engine, order_events, scheduler, state
 from services.strategy_module.order_dispatch import DispatchResult
 from services.strategy_module.symbol_resolver import ResolvedLeg
 
@@ -1446,3 +1446,73 @@ def test_a_cancel_stating_no_filled_quantity_is_not_read_as_unfilled(
     assert sent == (["75", resent] if resent else ["75"])
     events = [e for e in store.list_events(sid) if "states no filled quantity" in e["message"]]
     assert len(events) == (0 if resent else 1)
+
+
+def test_a_fill_and_a_rejection_that_were_never_pushed_are_read_from_the_broker(
+    api_key, monkeypatch
+):
+    # Trade 2026-12-30: with no order update the stop was never watched.
+    from services.strategy_module import ack_reconciliation
+
+    monkeypatch.setattr(ack_reconciliation, "ORDER_POLL_GRACE_S", 0)
+    monkeypatch.setattr(ack_reconciliation, "ORDER_POLL_EVERY_S", 0)
+    sid = _make()
+    run_id = _start(sid).run_id
+    book = {"SB-1": None}
+
+    def status(**kw):
+        order = book[kw["broker_order_id"]]
+        return SimpleNamespace(ok=order is not None, order=order, error="not found")
+
+    def sweep():
+        with (
+            patch.object(ack_reconciliation, "_next_open_run_ids", return_value=[run_id]),
+            patch.object(ack_reconciliation, "_api_key_for", return_value="test-api-key"),
+            patch.object(engine.order_dispatch, "fetch_order_status", side_effect=status),
+        ):
+            ack_reconciliation.reconcile_open_runs()
+
+    sweep()
+    sweep()
+    assert sum("is unconfirmed" in e["message"] for e in store.list_events(sid)) == 1
+
+    book["SB-1"] = {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    sweep()
+    leg = state.get_run_state(run_id)["legs"]["1"]
+    assert (leg["status"], leg["entry_avg"]) == ("open", 100.0)
+
+
+def test_an_order_rejected_after_acceptance_is_reported_and_an_empty_run_ends(api_key):
+    # Trade 2026-12-30: no event, and the strategy stayed running holding nothing.
+    sid = _make()
+    _start(sid)
+    rejected = {"order_status": "rejected", "filled_quantity": 0, "rejection_reason": "RMS margin"}
+
+    order_events.apply_order_snapshot("SB-1", rejected)
+    scheduler.reconcile_pending_stops()
+
+    said = [e for e in store.list_events(sid) if "RMS margin" in e["message"]]
+    assert [(e["kind"], e["severity"]) for e in said] == [("leg_entry_rejected", "critical")]
+    assert store.get_strategy(sid, USER).status == "stopped"
+    assert store.list_runs(sid)[0]["stop_reason"] == "error"
+
+
+def test_an_exit_rejected_after_acceptance_is_reported_without_a_pending_stop(api_key):
+    sid = _make()
+    run_id = _start(sid).run_id
+    order_events.apply_order_snapshot(
+        "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    )
+    with patch.object(
+        engine.order_dispatch,
+        "dispatch_order",
+        return_value=DispatchResult(ok=True, broker_order_id="EXIT-1", response={}),
+    ):
+        engine.close_leg(run_id, 1, USER)
+
+    order_events.apply_order_snapshot(
+        "EXIT-1", {"order_status": "rejected", "filled_quantity": 0, "rejection_reason": "RMS"}
+    )
+
+    said = [e for e in store.list_events(sid) if "(RMS)" in e["message"]]
+    assert [(e["kind"], e["severity"]) for e in said] == [("leg_exit_rejected", "critical")]
