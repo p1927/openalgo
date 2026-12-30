@@ -1,4 +1,7 @@
-"""Fork (Trade D849): a repeated order in the Semi-Auto queue."""
+"""Fork (Trade D849): a repeated order in the Semi-Auto queue.
+
+A resend under one idempotency key is covered in ``test_order_idempotency.py``.
+"""
 
 import json
 
@@ -47,31 +50,6 @@ def _queue(**extra):
     ok, body, status = router.queue_order("k", {**ORDER, **extra}, "placeorder")
     assert ok and status == 200 and body["mode"] == "semi_auto"
     return body["pending_order_id"]
-
-
-def _count():
-    return db.PendingOrder.query.filter_by(status="pending").count()
-
-
-def test_a_resend_under_the_same_key_is_the_order_already_waiting():
-    first = _queue(idempotency_key="a")
-    assert _queue(idempotency_key="a") == first
-    assert _count() == 1
-
-
-@pytest.mark.parametrize(
-    "second", [{}, {"idempotency_key": "b"}, {"idempotency_key": "a", "quantity": "2"}]
-)
-def test_an_order_not_named_as_a_resend_is_queued(second):
-    first = _queue(idempotency_key="a")
-    assert _queue(**second) != first
-    assert _count() == 2
-
-
-def test_the_same_key_after_a_decision_is_a_new_order():
-    first = _queue(idempotency_key="a")
-    assert db.reject_pending_order(first, "no", "alice", "alice")
-    assert _queue(idempotency_key="a") != first
 
 
 def _approve_all(monkeypatch):

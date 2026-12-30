@@ -81,12 +81,19 @@ def finish(scope: str, key: str, status_code: int, response: str) -> None:
             session.commit()
 
 
-def forget(scope: str, key: str) -> None:
-    """Drop a key whose request definitely did nothing, so it may be sent again."""
+def forget(scope: str, key: str, response: str | None = None) -> None:
+    """Drop a key whose request definitely did nothing, so it may be sent again.
+
+    Args:
+        scope: Owner and operation.
+        key: The client's key.
+        response: When given, drop the key only while it still holds this stored reply.
+    """
+    statement = delete(IdempotencyRecord).where(
+        IdempotencyRecord.scope == scope, IdempotencyRecord.key == key
+    )
+    if response is not None:
+        statement = statement.where(IdempotencyRecord.response == response)
     with Session() as session:
-        session.execute(
-            delete(IdempotencyRecord).where(
-                IdempotencyRecord.scope == scope, IdempotencyRecord.key == key
-            )
-        )
+        session.execute(statement)
         session.commit()

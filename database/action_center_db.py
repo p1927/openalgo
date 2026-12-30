@@ -153,26 +153,6 @@ def _content(order_data, ignore=("idempotency_key",)):
     return {key: value for key, value in order_data.items() if key not in ignore}
 
 
-def find_waiting_repeat(user_id, api_type, order_data):
-    """The id of the still-pending order this one is a resend of, or None.
-
-    A resend is the caller saying so (the same ``idempotency_key``, D389) with the
-    same content. Without a key, or once the first one is approved or rejected,
-    identical content is a separate order.
-    """
-    key = order_data.get("idempotency_key")
-    if not isinstance(key, str) or not 0 < len(key) <= 128:
-        return None
-    rows = PendingOrder.query.filter_by(user_id=user_id, api_type=api_type, status="pending")
-    for row in rows.order_by(PendingOrder.id):
-        stored = _stored(row)
-        if not stored or stored.get("idempotency_key") != key:
-            continue
-        if _content(stored) == _content(order_data):
-            return row.id
-    return None
-
-
 def find_earlier_twin(order):
     """The id of an identical order that was still waiting when ``order`` was queued, or None.
 

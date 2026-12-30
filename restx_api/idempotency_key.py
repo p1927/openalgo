@@ -19,7 +19,7 @@ from typing import Any
 from flask import Response, jsonify, make_response, request, session
 from marshmallow import fields, post_load, validate
 
-from database import idempotency_db
+from database import action_center_db, idempotency_db
 from database.auth_db import verify_api_key
 from utils.logging import get_logger
 
@@ -96,6 +96,14 @@ def _did_nothing(status: int, body: Any) -> bool:
     )
 
 
+def _rejected_before_sending(body: dict[str, Any]) -> bool:
+    """Whether a stored "queued for approval" reply names an order since rejected, which sent nothing."""
+    if body.get("mode") != "semi_auto" or not body.get("pending_order_id"):
+        return False
+    order = action_center_db.get_pending_order_by_id(body["pending_order_id"])
+    return order is not None and order.status == "rejected"
+
+
 def idempotent(
     operation: str, owner: Callable[[dict[str, Any]], str | None] = api_key_owner
 ) -> Callable:
@@ -126,6 +134,15 @@ def idempotent(
             fingerprint = hashlib.sha256(json.dumps(asked, sort_keys=True).encode()).hexdigest()
             try:
                 held = idempotency_db.claim(scope, key, fingerprint)
+                if (
+                    held is not None
+                    and held.fingerprint == fingerprint
+                    and held.status_code is not None
+                    and _rejected_before_sending(json.loads(held.response))
+                ):
+                    # Only the stale reply goes: a concurrent resend's fresh claim stays.
+                    idempotency_db.forget(scope, key, response=held.response)
+                    held = idempotency_db.claim(scope, key, fingerprint)
             except Exception:
                 logger.exception("Could not claim an idempotency key; refusing the order")
                 return _refusal(409, STORE_DOWN_MESSAGE)
