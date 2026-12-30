@@ -1137,11 +1137,11 @@ def place_smartorder_api(data, auth):
             # Ensure proper conversion to integer
             try:
                 current_position = (
-                    int(float(position_str)) if position_str and position_str != "0" else 0
+                    int(float(position_str)) if position_str != "0" else 0
                 )
             except (ValueError, TypeError) as e:
-                logger.error(f"Error converting position to int: {e}, using 0")
-                current_position = 0
+                # A quantity that cannot be read is not a flat position.
+                raise PositionReadError("groww", f"quantity {position_str!r} of {symbol}") from e
 
             logger.debug(f"Current Position (converted to int): {current_position}")
             logger.debug(f"Target Position Size: {position_size} (type: {type(position_size)})")
