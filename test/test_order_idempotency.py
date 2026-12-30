@@ -12,7 +12,8 @@ from flask import Flask
 import blueprints.flow as flow_blueprint
 import blueprints.scalping as scalping_blueprint
 import utils.session
-from database import idempotency_db
+from database import action_center_db, idempotency_db
+from database.order_mode import OrderMode
 from limiter import limiter
 from restx_api import api_v1_bp, idempotency_key
 from restx_api import basket_order as basket_route
@@ -21,6 +22,7 @@ from restx_api import options_order as options_route
 from restx_api import place_order as place_route
 from restx_api import place_smart_order as smart_route
 from restx_api import split_order as split_route
+from services import order_router_service as router
 
 ORDER = {
     "apikey": "k",
@@ -317,3 +319,49 @@ def test_a_scalping_order_repeated_with_a_new_price_is_still_one_order(client, m
     assert first.status_code == 200, first.get_json()
     assert again.get_json()["replayed"] is True
     assert len(sent) == 1
+
+
+@pytest.fixture
+def semi_auto(app, monkeypatch):
+    """The real route, service and Action Center queue for an account that approves each order."""
+    action_center_db.init_db()
+    monkeypatch.setattr(router, "verify_api_key", lambda key: "user")
+    monkeypatch.setattr(router, "get_order_mode", lambda user: OrderMode.SEMI_AUTO)
+    monkeypatch.setattr(router, "get_analyze_mode", lambda: True)
+    monkeypatch.setattr(router, "emit_from_any_thread", lambda *a: None)
+    monkeypatch.setattr(router, "_ping_approval", lambda *a, **k: None)
+    return app.test_client()
+
+
+def queued(client, key=None, **change):
+    response = send(client, "placeorder", {**ORDER, **change}, key)
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["mode"] == "semi_auto"
+    return response.get_json()["pending_order_id"]
+
+
+def test_a_resend_while_the_order_waits_for_approval_is_that_order(semi_auto):
+    """Trade D849, through the route: the key never reaches the queue itself."""
+    key = new_key()
+    first = queued(semi_auto, key)
+    assert queued(semi_auto, key) == first
+    assert queued(semi_auto, new_key()) != first
+    assert queued(semi_auto) != first
+
+
+def test_the_same_key_after_a_rejection_queues_a_new_order(semi_auto):
+    key = new_key()
+    first = queued(semi_auto, key)
+    assert queued(semi_auto, key) == first
+    assert action_center_db.reject_pending_order(first, "no", "user", "user")
+    second = queued(semi_auto, key)
+    assert second != first
+    assert queued(semi_auto, key) == second
+
+
+def test_the_same_key_after_an_approval_answers_the_approved_order(semi_auto):
+    """It may be at the broker, so a resend must not queue a second one."""
+    key = new_key()
+    first = queued(semi_auto, key)
+    assert action_center_db.approve_pending_order(first, "user", "user")
+    assert queued(semi_auto, key) == first
