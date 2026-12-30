@@ -2878,7 +2878,7 @@ class ScalpingRiskMonitor:
             self._remove_session("database.auth_db")
 
     def _resolve_api_key(self) -> str | None:
-        from database.auth_db import get_api_key_for_tradingview
+        from database.auth_db import ApiKeyUnreadable, get_api_key_for_tradingview
         from database.user_db import find_user_by_username
 
         try:
@@ -2886,6 +2886,8 @@ class ScalpingRiskMonitor:
             if not user:
                 return None
             return get_api_key_for_tradingview(user.username)
+        except ApiKeyUnreadable:
+            return None  # the feed already in use stays
         finally:
             self._remove_session("database.user_db")
             self._remove_session("database.auth_db")

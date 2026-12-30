@@ -44,6 +44,8 @@ const BODY = 'flex flex-col lg:min-h-[calc(100dvh-var(--frame-h))]'
 export default function ApiKey() {
   const [apiKey, setApiKey] = useState<string | null>(null)
   const [hasApiKey, setHasApiKey] = useState(false)
+  // The key could not be read: unknown, which is not the same as none.
+  const [keyUnreadable, setKeyUnreadable] = useState(false)
   const [showApiKey, setShowApiKey] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
   const [isRegenerating, setIsRegenerating] = useState(false)
@@ -82,10 +84,15 @@ export default function ApiKey() {
           setOrderMode(data.order_mode || 'auto')
         } else {
           // Backend returned HTML - this shouldn't happen now
+          setKeyUnreadable(true)
           showToast.error('Failed to load API key - please refresh', 'system')
         }
+      } else {
+        setKeyUnreadable(true)
+        showToast.error('Failed to load API key', 'system')
       }
     } catch (_error) {
+      setKeyUnreadable(true)
       showToast.error('Failed to load API key', 'system')
     } finally {
       setIsLoading(false)
@@ -154,6 +161,7 @@ export default function ApiKey() {
       if (data.status !== 'error' && data.api_key) {
         setApiKey(data.api_key)
         setHasApiKey(true)
+        setKeyUnreadable(false)
         setShowApiKey(true)
         showToast.success('API key generated successfully', 'system')
         if (signOutDevices) await signOutAllDevices()
@@ -255,9 +263,11 @@ export default function ApiKey() {
             </CardHeader>
             <CardContent className="space-y-4">
               <p className="text-text-2 max-w-[640px] text-sm leading-5">
-                {hasApiKey
-                  ? 'Your API key was automatically generated during account creation. You can view it below or generate a new one if needed.'
-                  : 'Your API key could not be found. Please generate a new one.'}
+                {keyUnreadable
+                  ? 'Your API key could not be read. Reload the page to try again. A key may still exist and be in use.'
+                  : hasApiKey
+                    ? 'Your API key was automatically generated during account creation. You can view it below or generate a new one if needed.'
+                    : 'Your API key could not be found. Please generate a new one.'}
               </p>
 
               {/* The key wraps rather than truncates, so the last eight characters the mask
@@ -274,7 +284,9 @@ export default function ApiKey() {
                     ? showApiKey
                       ? apiKey
                       : `${apiKey?.slice(0, 8)}${'•'.repeat(32)}${apiKey?.slice(-8)}`
-                    : 'No API key generated'}
+                    : keyUnreadable
+                      ? 'API key unavailable'
+                      : 'No API key generated'}
                 </code>
                 <Button
                   variant="ghost"
@@ -302,7 +314,7 @@ export default function ApiKey() {
                   disabled={isRegenerating}
                 >
                   <RefreshCw className={isRegenerating ? 'animate-spin' : undefined} />
-                  {hasApiKey ? 'Regenerate' : 'Generate'}
+                  {hasApiKey || keyUnreadable ? 'Regenerate' : 'Generate'}
                 </Button>
               </div>
             </CardContent>
@@ -448,10 +460,10 @@ export default function ApiKey() {
         <AlertDialogContent role="alertdialog">
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {hasApiKey ? 'Regenerate API Key?' : 'Generate API Key?'}
+              {hasApiKey || keyUnreadable ? 'Regenerate API Key?' : 'Generate API Key?'}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {hasApiKey
+              {hasApiKey || keyUnreadable
                 ? 'Are you sure you want to regenerate your API key? The current key will be invalidated and any applications using it will need to be updated.'
                 : 'Generate a new API key for authenticating your API requests?'}
             </AlertDialogDescription>
@@ -489,12 +501,14 @@ export default function ApiKey() {
                 key replaces nothing and stays the plain primary. */}
             <AlertDialogAction
               className={cn(
-                buttonVariants({ variant: hasApiKey ? 'destructive' : 'default' }),
+                buttonVariants({
+                  variant: hasApiKey || keyUnreadable ? 'destructive' : 'default',
+                }),
                 'h-11 md:h-8'
               )}
               onClick={handleRegenerateApiKey}
             >
-              {hasApiKey ? 'Regenerate' : 'Generate'}
+              {hasApiKey || keyUnreadable ? 'Regenerate' : 'Generate'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
