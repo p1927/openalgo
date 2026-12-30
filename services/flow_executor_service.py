@@ -36,6 +36,7 @@ from services.flow_node_contracts import (
     select_expiry,
 )
 from services.flow_openalgo_client import FlowOpenAlgoClient, get_flow_client
+from services.flow_protective_stops import run_later_stops
 from utils import real_threading as _real_threading
 from utils.constants import (
     CRYPTO_EXCHANGES,
@@ -433,6 +434,7 @@ class WorkflowContext:
     def __init__(self, workflow_id: int | None = None):
         self.variables: dict[str, Any] = {}
         self.condition_results: dict[str, bool] = {}
+        self.sent_stop_nodes: set[str] = set()  # Fork (Trade D816)
         # Which workflow this run belongs to, so a subscription it opens can be
         # released when that workflow is deactivated or deleted.
         self.workflow_id = workflow_id
@@ -4418,6 +4420,8 @@ def execute_node_chain(
         raise Exception(f"Maximum node visits ({MAX_NODE_VISITS}) exceeded")
 
     visited_count[node_id] = visited_count.get(node_id, 0) + 1
+    if node_id in context.sent_stop_nodes:  # Fork (Trade D816): never a second stop from one node
+        return
 
     node = next((n for n in nodes if n["id"] == node_id), None)
     if not node:
@@ -4647,6 +4651,16 @@ def execute_node_chain(
             executor.log(f"{node_type} could not be evaluated ({message})", "error")
         else:
             executor.log(f"Stopping this branch: {node_type} node failed ({message})", "error")
+            # Fork (Trade D816): the stops behind it still run, for what actually filled.
+            try:
+                graph = (nodes, edge_map, (*BRANCHING_NODE_TYPES, *GATE_NODE_TYPES))
+                report = run_later_stops(node, result, graph, executor, context)
+            except Exception as exc:
+                logger.exception("Later stops could not be run")
+                report = f"The stops wired after this node were NOT placed ({exc}); check the position."
+            if report:
+                executor.log(report, "error")
+                executor.errors[-1]["message"] = f"{message} {report}"
             return
 
     # Determine which edges to follow

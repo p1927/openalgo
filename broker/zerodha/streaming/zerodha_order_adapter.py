@@ -19,10 +19,11 @@ zerodha_websocket.py::_refresh_access_token, which splits on ":").
 
 import json
 
-from broker.zerodha.mapping.order_data import ZERODHA_ORDER_STATUS_MAP, map_order_status
 from broker.zerodha.mapping.mcx_contract_size import from_kite_quantity
+from broker.zerodha.mapping.order_data import ZERODHA_ORDER_STATUS_MAP, map_order_status
 from database.auth_db import get_auth_token
 from utils.logging import get_logger
+from utils.order_status import push_fill
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter, to_openalgo_symbol
 
 
@@ -95,12 +96,14 @@ class ZerodhaOrderUpdateAdapter(BaseOrderUpdateAdapter):
             "pricetype": data.get("order_type", ""),
             "product": data.get("product", ""),
             "order_status": order_status,
-            "filled_quantity": _units(data.get("filled_quantity") or 0, data, exchange),
-            "pending_quantity": _units(
-                data.get("pending_quantity") or data.get("unfilled_quantity") or 0,
-                data,
-                exchange,
-            ),
+            **{
+                key: None if units is None else _units(units, data, exchange)
+                for key, units in push_fill(
+                    data.get("filled_quantity"),
+                    data.get("quantity"),
+                    data.get("pending_quantity") or data.get("unfilled_quantity"),
+                ).items()
+            },
             "average_price": float(data.get("average_price") or 0),
             "rejection_reason": data.get("status_message") or "" if order_status == "rejected" else "",
         }

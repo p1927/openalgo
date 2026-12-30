@@ -56,7 +56,7 @@ def book_status(raw: Any) -> str:
     return _STATUS.get(_word(text), text)
 
 
-def _stated_quantity(value: Any) -> int | float | None:
+def stated_quantity(value: Any) -> int | float | None:
     """A quantity the broker stated, or None for blank, unreadable or negative."""
     if isinstance(value, bool):
         return None
@@ -67,6 +67,18 @@ def _stated_quantity(value: Any) -> int | float | None:
     if not math.isfinite(number) or number < 0:
         return None
     return int(number) if number.is_integer() else number
+
+
+def push_fill(filled: Any, quantity: Any, pending: Any = None) -> dict[str, int | float | None]:
+    """``filled_quantity`` and ``pending_quantity`` of one order push, None where unknown.
+
+    Pending is the broker's figure, else what the order's quantity leaves once a
+    stated fill is taken off. It is never derived from a fill nobody stated.
+    """
+    filled, pending = stated_quantity(filled), stated_quantity(pending)
+    if pending is None and filled is not None:
+        pending = max((stated_quantity(quantity) or 0) - filled, 0)
+    return {"filled_quantity": filled, "pending_quantity": pending}
 
 
 def normalise_book_rows(rows: list) -> list:
@@ -81,8 +93,8 @@ def normalise_book_rows(rows: list) -> list:
         if "order_status" in row:
             row["order_status"] = book_status(row["order_status"])
         if "filled_quantity" in row:
-            filled = _stated_quantity(row["filled_quantity"])
-            ordered = _stated_quantity(row.get("quantity"))
+            filled = stated_quantity(row["filled_quantity"])
+            ordered = stated_quantity(row.get("quantity"))
             if filled is None or (ordered and filled > ordered):
                 del row["filled_quantity"]
             else:

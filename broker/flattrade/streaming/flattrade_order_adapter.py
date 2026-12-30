@@ -70,6 +70,7 @@ from datetime import datetime
 
 from database.auth_db import get_auth_token
 from utils.logging import get_logger
+from utils.order_status import push_fill, stated_quantity
 from websocket_proxy.order_adapter import (
     BaseOrderUpdateAdapter,
     _is_auth_rejection,
@@ -162,7 +163,6 @@ def normalize_order_frame(data: dict) -> dict:
         order_status = _REPORTTYPE_FALLBACK.get(raw_report) or raw_status or "open"
 
     qty = int(float(data.get("qty") or 0))
-    fillshares = int(float(data.get("fillshares") or 0))
 
     # Symbol -> OpenAlgo format (get_oa_symbol on Noren tsym, same as the
     # REST orderbook mapping), falling back to the broker symbol.
@@ -184,8 +184,7 @@ def normalize_order_frame(data: dict) -> dict:
         "pricetype": _PRICETYPE_MAP.get(data.get("prctyp", ""), data.get("prctyp", "")),
         "product": _PRODUCT_MAP.get(product_code, product_code),
         "order_status": order_status,
-        "filled_quantity": fillshares,
-        "pending_quantity": max(qty - fillshares, 0),
+        **push_fill(data.get("fillshares"), qty),
         "average_price": float(data.get("avgprc") or 0),
         "rejection_reason": data.get("rejreason", "") if order_status == "rejected" else "",
     }
@@ -509,7 +508,7 @@ class FlattradeEventOrderAdapter:
             if self._known is not None:
                 self._known[orderid] = (
                     _comparable_status(fields.get("order_status")),
-                    int(fields.get("filled_quantity") or 0),
+                    stated_quantity(fields.get("filled_quantity")),
                 )
 
     # -- supervisor --------------------------------------------------------
@@ -632,7 +631,7 @@ class FlattradeEventOrderAdapter:
                 continue
             snapshot[orderid] = (
                 _comparable_status(order.get("order_status")),
-                int(order.get("filled_quantity") or 0),
+                stated_quantity(order.get("filled_quantity")),
             )
             by_id[orderid] = order
 
@@ -661,8 +660,8 @@ class FlattradeEventOrderAdapter:
                 "pricetype": order.get("pricetype", ""),
                 "product": order.get("product", ""),
                 "order_status": status,
-                "filled_quantity": int(order.get("filled_quantity") or 0),
-                "pending_quantity": int(order.get("pending_quantity") or 0),
+                "filled_quantity": order.get("filled_quantity"),
+                "pending_quantity": order.get("pending_quantity"),
                 "average_price": float(order.get("average_price") or 0),
                 "rejection_reason": order.get("rejection_reason", "")
                 if status == "rejected"

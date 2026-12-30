@@ -18,6 +18,7 @@ import json
 
 from database.auth_db import get_auth_token
 from utils.logging import get_logger
+from utils.order_status import push_fill, stated_quantity
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter, to_openalgo_symbol
 
 logger = get_logger(__name__)
@@ -99,9 +100,11 @@ class AngelOrderUpdateAdapter(BaseOrderUpdateAdapter):
             raw_text = str(data.get("orderstatus") or data.get("status") or "").strip().lower()
             order_status = _STATUS_TEXT_MAP.get(raw_text, raw_text or "open")
 
-        filled = int(float(data.get("filledshares") or 0))
-        unfilled = int(float(data.get("unfilledshares") or 0))
-        quantity = int(float(data.get("quantity") or 0)) or (filled + unfilled)
+        quantity = int(float(data.get("quantity") or 0)) or int(
+            (stated_quantity(data.get("filledshares")) or 0)
+            + (stated_quantity(data.get("unfilledshares")) or 0)
+        )
+        fill = push_fill(data.get("filledshares"), quantity, data.get("unfilledshares"))
 
         # Symbol -> OpenAlgo format via the instrument token (same lookup the
         # REST orderbook mapping uses), falling back to the trading symbol.
@@ -121,8 +124,7 @@ class AngelOrderUpdateAdapter(BaseOrderUpdateAdapter):
             "pricetype": _PRICETYPE_MAP.get(data.get("ordertype", ""), data.get("ordertype", "")),
             "product": _PRODUCT_MAP.get(data.get("producttype", ""), data.get("producttype", "")),
             "order_status": order_status,
-            "filled_quantity": filled,
-            "pending_quantity": unfilled,
+            **fill,
             "average_price": float(data.get("averageprice") or 0),
             "rejection_reason": data.get("text", "") if order_status == "rejected" else "",
         }

@@ -56,6 +56,7 @@ from broker.rmoney.baseurl import INTERACTIVE_URL
 from database.auth_db import get_auth_token, get_user_id
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
+from utils.order_status import stated_quantity
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter, to_openalgo_symbol
 
 logger = get_logger(__name__)
@@ -341,8 +342,8 @@ class RmoneyOrderUpdateAdapter(BaseOrderUpdateAdapter):
             "pricetype": _PRICETYPE_MAP.get(raw_type.lower(), raw_type),
             "product": _PRODUCT_MAP.get(raw_product.upper(), raw_product),
             "order_status": order_status,
-            "filled_quantity": _number(order.get("CumulativeQuantity"), int),
-            "pending_quantity": _number(order.get("LeavesQuantity"), int),
+            "filled_quantity": stated_quantity(order.get("CumulativeQuantity")),
+            "pending_quantity": stated_quantity(order.get("LeavesQuantity")),
             "average_price": _number(order.get("OrderAverageTradedPrice"), float),
             "rejection_reason": str(order.get("CancelRejectReason") or "")
             if order_status == "rejected"

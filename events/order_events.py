@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 
 from events.base import OrderEvent
+from utils.order_status import stated_quantity
 
 
 @dataclass
@@ -102,8 +103,10 @@ class OrderUpdateEvent(OrderEvent):
     pricetype: str = ""
     product: str = ""
     order_status: str = ""
-    filled_quantity: int = 0
-    pending_quantity: int = 0
+    # None in, from a source that states none: filled_quantity is then 0 with
+    # filled_unstated set, and nothing may read it as "nothing traded".
+    filled_quantity: int | None = None
+    pending_quantity: int | None = None  # None: unknown
     average_price: float = 0.0
     rejection_reason: str = ""
     broker: str = ""
@@ -113,6 +116,20 @@ class OrderUpdateEvent(OrderEvent):
     # True when the source states no filled quantity at all: the 0 in
     # filled_quantity is then not a fact that nothing traded.
     filled_unstated: bool = False
+
+    def __post_init__(self) -> None:
+        filled = stated_quantity(self.filled_quantity)
+        self.filled_unstated = self.filled_unstated or filled is None
+        self.filled_quantity = filled or 0
+        self.pending_quantity = stated_quantity(self.pending_quantity)
+
+    def stated_fill(self) -> dict[str, int | float]:
+        """The fill quantities to hand on: one nobody stated is left out, never sent as 0."""
+        fill = {
+            "filled_quantity": None if self.filled_unstated else self.filled_quantity,
+            "pending_quantity": self.pending_quantity,
+        }
+        return {key: value for key, value in fill.items() if value is not None}
 
 
 # -----------------------------------------------------------------------------

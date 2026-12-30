@@ -90,6 +90,11 @@ A live rejection example (pushed by the broker's own order feed):
 }
 ```
 
+`filled_quantity` and `pending_quantity` are left out when the broker's message
+states none, as in the rejection above. A missing field means the figure is
+unknown, not 0: read the order book or trade book before assuming nothing
+traded.
+
 ## Unsubscribe
 
 ```json

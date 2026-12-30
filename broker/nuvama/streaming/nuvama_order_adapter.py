@@ -48,6 +48,7 @@ from broker.nuvama.streaming.nuvama_socket import NuvamaStreamClient
 from database.auth_db import get_auth_token
 from utils.event_bus import bus
 from utils.logging import get_logger
+from utils.order_status import push_fill
 from websocket_proxy.order_adapter import to_openalgo_symbol
 
 logger = get_logger(__name__)
@@ -77,8 +78,7 @@ def normalize_order_update(data):
     exchange = (data.get("exc") or "").upper()
     status = normalize_status(data.get("sts"))
     total = _i(data.get("tQty"))
-    filled = _i(data.get("fQty"))
-    pending = 0 if status in _FINAL_STATUSES else max(total - filled, 0)
+    fill = push_fill(data.get("fQty"), total, 0 if status in _FINAL_STATUSES else None)
 
     return {
         "orderid": str(order_id),
@@ -91,8 +91,7 @@ def normalize_order_update(data):
         "pricetype": reverse_map_order_type(data.get("oTyp")),
         "product": reverse_map_product_type(data.get("pCode")),
         "order_status": status or "open",
-        "filled_quantity": filled,
-        "pending_quantity": pending,
+        **fill,
         "average_price": _f(data.get("avgPrc")),
         "rejection_reason": (data.get("rRsn") or "").strip() if status == "rejected" else "",
     }
