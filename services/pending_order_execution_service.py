@@ -494,8 +494,26 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
 
                     # Extract broker status from response
                     if status_success and "data" in status_response:
-                        actual_status = status_response["data"].get("status", "open")
-                        update_broker_status(pending_order_id, broker_order_id, actual_status)
+                        # Both reply shapes (live book, sandbox) name it order_status.
+                        actual_status = str(
+                            status_response["data"].get("order_status") or "open"
+                        ).lower()
+                        refused = actual_status in ("rejected", "cancelled")
+                        message = f"The broker {actual_status} this order"
+                        update_broker_status(
+                            pending_order_id,
+                            broker_order_id,
+                            actual_status,
+                            not_placed=message if refused else None,
+                        )
+                        if refused:
+                            success, status_code = False, 409
+                            response_data = {
+                                **response_data,
+                                "status": "error",
+                                "message": f"{message} ({broker_order_id}). Check the order book "
+                                "and positions for any part that filled.",
+                            }
                         logger.info(
                             f"Order executed: pending_order_id={pending_order_id}, broker_order_id={broker_order_id}, status={actual_status}"
                         )

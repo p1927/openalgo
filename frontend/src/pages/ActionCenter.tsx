@@ -95,6 +95,15 @@ interface PendingOrder {
  */
 const SENDING_NOT_CONFIRMED = 'submitting'
 
+/** broker_status of an approved row that needs no warning (submitting has its own). */
+const SENT_STATUSES = new Set([
+  'open',
+  'complete',
+  'trigger pending',
+  'no_action',
+  SENDING_NOT_CONFIRMED,
+])
+
 /**
  * When to show a longer-wait notice. This is a prompt to investigate an order
  * without a broker answer, not a deadline after which sending must have stopped.
@@ -139,6 +148,13 @@ function sendProblem(order: PendingOrder): { badge: string; title: string } | nu
   }
   if (order.broker_status === 'rejected') {
     return { badge: 'Check order book', title: 'This order was not confirmed as placed' }
+  }
+  if (order.broker_status === 'cancelled') {
+    return { badge: 'Cancelled', title: 'The broker cancelled this order' }
+  }
+  // Fork (Trade): a word nobody knows is never shown as a clean approval.
+  if (order.broker_status && !SENT_STATUSES.has(order.broker_status)) {
+    return { badge: 'Status unclear', title: 'The broker status of this order is not known' }
   }
   return null
 }
@@ -389,7 +405,7 @@ export default function ActionCenterPage() {
       )
 
       if (response.data.status === 'success') {
-        showToast.success(response.data.message || 'Order approved and executed', 'actionCenter')
+        showToast.success(response.data.message || 'Order approved and sent', 'actionCenter')
         fetchData()
       } else if (response.data.status === 'warning') {
         showToast.warning(response.data.message, 'actionCenter')

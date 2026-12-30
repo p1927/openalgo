@@ -342,7 +342,7 @@ def test_approve_all_without_contention_reads_as_before(client, broker):
     body = response.get_json()
 
     assert body["status"] == "success"
-    assert body["message"] == "Successfully approved and executed all 2 orders"
+    assert body["message"] == "Approved and sent all 2 orders"
     # This process is the development server: the response has main's shape.
     assert "already_handled" not in body
     assert len(broker) == 2
