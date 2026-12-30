@@ -950,21 +950,6 @@ class NodeExecutor:
         self.store_output(node_data, result)
         return result
 
-    # Exchange lot sizes are revised by the exchanges periodically, so a
-    # hardcoded table goes stale silently and mis-sizes every order placed
-    # against it. The master contract is refreshed daily and is authoritative;
-    # the table below is only a last resort for an unseeded database.
-    _FALLBACK_LOT_SIZES = {
-        "NIFTY": 65,
-        "BANKNIFTY": 30,
-        "FINNIFTY": 60,
-        "MIDCPNIFTY": 120,
-        "NIFTYNXT50": 25,
-        "SENSEX": 20,
-        "BANKEX": 30,
-        "SENSEX50": 25,
-    }
-
     @staticmethod
     def _invalid_price_reason(price_type: str, price: float, trigger_price: float) -> str | None:
         """Why this price type cannot be sent, or None when it is usable.
@@ -990,9 +975,9 @@ class NodeExecutor:
         """Lot size for an underlying, from the master contract.
 
         Fails closed. A lookup error means the lot size is *unknown*, and
-        guessing it sizes a real order wrongly - the fallback table is used only
+        guessing it sizes a real order wrongly - the exchange circular's dated lot is used only
         when the master contract is genuinely unseeded for this exchange, and
-        only for an underlying whose lot size we ship.
+        only for an underlying that table covers.
 
         Raises:
             LotSizeUnavailable: the lot size cannot be established.
@@ -1064,14 +1049,18 @@ class NodeExecutor:
                 f"{underlying} has no contract on {fo_exchange} in the master contract. "
                 "Check the symbol, or re-download the master contract."
             )
-        fallback = self._FALLBACK_LOT_SIZES.get(underlying)
-        if fallback is None:
+        # An unseeded database only: the dated, circular-cited table (never a second copy of it here).
+        try:
+            from trade_integrations.stock_simulator.lot_sizes import lot_size
+
+            fallback = lot_size(underlying)
+        except (ImportError, LookupError) as exc:
             raise self.LotSizeUnavailable(
                 f"The master contract has no {fo_exchange} contracts loaded and no "
-                f"built-in lot size for {underlying}. Download the master contract first."
-            )
+                f"dated lot size is known for {underlying}. Download the master contract first."
+            ) from exc
         self.log(
-            f"Master contract has no {fo_exchange} contracts loaded; using the built-in "
+            f"Master contract has no {fo_exchange} contracts loaded; using the exchange circular "
             f"lot size {fallback} for {underlying}",
             "warning",
         )
