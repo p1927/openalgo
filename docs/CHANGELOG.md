@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: a cancel or modify reply that cannot be read is no longer reported as done
+
+- Arrow, Alpaca, Sahi, Dhan, Dhan sandbox, Nubra and Angel count a cancel only when the reply confirms it. A gateway
+  page or an error body on a 200 now returns an error, so the order is treated as still resting.
+- Nubra and Sahi modify follow the same rule.
+
 ### Strategies: an unexplained holding no longer proves a cancel filled nothing
 
 - **A cancel with no filled quantity and no trade is read as zero only when the

@@ -74,7 +74,11 @@ def test_a_fresh_fernet_salt_passes(audit: ModuleType) -> None:
     assert _finding(audit, "Secrets: FERNET_SALT strength")["Status"] == "PASS"
 
 
-@pytest.mark.parametrize("salt", [secrets.token_hex(16) + "a", "g" * 32, secrets.token_hex(8)])
+# Fixed values: a random one is part of the test's name, and pytest-xdist refuses to run
+# when its workers collect different names.
+@pytest.mark.parametrize(
+    "salt", ["ab" * 16 + "a", "g" * 32, "ab" * 8], ids=["odd length", "not hex", "too short"]
+)
 def test_a_salt_the_app_cannot_decode_fails(audit: ModuleType, salt: str) -> None:
     audit.check_keys(_keys(FERNET_SALT=salt))
 

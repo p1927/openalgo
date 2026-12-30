@@ -86,10 +86,11 @@ def place_order_api(data, auth):  # noqa: ANN001
 def cancel_order(orderid, auth):  # noqa: ANN001
     url = _trade_url(f"/v2/orders/{orderid}")
     status, payload = alpaca_request("DELETE", url, auth)
-    if status in (200, 204):
+    # Alpaca acks a cancel with 204 and no content; a 200 carrying a body is something else.
+    if status in (200, 204) and not payload:
         return {"status": "success", "orderid": orderid}, 200
-    message = payload.get("message", "Failed to cancel order") if isinstance(payload, dict) else "Failed"
-    return {"status": "error", "message": message}, status or 500
+    message = (payload.get("message") if isinstance(payload, dict) else None) or "Failed to cancel order"
+    return {"status": "error", "message": message}, status if status >= 300 else 500
 
 
 def close_position(symbol, auth):  # noqa: ANN001

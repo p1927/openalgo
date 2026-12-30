@@ -357,3 +357,105 @@ def test_a_flips_outgoing_side_counts_as_held(stuck, monkeypatch):
     assert not _resolve(stuck, outcome="cancelled", filled_qty=75, average_price=90.0)["ok"]
     assert _resolve(stuck, outcome="cancelled", filled_qty=0) == {"ok": True, "status": "cancelled"}
     assert _leg(stuck)["superseded"]["qty"] == 75
+
+
+def _other_short(product):
+    """A second running strategy short 75 of the same contract, its exit (a buy) stuck as BRK-10."""
+    created, error = store.create_strategy(
+        USER,
+        {
+            "name": "Lost reply other",
+            "underlying": "NIFTY",
+            "underlying_exchange": "NSE_INDEX",
+            "universe_tab": "weekly_monthly",
+            "legs": [{"id": 1, "segment": "options", "position": "S", "lots": 1}],
+        },
+    )
+    assert error is None, error
+    run = store.create_run(created["id"], "sandbox", "zerodha")
+    order = {"symbol": SYMBOL, "exchange": "NFO", "qty": 75, "product": product}
+    entry_id = store.record_order(
+        run.id, leg_id=1, kind="entry", order={**order, "action": "SELL", "status": "complete"}
+    ).id
+    exit_id = store.record_order(
+        run.id,
+        leg_id=1,
+        kind="exit",
+        order={**order, "action": "BUY", "status": "open", "broker_order_id": "BRK-10"},
+    ).id
+    run_id = run.id
+    assert store.set_strategy_status(created["id"], "running", run_id)
+    state.init_run_state(
+        run_id,
+        created["id"],
+        [{"leg_id": 1, "position": "S", "symbol": SYMBOL, "exchange": "NFO", "quantity": 75}],
+    )
+    with state.run_state(run_id) as live:
+        live["legs"]["1"].update(
+            entry_status="complete",
+            status="open",
+            qty=75,
+            entry_price=100.0,
+            entry_order_id=entry_id,
+            exit_order_id=exit_id,
+        )
+    return SimpleNamespace(sid=created["id"], run_id=run_id, order_id=exit_id)
+
+
+def _cancelled(orderid, **over):
+    order = _entry(orderid, status="cancelled", action="BUY", **over)
+    if "filled_quantity" not in over:
+        del order["filled_quantity"]
+    return order
+
+
+def test_two_part_filled_stuck_cancels_on_one_contract_do_not_block_each_other(stuck, monkeypatch):
+    other = _other_short("NRML")
+    # Each exit bought back 25 of 75, so the broker is short 100 and the runs still claim 150.
+    _books(monkeypatch, net=-100, orders=[_cancelled("BRK-9"), _cancelled("BRK-10")])
+
+    # The most this pair can explain is 50 of this order: 75 filled would drop a held stop.
+    assert (
+        "outside"
+        in _resolve(stuck, outcome="cancelled", filled_qty=75, average_price=90.0)["error"]
+    )
+    assert _resolve(stuck, outcome="cancelled", filled_qty=25, average_price=90.0)["ok"]
+    assert _leg(stuck)["qty"] == 50
+    # The last one is held to the whole book again: 0 would exit 125 of 100 held.
+    assert not _resolve(other, outcome="cancelled", filled_qty=0)["ok"]
+    assert _resolve(other, outcome="cancelled", filled_qty=25, average_price=90.0)["ok"]
+    assert _leg(other)["qty"] == 50
+
+
+@pytest.mark.parametrize(
+    "sibling",
+    [
+        None,  # still working at the broker: it can still fill, so its 75 stays claimed
+        _cancelled("BRK-10", filled_quantity=0),  # stated: folds by itself, nothing unknown
+    ],
+)
+def test_only_a_sibling_cancel_with_no_stated_fill_loosens_the_check(stuck, monkeypatch, sibling):
+    _other_short("NRML")
+    sibling = sibling or _entry("BRK-10", status="open", action="BUY")
+    _books(monkeypatch, net=-100, orders=[_cancelled("BRK-9"), sibling])
+
+    result = _resolve(stuck, outcome="cancelled", filled_qty=25, average_price=90.0)
+
+    assert not result["ok"] and "position book shows -100" in result["error"]
+
+
+def test_a_stuck_sibling_never_lets_the_exits_exceed_what_is_held(stuck, monkeypatch):
+    _other_short("NRML")
+    # Only 25 held: the 75 - 25 = 50 this run would go on to exit is more than that.
+    _books(monkeypatch, net=-25, orders=[_cancelled("BRK-9"), _cancelled("BRK-10")])
+
+    result = _resolve(stuck, outcome="cancelled", filled_qty=25, average_price=90.0)
+
+    assert not result["ok"] and "position book shows -25" in result["error"]
+
+
+def test_another_products_holding_is_not_counted(stuck, monkeypatch):
+    _other_short("MIS")
+    _books(monkeypatch, net=-75)  # the NRML book: this run's 75 only
+
+    assert _resolve(stuck, outcome="cancelled", filled_qty=0) == {"ok": True, "status": "cancelled"}
