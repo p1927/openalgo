@@ -448,6 +448,7 @@ export function PlaceOrderDialog({
   // Use data from centralized hook
   const mergedData = {
     ltp: liveData.ltp,
+    stale: liveData.stale,
     close: liveData.close,
     change: liveData.change,
     change_percent: liveData.changePercent,
@@ -824,6 +825,7 @@ export function PlaceOrderDialog({
               symbol={symbol}
               exchange={exchange_}
               ltp={mergedData.ltp}
+              stale={mergedData.stale}
               prevClose={mergedData.close}
               change={displayChange}
               changePercent={displayChangePercent}
