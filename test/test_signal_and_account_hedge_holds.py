@@ -4,6 +4,7 @@ A signal exit never sells a long that covers a held short, a signal short entry 
 to be shown filled, and neither ever holds a buy-back or a whole-run stop.
 """
 
+from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
@@ -35,6 +36,30 @@ class Broker:
         self.readable = True
         self.others = []  # positions of other runs and agents
         self.reads = 0
+        self.hand_trades = []  # fills no strategy placed
+        self.trades_readable = True
+        self.unlisted = set()  # orders the trade book does not show yet
+        self.clock = 0
+
+    def at(self):
+        self.clock += 1
+        return f"10:{self.clock // 60:02d}:{self.clock % 60:02d}"
+
+    def trade(self, symbol, action, quantity=65, product="NRML"):
+        self.hand_trades.append(
+            {"orderid": f"M{self.clock}", "symbol": symbol, "exchange": "NFO", "action": action,
+             "product": product, "quantity": quantity, "timestamp": self.at()}
+        )  # fmt: skip
+
+    def tradebook(self, mode, api_key, binding=None):
+        if not self.trades_readable:
+            return False, {"message": "down"}
+        mine = [
+            {**o, "quantity": o["filled_quantity"]}
+            for i, o in self.orders.items()
+            if o["filled_quantity"] and i not in self.unlisted
+        ]
+        return True, {"data": mine + self.hand_trades}
 
     def dispatch(self, **kwargs):
         order = kwargs["order"]
@@ -64,6 +89,7 @@ class Broker:
             order_status=status,
             filled_quantity=order["quantity"] if quantity is None else quantity,
             average_price=50.0,
+            timestamp=self.at(),
         )
 
     def push(self):
@@ -115,6 +141,7 @@ def broker(monkeypatch, module_sleep):
     monkeypatch.setattr(order_dispatch, "dispatch_order", fake.dispatch)
     monkeypatch.setattr(order_dispatch, "fetch_order_status", fake.status)
     monkeypatch.setattr(order_dispatch, "fetch_positions", fake.positions)
+    monkeypatch.setattr(order_dispatch, "fetch_tradebook", fake.tradebook)
     monkeypatch.setattr(order_dispatch, "cancel_order", lambda **kw: order_dispatch.DispatchResult(ok=False))
     monkeypatch.setattr(symbol_resolver, "contract_exists", lambda *a: True)
     monkeypatch.setattr(symbol_resolver, "resolve_quantity", lambda qty, *a: (int(qty), 1, None))
@@ -336,6 +363,7 @@ def test_an_exit_after_a_hand_close_sends_nothing(broker, side):
     run_id = _run_id(sid)
     strategy = store.strategy_to_dict(store.get_strategy(sid, USER))
     broker.others = [_other(symbol, -65 if side == "long" else 65)]  # the hand close
+    broker.trade(symbol, "SELL" if side == "long" else "BUY")
 
     [out] = engine._exit_legs(run_id, strategy, [leg_id], "exit_sl", "sandbox", "k", USER)
 
@@ -344,6 +372,50 @@ def test_an_exit_after_a_hand_close_sends_nothing(broker, side):
     assert state.get_run_state(run_id)["legs"][str(leg_id)]["status"] == "open"
 
     engine.stop_run(run_id, USER)  # a stop someone asked for ends the leg with no order
+
+    assert broker.sent == []
+    assert store.get_run(run_id).stopped_at is not None
+
+
+@pytest.mark.parametrize(
+    "case", ["closed_before_the_entry", "trade_book_lags", "trade_book_unreadable"]
+)
+def test_a_stop_on_a_lagging_book_keeps_the_held_leg(broker, case):
+    """Closed and re-entered the same day, the book lists zero until it shows the new fill."""
+    broker.fill_at_once = True
+    broker.trade(LONG, "BUY")
+    broker.trade(LONG, "SELL")
+    sid = _long_only(broker)
+    run_id = _run_id(sid)
+    if case == "trade_book_lags":
+        broker.unlisted = set(broker.orders)
+    broker.trades_readable = case != "trade_book_unreadable"
+    broker.others = [_other(LONG, -65)]  # the book still shows the earlier round trip only
+
+    engine.stop_run(run_id, USER)
+
+    assert broker.sent == []
+    assert store.get_run(run_id).stopped_at is None
+    assert state.get_run_state(run_id)["legs"]["1"]["status"] == "open"
+
+    broker.others = []  # the book catches up
+    engine.stop_run(run_id, USER)
+
+    assert broker.sent == [("SELL", LONG)]
+
+
+def test_a_carried_leg_closed_by_hand_is_ended_without_its_entry_trade(broker):
+    sid = _long_only(broker)
+    run_id = _run_id(sid)
+    entry_id = state.get_run_state(run_id)["legs"]["1"]["entry_order_id"]
+    store.db_session.query(store.SmStrategyOrder).filter_by(id=entry_id).update(
+        {"placed_at": store.utcnow() - timedelta(days=3)}
+    )
+    store.db_session.commit()
+    broker.unlisted = set(broker.orders)  # an earlier day's fill is not in today's trade book
+    broker.others = [_other(LONG, -65)]
+
+    engine.stop_run(run_id, USER)
 
     assert broker.sent == []
     assert store.get_run(run_id).stopped_at is not None
