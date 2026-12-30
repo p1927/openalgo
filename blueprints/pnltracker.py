@@ -256,7 +256,7 @@ def get_pnl_data():
 
         current_positions = {}
         try:
-            success, positions_response, _ = get_positionbook(api_key=api_key)
+            success, positions_response, status_code = get_positionbook(api_key=api_key)
 
             if success and "data" in positions_response:
                 positions_data = positions_response.get("data", [])
@@ -286,7 +286,9 @@ def get_pnl_data():
                     }
                     logger.info(f"Position {key}: qty={qty}, avg={avg_price}, ltp={ltp}, pnl={pnl}")
             else:
+                # Fork (Trade D763): a P&L without the open positions reads as flat.
                 logger.warning(f"Could not fetch positions: {positions_response}")
+                return jsonify(positions_response), status_code
         except Exception as e:
             logger.warning(f"Error fetching positions: {e}")
             # Continue without positions data

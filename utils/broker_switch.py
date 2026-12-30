@@ -111,7 +111,7 @@ def refusal_for_login(broker, username, account=None):
         except Exception:
             logger.exception("Could not read the broker account logged in to last")
             return "OpenAlgo could not check which broker account you used last. Try again."
-        if before and before != str(account).strip():
+        if before and before.casefold() != str(account).strip().casefold():
             refusal = switch_refusal(broker, username, to="account")
             if refusal:
                 return refusal
