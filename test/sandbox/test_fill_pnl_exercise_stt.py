@@ -1,6 +1,8 @@
 """A fill and an expiry settlement leave funds, positions and charges as a contract note would."""
 
+from datetime import datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -30,6 +32,9 @@ def clean(monkeypatch):
             model.query.filter_by(user_id=USER).delete()
         db_session.commit()
 
+    # A fill asks the real clock whether the market is shut, once any earlier test has made the calendar
+    # tables: these figures must not depend on the hour they run at.
+    monkeypatch.setattr(ee.session_boundary, "market_closed", lambda *args: False)
     wipe()
     FundManager(USER).initialize_funds()
     yield
@@ -51,6 +56,8 @@ def _fill(number, action, quantity, price):
         filled_quantity=0,
         pending_quantity=quantity,
         margin_blocked=Decimal("0"),
+        # As OrderManager stamps it: the column's default is UTC, which reads hours early and so lapsed.
+        order_timestamp=datetime.now(ZoneInfo("Asia/Kolkata")),
     )
     db_session.add(order)
     db_session.commit()
