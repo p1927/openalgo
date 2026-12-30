@@ -6,7 +6,10 @@ import os
 
 from broker.deltaexchange.api.baseurl import BASE_URL, get_auth_headers
 from broker.deltaexchange.api.rate_limiter import PRIVATE, DeltaRateLimitError, consume
-from broker.deltaexchange.mapping.margin_data import parse_margin_response, transform_margin_positions
+from broker.deltaexchange.mapping.margin_data import (
+    parse_margin_response,
+    transform_margin_positions,
+)
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 
@@ -29,7 +32,7 @@ def get_margin_mode(auth: str) -> str:
     positions combined, whereas in isolated mode each position has a
     separate margin allocation.
     """
-    api_key    = auth
+    api_key = auth
     api_secret = os.getenv("BROKER_API_SECRET", "")
     if not api_key or not api_secret:
         return "unknown"
@@ -106,7 +109,8 @@ def calculate_margin_api(positions, auth):
 
     transformed = transform_margin_positions(positions)
 
-    if not transformed:
+    # a leg that could not be mapped is not left out: the rest is not the basket's margin
+    if not transformed or len(transformed) != len(positions):
         return MockResponse(400), {
             "status": "error",
             "message": "No valid positions to calculate margin — check symbols are in master contract DB",
@@ -184,7 +188,7 @@ def calculate_margin_api(positions, auth):
             failed.append(str(product_id))
 
     if ok_count == 0:
-        msg = f"Margin calculation failed for all positions."
+        msg = "Margin calculation failed for all positions."
         if failed:
             msg += f" Failed product_ids: {', '.join(failed)}"
         return MockResponse(500), {"status": "error", "message": msg}
