@@ -1372,3 +1372,30 @@ def test_synchronous_signal_risk_exit_fill_does_not_end_the_session_run(api_key)
 def _longs_fill_at_once(monkeypatch):
     """The fake broker fills the longs; the gate itself is tested in test_multileg_hedge_guard.py."""
     monkeypatch.setattr("services.strategy_module.engine._longs_filled", lambda *args: True)
+
+
+def test_no_entry_is_sent_once_a_stop_is_requested_during_the_start(api_key):
+    # Trade 2026-12-30: the shorts still went out after Stop, while the start was running.
+    legs = [dict(_config()["legs"][0], id=i, position=p) for i, p in ((1, "B"), (2, "S"), (3, "S"))]
+    sid = _make(_config(legs=legs))
+    sent = []
+
+    def dispatch(**kw):
+        sent.append(kw["order"]["action"])
+        if len(sent) == 1:
+            engine.stop_run(store.get_strategy(sid, USER).current_run_id, USER)
+        return DispatchResult(ok=True, broker_order_id=f"SB-{len(sent)}", response={})
+
+    with (
+        patch.object(engine.order_dispatch, "cancel_order", return_value=DispatchResult(ok=True)),
+        patch.object(
+            engine.order_dispatch,
+            "fetch_order_status",
+            return_value=SimpleNamespace(ok=False, order=None, error="not read"),
+        ),
+    ):
+        result = _start(sid, dispatch=dispatch, resolved=[_resolved(), _resolved(), _resolved()])
+
+    assert sent == ["BUY"]
+    assert [leg["ok"] for leg in result.legs] == [True, False, False]
+    assert all("stop was requested" in leg["error"] for leg in result.legs[1:])

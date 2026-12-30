@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: no new entry after Stop
+
+- **A stop or kill switch during a start now stops the remaining entries.** Legs
+  not yet sent are recorded as not sent.
+
 ### Sandbox: a strategy run ends the legs expiry settled
 
 - **A Sandbox strategy run no longer stays open on a contract that expired**:

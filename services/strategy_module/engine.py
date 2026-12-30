@@ -435,6 +435,18 @@ def start_run(
             placement_progress=placement_progress,
         )
 
+        # A stop that landed while entries were going out left unsent legs retired above;
+        # finish it now if nothing is held, rather than calling the start an error.
+        if _stop_requested(run_id):
+            reconcile_pending_stop(run_id)
+            if not any(leg["ok"] or leg.get("unknown") for leg in placed):
+                return StartResult(
+                    ok=False,
+                    run_id=run_id,
+                    error="Stopped before any entry order was accepted",
+                    legs=placed,
+                )
+
         # Every leg rejected means there is no position and nothing to manage.
         # Leaving the run open would show a running strategy holding nothing.
         if not any(leg["ok"] or leg.get("unknown") for leg in placed):
@@ -776,32 +788,39 @@ def _place_entries(
     hedged: bool | None = None
 
     for leg in ordered:
-        if leg["position"] != "B" and leg["exchange"] in DERIVATIVE_EXCHANGES:
-            if hedged is None:
-                hedged = _longs_filled(ordered, outcomes, mode, api_key, binding)
-            if not hedged:
-                # A short without its long is a naked short (Trade D714).
-                reason = "a long leg of this run is not confirmed filled"
-                state.reject_entry_intent(run_id, leg["leg_id"], leg.get("position_ref"))
-                _emit(
-                    strategy["id"],
-                    user_id,
-                    "leg_entry_rejected",
-                    f"Short entry on leg {leg['leg_id']} {leg['symbol']} not sent: {reason}",
-                    run_id=run_id,
-                    leg_id=leg["leg_id"],
-                    severity="critical",
-                )
-                outcomes.append(
-                    {
-                        "leg_id": leg["leg_id"],
-                        "ok": False,
-                        "symbol": leg["symbol"],
-                        "broker_order_id": None,
-                        "error": f"Not sent: {reason}",
-                    }
-                )
-                continue
+        short = leg["position"] != "B" and leg["exchange"] in DERIVATIVE_EXCHANGES
+        if short and hedged is None and not _stop_requested(run_id):
+            hedged = _longs_filled(ordered, outcomes, mode, api_key, binding)
+        reason = None
+        # Read after the hedge wait: a stop or kill switch can land during it, or during an
+        # earlier leg's broker call, and no new entry goes out once one is recorded.
+        if _stop_requested(run_id):
+            reason = "a stop was requested for this run"
+        elif short and not hedged:
+            # A short without its long is a naked short (Trade D714).
+            reason = "a long leg of this run is not confirmed filled"
+        if reason:
+            state.reject_entry_intent(run_id, leg["leg_id"], leg.get("position_ref"))
+            _emit(
+                strategy["id"],
+                user_id,
+                "leg_entry_rejected",
+                f"{'Short entry' if short else 'Entry'} on leg {leg['leg_id']} {leg['symbol']} "
+                f"not sent: {reason}",
+                run_id=run_id,
+                leg_id=leg["leg_id"],
+                severity="critical",
+            )
+            outcomes.append(
+                {
+                    "leg_id": leg["leg_id"],
+                    "ok": False,
+                    "symbol": leg["symbol"],
+                    "broker_order_id": None,
+                    "error": f"Not sent: {reason}",
+                }
+            )
+            continue
         if leg.get("expiry_fallback"):
             # Said out loud, on the run, before the order goes out. The
             # resolver computes this and the engine used to drop it, so a
@@ -954,6 +973,12 @@ def _place_entries(
         )
 
     return outcomes
+
+
+def _stop_requested(run_id: int) -> bool:
+    """Whether this run is stopping, or has already ended and dropped its state."""
+    run = state.get_run_state(run_id)
+    return run is None or bool(run.get("stopping"))
 
 
 def _longs_filled(
