@@ -333,3 +333,12 @@ describe('Action Center, part placed', () => {
     expect(screen.getByText(/SELL NIFTY24500CE: not placed \(margin short\)/)).toBeInTheDocument()
   })
 })
+
+describe('Action Center, an approval that was not sent', () => {
+  it('says on the row that a blocked order was not placed', async () => {
+    respondWith([{ id: 1, symbol: 'SBIN', status: 'approved', broker_status: 'blocked' }])
+    render(<ActionCenterPage />)
+
+    expect(await screen.findByText('Not placed')).toBeInTheDocument()
+  })
+})

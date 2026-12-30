@@ -132,6 +132,11 @@ function sendProblem(order: PendingOrder): { badge: string; title: string } | nu
   if (order.broker_status === 'no_orders') {
     return { badge: 'Not placed', title: 'Nothing of this order was placed' }
   }
+  // Fork (Trade): refused at send time (kill switch or halt, an exit that no longer reduces, a
+  // Sandbox/Live change), so nothing reached the broker.
+  if (order.broker_status === 'blocked') {
+    return { badge: 'Not placed', title: 'This order was not sent' }
+  }
   if (order.broker_status === 'rejected') {
     return { badge: 'Check order book', title: 'This order was not confirmed as placed' }
   }

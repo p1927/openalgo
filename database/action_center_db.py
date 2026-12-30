@@ -2,7 +2,7 @@
 
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytz
 from sqlalchemy import (
@@ -433,6 +433,42 @@ def return_approved_order_to_pending(order_id, broker_status=None):
         logger.exception(f"Error putting order {order_id} back in the pending list: {e}")
         db_session.rollback()
         return False
+
+
+def return_unsent_approvals_to_pending(max_age_days=7):
+    """Fork (Trade): at startup, give back the approvals a restart cut off before the send.
+
+    The claim writes ``submitting`` before anything reaches the broker, so an approved row
+    with no broker status was never sent. Nothing sends it later, so it goes back to the
+    pending list for the operator to approve or reject. Only recent approvals: a row from
+    before the claim existed could have no status and still have been sent.
+
+    Returns:
+        int: How many rows are pending again.
+    """
+    try:
+        since = datetime.utcnow() - timedelta(days=max_age_days)
+        ids = [
+            row.id
+            for row in PendingOrder.query.filter(
+                PendingOrder.status == "approved",
+                PendingOrder.broker_status.is_(None),
+                PendingOrder.approved_at >= since,
+            ).all()
+        ]
+        returned = sum(1 for order_id in ids if return_approved_order_to_pending(order_id))
+        if returned:
+            logger.warning(
+                f"{returned} approved order(s) were never sent (restart before the send) "
+                "and are pending again in the Action Center"
+            )
+        return returned
+    except Exception as e:
+        logger.exception(f"Error returning unsent approvals to pending: {e}")
+        db_session.rollback()
+        return 0
+    finally:
+        db_session.remove()
 
 
 def delete_pending_order(order_id, user_id):
