@@ -2,6 +2,7 @@ import { Check, ChevronDown } from 'lucide-react'
 import type * as PlotlyTypes from 'plotly.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type OIDataResponse, oiTrackerApi } from '@/api/oi-tracker'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   TOOL_COMBOBOX,
   TOOL_COMBOBOX_VALUE,
@@ -11,6 +12,7 @@ import {
   ToolControlBand,
 } from '@/components/options-a/ToolControls'
 import { ToolFigure, ToolFigureStrip } from '@/components/options-a/ToolFigures'
+import { Notice } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Command,
@@ -414,6 +416,8 @@ export default function OITracker() {
         }
       />
 
+      <DataWarnings warnings={oiData?.warnings} />
+
       {/* Figures */}
       {oiData && oiData.status === 'success' && (
         <ToolFigureStrip>
@@ -425,9 +429,24 @@ export default function OITracker() {
           <ToolFigure joined label="PCR (OI)" value={formatRatio(oiData.pcr_oi)} />
           <ToolFigure joined label="PCR (Vol)" value={formatRatio(oiData.pcr_volume)} />
           <ToolFigure joined label="ATM" value={formatStrike(oiData.atm_strike)} />
-          <ToolFigure joined label="Total CE OI" value={compactIndian(oiData.total_ce_oi || 0)} />
-          <ToolFigure joined label="Total PE OI" value={compactIndian(oiData.total_pe_oi || 0)} />
+          <ToolFigure
+            joined
+            label="Total CE OI"
+            value={oiData.total_ce_oi == null ? '—' : compactIndian(oiData.total_ce_oi)}
+          />
+          <ToolFigure
+            joined
+            label="Total PE OI"
+            value={oiData.total_pe_oi == null ? '—' : compactIndian(oiData.total_pe_oi)}
+          />
         </ToolFigureStrip>
+      )}
+
+      {Boolean(oiData?.missing_oi_legs) && (
+        <Notice tone="warning" size="compact">
+          {oiData?.missing_oi_legs} contract(s) have no open interest figure, so their side's total
+          and the PCR are unknown.
+        </Notice>
       )}
 
       {/* Chart: Plotly sets the title in the panel's 40 header, drawn here as a hairline. */}

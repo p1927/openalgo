@@ -6,6 +6,7 @@ import {
   type GammaDensityResponse,
   gammaDensityApi,
 } from '@/api/gamma-density'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   TOOL_COMBOBOX,
   TOOL_COMBOBOX_VALUE,
@@ -215,7 +216,10 @@ export default function GammaDensity() {
       // Density (Γ×OI), normalized to its own peak so it sits on a 0..1 axis
       const rawDensity = chain.map((c) => c[densityKey] || 0)
       const maxDensity = Math.max(...rawDensity, 1e-12)
-      const density = rawDensity.map((d) => d / maxDensity)
+      // A strike with unknown open interest has no point, not a 0 one
+      const density = rawDensity.map((d, i) =>
+        chain[i][densityKey] === null ? null : d / maxDensity
+      )
 
       // Convexity zone — Gaussian centred on spot, width = 1σ expected move
       const sigma = band?.sigma_move && band.sigma_move > 0 ? band.sigma_move : 0
@@ -458,6 +462,8 @@ export default function GammaDensity() {
           Auto: {autoRefresh ? 'ON' : 'OFF'}
         </Button>
       </ToolControlBand>
+
+      <DataWarnings warnings={data?.warnings} />
 
       {/* Figures */}
       {hasData && (

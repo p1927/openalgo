@@ -52,6 +52,7 @@ from database.auth_db import get_auth_token_broker
 from database.symbol import SymToken, db_session
 from database.token_db import get_br_symbol
 from database.token_db_enhanced import fno_search_symbols
+from services.oi_units import known_oi
 from services.option_chain_ext import (
     normalize_expiry_to_ddmmmyy,
     try_extend_master_contract_and_retry,
@@ -388,6 +389,12 @@ def _attach_chain_greeks(
             leg["gamma"] = greeks["gamma"]
             leg["theta"] = greeks["theta"]
             leg["vega"] = greeks["vega"]
+
+
+def chain_warnings(answer: dict[str, Any]) -> dict[str, Any]:
+    """What a chain said about itself (old spot, unpriced strikes), to spread into a figure computed from it."""
+    warnings = answer.get("warnings")
+    return {"warnings": warnings} if warnings else {}
 
 
 def get_option_chain(
@@ -798,7 +805,7 @@ def get_option_chain(
                                         **sim_label,
                                         **({"stale": True} if stale else {}),
                                         "ltp": ltp,
-                                        "oi": int(leg.get(f"{side}_oi") or 0),
+                                        "oi": known_oi(leg.get(f"{side}_oi")),
                                         "open": 0,
                                         "high": 0,
                                         "low": 0,
@@ -923,7 +930,7 @@ def get_option_chain(
                     "low": ce_quote.get("low", 0),
                     "prev_close": ce_quote.get("prev_close", 0),
                     "volume": ce_quote.get("volume"),  # no quote: unknown, not 0
-                    "oi": ce_quote.get("oi", 0),
+                    "oi": known_oi(ce_quote.get("oi")),  # no figure: unknown, not 0
                     "lotsize": item["ce"]["lotsize"],
                     "tick_size": item["ce"]["tick_size"],
                     **({"stale": True} if ce_quote.get("stale") else {}),
@@ -948,7 +955,7 @@ def get_option_chain(
                     "low": pe_quote.get("low", 0),
                     "prev_close": pe_quote.get("prev_close", 0),
                     "volume": pe_quote.get("volume"),
-                    "oi": pe_quote.get("oi", 0),
+                    "oi": known_oi(pe_quote.get("oi")),
                     "lotsize": item["pe"]["lotsize"],
                     "tick_size": item["pe"]["tick_size"],
                     **({"stale": True} if pe_quote.get("stale") else {}),
@@ -996,7 +1003,7 @@ def get_option_chain(
         # above are placeholders, not prices. Said in the response, never `quotes_included` with no warning.
         quotes_missing = bool(with_quotes and symbols_to_fetch and not quotes_map)
         if quotes_missing:
-            warnings.append("quotes unavailable: ltp/bid/ask/oi on this chain are 0 placeholders, not market prices")
+            warnings.append("quotes unavailable: ltp/bid/ask on this chain are 0 placeholders, not market prices, and oi is unknown")
             logger.error("option chain for %s: quotes requested for %d symbols, none returned", base_symbol, len(symbols_to_fetch))
 
         # A quote source that labels its data `simulated` (the stock_simulator broker, for its

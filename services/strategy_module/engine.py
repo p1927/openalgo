@@ -1558,7 +1558,7 @@ def report_blind_stops() -> None:
         blind = [
             leg
             for leg in state.open_legs(snapshot)
-            if leg.get("entry_status") == "complete"
+            if (leg.get("entry_status") == "complete" or leg.get("entry_filled_qty"))
             and feed.is_silent(leg["symbol"], leg["exchange"])
             and is_market_open(leg["exchange"])
         ]
@@ -2260,8 +2260,9 @@ def _cancel_and_reconcile_working_entries(
     mode: str,
     api_key: str,
     binding: order_dispatch.BrokerBinding | None = None,
+    leg_id: Any = None,
 ) -> None:
-    """Cancel each accepted working entry, then fold one broker status fact.
+    """Cancel each accepted working entry (one leg's, with ``leg_id``), then fold one broker status fact.
 
     Cancellation is an accepted intent, never proof that the entry is dead.
     The immediate status read uses the existing orderstatus/orderbook path and
@@ -2275,6 +2276,7 @@ def _cancel_and_reconcile_working_entries(
         for row in store.list_orders(run_id)
         if row.get("kind") == "entry"
         and str(row.get("status") or "pending").strip().lower() in working_statuses
+        and (leg_id is None or str(row.get("leg_id")) == str(leg_id))
     ]
     if not candidates:
         return
@@ -3073,6 +3075,31 @@ def _retry_at_once(run_id: int, keys: list[str]) -> None:
                 run["breaches"][key] = (0, 0.0)
 
 
+def _end_part_filled_entry(
+    run_id: int, strategy_id: int, leg_id: Any, mode: str, api_key: str, user_id: str
+) -> None:
+    """Fork (Trade): a stop or target on a part filled entry cancels what is still working, as Stop does,
+    so what filled can be exited. Without it the exit waits for a fill that may never come."""
+    leg = ((state.get_run_state(run_id) or {}).get("legs") or {}).get(str(leg_id)) or {}
+    if leg.get("status") != "open" or leg.get("entry_status") == "complete":
+        return
+    binding = _binding_for(run_id, mode, api_key, user_id)
+    _cancel_and_reconcile_working_entries(run_id, mode, api_key, binding, leg_id=leg_id)
+    leg = ((state.get_run_state(run_id) or {}).get("legs") or {}).get(str(leg_id)) or {}
+    if leg.get("status") == "open" and leg.get("entry_status") != "complete":
+        _emit(
+            strategy_id,
+            user_id,
+            "leg_exit_rejected",
+            f"Stop or target hit on leg {leg_id} and {leg.get('qty')} {leg.get('symbol')} is still open: "
+            "the rest of its entry could not be cancelled or confirmed, so nothing was exited. It is "
+            "tried again; check the broker session and the order book",
+            run_id=run_id,
+            leg_id=leg_id,
+            severity="critical",
+        )
+
+
 def _process_tick_for_run(run_id: int, symbol: str, exchange: str, ltp: float) -> None:
     run_row = store.get_run(run_id)
     if not run_row or run_row.stopped_at is not None:
@@ -3229,13 +3256,13 @@ def _process_tick_for_run(run_id: int, symbol: str, exchange: str, ltp: float) -
             if run_due:
                 attempted.append(f"run:{stop_reason}")
             event = (
-                    {
-                        "overall_sl": "overall_sl_hit",
-                        "overall_target": "overall_target_hit",
-                        "lock_profit": "lock_profit_triggered",
-                    }[stop_reason],
-                    aggregate.detail,
-                    {"severity": "warn", "payload": breach_payload},
+                {
+                    "overall_sl": "overall_sl_hit",
+                    "overall_target": "overall_target_hit",
+                    "lock_profit": "lock_profit_triggered",
+                }[stop_reason],
+                aggregate.detail,
+                {"severity": "warn", "payload": breach_payload},
             )
             if run_due == "new":
                 events.append(event)
@@ -3279,4 +3306,5 @@ def _process_tick_for_run(run_id: int, symbol: str, exchange: str, ltp: float) -
     _note_actionable_again(strategy["id"], user_id, run_id)
 
     for leg_id, kind in leg_exits:
+        _end_part_filled_entry(run_id, strategy["id"], leg_id, run_mode, api_key, user_id)
         _exit_legs(run_id, strategy, [leg_id], kind, run_mode, api_key, user_id)

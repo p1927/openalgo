@@ -15,6 +15,7 @@ import {
   ViewModeToggle,
   widestChainValue,
 } from '@/components/option-chain'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   TOOL_COMBOBOX,
   TOOL_COMBOBOX_VALUE,
@@ -49,6 +50,7 @@ import { useOptionChainLive } from '@/hooks/useOptionChainLive'
 import { useOptionChainPreferences } from '@/hooks/useOptionChainPreferences'
 import { useReplayDayChanges, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
+import { sideOi } from '@/lib/openInterestLots'
 import { putCallRatio } from '@/lib/putCallRatio'
 import { serverSentence } from '@/lib/serverSentence'
 import { formatRatio } from '@/lib/trading/format'
@@ -78,35 +80,19 @@ function convertExpiryForAPI(expiry: string): string {
   return expiry.replace(/-/g, '').toUpperCase()
 }
 
-function calculatePCR(chain: OptionStrike[]): number | null {
-  let totalCeOi = 0
-  let totalPeOi = 0
-
-  chain.forEach((strike) => {
-    if (strike.ce?.oi) totalCeOi += strike.ce.oi
-    if (strike.pe?.oi) totalPeOi += strike.pe?.oi ?? 0
-  })
-
-  return putCallRatio(totalPeOi, totalCeOi)
+function calculateTotals(chain: OptionStrike[]): {
+  ceOi: number | null
+  peOi: number | null
+} {
+  return {
+    ceOi: sideOi(chain.map((strike) => strike.ce)),
+    peOi: sideOi(chain.map((strike) => strike.pe)),
+  }
 }
 
-function calculateTotals(chain: OptionStrike[]): {
-  ceOi: number
-  peOi: number
-} {
-  let ceOi = 0
-  let peOi = 0
-
-  chain.forEach((strike) => {
-    if (strike.ce) {
-      ceOi += strike.ce.oi ?? 0
-    }
-    if (strike.pe) {
-      peOi += strike.pe.oi ?? 0
-    }
-  })
-
-  return { ceOi, peOi }
+function calculatePCR(chain: OptionStrike[]): number | null {
+  const { ceOi, peOi } = calculateTotals(chain)
+  return ceOi === null || peOi === null ? null : putCallRatio(peOi, ceOi)
 }
 
 /**
@@ -371,7 +357,7 @@ export default function OptionChain() {
 
   const pcr = useMemo(() => (data?.chain ? calculatePCR(data.chain) : null), [data?.chain])
   const totals = useMemo(
-    () => (data?.chain ? calculateTotals(data.chain) : { ceOi: 0, peOi: 0 }),
+    () => (data?.chain ? calculateTotals(data.chain) : { ceOi: null, peOi: null }),
     [data?.chain]
   )
   const { ceMax: maxCeBarValue, peMax: maxPeBarValue } = useMemo(
@@ -625,6 +611,8 @@ export default function OptionChain() {
         </div>
       </ToolControlBand>
 
+      <DataWarnings warnings={data?.warnings} />
+
       {noExpiryFor && noExpiryFor === selectedUnderlying && !selectedExpiry ? (
         <div className="flex flex-col items-center justify-center px-4 py-16 text-center md:py-24">
           <CircleAlert className="text-text-2 size-5" aria-hidden="true" />
@@ -682,8 +670,8 @@ export default function OptionChain() {
                         className="bg-profit h-full transition-[width] duration-500 motion-reduce:transition-none"
                         style={{
                           width:
-                            totals.ceOi + totals.peOi > 0
-                              ? `${(totals.ceOi / (totals.ceOi + totals.peOi)) * 100}%`
+                            (totals.ceOi ?? 0) + (totals.peOi ?? 0) > 0
+                              ? `${((totals.ceOi ?? 0) / ((totals.ceOi ?? 0) + (totals.peOi ?? 0))) * 100}%`
                               : '0%',
                         }}
                       />

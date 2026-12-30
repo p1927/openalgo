@@ -272,6 +272,8 @@ def chart_history():
             "interval": interval,
             "date": latest_date,
             "candles": candles,
+            # candles built over unrecorded minutes (replay): the chart says so
+            "warnings": response.get("warnings") or [],
         }
     ), 200
 

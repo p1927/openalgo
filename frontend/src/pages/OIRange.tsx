@@ -2,6 +2,7 @@ import { Check, ChevronDown, Minus, Plus, RotateCcw } from 'lucide-react'
 import type * as PlotlyTypes from 'plotly.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type OIDataResponse, oiTrackerApi } from '@/api/oi-tracker'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   TOOL_COMBOBOX,
   TOOL_COMBOBOX_VALUE,
@@ -32,7 +33,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
-import { openInterestInLots } from '@/lib/openInterestLots'
+import { openInterestInLots, totalOi } from '@/lib/openInterestLots'
 import Plot from '@/lib/Plot2D'
 import {
   PLOT_MODEBAR,
@@ -338,13 +339,10 @@ export default function OIRange() {
 
   // Range-specific totals and PCR (recomputed over the visible strikes only)
   const rangeStats = useMemo(() => {
-    let ce = 0
-    let pe = 0
-    for (const c of visibleChain) {
-      ce += c.ce_oi || 0
-      pe += c.pe_oi || 0
-    }
-    return { totalCe: ce, totalPe: pe, pcr: putCallRatio(pe, ce) }
+    const ce = totalOi(visibleChain.map((c) => c.ce_oi))
+    const pe = totalOi(visibleChain.map((c) => c.pe_oi))
+    const pcr = ce === null || pe === null ? null : putCallRatio(pe, ce)
+    return { totalCe: ce, totalPe: pe, pcr }
   }, [visibleChain])
 
   // The chart's colours, read from the theme tokens of the look that is on.
@@ -702,6 +700,8 @@ export default function OIRange() {
         </div>
       </div>
 
+      <DataWarnings warnings={oiData?.warnings} />
+
       {/* Figures for the strikes in range */}
       {hasData && (
         <ToolFigureStrip>
@@ -713,8 +713,16 @@ export default function OIRange() {
           <ToolFigure joined label="ATM" value={formatStrike(oiData?.atm_strike)} />
           <ToolFigure joined label="Strikes in range" value={String(visibleChain.length)} />
           <ToolFigure joined label="PCR (range)" value={formatRatio(rangeStats.pcr)} />
-          <ToolFigure joined label="Total CE OI" value={compactIndian(rangeStats.totalCe)} />
-          <ToolFigure joined label="Total PE OI" value={compactIndian(rangeStats.totalPe)} />
+          <ToolFigure
+            joined
+            label="Total CE OI"
+            value={rangeStats.totalCe === null ? '—' : compactIndian(rangeStats.totalCe)}
+          />
+          <ToolFigure
+            joined
+            label="Total PE OI"
+            value={rangeStats.totalPe === null ? '—' : compactIndian(rangeStats.totalPe)}
+          />
         </ToolFigureStrip>
       )}
 

@@ -65,14 +65,14 @@ def test_history_is_returned_as_success_records(broker):
     assert success is True
     assert status == 200
     assert response["status"] == "success"
-    assert response["data"] == [{**CANDLE, "oi": 0}]
+    assert response["data"] == [{**CANDLE, "oi": None}]
 
 
-def test_missing_oi_column_defaults_to_zero(broker):
+def test_missing_oi_column_is_unknown_not_zero(broker):
     success, response, status = broker(pd.DataFrame([CANDLE, CANDLE]))
 
     assert (success, status) == (True, 200)
-    assert [record["oi"] for record in response["data"]] == [0, 0]
+    assert [record["oi"] for record in response["data"]] == [None, None]
 
 
 def test_broker_supplied_oi_is_preserved(broker):

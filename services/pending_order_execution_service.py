@@ -4,10 +4,10 @@ import json
 from typing import Any
 
 from database.action_center_db import (
-    find_sent_twin,
     NO_ACTION,
     SUBMITTING,
     claim_pending_order_for_execution,
+    find_sent_twin,
     get_pending_order_by_id,
     return_approved_order_to_pending,
     update_broker_status,
@@ -18,6 +18,7 @@ from services.pending_order_expiry import refuse_if_barred
 from utils.broker_backpressure import BrokerBusyError, RefusalRecorder
 from utils.logging import get_logger
 from utils.order_outcome import leg_accepted, missed_legs
+from utils.position_read import session_ended_message
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -65,6 +66,25 @@ REFUSED_BACK_TO_PENDING_MESSAGE = (
     "broker's rate limit, and its turn was too far away. It is back in the "
     "pending list, so approve it again in a few seconds."
 )
+
+#: Fork (Trade): nothing was sent because the broker session is dead. The order waits for a login.
+SESSION_DEAD_MESSAGE = (
+    "The order was not sent: your broker session has ended. It is back in the pending list, so "
+    "log in to your broker and approve it again."
+)
+
+
+def _back_to_pending(pending_order_id: int) -> tuple[bool, dict, int] | None:
+    """An approval the dead session stopped before any send: pending again, never used up."""
+    if not return_approved_order_to_pending(pending_order_id, SUBMITTING):
+        return None
+    logger.warning(f"Pending order {pending_order_id} not sent: the broker session has ended")
+    return (
+        False,
+        {"status": "error", "message": SESSION_DEAD_MESSAGE, RETURNED_TO_PENDING: True},
+        403,
+    )
+
 
 #: Order types that send at most one order, so a refusal means nothing was sent.
 _SINGLE_ORDER_TYPES = frozenset({"placeorder", "smartorder", "optionsorder", "placegttorder"})
@@ -118,7 +138,9 @@ def _not_placed(api_type: str, order_data: dict[str, Any], response: dict[str, A
     """Every leg of an approved batch that is not confirmed placed, one clause each."""
     rows = [row for row in response["results"] if isinstance(row, dict)]
     if api_type in ("splitorder", "optionsorder"):  # the rows are slices of one order
-        rows = [{"symbol": response.get("symbol") or order_data.get("symbol"), "split_results": rows}]
+        rows = [
+            {"symbol": response.get("symbol") or order_data.get("symbol"), "split_results": rows}
+        ]
     return missed_legs(rows)
 
 
@@ -251,6 +273,11 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
         auth_obj = Auth.query.filter_by(name=user_id).first()
         broker = auth_obj.broker if auth_obj else None
 
+        if api_key and not (auth_token and broker):  # logged out, revoked or rolled over
+            offered_back = _back_to_pending(pending_order_id)
+            if offered_back is not None:
+                return offered_back
+
         if not api_key or not auth_token or not broker:
             logger.error(
                 f"Cannot execute pending order {pending_order_id}: missing api_key, auth_token, or broker"
@@ -326,6 +353,11 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                             expected=analyze,
                         )
                     if refused:
+                        # A token the broker refuses fails the read of the books: nothing was sent.
+                        if session_ended_message(broker).rstrip(".") in refused:
+                            offered_back = _back_to_pending(pending_order_id)
+                            if offered_back is not None:
+                                return offered_back
                         update_broker_status(pending_order_id, None, "blocked")
                         logger.warning(
                             f"Approved exit not sent: pending_order_id={pending_order_id}: {refused}"
@@ -437,7 +469,9 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                 # A leg whose reply was lost may be at the broker: never "no_orders", never "partial"
                 # (which reads a leg without an order id as not sent).
                 lost = any(result.get("outcome_unknown") for result in leaf_results)
-                order_ids = [order_id for result in leaf_results for order_id in _leg_order_ids(result)]
+                order_ids = [
+                    order_id for result in leaf_results for order_id in _leg_order_ids(result)
+                ]
 
                 if not order_ids:
                     # Every basket leg was refused: what a direct basket order reports as
