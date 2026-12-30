@@ -87,7 +87,8 @@ export function toBar(row: HistorifyCandle): Bar | null {
   const open = Number(row.open)
   const high = Number(row.high)
   const low = Number(row.low)
-  const volume = Number(row.volume)
+  // Number(null) is 0: an unknown volume must stay absent.
+  const volume = row.volume == null ? Number.NaN : Number(row.volume)
 
   return {
     time,

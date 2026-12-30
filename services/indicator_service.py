@@ -644,6 +644,8 @@ def prior_period_ohlc(
             raise ValueError(f"not enough history to determine {period}")
         last_bucket = prior["bucket"].max()
         rows = prior[prior["bucket"] == last_bucket].sort_values("ts")
+        # A partial sum is not the period's volume (D410): any unknown day leaves it unknown.
+        volume = rows["volume"].sum(min_count=len(rows)) if "volume" in rows.columns else None
         return {
             "period": period,
             "date": str(last_bucket),
@@ -651,7 +653,7 @@ def prior_period_ohlc(
             "high": float(rows["high"].max()),
             "low": float(rows["low"].min()),
             "close": float(rows.iloc[-1]["close"]),
-            "volume": float(rows["volume"].sum()) if "volume" in rows.columns else None,
+            "volume": float(volume) if pd.notna(volume) else None,
         }
 
     raise ValueError(

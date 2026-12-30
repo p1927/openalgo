@@ -131,7 +131,9 @@ export default function SipBacktester() {
                   cap: charges.brokerageCap,
                 },
           stt: { rate: charges.stt / 100 },
-          exchange_txn: { rate: charges.exchangeTxn / 100 },
+          ...(charges.exchangeTxn === null
+            ? {}
+            : { exchange_txn: { rate: charges.exchangeTxn / 100 } }),
           stamp_duty: { rate: charges.stampDuty / 100 },
           sebi: { rate: charges.sebiPerCrore / 1_00_00_000 },
         },

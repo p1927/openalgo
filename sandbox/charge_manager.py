@@ -118,26 +118,21 @@ def rates_in_force(segment_key: str, exchange: str, symbol: str) -> Segment:
     day is charged what it cost then (Trade's presets.json rate_history).
 
     Falls back to the schedule in sandbox/charges.py where there is no dated rate:
-    another segment, BSE equity, or a standalone install without trade_integrations.
+    another segment, or a standalone install without trade_integrations.
     """
     segment = SEGMENTS_BY_KEY[segment_key]
     preset_key = _PRESET_KEYS.get(segment_key)
     exchange = (exchange or "").upper()
-    if preset_key is None or (preset_key == "nse_equity" and exchange != "NSE"):
+    if preset_key is None:
         return segment
     try:
-        from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
-        from broker.stock_simulator.api.expiry_reference import expiry_reference_date
+        from broker.stock_simulator.api._trade_path import trade_dated_rates
 
-        ensure_trade_integrations_path()
-        from trade_integrations.dataflows.broker_charges.calculate import dated_rates
-
-        rates = dated_rates(
+        rates = trade_dated_rates(
             preset_key,
             exchange=exchange,
             # The calculator names no contract: price its BSE card as the Sensex.
             symbol=symbol or ("SENSEX" if exchange == "BFO" else ""),
-            as_of=expiry_reference_date(None),
         )
     except Exception:
         logger.warning(
@@ -340,7 +335,10 @@ def get_charge_settings(market=None) -> dict:
                     "sebi": plain(segment.sebi),
                     "gst": plain(segment.gst),
                     "exchange_txn": {
-                        exchange: plain(rate) for exchange, rate in segment.exchange_txn.items()
+                        exchange: plain(
+                            rates_in_force(segment.key, exchange, "").exchange_txn[exchange]
+                        )
+                        for exchange in segment.exchange_txn
                     },
                 },
             }
