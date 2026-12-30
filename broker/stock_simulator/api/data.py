@@ -112,6 +112,8 @@ class BrokerData:
             "mode": quote.get("mode"),
             "replay_date": quote.get("replay_date"),
         }
+        if quote.get("stale"):  # an earlier session's close: nobody to trade with (D671)
+            return {**depth, "stale": True, "totalbuyqty": 0, "totalsellqty": 0, "bids": [], "asks": []}
         rows = self._recorded_book(symbol, exchange, quote.get("sim_ts"))
         sides = {
             side: [
@@ -170,7 +172,10 @@ class BrokerData:
         # option-chain candles aren't exposed by INDmoney's historical
         # endpoint, so options always fall through to the replay catalog
         # even when the broker is otherwise in live mode.
-        is_option = exchange.upper() in {"NFO", "BFO"} or parse_openalgo_option_symbol(symbol)
+        # NFO/BFO hold options and futures; a future has its own bar tape, like an index or equity
+        is_option = parse_openalgo_option_symbol(symbol) or (
+            exchange.upper() in {"NFO", "BFO"} and not symbol.upper().endswith("FUT")
+        )
         live_fetch_failed = False
         if not is_option and self._mode()["mode"] == "live":
             try:
@@ -287,7 +292,7 @@ class BrokerData:
         # and ignored the clock, so a replay at 10:00 drew the finished close of its own day.
         from trade_integrations.stock_simulator.quotes import bar_tick, clip_forming_bars
 
-        frame = catalog.frame(symbol, exchange)
+        frame = catalog.frame(symbol, exchange, through=end)
         if frame.empty:
             return []
         day_frame = frame[(frame["day"] >= start) & (frame["day"] <= end)]
@@ -297,14 +302,14 @@ class BrokerData:
             return []
         daily = (
             day_frame.sort_values("ts_ist")
-            .assign(volume=lambda f: pd.to_numeric(f["volume"], errors="coerce").fillna(0))
+            .assign(volume=lambda f: pd.to_numeric(f["volume"], errors="coerce"))
             .groupby("day", sort=True)
             .agg(
                 open=("open", "first"),
                 high=("high", "max"),
                 low=("low", "min"),
                 close=("close", "last"),
-                volume=("volume", "sum"),
+                volume=("volume", lambda v: v.sum(min_count=len(v))),  # any unknown: unknown (D410)
             )
         )
         return [
@@ -314,7 +319,7 @@ class BrokerData:
                 "high": float(row["high"]),
                 "low": float(row["low"]),
                 "close": float(row["close"]),
-                "volume": int(row["volume"]),
+                "volume": int(row["volume"]) if pd.notna(row["volume"]) else None,
                 "oi": 0,
             }
             for day, row in daily.iterrows()
@@ -331,7 +336,7 @@ class BrokerData:
         until: datetime | None,
         bar_minutes: int,
     ) -> list[dict[str, Any]]:
-        frame = catalog.frame(symbol, exchange)
+        frame = catalog.frame(symbol, exchange, through=end)
         if frame.empty:
             return []
         day_frame = frame[(frame["day"] >= start) & (frame["day"] <= end)].copy()
@@ -360,7 +365,7 @@ class BrokerData:
                     high=("high", "max"),
                     low=("low", "min"),
                     close=("close", "last"),
-                    volume=("volume", "sum"),
+                    volume=("volume", lambda v: v.sum(min_count=len(v))),
                     ts_ist=("bucket", "first"),  # a candle is stamped with its start
                 )
             )
@@ -375,7 +380,7 @@ class BrokerData:
                     "high": float(hit["high"]),
                     "low": float(hit["low"]),
                     "close": float(hit["close"]),
-                    "volume": int(vol) if vol is not None and pd.notna(vol) else 0,
+                    "volume": int(vol) if vol is not None and pd.notna(vol) else None,
                     "oi": 0,
                 }
             )

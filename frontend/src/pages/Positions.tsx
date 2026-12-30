@@ -57,6 +57,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Skeleton } from '@/components/ui/skeleton'
+import { StaleMark } from '@/components/ui/stale-mark'
 import {
   Table,
   TableBody,
@@ -82,6 +83,7 @@ import {
   type PositionRow,
   whyNoTotal,
 } from '@/lib/positionStrategies'
+import { serverMessage } from '@/lib/serverMessage'
 import { cn, makeFormatCurrency, sanitizeCSV } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 import { onModeChange, useThemeStore } from '@/stores/themeStore'
@@ -103,18 +105,6 @@ const nothingRead = (): Omit<PositionBook, 'failed'> => ({
   since: Date.now(),
 })
 const NO_FILTERS: FilterState = { strategy: [], product: [], direction: [], exchange: [] }
-
-/**
- * The server's sentence for a failed close, whatever its status, or the fallback when a broker's web
- * page or an object came in its place. `serverSentence` passes on a 409 or 429 only, and the advice to
- * check the order book before closing again comes with a 5xx.
- */
-function serverMessage(error: unknown, fallback: string): string {
-  const { response } = error as { response?: { data?: { message?: unknown } } }
-  const said = response?.data?.message
-  if (typeof said !== 'string' || said.length > 400 || /<\/?[a-z!]/i.test(said)) return fallback
-  return said.trim() || fallback
-}
 
 /** The mode the server is in, when it refused a close that was meant for the other one. */
 function modeOfRefusal(error: unknown): BookMode | null {
@@ -228,7 +218,11 @@ export default function Positions() {
 
       if (showRefresh) setIsRefreshing(true)
       const asked = ++askedRef.current
-      const response = await tradingApi.getPositions(apiKey).catch(() => null)
+      let failed = 'Failed to fetch positions'
+      const response = await tradingApi.getPositions(apiKey).catch((error: unknown) => {
+        failed = serverMessage(error, failed)
+        return null
+      })
       // An answer that a later request has already overtaken is of an older book, or of the other mode.
       if (asked < shownRef.current) return
       if (response?.status === 'success' && response.data) {
@@ -238,7 +232,7 @@ export default function Positions() {
         setError(null)
         readStrategies(heldIn, response.data)
       } else {
-        setError(response?.message || 'Failed to fetch positions')
+        setError(response?.message || failed)
       }
       setIsLoading(false)
       setIsRefreshing(false)
@@ -676,7 +670,10 @@ export default function Positions() {
                               </TableCell>
                               <TableCell className="text-right font-mono">
                                 {position.ltp !== undefined ? (
-                                  formatCurrency(position.ltp)
+                                  <>
+                                    {formatCurrency(position.ltp)}
+                                    <StaleMark stale={position.stale} />
+                                  </>
                                 ) : (
                                   <Unknown why="The last price is not known" />
                                 )}
@@ -841,7 +838,10 @@ export default function Positions() {
                             label="LTP"
                             value={
                               position.ltp !== undefined ? (
-                                formatCurrency(position.ltp)
+                                <>
+                                  {formatCurrency(position.ltp)}
+                                  <StaleMark stale={position.stale} />
+                                </>
                               ) : (
                                 <Unknown why="The last price is not known" />
                               )

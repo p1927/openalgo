@@ -43,7 +43,8 @@ from typing import Any
 import pytz
 
 from database import strategy_module_db as store
-from services.strategy_module import broker_binding, order_dispatch, session, state
+from services.analyzer_service import run_sandbox_for_run
+from services.strategy_module import broker_binding, order_dispatch, replay_end, session, state
 from services.strategy_module.symbol_resolver import DERIVATIVE_EXCHANGES
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
@@ -298,6 +299,7 @@ def _day_run_locked(strategy: Any) -> tuple[int | None, str | None]:
     # Store calls commit and synchronous order replay removes scoped sessions.
     # Never retain an ORM row beyond the boundary that created it.
     new_run_id = int(run.id)
+    run_sandbox_for_run(mode)
     # State before the link, never after it. Once the strategy row names this
     # run, any reader may act on it, and a run id with no state behind it
     # answers "No active run" to the signal that reads it.
@@ -428,6 +430,9 @@ def handle_signal(
     run_id, error = _day_run(strategy)
     if error or not run_id:
         return SignalResult(ok=False, leg_id=resolved_leg_id, error=error or "No run")
+
+    # Fork: a leg whose replay is over is not held, so this signal opens or finds nothing.
+    replay_end.end_gone_legs(run_id)
 
     if action in _IS_ENTRY:
         run_row = store.get_run(run_id)
@@ -929,6 +934,7 @@ def _place(
                 status="rejected",
                 reject_reason="Live position exit claim changed before dispatch",
             )
+            engine.forget_sent_exit(run_id, leg["leg_id"], leg["symbol"], position)
             return _Placement(
                 ok=False,
                 error="The live position changed before its exit could be placed",
@@ -942,6 +948,7 @@ def _place(
                 status="rejected",
                 reject_reason="Outgoing position exit claim changed before dispatch",
             )
+            engine.forget_sent_exit(run_id, leg["leg_id"], leg["symbol"], position)
             return _Placement(
                 ok=False,
                 error="The outgoing position changed before its exit could be placed",
@@ -966,6 +973,8 @@ def _place(
         )
 
     result = order_dispatch.dispatch_order(mode=mode, api_key=api_key, order=order, binding=binding)
+    if exiting and not result.ok and result.unknown is not True:
+        engine.forget_sent_exit(run_id, leg["leg_id"], leg["symbol"], position)
 
     if row_id is not None:
         from services.strategy_module.engine import _record_acknowledgement
@@ -983,15 +992,21 @@ def _place(
         )
         reconcile_rejected_entry_stop = not result.ok
 
+    lost = result.unknown is True
+    what = f"Signal {action} {leg.get('quantity') or leg.get('qty')} {leg['symbol']}"
     store.record_event(
         strategy_id,
         user_id,
-        "leg_exit_placed" if exiting else "leg_entry_placed",
-        f"Signal {action} {leg.get('quantity') or leg.get('qty')} {leg['symbol']}"
-        + ("" if result.ok else f" rejected: {result.error}"),
+        # A lost reply is not a rejection: the order may be live, and saying so reaches the owner.
+        ("leg_exit_rejected" if exiting else "leg_entry_rejected")
+        if lost
+        else ("leg_exit_placed" if exiting else "leg_entry_placed"),
+        f"Reply lost on {what}: it may be at the broker. Check the order book; nothing is re-sent."
+        if lost
+        else what + ("" if result.ok else f" rejected: {result.error}"),
         run_id=run_id,
         leg_id=leg["leg_id"],
-        severity="info" if result.ok else "warn",
+        severity="info" if result.ok else "critical" if lost else "warn",
     )
 
     if row_id is not None and result.ok:

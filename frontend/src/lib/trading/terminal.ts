@@ -437,6 +437,8 @@ export interface SymbolView {
    * refuses it by name rather than trusting that alias to hold.
    */
   synthetic?: boolean
+  /** The contracts an expression chart is priced from. */
+  legs?: Array<{ symbol: string; exchange: string }>
   productOptions: string[]
   product: string
 }
@@ -1290,6 +1292,7 @@ export class TradingTerminal {
   /** The bar the OHLC readout is currently showing; replayed into the export. */
   private legendBar: Bar | null = null
   private legendTime: number | null = null
+  private priceStale = false
   /**
    * Canvas primitives that are interaction affordances rather than chart
    * content. They are detached for the duration of a screenshot and re-attached
@@ -2083,7 +2086,7 @@ export class TradingTerminal {
     const point = volumePoint(
       bar,
       this.rawBars.at(-2)?.close,
-      bar.volume ?? 0,
+      bar.volume ?? NaN, // unknown is a gap, not 0 (D410)
       this.volumeCandleStyle(),
       settings['volume.colorByDirection'] === true
     )
@@ -2131,7 +2134,7 @@ export class TradingTerminal {
       volumePoint(
         bar,
         prices[index - 1]?.close,
-        byTime?.get(bar.time) ?? bar.volume ?? 0,
+        byTime?.get(bar.time) ?? bar.volume ?? NaN,
         style,
         settings['volume.colorByDirection'] === true
       )
@@ -2188,6 +2191,13 @@ export class TradingTerminal {
       if (bars[i].time === bar.time) return i > 0 ? bars[i - 1].close : null
     }
     return null
+  }
+
+  /** Whether this symbol's latest price is an old one; the library's own feed drops the flag. */
+  setPriceStale(stale: boolean): void {
+    if (stale === this.priceStale) return
+    this.priceStale = stale
+    this.setLegend(this.legendBar)
   }
 
   private setLegend(bar: Bar | null) {
@@ -2271,6 +2281,9 @@ export class TradingTerminal {
       volumeHidden: !this.volumeOn,
       openInterest: this.chart?.statusLineOptions().openInterest,
       hasOpenInterest: this.chart?.hasOpenInterest,
+      // Today's flag says nothing about a replayed bar.
+      stale:
+        this.priceStale && !this.replayOwnsDisplay() && bar?.time === this.shownBars.at(-1)?.time,
     })
     if (isProfileKind(this.ctype)) {
       runs.splice(2, 0, { text: CHART_TYPES[this.ctype].label, tone: 'meta' })
@@ -7281,6 +7294,7 @@ export class TradingTerminal {
       freezeQty: 1,
       quoteOnly: true,
       synthetic: true,
+      legs: expr.symbols.map((leg) => resolveLeg(leg, this.exprLegExchange)),
       hasOpenInterest: false,
       productOptions: [],
       product: '',
@@ -7291,6 +7305,8 @@ export class TradingTerminal {
     this.noMoreHistory = false // the feed pages every leg
     this.expr = expr
     this.unreported(opts, () => this.buildChart())
+    // Or the pane keeps naming, and flagging, the instrument it showed before.
+    this.cb.onSymbolLoaded(this.sym)
     this.connectExpressionLive(expr)
     return true
   }
@@ -7611,6 +7627,12 @@ export class TradingTerminal {
   retryLoad(): void {
     if (this.destroyed || !this.lastPick) return
     void this.loadSymbol(this.lastPick)
+  }
+
+  /** A replay moved back: the bars held and cached are now partly in the future. Drop and load again. */
+  async reloadAfterRewind(): Promise<void> {
+    await this.cachedBars?.clear()
+    if (!this.destroyed) this.reloadCurrent()
   }
 
   private reloadCurrent() {

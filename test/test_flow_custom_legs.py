@@ -538,9 +538,13 @@ def leg_contracts_client(monkeypatch, frozen_flow_clock):
     import utils.session as us
 
     monkeypatch.setattr(us, "check_session_validity", lambda f: f)
-    for module in list(sys.modules):
-        if module == "blueprints.flow":
-            del sys.modules[module]
+    # The re-import picks up the open decorator. Both places that hold the module are put back
+    # afterwards, or later files get routes with no login check on them.
+    import blueprints
+
+    monkeypatch.setitem(sys.modules, "blueprints.flow", None)
+    del sys.modules["blueprints.flow"]
+    monkeypatch.setattr(blueprints, "flow", None, raising=False)
 
     from flask import Flask
 

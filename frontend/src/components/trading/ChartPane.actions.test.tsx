@@ -50,6 +50,7 @@ vi.mock('@/lib/trading/terminal', () => ({
     })
     destroy = vi.fn()
     setTimeSource = vi.fn()
+    setPriceStale = vi.fn()
     setArmed = vi.fn()
     setWorkspaceTransitionLocked = vi.fn()
     setLinkGroup = vi.fn()

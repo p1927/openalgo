@@ -26,6 +26,14 @@ PREAMBLE = """
 import eventlet
 eventlet.monkey_patch()
 
+# This process gets the suite's own isolation (databases of its own, no .env, no
+# network): the operator's broker would put it in the wrong mode, and the
+# parent's database holds whatever earlier tests left.
+import sys
+
+sys.path.insert(0, "test")
+import conftest  # noqa: F401
+
 import time
 
 import psutil
@@ -33,12 +41,13 @@ import psutil
 import extensions
 import services.scalping_risk_monitor_service as mod
 import services.websocket_client as websocket_client
-from database import scalping_db, settings_db
+from database import scalping_db, settings_db, user_db
 from utils import broker_keys, real_threading
 
 real_threading.start_hub_worker()
 extensions.socketio.emit = lambda *a, **k: None
 broker_keys.is_logged_out = lambda: False
+user_db.Base.metadata.create_all(user_db.engine)
 settings_db.Base.metadata.create_all(settings_db.engine)
 scalping_db.Base.metadata.create_all(scalping_db.engine)
 

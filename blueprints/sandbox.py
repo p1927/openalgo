@@ -16,7 +16,10 @@ from flask import (
 )
 
 from database.sandbox_db import (
+    SandboxDayFigures,
     SandboxFunds,
+    SandboxGTT,
+    SandboxGTTLeg,
     SandboxHoldings,
     SandboxOrders,
     SandboxPositions,
@@ -28,6 +31,7 @@ from database.sandbox_db import (
 )
 from database.strategy_book_db import clear_sandbox_book
 from limiter import limiter
+from sandbox.book_day import daily_pnl_records, of_another_day, replay_day, today_figures
 from utils.logging import get_logger
 from utils.runtime import gthread_active
 from utils.session import check_session_validity
@@ -419,11 +423,12 @@ def _pause_sandbox_engines():
 
 
 def _resume_sandbox_engines(paused):
-    """Start again what :func:`_pause_sandbox_engines` stopped, if analyze mode is still on."""
+    """Start again what :func:`_pause_sandbox_engines` stopped, if paper still needs it."""
     try:
         from database.settings_db import get_analyze_mode
+        from services.analyzer_service import paper_still_trades
 
-        if not get_analyze_mode():
+        if not get_analyze_mode() and not paper_still_trades():
             logger.info("Analyze mode was switched off during the reset; engines stay stopped")
             return
         if paused.get("engine"):
@@ -469,6 +474,14 @@ def _wipe_sandbox_account(user_id, starting_capital_value):
         deleted_daily_pnl = SandboxDailyPnL.query.filter_by(user_id=user_id).delete()
         logger.info(f"Deleted {deleted_daily_pnl} daily P&L records for user {user_id}")
 
+        # GTTs hold margin too: left behind they fire into the fresh account
+        gtt_ids = db_session.query(SandboxGTT.gtt_id).filter_by(user_id=user_id)
+        SandboxGTTLeg.query.filter(SandboxGTTLeg.gtt_id.in_(gtt_ids)).delete(
+            synchronize_session=False
+        )
+        deleted_gtts = SandboxGTT.query.filter_by(user_id=user_id).delete()
+        logger.info(f"Deleted {deleted_gtts} sandbox GTTs for user {user_id}")
+
         # Reset funds to starting capital
         from datetime import datetime
         from decimal import Decimal
@@ -489,6 +502,7 @@ def _wipe_sandbox_account(user_id, starting_capital_value):
             fund.total_pnl = Decimal("0.00")
             fund.total_charges = Decimal("0.00")
             fund.today_charges = Decimal("0.00")
+            SandboxDayFigures.query.filter_by(user_id=user_id).delete()
             fund.last_reset_date = datetime.now(pytz.timezone("Asia/Kolkata"))
             fund.reset_count = (fund.reset_count or 0) + 1
             logger.info(f"Reset sandbox funds for user {user_id}")
@@ -590,13 +604,15 @@ def api_my_pnl_data():
 
         # Get funds for summary
         funds = SandboxFunds.query.filter_by(user_id=user_id).first()
+        day = replay_day()
+        today_figure = today_figures(funds) if funds else (Decimal("0.00"), Decimal("0.00"))
 
         # Prepare position data
         position_list = []
         positions_unrealized = Decimal("0.00")
 
         for pos in positions:
-            today_realized = Decimal(str(pos.today_realized_pnl or 0))
+            today_realized = Decimal(str(0 if of_another_day(pos, day) else pos.today_realized_pnl or 0))
             all_time_realized = Decimal(str(pos.accumulated_realized_pnl or 0))
             unrealized = Decimal(str(pos.pnl or 0)) if pos.quantity != 0 else Decimal("0.00")
 
@@ -673,17 +689,8 @@ def api_my_pnl_data():
             )
 
         # Get date-wise P&L history (last 30 days)
-        from database.sandbox_db import SandboxDailyPnL
-
-        daily_pnl_records = (
-            SandboxDailyPnL.query.filter_by(user_id=user_id)
-            .order_by(SandboxDailyPnL.date.desc())
-            .limit(30)
-            .all()
-        )
-
         daily_pnl_list = []
-        for record in daily_pnl_records:
+        for record in daily_pnl_records(user_id, limit=30):
             daily_pnl_list.append(
                 {
                     "date": record.date.strftime("%Y-%m-%d"),
@@ -702,13 +709,13 @@ def api_my_pnl_data():
             )
 
         # Calculate today's live P&L (not yet snapshotted)
-        today_realized = Decimal(str(funds.today_realized_pnl or 0)) if funds else Decimal("0.00")
+        today_realized = today_figure[0]
         total_unrealized = positions_unrealized + holdings_unrealized
         today_total_mtm = today_realized + total_unrealized
 
         # Brokerage and statutory charges. Every P&L figure above is gross, as
         # a broker's position book is; these are what the trades cost on top.
-        today_charges = Decimal(str(funds.today_charges or 0)) if funds else Decimal("0.00")
+        today_charges = today_figure[1]
         total_charges = Decimal(str(funds.total_charges or 0)) if funds else Decimal("0.00")
         all_time_realized = Decimal(str(funds.realized_pnl or 0)) if funds else Decimal("0.00")
 
@@ -774,13 +781,15 @@ def my_pnl():
 
         # Get funds for summary
         funds = SandboxFunds.query.filter_by(user_id=user_id).first()
+        day = replay_day()
+        today_figure = today_figures(funds) if funds else (Decimal("0.00"), Decimal("0.00"))
 
         # Prepare position data
         position_list = []
         positions_unrealized = Decimal("0.00")
 
         for pos in positions:
-            today_realized = Decimal(str(pos.today_realized_pnl or 0))
+            today_realized = Decimal(str(0 if of_another_day(pos, day) else pos.today_realized_pnl or 0))
             all_time_realized = Decimal(str(pos.accumulated_realized_pnl or 0))
             unrealized = Decimal(str(pos.pnl or 0)) if pos.quantity != 0 else Decimal("0.00")
 
@@ -857,17 +866,8 @@ def my_pnl():
             )
 
         # Get date-wise P&L history (last 30 days)
-        from database.sandbox_db import SandboxDailyPnL
-
-        daily_pnl_records = (
-            SandboxDailyPnL.query.filter_by(user_id=user_id)
-            .order_by(SandboxDailyPnL.date.desc())
-            .limit(30)
-            .all()
-        )
-
         daily_pnl_list = []
-        for record in daily_pnl_records:
+        for record in daily_pnl_records(user_id, limit=30):
             daily_pnl_list.append(
                 {
                     "date": record.date.strftime("%Y-%m-%d"),
@@ -886,13 +886,13 @@ def my_pnl():
             )
 
         # Calculate today's live P&L (not yet snapshotted)
-        today_realized = Decimal(str(funds.today_realized_pnl or 0)) if funds else Decimal("0.00")
+        today_realized = today_figure[0]
         total_unrealized = positions_unrealized + holdings_unrealized
         today_total_mtm = today_realized + total_unrealized
 
         # Brokerage and statutory charges. Every P&L figure above is gross, as
         # a broker's position book is; these are what the trades cost on top.
-        today_charges = Decimal(str(funds.today_charges or 0)) if funds else Decimal("0.00")
+        today_charges = today_figure[1]
         total_charges = Decimal(str(funds.total_charges or 0)) if funds else Decimal("0.00")
         all_time_realized = Decimal(str(funds.realized_pnl or 0)) if funds else Decimal("0.00")
 
@@ -1046,7 +1046,7 @@ def sanitize_csv_value(value):
     return str_value
 
 
-def generate_daily_pnl_csv(daily_pnl_records):
+def generate_daily_pnl_csv(records):
     """Generate CSV from daily P&L records"""
     output = io.StringIO()
     writer = csv.writer(output)
@@ -1066,7 +1066,7 @@ def generate_daily_pnl_csv(daily_pnl_records):
     writer.writerow(headers)
 
     # Write data rows
-    for record in daily_pnl_records:
+    for record in records:
         row = [
             sanitize_csv_value(record.date.strftime("%Y-%m-%d") if record.date else ""),
             float(record.realized_pnl or 0),
@@ -1209,21 +1209,15 @@ def generate_trades_csv(trades):
 def export_daily_pnl():
     """Export date-wise P&L data as CSV"""
     try:
-        from database.sandbox_db import SandboxDailyPnL
-
         user_id = session.get("user")
 
         # Get all daily P&L records for the user (no limit for export)
-        daily_pnl_records = (
-            SandboxDailyPnL.query.filter_by(user_id=user_id)
-            .order_by(SandboxDailyPnL.date.desc())
-            .all()
-        )
+        records = daily_pnl_records(user_id)
 
-        if not daily_pnl_records:
+        if not records:
             return jsonify({"status": "error", "message": "No daily P&L data to export"}), 404
 
-        csv_data = generate_daily_pnl_csv(daily_pnl_records)
+        csv_data = generate_daily_pnl_csv(records)
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         response = Response(csv_data, mimetype="text/csv")

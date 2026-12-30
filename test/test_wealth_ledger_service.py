@@ -13,6 +13,7 @@ Run with: uv run pytest test/test_wealth_ledger_service.py -v
 from __future__ import annotations
 
 import uuid
+from decimal import Decimal
 
 import pytest
 
@@ -24,6 +25,11 @@ def _init_dbs():
 
     init_sandbox_db()
     init_strategy_book_db()
+    # "After charges" needs charges on: the database is shared with every earlier test.
+    from database.sandbox_db import set_configs
+    from sandbox.charges import CHARGES_ENABLED_KEY
+
+    set_configs({CHARGES_ENABLED_KEY: "true"})
     yield
 
 
@@ -101,8 +107,14 @@ class TestGetAgentVsShadowWealth:
         assert result["shadow"]["trade_count"] == 0
         assert result["wealth_curve"] == []
 
-    def test_combines_real_agent_actual_and_shadow_tracks(self, user_id, agent_id, hub_tmp):
+    def test_combines_real_agent_actual_and_shadow_tracks(self, user_id, agent_id, hub_tmp, monkeypatch):
+        from sandbox import charge_manager
         from services.wealth_ledger_service import get_agent_vs_shadow_wealth
+
+        # Charges on whatever an earlier test stored in the shared sandbox settings.
+        monkeypatch.setattr(
+            charge_manager, "brokerage_plan", lambda segment: (True, Decimal("20"), Decimal("0.03"))
+        )
 
         _add_closed_trade(user_id, "s", realized_pnl=200.0)
         _add_closed_trade(user_id, "s", realized_pnl=-50.0)

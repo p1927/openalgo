@@ -21,7 +21,7 @@ import {
 } from '@/components/scalping/ScalpParts'
 import { SetSLDialog } from '@/components/scalping/SetSLDialog'
 import { CONTROL_H, DIVIDER, MICRO, OFF, RULE, TRIGGER_H } from '@/components/scalping/scalpLook'
-import { apiErrorMessage } from '@/components/trading/dock/orderActions'
+import { apiErrorMessage, shownBySandbox } from '@/components/trading/dock/orderActions'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -38,6 +38,7 @@ import { useOrderEventRefresh } from '@/hooks/useOrderEventRefresh'
 import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { findLegSL, type SLState, slKey, useTrailingSL } from '@/hooks/useTrailingSL'
 import { useUnderWay } from '@/hooks/useUnderWay'
+import { unsetStopNotice } from '@/lib/basketExecution'
 import { PHONE_QUERY, XL_UP_QUERY } from '@/lib/breakpoints'
 import { clearStopNotice } from '@/lib/orderNotice'
 import { priceDecimals } from '@/lib/scalpingPrice'
@@ -662,8 +663,12 @@ export default function Scalping() {
   // Position book: derived rows from positions + today's trades + SL,
   // with realtime LTP from the live feed (recomputes on each tick).
   const positionRows = useMemo(
-    () => buildPositionRows(positions, trades, slMap, liveLtp, trackedKeys),
-    [positions, trades, slMap, liveLtp, trackedKeys]
+    () =>
+      buildPositionRows(positions, trades, slMap, liveLtp, trackedKeys).map((row) => ({
+        ...row,
+        stale: getTick(row.symbol, row.exchange)?.stale,
+      })),
+    [positions, trades, slMap, liveLtp, getTick, trackedKeys]
   )
   // Summary reflects the displayed rows (scalping book), not raw account totals.
   const netQty = positionRows.reduce((a, r) => a + r.netQty, 0)
@@ -808,8 +813,8 @@ export default function Scalping() {
       // Order placement notifications (success AND broker/sandbox rejection) are
       // shown ONCE by the global SocketProvider — order_event in live mode,
       // analyzer_update in analyzer mode. We don't toast success here (latency is
-      // in the header). We only toast an error in LIVE mode, where the backend
-      // emits no socket event on failure, or on a transport error (no response).
+      // in the header). We toast every failure the sandbox did not answer
+      // (shownBySandbox): live mode, a transport error, or a refusal before it.
       // The live LTP from the WS feed — sent so the sandbox engine can price the fill
       // without its own (slow, retry-prone) per-order quote fetch. Ignored in live mode.
       const legLtp = marketDataRef.current.get(`${leg.exchange}:${leg.symbol}`)?.data?.ltp
@@ -831,15 +836,16 @@ export default function Scalping() {
           attachPredefinedSL(leg, action, quantity, s.product)
           // Books refresh from this order's SocketIO event (order_event / analyzer_update)
           // via useOrderEventRefresh — no manual refetch here, to avoid a double refresh.
-        } else if (s.appMode === 'live') {
+        } else if (!shownBySandbox(res)) {
           showToast.error(res.message ?? 'Order failed', 'orders')
         }
       } catch (e) {
         setLastLatencyMs(Math.round(performance.now() - t0))
-        // A 409 refusal (mode switched to live) publishes no analyzer event: say it here.
-        const status = (e as { response?: { status?: number } }).response?.status
-        const handledGlobally = s.appMode === 'analyzer' && status !== undefined && status !== 409
-        if (!handledGlobally) showToast.error(apiErrorMessage(e), 'orders')
+        if (!shownBySandbox(e)) showToast.error(apiErrorMessage(e), 'orders')
+        const cfg = predefRef.current
+        const unset = unsetStopNotice(e, cfg.slOn || cfg.tgtOn)
+        // No category and no timeout: this one must be read.
+        if (unset) showToast.error(unset, undefined, { duration: Number.POSITIVE_INFINITY })
       }
     },
     [attachPredefinedSL]
@@ -851,8 +857,8 @@ export default function Scalping() {
   // even when one-click is off — disarming must never disable your stops.
   // Success/rejection toasts for close-all and cancel-all are shown globally by
   // SocketProvider (close_position_event / cancel_order_event / analyzer_update).
-  // We only surface an error here when the global handler won't (live mode or a
-  // transport error), to avoid duplicate notifications.
+  // We only surface an error here when the global handler won't (see
+  // shownBySandbox), to avoid duplicate notifications.
   const { underWay: closing, track: trackClose } = useUnderWay()
   const doCloseAll = useCallback(async () => {
     try {
@@ -874,15 +880,14 @@ export default function Scalping() {
   const doCancelAll = useCallback(async () => {
     try {
       const res = await scalpingApi.cancelAll()
-      if (res.status !== 'success' && appMode === 'live') {
+      if (res.status !== 'success' && !shownBySandbox(res)) {
         showToast.error(res.message ?? 'Cancel all failed', 'orders')
       }
     } catch (e) {
-      const handledGlobally = appMode === 'analyzer' && !!(e as { response?: unknown }).response
-      if (!handledGlobally) showToast.error(apiErrorMessage(e), 'orders')
+      if (!shownBySandbox(e)) showToast.error(apiErrorMessage(e), 'orders')
     }
     refreshBooks()
-  }, [refreshBooks, appMode])
+  }, [refreshBooks])
 
   // Close a single position-book row (risk-reducing, opposite side, live net qty).
   const doCloseRow = useCallback(
@@ -1297,6 +1302,7 @@ export default function Scalping() {
       title="Call (CE)"
       symbol={ceLeg?.symbol}
       ltp={ceTick?.ltp}
+      stale={ceTick?.stale}
       change={ceTick?.change}
       changePercent={ceTick?.change_percent}
       open={ceTick?.open}
@@ -1317,6 +1323,7 @@ export default function Scalping() {
       title={phone ? 'Underlying' : underlying || 'Underlying'}
       showSymbol={false}
       ltp={underlyingTick?.ltp}
+      stale={underlyingTick?.stale}
       change={underlyingTick?.change}
       changePercent={underlyingTick?.change_percent}
       open={underlyingTick?.open}
@@ -1338,6 +1345,7 @@ export default function Scalping() {
       title="Put (PE)"
       symbol={peLeg?.symbol}
       ltp={peTick?.ltp}
+      stale={peTick?.stale}
       change={peTick?.change}
       changePercent={peTick?.change_percent}
       open={peTick?.open}
@@ -1355,6 +1363,7 @@ export default function Scalping() {
         title={segment === 'EQUITY' ? 'Equity' : 'Futures'}
         symbol={singleLeg?.symbol}
         ltp={singleTick?.ltp}
+        stale={singleTick?.stale}
         change={singleTick?.change}
         changePercent={singleTick?.change_percent}
         open={singleTick?.open}
@@ -1823,6 +1832,7 @@ export default function Scalping() {
         entryPrice={slDialogEntry}
         quantity={slDialogQty}
         ltp={slDialogTick?.ltp}
+        stale={slDialogTick?.stale}
         existing={slDialogExisting}
         onSave={(sl: SLState) => setSL(sl)}
         onClear={

@@ -15,7 +15,11 @@ import { useLivePrice } from './useLivePrice'
  * because this hook also prices Positions and Holdings and nothing else covered
  * it.
  */
-const marketData = new Map<string, { data: { ltp: number }; lastUpdate: number }>()
+const marketData = new Map<
+  string,
+  { data: { ltp: number; simulated?: boolean; stale?: boolean }; lastUpdate: number }
+>()
+const market = { open: true }
 
 vi.mock('./useMarketData', () => ({
   useMarketData: () => ({
@@ -30,8 +34,8 @@ vi.mock('./useMarketData', () => ({
 
 vi.mock('./useMarketStatus', () => ({
   useMarketStatus: () => ({
-    isMarketOpen: () => true,
-    isAnyMarketOpen: () => true,
+    isMarketOpen: () => market.open,
+    isAnyMarketOpen: () => market.open,
   }),
 }))
 
@@ -50,6 +54,7 @@ vi.mock('@/api/trading', () => ({
 
 describe('useLivePrice closed-position gate', () => {
   beforeEach(() => {
+    market.open = true
     marketData.clear()
     marketData.set('NSE:RELIANCE', { data: { ltp: 1350 }, lastUpdate: Date.now() })
   })
@@ -75,6 +80,21 @@ describe('useLivePrice closed-position gate', () => {
     expect(result.current.data[0].ltp).toBe(1000)
   })
 
+  it('takes replay ticks while the real market is closed, and only replay ticks', async () => {
+    market.open = false
+    const position = [{ symbol: 'RELIANCE', exchange: 'NSE', quantity: 5, ltp: 1000 }]
+    const real = renderHook(() => useLivePrice(position, { useMultiQuotesFallback: false }))
+    expect(real.result.current.data[0].ltp).toBe(1000)
+
+    marketData.set('NSE:RELIANCE', { data: { ltp: 1350, simulated: true }, lastUpdate: Date.now() })
+    const replay = renderHook(() => useLivePrice(position, { useMultiQuotesFallback: false }))
+    expect(replay.result.current.data[0].ltp).toBe(1350)
+    expect(replay.result.current.isLive).toBe(true)
+    marketData.set('NSE:RELIANCE', { data: { ltp: 1350 }, lastUpdate: Date.now() })
+    replay.rerender()
+    expect(replay.result.current.isLive).toBe(false)
+  })
+
   it('takes live prices for an open position', async () => {
     const { result } = renderHook(() =>
       useLivePrice([{ symbol: 'RELIANCE', exchange: 'NSE', quantity: 5, ltp: 1000 }], {
@@ -83,5 +103,28 @@ describe('useLivePrice closed-position gate', () => {
     )
 
     await waitFor(() => expect(result.current.data[0].ltp).toBe(1350))
+  })
+})
+
+describe('useLivePrice stale mark (replay)', () => {
+  beforeEach(() => {
+    market.open = true
+    marketData.clear()
+    marketData.set('NSE:RELIANCE', {
+      data: { ltp: 1350, stale: true },
+      lastUpdate: Date.now(),
+    })
+  })
+
+  it('says the price is old, and still marks the position on it', async () => {
+    const { result } = renderHook(() =>
+      useLivePrice(
+        [{ symbol: 'RELIANCE', exchange: 'NSE', quantity: 2, average_price: 1300, pnl: 0 }],
+        { enabled: true }
+      )
+    )
+
+    await waitFor(() => expect(result.current.data[0].stale).toBe(true))
+    expect(result.current.data[0].pnl).toBe(100)
   })
 })

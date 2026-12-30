@@ -51,6 +51,8 @@ describe('toBar', () => {
     const bar = toBar(candle({ volume: undefined as unknown as number }))
     expect(bar).not.toBeNull()
     expect(bar?.volume).toBeUndefined()
+    // unknown volume arrives as null, which Number() reads as 0
+    expect(toBar(candle({ volume: null }))?.volume).toBeUndefined()
   })
 
   it('drops a row with no usable time or close rather than drawing a NaN', () => {

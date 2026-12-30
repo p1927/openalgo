@@ -146,6 +146,8 @@ def map_order_data(order_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol' and 'product' fields.
     """
+    if isinstance(order_data, dict) and order_data.get("stat") == "Not_Ok":
+        raise ValueError(f"AliceBlue did not return the book: {order_data.get('emsg')}")
     if isinstance(order_data, dict):
         if order_data["stat"] == "Not_Ok":
             # Handle the case where there is an error in the data
@@ -284,6 +286,8 @@ def map_trade_data(trade_data):
     Returns:
     - The modified trade_data with updated 'tradingsymbol' and 'product' fields.
     """
+    if isinstance(trade_data, dict) and trade_data.get("stat") == "Not_Ok":
+        raise ValueError(f"AliceBlue did not return the book: {trade_data.get('emsg')}")
     # Log the raw tradebook response
     logger.info(f"Raw tradebook response type: {type(trade_data)}")
     if trade_data:
@@ -402,6 +406,8 @@ def map_position_data(position_data):
     Returns:
     - The modified position_data with updated 'tradingsymbol' and 'product' fields.
     """
+    if isinstance(position_data, dict) and position_data.get("stat") == "Not_Ok" and "EC920" not in str(position_data.get("emsg", "")):
+        raise ValueError(f"AliceBlue did not return the book: {position_data.get('emsg')}")
     if isinstance(position_data, dict):
         if position_data["stat"] == "Not_Ok":
             # Handle the case where there is an error in the data

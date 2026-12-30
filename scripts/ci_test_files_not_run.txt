@@ -17,6 +17,7 @@
 # run.
 
 test/risk/test_risk_core.py                          # unreviewed
+test/sandbox/test_bse_cash_rate_date.py               # trade
 test/sandbox/test_catch_up_session_boundary.py       # unreviewed
 test/sandbox/test_cnc_sell_validation.py             # unreviewed
 test/sandbox/test_concurrent_orders.py               # unreviewed
@@ -291,7 +292,7 @@ test/test_python_strategy_crypto_24x7.py             # unreviewed
 test/test_python_strategy_edge_cases.py              # unreviewed
 test/test_python_strategy_exchange_aware.py          # unreviewed
 test/test_python_strategy_stop_lock.py               # unreviewed
-test/test_rate_limits_mock.py                        # unreviewed
+test/test_rate_limits_mock.py                        # manual
 test/test_react_app_device_routes.py                 # unreviewed
 test/test_reset_host_poisoning.py                    # unreviewed
 test/test_rmoney_adapter_batch_subscriptions.py      # unreviewed
@@ -364,7 +365,7 @@ test/test_strike_profile_service.py                  # unreviewed
 test/test_synthetic_future_forward.py                # unreviewed
 test/test_telegram_alert_api.py                      # manual
 test/test_telegram_alerts.py                         # unreviewed
-test/test_telegram_bot.py                            # unreviewed
+test/test_telegram_bot.py                            # manual
 test/test_telegram_charts.py                         # manual
 test/test_telegram_config.py                         # unreviewed
 test/test_telegram_link_ownership.py                 # unreviewed

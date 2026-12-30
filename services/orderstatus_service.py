@@ -59,7 +59,7 @@ def emit_analyzer_error(request_data: dict[str, Any], error_message: str) -> dic
 
 
 def get_order_status_with_auth(
-    status_data: dict[str, Any], auth_token: str, broker: str, original_data: dict[str, Any]
+    status_data: dict[str, Any], auth_token: str, broker: str, original_data: dict[str, Any] | None
 ) -> tuple[bool, dict[str, Any], int]:
     """
     Get status of a specific order using provided auth token.
@@ -68,7 +68,8 @@ def get_order_status_with_auth(
         status_data: Status data containing orderid
         auth_token: Authentication token for the broker API
         broker: Name of the broker
-        original_data: Original request data for logging
+        original_data: Original request data; None for an internal call, which reads the live
+            broker whatever the analyzer toggle says
 
     Returns:
         Tuple containing:
@@ -76,12 +77,12 @@ def get_order_status_with_auth(
         - Response data (dict)
         - HTTP status code (int)
     """
-    request_data = copy.deepcopy(original_data)
+    request_data = copy.deepcopy(status_data if original_data is None else original_data)
     if "apikey" in request_data:
         request_data.pop("apikey", None)
 
     # Log the mode and order details
-    is_analyze_mode = get_analyze_mode()
+    is_analyze_mode = original_data is not None and get_analyze_mode()
     orderid = status_data.get("orderid")
     logger.info(
         f"[OrderStatus] Processing order status request - Mode: {'ANALYZE' if is_analyze_mode else 'LIVE'}, OrderID: {orderid}, Broker: {broker}"
@@ -325,8 +326,12 @@ def get_order_status(
         return get_order_status_with_auth(status_data, AUTH_TOKEN, broker_name, original_data)
 
     # Case 2: Direct internal call with auth_token and broker
+    # With no api_key it is an internal read of that broker (a Live strategy run), never the
+    # sandbox, as in get_orderbook.
     elif auth_token and broker:
-        return get_order_status_with_auth(status_data, auth_token, broker, original_data)
+        return get_order_status_with_auth(
+            status_data, auth_token, broker, original_data if api_key else None
+        )
 
     # Case 3: Invalid parameters
     else:

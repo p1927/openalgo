@@ -764,7 +764,7 @@ def end_broker_login():
     return completed
 
 
-def _commit_refusal(username, broker):
+def _commit_refusal(username, broker, account=None):
     """Why a login to `broker` may not be stored now, as (error code, sentence), or None.
 
     Checked before anything is written, so a refused login changes nothing:
@@ -827,7 +827,7 @@ def _commit_refusal(username, broker):
                 "Your OpenAlgo sign-in ended while this broker login was in progress. "
                 "Sign in and log in to the broker again.",
             )
-    refusal = refusal_for_login(broker, username)
+    refusal = refusal_for_login(broker, username, account)
     if refusal:
         return "switch_refused", refusal
     publish_if = g.get("broker_publish_if")
@@ -857,7 +857,7 @@ def handle_auth_success(auth_token, user_session_key, broker, feed_token=None, u
     The old broker's session ends only once the new token is stored, so a
     login that fails at any step leaves the logged-in broker connected.
     """
-    refused = _commit_refusal(user_session_key, broker)
+    refused = _commit_refusal(user_session_key, broker, user_id)
     if refused is not None:
         return _refused_login(refused, broker)
 
@@ -879,7 +879,7 @@ def handle_auth_success(auth_token, user_session_key, broker, feed_token=None, u
         # the token write: a sign-out, a key change or another login that
         # landed since the checks above refuses the write instead of losing
         # to it.
-        refusal = _commit_refusal(user_session_key, broker)
+        refusal = _commit_refusal(user_session_key, broker, user_id)
         if refusal is not None:
             return refusal
         # Then this broker's keys become the process's, before its token can

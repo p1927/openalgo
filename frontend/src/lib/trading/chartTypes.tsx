@@ -153,6 +153,8 @@ export function widgetChartType(value: string): string {
  * `volume` is not traded volume (a Kagi line keeps its thickness there and a
  * brick carries none), so this is what a volume histogram under one draws.
  * Raw bars after the last element (a brick still forming) count toward it.
+ * A bar of unknown volume makes its element's sum unknown (NaN, drawn as a
+ * gap): a partial sum is not the volume (D410).
  */
 export function volumeUnderElements(elements: readonly Bar[], raw: readonly Bar[]): Bar[] {
   const out: Bar[] = []
@@ -160,17 +162,17 @@ export function volumeUnderElements(elements: readonly Bar[], raw: readonly Bar[
   for (const element of elements) {
     let v = 0
     while (ri < raw.length && raw[ri].time <= element.time) {
-      v += raw[ri].volume || 0
+      v += raw[ri].volume ?? NaN
       ri++
     }
     out.push({ time: element.time, open: 0, high: v, low: 0, close: v })
   }
   let rest = 0
   while (ri < raw.length) {
-    rest += raw[ri].volume || 0
+    rest += raw[ri].volume ?? NaN
     ri++
   }
-  if (out.length && rest) {
+  if (out.length && rest !== 0) {
     const last = out[out.length - 1]
     last.high += rest
     last.close += rest

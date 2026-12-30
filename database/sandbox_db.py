@@ -14,6 +14,7 @@ from sqlalchemy import (
     Column,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -138,6 +139,9 @@ class SandboxTrades(Base):
     product = Column(String(20), nullable=False)  # CNC, NRML, MIS
     strategy = Column(String(100), nullable=True)
     trade_timestamp = Column(DateTime, nullable=False, default=func.now())
+    # The broker's clock at the fill: the replayed instant under stock_simulator. The books show
+    # it; sessions, sorting and reports keep reading trade_timestamp. NULL = an older row.
+    broker_timestamp = Column(DateTime, nullable=True)
 
     # What this fill was charged, each rounded to the paisa (sandbox/charges.py).
     # Written in the same commit as the trade and the debit from the funds row,
@@ -227,6 +231,20 @@ class SandboxHoldings(Base):
     updated_at = Column(DateTime, nullable=False, default=func.now(), onupdate=func.now())
 
     __table_args__ = (UniqueConstraint("user_id", "symbol", "exchange", name="unique_holding"),)
+
+
+class SandboxDayFigures(Base):
+    """Day P&L and charges by trading day, what a replay reads (sandbox/book_day.py)."""
+
+    __tablename__ = "sandbox_day_figures"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(50), nullable=False, index=True)
+    day = Column(Date, nullable=False)
+    realized_pnl = Column(DECIMAL(15, 2), nullable=False, default=Decimal("0.00"))
+    charges = Column(DECIMAL(15, 2), nullable=False, default=Decimal("0.00"))
+
+    __table_args__ = (UniqueConstraint("user_id", "day", name="unique_day_figures"),)
 
 
 class SandboxFunds(Base):
@@ -470,6 +488,27 @@ class SandboxGTTLeg(Base):
     )
 
 
+class SandboxReplayMark(Base):
+    """Fork (Trade): from which replay instant bars may fill a resting order or GTT leg
+    (sandbox/replay_range.py). Persisted so a level that traded while the app was down still counts."""
+
+    __tablename__ = "sandbox_replay_marks"
+
+    key = Column(String(64), primary_key=True)  # orderid, or "gtt:<leg id>"
+    terms = Column(String(200), nullable=False)  # the terms it rested with; a change marks it afresh
+    since = Column(Float, nullable=False)  # replay epoch
+
+
+class SandboxReplaySeen(Base):
+    """Fork (Trade): the last replay instant (IST) each explicit pass was seen at, to the minute. An ended
+    pass's close is booked there (sandbox/replay_pass.py), also after a restart."""
+
+    __tablename__ = "sandbox_replay_seen"
+
+    run_id = Column(String(120), primary_key=True)
+    seen = Column(DateTime, nullable=False)
+
+
 def init_db():
     """Initialize sandbox database and tables"""
     from database.db_init_helper import init_db_with_logging
@@ -605,21 +644,22 @@ def migrate_add_replay_run_id() -> bool:
 
 
 def migrate_add_broker_timestamp() -> bool:
-    """Add sandbox_orders.broker_timestamp to databases created without it.
+    """Add sandbox_orders/sandbox_trades.broker_timestamp to databases created without it.
     Run at startup and by upgrade/migrate_broker_timestamp.py."""
     from sqlalchemy import text
 
     try:
         with engine.connect() as conn:
-            existing = _column_names(conn, "sandbox_orders")
-            if existing and "broker_timestamp" not in existing:
-                kind = DateTime().compile(engine.dialect)  # DATETIME, or PostgreSQL's TIMESTAMP
-                conn.execute(text(f"ALTER TABLE sandbox_orders ADD COLUMN broker_timestamp {kind}"))
-                conn.commit()
-                logger.info("Added sandbox_orders.broker_timestamp")
+            for table in ("sandbox_orders", "sandbox_trades"):
+                existing = _column_names(conn, table)
+                if existing and "broker_timestamp" not in existing:
+                    kind = DateTime().compile(engine.dialect)  # DATETIME, or PostgreSQL's TIMESTAMP
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN broker_timestamp {kind}"))
+                    conn.commit()
+                    logger.info(f"Added {table}.broker_timestamp")
         return True
     except Exception as e:
-        logger.exception(f"Could not add sandbox_orders.broker_timestamp: {e}")
+        logger.exception(f"Could not add broker_timestamp: {e}")
         return False
 
 
@@ -916,3 +956,22 @@ def get_all_configs():
     except Exception as e:
         logger.exception(f"Error fetching all configs: {e}")
         return {}
+
+
+def open_paper_book() -> tuple[list[str], list[str]]:
+    """The symbols the paper account holds, and those with a resting order or an active GTT.
+
+    Raises when the book cannot be read: unreadable is not flat.
+    """
+    try:
+        held = db_session.query(SandboxPositions.symbol).filter(SandboxPositions.quantity != 0)
+        orders = db_session.query(SandboxOrders.symbol).filter(
+            SandboxOrders.order_status.in_(("open", "trigger pending"))
+        )
+        gtts = db_session.query(SandboxGTT.symbol).filter(SandboxGTT.gtt_status == "active")
+        return (
+            sorted({row.symbol for row in held}),
+            sorted({row.symbol for row in [*orders, *gtts]}),
+        )
+    finally:
+        db_session.remove()

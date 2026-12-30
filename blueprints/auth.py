@@ -3,6 +3,7 @@ import os
 import re
 import secrets
 from datetime import UTC, datetime
+from urllib.parse import urlsplit
 
 from flask import (
     Blueprint,
@@ -160,19 +161,30 @@ def get_csrf_token():
 _DEV_AUTOFILL_LOOPBACK_IPS = {"127.0.0.1", "::1", "localhost"}
 
 
+def _browser_is_on_this_machine() -> bool:
+    """A loopback peer is not enough: a tunnel on this machine connects from it, and so
+    does a web page whose name was rebound to it. The page's own address (``Host``)
+    and every forwarded caller must be loopback too."""
+    callers = [get_real_ip() or ""]
+    forwarded = request.headers.get("X-Forwarded-For")
+    if forwarded:
+        callers += [ip.strip() for ip in forwarded.split(",")]
+    callers.append(urlsplit(f"//{request.host}").hostname or "")
+    return all(caller in _DEV_AUTOFILL_LOOPBACK_IPS for caller in callers)
+
+
 @auth_bp.route("/dev-autofill-credentials", methods=["GET"])
 def dev_autofill_credentials():
     """Local-dev convenience: hand the login page OPENALGO_USERNAME/OPENALGO_PASSWORD from .env.
 
-    Loopback-only (checked via get_real_ip(), not the raw WSGI peer, so this
-    stays gated correctly behind the ui_gateway proxy) and opt-in — it only
+    Only for a browser on this machine (see _browser_is_on_this_machine) and opt-in — it only
     returns credentials when both env vars are actually set, the same pair
     scripts/openalgo_autofill_login.py already reads. Never enable this
     outside a local single-user dev box: it is a plaintext-credential
     endpoint by design, and any real deployment reachable from off-box must
     never expose it.
     """
-    if get_real_ip() not in _DEV_AUTOFILL_LOOPBACK_IPS:
+    if not _browser_is_on_this_machine():
         return jsonify({"status": "success", "available": False})
 
     username = os.getenv("OPENALGO_USERNAME", "").strip()
@@ -1370,7 +1382,7 @@ def get_session_status():
 
     # If session claims to be logged in with broker, validate the auth token exists
     if session.get("logged_in") and session.get("broker"):
-        from database.auth_db import get_api_key_for_tradingview, get_auth_token
+        from database.auth_db import ApiKeyUnreadable, get_api_key_for_tradingview, get_auth_token
 
         auth_token = get_auth_token(session.get("user"))
         if auth_token is None:
@@ -1399,8 +1411,15 @@ def get_session_status():
                 }
             ), 200
 
-        # Get API key for the user
-        api_key = get_api_key_for_tradingview(session.get("user"))
+        # Get API key for the user. An unreadable one must not sign the page out.
+        # A cookie from before the rollover reaches here (app.py skips its
+        # expiry check for this path): it is told the state, never the key.
+        try:
+            api_key = (
+                get_api_key_for_tradingview(session.get("user")) if is_session_valid() else None
+            )
+        except ApiKeyUnreadable:
+            api_key = None
 
         # Include active session count
         from database.auth_db import get_active_sessions
@@ -1504,8 +1523,9 @@ def toggle_analyzer_mode_session():
         # Toggle the current mode and start or stop the execution engine and
         # square-off scheduler to match, as one step: the current mode is read
         # under the same lock, so two clicks cannot both toggle from one value.
+        warnings: list[str] = []
         try:
-            new_mode = apply_analyze_mode(toggle=True)
+            new_mode = apply_analyze_mode(toggle=True, warnings=warnings)
         except LockBusy:
             return jsonify({"status": "error", "message": MODE_BUSY_MESSAGE}), 409
 
@@ -1516,6 +1536,7 @@ def toggle_analyzer_mode_session():
                     "mode": "analyze" if new_mode else "live",
                     "analyze_mode": new_mode,
                     "message": f"Switched to {'Analyze' if new_mode else 'Live'} mode",
+                    "warning": warnings[0] if warnings else None,
                 },
             }
         )

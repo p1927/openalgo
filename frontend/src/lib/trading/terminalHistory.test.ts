@@ -889,6 +889,22 @@ describe('built-in volume and average', () => {
     expect(legendEl.textContent).toContain(`V ${under}`)
   })
 
+  it('draws an unknown bar volume as a gap, not 0, on the plain and the transformed chart', () => {
+    const { state, legendEl } = mount()
+    const unknown = null as unknown as number
+    state.rawBars = state.rawBars.map((b, i) => ({ ...b, volume: [10, 20, 30, unknown][i] }))
+    state.setPriceData()
+    expect(state.volume.getData().map((b) => b.close)).toEqual([10, 20, 30, NaN])
+    state.updateLiveBar(state.rawBars[3])
+    expect(state.volume.getData().at(-1)?.close).toBeNaN()
+    expect(legendEl.textContent).not.toContain('V ')
+    state.ctype = 'kagi'
+    state.buildChart()
+    // A gap, never the line thickness the Kagi element keeps in `volume`.
+    expect(state.volume.getData().at(-1)?.close).toBeNaN()
+    expect(legendEl.textContent).not.toContain('V ')
+  })
+
   it('replays a transformed chart from the raw bar that completed the picked element', async () => {
     const { terminal, state } = mount()
     state.ctype = 'renko'
@@ -1600,5 +1616,37 @@ describe('symbol load lifecycle', () => {
     expect(state.price.getData()).toEqual(newer)
     expect(state.sym.symbol).toBe('BANKNIFTY29SEP26FUT')
     expect(state.chart).toBe(chart)
+  })
+})
+
+describe('an expression chart reports itself to the pane', () => {
+  it('names the expression and the contracts it is priced from', async () => {
+    const { terminal, state } = mount()
+    const loaded = vi.fn()
+    Object.assign(terminal, {
+      cb: { onSymbolLoaded: loaded, onToast() {} },
+      rest: {},
+      data: {
+        load: async () => [{ time: 240, open: 300, high: 300, low: 300, close: 300 }],
+        destroy() {},
+      },
+      buildChart() {},
+      connectExpressionLive() {},
+    })
+    const { loadExpression, loadTicket } = state as unknown as {
+      loadExpression(source: string, ticket: number, opts: object): Promise<boolean>
+      loadTicket: number
+    }
+    await loadExpression.call(terminal, 'NIFTY-BANKNIFTY', loadTicket, {})
+    expect(loaded).toHaveBeenCalledWith(
+      expect.objectContaining({
+        symbol: 'NIFTY-BANKNIFTY',
+        synthetic: true,
+        legs: [
+          { symbol: 'NIFTY', exchange: 'NFO' },
+          { symbol: 'BANKNIFTY', exchange: 'NFO' },
+        ],
+      })
+    )
   })
 })

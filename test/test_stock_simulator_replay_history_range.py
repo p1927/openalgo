@@ -35,7 +35,7 @@ def broker(monkeypatch, tmp_path):
     frame = pd.DataFrame(
         {"ts_ist": stamps, "day": DAYS, "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5, "volume": 10}
     )
-    monkeypatch.setattr(ReplayCatalog, "frame", lambda self, symbol, exchange: frame)
+    monkeypatch.setattr(ReplayCatalog, "frame", lambda self, symbol, exchange, through=None: frame)
     out = BrokerData.__new__(BrokerData)
     out._client = _Client()
     return out

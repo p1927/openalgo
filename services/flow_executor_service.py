@@ -1764,6 +1764,15 @@ class NodeExecutor:
         With no symbol set the behaviour is unchanged: close everything.
         """
         symbol = self._supplied(node_data, "symbol")
+        # A filled-in symbol that resolves to nothing must not widen into "close everything".
+        if str(node_data.get("symbol") or "").strip() and (not symbol or "{{" in symbol):
+            result = {
+                "status": "error",
+                "message": f"Symbol '{node_data['symbol']}' did not resolve: nothing was closed",
+            }
+            self.log(result["message"], "error")
+            self.store_output(node_data, result)
+            return result
         if not symbol:
             self.log("Closing all positions")
             result = self.client.close_all_positions()
@@ -4905,6 +4914,7 @@ def start_workflow_in_background(
     api_key: str = None,
     *,
     nodes: list[dict] | None = None,
+    on_done=None,
 ) -> dict:
     """Start a workflow that waits on a shared pool and return at once.
 
@@ -4920,6 +4930,7 @@ def start_workflow_in_background(
         nodes: The workflow's nodes. One whose Wait Until still has time to
             wait goes to the Wait Until pool; any other, and one whose nodes
             are not given, to the Delay pool.
+        on_done: Called with whether the run succeeded, once an accepted run ends.
 
     Returns:
         ``{"status": "accepted", "accepted": True, ...}`` once started;
@@ -4945,7 +4956,7 @@ def start_workflow_in_background(
         return {"status": "error", "message": FLOW_WAITING_BUSY_MESSAGE, "busy": True}
     try:
         get_executor(pool_name, pool_size).submit(
-            _run_waiting_workflow, lock, slots, workflow_id, webhook_data, api_key
+            _run_waiting_workflow, lock, slots, workflow_id, webhook_data, api_key, on_done
         )
     except Exception:
         slots.release()
@@ -4969,15 +4980,20 @@ def _run_waiting_workflow(
     workflow_id: int,
     webhook_data: dict[str, Any] | None,
     api_key: str | None,
+    on_done=None,
 ) -> None:
     """Run one accepted workflow on the pool, then give back its lock and slot."""
+    succeeded = False
     try:
         result = _execute_workflow_locked(workflow_id, webhook_data, api_key)
+        succeeded = isinstance(result, dict) and result.get("status") == "success"
         if isinstance(result, dict) and result.get("status") != "success":
             logger.warning(f"Background workflow {workflow_id} ended: {result.get('message')}")
     except Exception:
         logger.exception(f"Background workflow {workflow_id} failed")
     finally:
+        if on_done:
+            on_done(succeeded)
         lock.release()
         slots.release()
         # A pool thread has no Flask teardown to release its sessions.

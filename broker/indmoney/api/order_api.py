@@ -821,7 +821,7 @@ def place_smartorder_api(data, auth):
         # Get current open position for the symbol
         try:
             current_position = int(
-                get_open_position(symbol, exchange, map_product_type(product), AUTH_TOKEN)
+                float(get_open_position(symbol, exchange, product, AUTH_TOKEN))
             )
         except BrokerBusyError as exc:
             # The position read was refused by the pacer (gthread only).
@@ -1095,7 +1095,7 @@ def cancel_order(orderid, auth):
         else:
             error_msg = data.get("message", "Failed to cancel order")
         # Return an error response
-        return {"status": "error", "message": error_msg}, res.status
+        return {"status": "error", "message": error_msg}, res.status if res.status != 200 else 400
 
 
 def modify_order(data, auth):
@@ -1168,7 +1168,7 @@ def modify_order(data, auth):
             error_msg = data.get("error", {}).get("msg", "Failed to modify order")
         else:
             error_msg = data.get("message", "Failed to modify order")
-        return {"status": "error", "message": error_msg}, res.status
+        return {"status": "error", "message": error_msg}, res.status if res.status != 200 else 400
 
 
 def cancel_all_orders_api(data, auth):

@@ -25,6 +25,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Skeleton } from '@/components/ui/skeleton'
+import { StaleMark } from '@/components/ui/stale-mark'
 import {
   Table,
   TableBody,
@@ -39,6 +40,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useOrderEventRefresh } from '@/hooks/useOrderEventRefresh'
 import { usePageVisibility } from '@/hooks/usePageVisibility'
 import { PHONE_QUERY } from '@/lib/breakpoints'
+import { serverMessage } from '@/lib/serverMessage'
 import { cn, makeFormatCurrency, sanitizeCSV } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 import { onModeChange } from '@/stores/themeStore'
@@ -128,8 +130,8 @@ export default function Holdings() {
         } else {
           setError(response.message || 'Failed to fetch holdings')
         }
-      } catch {
-        setError('Failed to fetch holdings')
+      } catch (error) {
+        setError(serverMessage(error, 'Failed to fetch holdings'))
       } finally {
         setIsLoading(false)
         setIsRefreshing(false)
@@ -251,7 +253,7 @@ export default function Holdings() {
     <EmptyState
       icon={Wallet}
       title="No holdings found"
-      description="Connect a broker to start tracking your portfolio."
+      description="Delivery (CNC) holdings appear here once they settle."
     />
   )
 
@@ -264,7 +266,9 @@ export default function Holdings() {
         <Table className={BOOK_TABLE}>
           <TableHeader>
             <TableRow>
-              <TableHead className={cn('w-32 xl:w-36', PIN_START, PIN_HEAD)}>Trading Symbol</TableHead>
+              <TableHead className={cn('w-32 xl:w-36', PIN_START, PIN_HEAD)}>
+                Trading Symbol
+              </TableHead>
               <TableHead className="w-20 xl:w-24">Exchange</TableHead>
               <TableHead className="w-20 text-right xl:w-24">Quantity</TableHead>
               <TableHead className="w-28 text-right xl:w-30">Avg Price</TableHead>
@@ -310,7 +314,10 @@ export default function Holdings() {
                     </TableCell>
                     <TableCell className="text-right font-mono">
                       {holding.ltp !== undefined ? (
-                        formatCurrency(holding.ltp)
+                        <>
+                          {formatCurrency(holding.ltp)}
+                          <StaleMark stale={holding.stale} />
+                        </>
                       ) : (
                         <span className="text-text-3">{MISSING}</span>
                       )}
@@ -408,7 +415,12 @@ export default function Holdings() {
                 />
                 <RowFigure
                   label="LTP"
-                  value={holding.ltp !== undefined ? formatCurrency(holding.ltp) : MISSING}
+                  value={
+                    <>
+                      {holding.ltp !== undefined ? formatCurrency(holding.ltp) : MISSING}
+                      <StaleMark stale={holding.stale} />
+                    </>
+                  }
                 />
               </>
             }

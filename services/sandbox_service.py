@@ -22,6 +22,7 @@ from sandbox.position_manager import PositionManager, resting_market_orders, sig
 from utils.freeze_slices import exit_slices, place_paper_slices
 from utils.keyed_locks import LockBusy
 from utils.logging import get_logger
+from utils.square_off import SquareOff, hedge_held_message
 
 logger = get_logger(__name__)
 
@@ -371,7 +372,7 @@ def sandbox_close_position(
         product = position_data.get("product_type") or position_data.get("product")
 
         # If no specific position specified, close all positions
-        if not symbol and not exchange:
+        if not symbol and not exchange and not product:
             # Get all open positions
             success, positions_response, status_code = position_manager.get_open_positions()
             if not success:
@@ -391,37 +392,41 @@ def sandbox_close_position(
                 )
 
             closed_count = 0
-            failed_count = 0
+            failed: list[str] = []
 
-            # Close each position
-            for pos in positions:
+            # Buy-backs first (Trade D714), and no hedge is sold over a short still open (D743).
+            for pos in SquareOff(positions, lambda p: p.get("quantity"), lambda p: p.get("exchange")):
                 pos_symbol = pos.get("symbol")
                 pos_exchange = pos.get("exchange")
                 pos_product = pos.get("product")
+                if position_manager.short_covered_by(pos_symbol, pos_exchange, pos_product):
+                    failed.append(hedge_held_message(pos_symbol))
+                    continue
 
                 if pos.get("quantity", 0) != 0:
-                    success, _, _ = position_manager.close_position(
+                    success, response, _ = position_manager.close_position(
                         pos_symbol, pos_exchange, pos_product
                     )
                     if success:
                         closed_count += 1
                     else:
-                        failed_count += 1
+                        failed.append(f"{pos_symbol}: {response.get('message', 'not closed')}")
 
             message = f"Closed {closed_count} positions"
-            if failed_count > 0:
-                message += f" (Failed to close {failed_count} positions)"
+            if failed:
+                message += f" (Failed to close {len(failed)} positions). {'; '.join(failed[:20])}"
 
+            # As live: a close all that left something open is not a success (Trade D676).
             return (
-                True,
+                not failed,
                 {
-                    "status": "success",
+                    "status": "error" if failed else "success",
                     "message": message,
                     "closed_positions": closed_count,
-                    "failed_closures": failed_count,
+                    "failed_closures": len(failed),
                     "mode": "analyze",
                 },
-                200,
+                500 if failed else 200,
             )
         else:
             # Close specific position
@@ -652,15 +657,15 @@ def sandbox_cancel_all_orders(
         message = f"Canceled {len(canceled_orders)} orders. Failed to cancel {len(failed_cancellations)} orders."
 
         return (
-            True,
+            not failed_cancellations,
             {
-                "status": "success",
+                "status": "error" if failed_cancellations else "success",
                 "message": message,
                 "canceled_orders": canceled_orders,
                 "failed_cancellations": failed_cancellations,
                 "mode": "analyze",
             },
-            200,
+            500 if failed_cancellations else 200,
         )
 
     except Exception as e:

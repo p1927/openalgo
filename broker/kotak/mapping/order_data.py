@@ -1,6 +1,7 @@
 from broker.kotak.mapping.transform_data import map_exchange
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
+from utils.position_read import EMPTY_BOOK_MESSAGE_FIELDS, says_no_positions
 
 logger = get_logger(__name__)
 
@@ -35,7 +36,7 @@ def _openalgo_symbol(row, exchange):
     return None
 
 
-def map_order_data(order_data):
+def _map_orders(order_data):
     """
     Processes and modifies a list of order dictionaries based on specific conditions.
 
@@ -71,6 +72,19 @@ def map_order_data(order_data):
             if symbol_from_db:
                 order["trdSym"] = symbol_from_db
     return order_data
+
+
+def _require_read(response):
+    """An empty book says "no data"; any other Not_Ok is a failed read, not an empty one."""
+    if response.get("stat") == "Not_Ok" and not says_no_positions(
+        response, EMPTY_BOOK_MESSAGE_FIELDS["kotak"], orders=True
+    ):
+        raise ValueError(f"Kotak did not return the book: {response.get('emsg')}")
+
+
+def map_order_data(order_data):
+    _require_read(order_data)
+    return _map_orders(order_data)
 
 
 def calculate_order_statistics(order_data):
@@ -182,6 +196,7 @@ def map_trade_data(trade_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol' and 'product' fields.
     """
+    _require_read(trade_data)
     if trade_data["stat"] == "Not_Ok":
         logger.debug("No data available.")
         trade_data = {}  # or set it to an empty list if it's supposed to be a list
@@ -246,7 +261,7 @@ def transform_tradebook_data(tradebook_data):
 
 
 def map_position_data(position_data):
-    return map_order_data(position_data)
+    return _map_orders(position_data)
 
 
 def _number(position, field):

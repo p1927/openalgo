@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import io
 import json
 import logging
 import os
@@ -209,7 +210,31 @@ def test_the_child_needs_only_its_two_names_and_on_windows_systemroot(bridge):
             assert client.initialize()["result"]["serverInfo"]["name"] == "openalgo"
             assert client.list_tools()
         finally:
-            assert client.close() == 0
+            code = client.close()
+            assert code == 0, client.stderr.decode(errors="replace")
+
+
+def test_the_child_leaves_no_thread_running_when_it_returns(bridge, monkeypatch):
+    """A daemon thread alive while the interpreter shuts down can abort the child
+    (SIGABRT). Each of its threads is made slow to finish, so one not waited for
+    is still alive when main returns."""
+    ran = []
+    for name in ("read_host", "report_progress"):
+
+        def slow(server, real=getattr(bridge_child.Server, name)):
+            ran.append(threading.current_thread())
+            real(server)
+            time.sleep(0.5)
+
+        monkeypatch.setattr(bridge_child.Server, name, slow)
+
+    with bridge.open_session(_context()) as session:
+        for name, value in session.mcp_server["env"].items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO()))
+        assert bridge_child.main() == 0
+        assert [thread.name for thread in ran if thread.is_alive()] == []
+        assert len(ran) == 2
 
 
 def test_a_child_with_a_wrong_token_is_refused_and_exits(bridge):

@@ -31,6 +31,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sqlalchemy import Float, inspect, select, type_coerce, update
 
 from database.sandbox_db import (
+    SandboxDayFigures,
     SandboxFunds,
     SandboxHoldings,
     SandboxPositions,
@@ -39,6 +40,7 @@ from database.sandbox_db import (
 )
 from database.strategy_book_db import clear_sandbox_book
 from database.token_db import get_symbol_info
+from sandbox.book_day import ZERO, record_day_figures, replay_day, today_figures
 from utils.logging import get_logger
 from sandbox.margin_rule import (
     MarginRuleError,
@@ -149,6 +151,14 @@ def write_funds_if_unchanged(user_id, snapshot: FundsSnapshot, new_values: dict)
     changes = {name: value for name, value in new_values.items() if value != snapshot.values[name]}
     if not changes:
         return True
+    booked = [
+        (changes[name] or ZERO) - (snapshot.values[name] or ZERO) if name in changes else ZERO
+        for name in ("today_realized_pnl", "today_charges")
+    ]
+    replayed = replay_day() if any(booked) else None
+    if replayed:  # a replay's booking is its day's alone: the live day's columns stay
+        changes.pop("today_realized_pnl", None)
+        changes.pop("today_charges", None)
     stmt = update(SandboxFunds).where(SandboxFunds.user_id == user_id)
     for name in _MONEY_COLUMNS:
         column = getattr(SandboxFunds, name)
@@ -162,6 +172,7 @@ def write_funds_if_unchanged(user_id, snapshot: FundsSnapshot, new_values: dict)
     )
     if result.rowcount != 1:
         return False
+    record_day_figures(user_id, *booked, replayed)
     _expire_cached_funds(user_id)
     return True
 
@@ -306,19 +317,19 @@ class FundManager:
             # Check if reset is needed
             self._check_and_reset_funds(funds)
 
+            today_realized, today_charges = today_figures(funds)
+
             # Return fund details
             return {
                 "availablecash": float(funds.available_balance),
                 "collateral": 0.00,  # No collateral in sandbox
                 "m2munrealized": float(funds.unrealized_pnl),
-                "m2mrealized": float(
-                    funds.today_realized_pnl or 0
-                ),  # Today's realized P&L (resets daily)
+                "m2mrealized": float(today_realized),  # Today's realized P&L (resets daily)
                 "total_realized_pnl": float(funds.realized_pnl),  # All-time realized P&L
-                "today_realized_pnl": float(funds.today_realized_pnl or 0),
+                "today_realized_pnl": float(today_realized),
                 # Brokerage and statutory charges. availablecash is already net
                 # of them; the P&L figures above are gross, as a broker's are.
-                "today_charges": float(funds.today_charges or 0),
+                "today_charges": float(today_charges),
                 "total_charges": float(funds.total_charges or 0),
                 "utiliseddebits": float(funds.used_margin),
                 "grossexposure": float(funds.used_margin),
@@ -363,8 +374,25 @@ class FundManager:
         except Exception as e:
             logger.exception(f"Error checking fund reset for user {self.user_id}: {e}")
 
+    def _cancel_resting_for_reset(self):
+        """Nothing resting outlives the account it reserved margin from (Trade D739)."""
+        from database.sandbox_db import SandboxGTT, SandboxOrders
+        from sandbox.gtt_manager import GTTManager
+        from sandbox.order_manager import OrderManager
+
+        orders = SandboxOrders.query.filter(
+            SandboxOrders.user_id == self.user_id,
+            SandboxOrders.order_status.in_(["open", "trigger pending"]),
+        ).all()
+        gtts = SandboxGTT.query.filter_by(user_id=self.user_id, gtt_status="active").all()
+        for orderid in [order.orderid for order in orders]:
+            OrderManager(self.user_id).cancel_order(orderid, "Cancelled: the sandbox funds were reset")
+        for gtt_id in [gtt.gtt_id for gtt in gtts]:
+            GTTManager(self.user_id).cancel_gtt(gtt_id)
+
     def _reset_funds(self, funds):
         """Reset funds to starting capital"""
+        self._cancel_resting_for_reset()
         with self._lock:
             try:
                 logger.info(f"Resetting funds for user {self.user_id}")
@@ -379,6 +407,7 @@ class FundManager:
                 funds.total_pnl = Decimal("0.00")
                 funds.total_charges = Decimal("0.00")
                 funds.today_charges = Decimal("0.00")
+                SandboxDayFigures.query.filter_by(user_id=self.user_id).delete()
                 funds.last_reset_date = datetime.now(pytz.timezone("Asia/Kolkata"))
                 funds.reset_count += 1
 
@@ -971,7 +1000,8 @@ class FundManager:
                 f"Margin for {symbol} {exchange} {product} {action}: ₹{margin} (Trade value: ₹{trade_value}, Leverage: {leverage}x)"
             )
 
-            return margin, "Margin calculated successfully"
+            # Money is two places, as the column reads back: a margin kept longer never matched itself
+            return margin.quantize(Decimal("0.01")), "Margin calculated successfully"
 
         except MarginRuleError as e:
             logger.error(f"Margin cannot be priced for {symbol} {exchange}: {e}")

@@ -59,7 +59,7 @@ mimetypes.add_type("application/json", ".json")
 mimetypes.add_type("application/font-woff", ".woff")
 mimetypes.add_type("application/font-woff2", ".woff2")
 
-from flask import Flask, session
+from flask import Flask, message_flashed, session
 from flask_wtf.csrf import CSRFProtect  # Import CSRF protection
 
 from blueprints.admin import admin_bp  # Import the admin blueprint
@@ -191,6 +191,7 @@ from utils.latency_monitor import init_latency_monitoring  # Import latency moni
 from utils.logging import (  # Import centralized logging
     get_logger,
     redact_error_response,
+    redact_flash,
     highlight_url,
     log_startup_banner,
 )
@@ -213,6 +214,7 @@ def create_app():
     # Initialize Flask application
     app = Flask(__name__)
     app.after_request(redact_error_response)  # the one boundary for str(exc) in responses
+    message_flashed.connect(redact_flash, app)  # flash() text travels in the session cookie instead
 
     # WSGI prefix middleware — see middleware.py for the rationale. We wrap
     # the incoming WSGI app first so every subsequent extension (SocketIO,
@@ -1140,10 +1142,10 @@ def setup_environment(app):
 
             # Auto-start analyzer mode services (depends on DB being ready)
             try:
-                from database.agent_db import any_paper_bot
                 from database.settings_db import get_analyze_mode
+                from services.analyzer_service import paper_still_trades
 
-                if get_analyze_mode() or any_paper_bot():
+                if get_analyze_mode() or paper_still_trades():
                     from sandbox.execution_thread import start_execution_engine
                     from sandbox.squareoff_thread import start_squareoff_scheduler
 

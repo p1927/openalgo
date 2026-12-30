@@ -17,7 +17,7 @@ from services.telegram_bot_service import telegram_bot_service
 API_KEY = os.environ.get("OPENALGO_API_KEY", "")
 
 
-async def test_chart_generation():
+async def check_chart_generation():  # not test_*: needs a live bot, run by hand
     """Test chart generation directly"""
     # Mock telegram user ID
     telegram_id = 123456789
@@ -70,4 +70,4 @@ async def test_chart_generation():
 if __name__ == "__main__":
     if not API_KEY:
         sys.exit("OPENALGO_API_KEY is required before running this manual script")
-    asyncio.run(test_chart_generation())
+    asyncio.run(check_chart_generation())

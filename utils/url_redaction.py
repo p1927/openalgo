@@ -10,7 +10,8 @@ from typing import Any
 # as one expression makes the same rule usable for a bare Flask path, a full
 # URL, a Werkzeug request line, and arbitrary application-log text.
 _URL_CREDENTIAL = re.compile(
-    r"(?P<prefix>/(?:strategy|flow|chartink|agent)/webhook/)[^/\s?#'\"<>]+",
+    r"(?P<prefix>/(?:strategy|flow|chartink|agent)/webhook/|/auth/reset-password-email/)"
+    r"[^/\s?#'\"<>]+",
     flags=re.IGNORECASE,
 )
 
@@ -47,7 +48,7 @@ _TELEGRAM_BOT_TOKEN = re.compile(r"(?<![A-Za-z0-9_-])(?:bot)?\d{5,}:[A-Za-z0-9_-
 # ``scheme://user:password@host`` in a database, Redis or proxy URL. The user may
 # be empty, and a password may hold ``@``: it ends at the last one before the path.
 _URL_PASSWORD = re.compile(
-    r"(?P<prefix>\b[a-z][a-z0-9+.\-]*://[^/\s:@'\"]*:)[^/\s'\"]+(?=@)",
+    r"(?P<prefix>\b[a-z][a-z0-9+.\-]{0,40}://[^/\s:@'\"]*:)[^/\s'\"]+(?=@)",
     flags=re.IGNORECASE,
 )
 

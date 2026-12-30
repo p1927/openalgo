@@ -22,6 +22,7 @@ import services.scalping_risk_monitor_service as mod
 import services.telegram_bot_service as telegram
 import services.websocket_client as websocket_client
 from database import auth_db, scalping_db, settings_db, token_db, user_db
+from events.scalping_events import StopExitEvent
 from services.scalping_exit import StopExit
 from utils import broker_keys, stream_registry
 from utils.constants import INVALID_API_KEY
@@ -1179,3 +1180,21 @@ def test_the_client_of_the_old_key_is_used_until_the_new_one_is_there(desk, monk
 
     assert desk.feed.symbols == {LIVE, SANDBOX}
     assert desk.exits_at(SANDBOX, 80.0)
+
+
+def test_a_live_stop_that_rests_in_analyze_mode_is_told_once_a_day(desk, monkeypatch):
+    heard = []
+    monkeypatch.setattr(desk.monitor, "_username", lambda: "trader")
+    monkeypatch.setattr(mod.bus, "publish", heard.append)
+    desk.save(LIVE, "live")
+    desk.save(SANDBOX, "analyze")
+    desk.start()
+    assert not heard  # a paper stop resting while Live holds no money
+
+    for analyze in [True, False, True]:
+        desk.switch(analyze)
+        desk.settle()
+
+    (alert,) = [e for e in heard if isinstance(e, StopExitEvent)]
+    assert (alert.symbol, alert.mode, alert.needs_trader) == (LIVE, "live", True)
+    assert "Analyze mode" in alert.text

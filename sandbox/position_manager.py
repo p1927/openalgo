@@ -18,7 +18,7 @@ from datetime import time as dt_time
 from decimal import Decimal
 
 import pytz
-from sqlalchemy import update
+from sqlalchemy import func, update
 
 # Add parent directory to path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -31,6 +31,7 @@ from database.sandbox_db import (
     get_config,
 )
 from database.token_db import get_symbol_info
+from sandbox.book_day import of_another_day, replay_day, roll_position_day, stamped_on
 from sandbox.fund_manager import FundManager
 from sandbox.holdings_manager import HoldingsManager
 from sandbox.position_locks import holds_position_lock, position_lock  # noqa: F401 (re-exported)
@@ -45,6 +46,7 @@ from services.market_data_service import get_market_data_service
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.freeze_slices import exit_slices, place_paper_slices
 from utils.logging import get_logger
+from utils.square_off import option_group
 
 logger = get_logger(__name__)
 
@@ -323,8 +325,9 @@ SETTLEMENT_CLOSE_WAIT_DAYS = 5
 
 
 def _simulator_index_intrinsic(symbol):
-    """An index option's final settlement under stock_simulator, as the exchange does it: intrinsic value on
-    the underlying's close of the expiry day. None for another broker, a non-index contract, or an expiry
+    """An index option's or future's final settlement under stock_simulator, as the exchange does it: intrinsic
+    value (a future: the index itself) on the underlying's close of the expiry day. None for another broker, a
+    non-index contract, or an expiry
     whose close the store does not hold (the caller then settles at the last LTP, which nothing refreshes
     for a position nobody looked at)."""
     from utils.stock_simulator_session import forces_sandbox_routing
@@ -335,11 +338,14 @@ def _simulator_index_intrinsic(symbol):
     from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 
     ensure_trade_integrations_path()
+    from trade_integrations.stock_simulator.hf_paths import FUTURE_SYMBOL_RE
     from trade_integrations.stock_simulator.lot_sizes import LOT_UNDERLYINGS
     from trade_integrations.stock_simulator.master_contract import parse_openalgo_option_symbol
     from trade_integrations.stock_simulator.quotes import close_on
 
     parsed = parse_openalgo_option_symbol(symbol)
+    if parsed is None and (future := FUTURE_SYMBOL_RE.match(symbol)):
+        parsed = {"base": future[1], "expiry": datetime.strptime(future[2], "%d%b%y").date()}
     if parsed is None or parsed["base"] not in LOT_UNDERLYINGS:
         return None
     try:
@@ -349,6 +355,8 @@ def _simulator_index_intrinsic(symbol):
             raise  # settlement is permanent: leave the position open and retry until the day's close is in
         logger.warning(f"No settlement close for {symbol}: {exc}")
         return None
+    if "option_type" not in parsed:
+        return Decimal(str(round(close, 2)))
     sign = 1 if parsed["option_type"] == "CE" else -1
     return Decimal(str(max(0.0, round(sign * (close - parsed["strike"]), 2))))
 
@@ -365,7 +373,8 @@ def get_expiry_settlement_price(position):
         being zeroed. Falls back to 0 when no LTP was ever stored.
       - ``zero``: legacy behaviour -- every option expires worthless.
 
-    Futures: last stored LTP, falling back to average price (unchanged).
+    Futures: under stock_simulator an index future settles on the underlying's close of its expiry day; otherwise
+    the last stored LTP, falling back to average price.
     """
     symbol = position.symbol
     is_option = symbol.endswith("CE") or symbol.endswith("PE")
@@ -383,6 +392,10 @@ def get_expiry_settlement_price(position):
         logger.info(f"Option {symbol} expired - settling at 0 (worthless)")
         return Decimal("0")
 
+    close = _simulator_index_intrinsic(symbol)
+    if close is not None:
+        logger.info(f"Future {symbol} expired - settling at the index close: {close}")
+        return close
     if ltp > 0:
         logger.info(f"Future {symbol} expired - settling at last LTP: {ltp}")
         return ltp
@@ -410,6 +423,7 @@ def close_position_row(position, price, reason) -> Decimal:
         contract_value=positions._get_contract_value(position.symbol, position.exchange),
     )
     total_realized_pnl = Decimal(str(position.accumulated_realized_pnl or 0)) + close_pnl
+    roll_position_day(position)
 
     logger.info(
         f"{reason}: {position.symbol} qty={quantity}, avg={avg_price}, price={price}, "
@@ -470,7 +484,7 @@ def settle_expired_position(position) -> bool:
         db_session.rollback()  # release the claim's write lock
         return False  # a replay's clock does not expire what it did not make
 
-    from sandbox.charge_manager import stage_exercise_stt
+    from sandbox.charge_manager import stage_close_trade
 
     symbol = position.symbol
     quantity = position.quantity
@@ -478,13 +492,17 @@ def settle_expired_position(position) -> bool:
         price = close_position_row(
             position, get_expiry_settlement_price(position), "Expired contract settlement"
         )
-        stage_exercise_stt(position, quantity, price)
+        stage_close_trade(position, quantity, price, expiry=True)
     except Exception:
         db_session.rollback()
         logger.exception(f"Could not settle expired {symbol}; it is settled on the next pass")
         return False
     db_session.commit()
     tell_strategy_book(position, quantity, price)
+    # A strategy run holding it would keep the leg open: no order, so no fill reaches it.
+    from services.strategy_module import replay_end
+
+    replay_end.end_expired(position.user_id, symbol, position.exchange, position.product, float(price))
 
     logger.info(f"Expired position {symbol} settled for user {position.user_id}")
     _notify_position_feed_closed(position.user_id, symbol, position.exchange)
@@ -626,7 +644,21 @@ class PositionManager:
             # so the boundary must be resolved in UTC too — see
             # last_session_expiry_utc().
             last_session_expiry = last_session_expiry_utc(session_expiry_str, datetime.now(IST))
+            # A contract traded this session is listed even when it netted to zero with nothing realized, as a
+            # broker lists it: two strategies holding opposite sides read their own legs off that row.
+            traded = {
+                tuple(row)
+                for row in db_session.query(SandboxTrades.symbol, SandboxTrades.exchange, SandboxTrades.product)
+                .filter(
+                    SandboxTrades.user_id == self.user_id,
+                    SandboxTrades.trade_timestamp
+                    >= last_session_expiry_local(session_expiry_str, datetime.now(IST)),
+                )
+                .distinct()
+            }
             today = datetime.now(UTC).date()
+
+            day = replay_day()  # under a replay, "today" is the replayed day (book_day.py)
 
             # Get all positions (including zero quantity ones from current session)
             positions_query = SandboxPositions.query.filter(
@@ -644,7 +676,8 @@ class PositionManager:
                 # This handles the case where the scheduled reset job was missed
                 # Reset if position has non-zero today_realized_pnl and was last updated before session boundary
                 needs_pnl_reset = False
-                if position.today_realized_pnl and position.today_realized_pnl != 0:
+                # Fork (Trade): a replay row's day is its replayed day, not the machine's
+                if position.today_realized_pnl and not is_explicit(position.replay_run_id):
                     # Check if there's been a session boundary since the position was created/traded
                     # If position was last modified before today's session boundary, reset today_realized_pnl
                     position_date = position.updated_at.date() if position.updated_at else today
@@ -683,7 +716,9 @@ class PositionManager:
                     db_session.refresh(position)
 
                 # If position was updated after last session expiry, include it
-                if position.updated_at >= last_session_expiry:
+                if position.updated_at >= last_session_expiry or (
+                    day is not None and is_explicit(position.replay_run_id)
+                ):
                     # For OPEN positions (qty != 0): always include
                     if position.quantity != 0:
                         positions.append(position)
@@ -691,7 +726,11 @@ class PositionManager:
                     # Check: today_realized_pnl != 0 (has P&L from today's trades)
                     # This prevents old closed positions with corrupted updated_at from showing
                     # A replay's flat row is listed even at zero P&L: agents read it as the close
-                    elif position.today_realized_pnl or is_explicit(position.replay_run_id):
+                    elif (
+                        position.today_realized_pnl
+                        or is_explicit(position.replay_run_id)
+                        or (position.symbol, position.exchange, position.product) in traded
+                    ):
                         positions.append(position)
                     # Skip old closed positions with corrupted updated_at
                 # If position was updated before last session expiry, only include NRML with non-zero quantity
@@ -725,9 +764,12 @@ class PositionManager:
                 _cv_map = {}
 
             for position in positions:
+                stale = of_another_day(position, day)
+                if stale and not position.quantity:
+                    continue  # closed on another replay day, as yesterday's flat row is in live time
                 # A flat row's pnl column holds its realized figure: it has nothing unrealized.
                 unrealized_pnl = Decimal(str(position.pnl)) if position.quantity else Decimal("0.00")
-                today_realized = Decimal(str(position.today_realized_pnl or 0))
+                today_realized = Decimal(str(0 if stale else position.today_realized_pnl or 0))
 
                 # For open positions: total_pnl_today = today's realized + unrealized
                 # For closed positions (qty=0): total_pnl_today = today's realized only
@@ -784,6 +826,9 @@ class PositionManager:
                         else None,
                         "total_pnl_today": float(position_total_pnl_today),
                         "lot_size": pos_cv,  # contract_value multiplier (e.g. 0.01 for ETHUSD.P)
+                        **({"stale": True} if getattr(position, "price_stale", False) else {}),
+                        # The replayed day these figures are of; absent in live time
+                        **({"trading_day": day.isoformat()} if day else {}),
                     }
                 )
 
@@ -858,10 +903,9 @@ class PositionManager:
                 return
 
             # Get unique symbols
-            symbols_to_fetch = set()
-            for position in positions:
-                if position.quantity != 0:  # Only fetch for open positions
-                    symbols_to_fetch.add((position.symbol, position.exchange))
+            # Flat rows too: a broker's closed row keeps a live LTP, and strategies holding opposite
+            # sides of one contract price their own legs off it.
+            symbols_to_fetch = {(p.symbol, p.exchange) for p in positions}
 
             if not symbols_to_fetch:
                 return
@@ -898,16 +942,16 @@ class PositionManager:
 
             # Update MTM for each position
             for position in positions:
-                # Skip MTM update for closed positions (quantity = 0)
-                # They already have today's realized P&L stored in position.pnl
-                if position.quantity == 0:
-                    continue
-
                 quote = quote_cache.get((position.symbol, position.exchange))
                 if quote:
                     ltp = Decimal(str(quote.get("ltp", 0)))
                     if ltp > 0:
                         position.ltp = ltp
+                        # Not a column: said for this read only (D752)
+                        position.price_stale = bool(quote.get("stale"))
+                        if position.quantity == 0:  # its pnl is the realized figure: price only
+                            position.updated_at = SandboxPositions.updated_at
+                            continue
 
                         # Calculate current unrealized P&L for open position
                         cv = self._get_contract_value(position.symbol, position.exchange)
@@ -954,6 +998,7 @@ class PositionManager:
                 ltp = Decimal(str(quote.get("ltp", 0)))
                 if ltp > 0:
                     position.ltp = ltp
+                    position.price_stale = bool(quote.get("stale"))
 
                     # Calculate current unrealized P&L for open position
                     cv = self._get_contract_value(position.symbol, position.exchange)
@@ -1047,7 +1092,7 @@ class PositionManager:
                         ltp = ltp_data.get("value") if isinstance(ltp_data, dict) else None
 
                         if ltp and ltp > 0:
-                            quote_cache[(symbol, exchange)] = {"ltp": ltp}
+                            quote_cache[(symbol, exchange)] = {"ltp": ltp, "stale": ltp_data.get("stale")}
                     else:
                         logger.debug(f"WebSocket data stale for {symbol} (age: {age:.1f}s)")
 
@@ -1150,6 +1195,20 @@ class PositionManager:
             logger.debug(f"Exception in multiquotes fetch: {str(e)}")
 
         return quote_cache
+
+    def short_covered_by(self, symbol, exchange, product=None) -> bool:
+        """Fork (Trade D743, D746): whether the position ``symbol`` under ``product`` is a long option while a
+        short it may cover (same underlying and CE/PE, under any product) is still open: its buy-back was
+        refused, rests or is only part filled."""
+        group = option_group(symbol, exchange)
+        if group is None:
+            return False
+        query = SandboxPositions.query.filter_by(user_id=self.user_id, exchange=exchange)
+        rows = [p for p in query.populate_existing().all() if option_group(p.symbol, p.exchange) == group]
+        is_long = any(
+            p.quantity > 0 and p.symbol == symbol and (not product or p.product == product) for p in rows
+        )
+        return is_long and any(p.quantity < 0 for p in rows)
 
     # Held across the read and the closing order, so a second closer (the
     # square-off job, a smart order, the user) sees this close before deciding.
@@ -1279,11 +1338,13 @@ class PositionManager:
             # sandbox/session_boundary.py.
             session_start = last_session_expiry_local(session_expiry_str, datetime.now(IST))
 
+            day = replay_day()
+            if day is None:
+                today = SandboxTrades.trade_timestamp >= session_start
+            else:  # every fill of the replayed day, whenever it was replayed
+                today = stamped_on(SandboxTrades.broker_timestamp, SandboxTrades.trade_timestamp, day)
             trades = (
-                SandboxTrades.query.filter(
-                    SandboxTrades.user_id == self.user_id,
-                    SandboxTrades.trade_timestamp >= session_start,
-                )
+                SandboxTrades.query.filter(SandboxTrades.user_id == self.user_id, today)
                 .order_by(SandboxTrades.trade_timestamp.desc())
                 .all()
             )
@@ -1305,9 +1366,13 @@ class PositionManager:
                         "average_price": round(price, 2),  # Round to 2 decimal places
                         "price": round(price, 2),  # Round to 2 decimal places
                         "trade_value": trade_value,  # Trade value already rounded above
+                        "total_charges": float(trade.total_charges or 0),  # what the funds were debited
                         "product": trade.product,
                         "strategy": trade.strategy or "",
                         "timestamp": trade.trade_timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                        "broker_timestamp": (trade.broker_timestamp or trade.trade_timestamp).strftime(
+                            "%Y-%m-%d %H:%M:%S"
+                        ),
                     }
                 )
 

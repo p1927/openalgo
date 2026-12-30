@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PlanCharges } from '@/components/strategy-builder/ChargesBreakdown'
+import { StaleMark } from '@/components/ui/stale-mark'
 import {
   Table,
   TableBody,
@@ -23,6 +24,8 @@ export interface PnLTabProps {
   fnoExchange: string
   /** Snapshot prices from the option chain — used only until the first WS tick. */
   fallbackPrices: Record<string, number>
+  /** Leg ids whose snapshot price is an old replay price. */
+  fallbackStale?: Set<string>
   formatCurrency: (value: number) => string
   /** Live brokerage/GST breakdown — shown below the P&L table. */
   planCharges?: PlanCharges
@@ -58,10 +61,12 @@ function useFlashOnChange(value: number | undefined): 'up' | 'down' | null {
 
 function PriceCell({
   value,
+  stale,
   isClosed,
   formatCurrency,
 }: {
   value: number | undefined
+  stale?: boolean
   isClosed: boolean
   formatCurrency: (value: number) => string
 }) {
@@ -78,6 +83,7 @@ function PriceCell({
       )}
     >
       {formatCurrency(value)}
+      <StaleMark stale={stale} />
     </span>
   )
 }
@@ -110,6 +116,7 @@ const HEAD = 'h-8 text-xs leading-4 font-medium tracking-[0.06em] text-text-3 up
 interface PnlRow {
   leg: StrategyLeg
   current: number | undefined
+  stale: boolean // `current` is an old replay price; `pnl` is still marked on it (D671)
   pnl: number
   netPnl: number
   legCharge: number
@@ -156,7 +163,7 @@ function PnlPhoneList({
 }) {
   return (
     <ul className={cn('border-t', RULE)}>
-      {rows.map(({ leg, current, pnl, netPnl, legCharge, isClosed }) => (
+      {rows.map(({ leg, current, stale, pnl, netPnl, legCharge, isClosed }) => (
         <li key={leg.id} className={cn('border-b px-4 py-2', RULE)}>
           <div className="flex items-center gap-2">
             <span
@@ -191,7 +198,12 @@ function PnlPhoneList({
             </span>
             <span className="whitespace-nowrap text-foreground">
               <span className="text-text-3">Current </span>
-              <PriceCell value={current} isClosed={isClosed} formatCurrency={formatCurrency} />
+              <PriceCell
+                value={current}
+                stale={stale}
+                isClosed={isClosed}
+                formatCurrency={formatCurrency}
+              />
             </span>
             <span className="whitespace-nowrap">
               Exit{' '}
@@ -236,6 +248,7 @@ export function PnLTab({
   legs,
   fnoExchange,
   fallbackPrices,
+  fallbackStale,
   formatCurrency,
   planCharges = null,
   perLegChargesMap,
@@ -296,12 +309,15 @@ export function PnLTab({
       .map((leg) => {
         const isClosed = isLegClosed(leg)
         let current: number | undefined
+        let stale = false
         if (!isClosed && leg.symbol) {
           const ws = marketData.get(`${fnoExchange}:${leg.symbol}`)
           if (ws?.data?.ltp !== undefined && ws.data.ltp > 0) {
             current = ws.data.ltp
+            stale = !!ws.data.stale
           } else if (fallbackPrices[leg.id] !== undefined) {
             current = fallbackPrices[leg.id]
+            stale = fallbackStale?.has(leg.id) ?? false
           } else {
             current = leg.price
           }
@@ -316,9 +332,9 @@ export function PnLTab({
         // the table only renders `leg.active` rows.
         const legCharge = perLegChargesMap?.[leg.id] ?? 0
         const netPnl = pnl - legCharge
-        return { leg, current, pnl, netPnl, legCharge, isClosed }
+        return { leg, current, stale, pnl, netPnl, legCharge, isClosed }
       })
-  }, [legs, marketData, fnoExchange, fallbackPrices, perLegChargesMap])
+  }, [legs, marketData, fnoExchange, fallbackPrices, fallbackStale, perLegChargesMap])
 
   const total = useMemo(() => rows.reduce((acc, r) => acc + r.pnl, 0), [rows])
   // Sum of per-leg charges for legs rendered in the table. `perLegCharge`
@@ -466,7 +482,7 @@ export function PnLTab({
                   </TableCell>
                 </TableRow>
               )}
-              {rows.map(({ leg, current, pnl, netPnl, isClosed }) => (
+              {rows.map(({ leg, current, stale, pnl, netPnl, isClosed }) => (
                 <TableRow
                   key={leg.id}
                   data-testid={perLegChargesMap ? 'pnl-net-row' : undefined}
@@ -507,6 +523,7 @@ export function PnLTab({
                   <TableCell className="text-right text-sm whitespace-nowrap">
                     <PriceCell
                       value={current}
+                      stale={stale}
                       isClosed={isClosed}
                       formatCurrency={formatCurrency}
                     />

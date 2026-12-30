@@ -19,6 +19,7 @@ from database.token_db import get_br_symbol, get_oa_symbol, get_symbol, get_toke
 from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
+from utils.order_outcome import says_failed
 from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
@@ -445,15 +446,17 @@ def cancel_order(orderid, auth):
     data = json.loads(res.text)
 
     # Check if the request was successful
-    if data:
-        # Return a success response
+    # Only a reply naming the order is a cancel; an error envelope or a foreign body is not.
+    refused = not isinstance(data, dict) or says_failed(data)
+    if not refused and data.get("orderId") and 200 <= res.status < 300:
         return {"status": "success", "orderid": orderid}, 200
     else:
         # Return an error response
         return {
             "status": "error",
-            "message": data.get("message", "Failed to cancel order"),
-        }, res.status
+            "message": (data.get("errorMessage") or data.get("message") if isinstance(data, dict) else None)
+            or "Failed to cancel order",
+        }, res.status if res.status >= 300 else 400
 
 
 def modify_order(data, auth):
@@ -508,12 +511,12 @@ def cancel_all_orders_api(data, auth):
     AUTH_TOKEN = auth
     order_book_response = get_order_book(AUTH_TOKEN)
     logger.debug(f"Order book for cancel all: {order_book_response}")
-    if order_book_response is None:
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+    if not isinstance(order_book_response, list):
+        raise RuntimeError("Order book not read, no order cancelled")
 
     # Filter orders that are in 'open' or 'trigger_pending' state
     orders_to_cancel = [
-        order for order in order_book_response if order["orderStatus"] in ["PENDING"]
+        order for order in order_book_response if order["orderStatus"] in ["PENDING", "TRIGGER_PENDING", "TRANSIT", "PART_TRADED"]
     ]
     logger.debug(f"Orders to cancel: {orders_to_cancel}")
     canceled_orders = []

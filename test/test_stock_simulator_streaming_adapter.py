@@ -132,6 +132,34 @@ def test_handle_snapshot_depth_mode_adds_depth():
 
 
 @pytest.mark.unit
+def test_a_stale_quote_publishes_no_book_in_any_shape():
+    adapter = _make_adapter()
+    adapter.subscribe("NIFTY", "NSE_INDEX", mode=3)
+    quote = _quote(stale=True, bid=0.0, ask=0.0)
+    adapter._handle_snapshot(
+        {"mode": {"mode": "replay"}, "quotes": [{"symbol": "NIFTY", "exchange": "NSE_INDEX", "data": quote}]}
+    )
+
+    _, data = adapter.published[0]
+    assert data["stale"] is True and data["ltp"] == 100.0
+    assert [data[k] for k in ("bid", "ask", "bid_price", "ask_price", "bid_size", "ask_size")] == [0] * 6
+    assert data["depth"] == {"buy": [], "sell": []}
+
+
+@pytest.mark.unit
+def test_depth_of_a_stale_quote_is_empty():
+    from broker.stock_simulator.api.data import BrokerData
+
+    data = BrokerData.__new__(BrokerData)
+    data.get_quotes = lambda symbol, exchange: _quote(stale=True, bid=0.0, ask=0.0, mode="replay")
+
+    depth = data.get_depth("NIFTY22SEP2625000CE", "NFO")
+
+    assert depth["ltp"] == 100.0
+    assert (depth["bids"], depth["asks"], depth["totalbuyqty"], depth["totalsellqty"]) == ([], [], 0, 0)
+
+
+@pytest.mark.unit
 def test_handle_snapshot_dedupes_unchanged_ltp_same_sim_ts():
     adapter = _make_adapter()
     adapter.subscribe("NIFTY", "NSE_INDEX", mode=2)

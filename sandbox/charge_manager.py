@@ -18,6 +18,7 @@ import pytz
 from sqlalchemy import case, func, or_
 
 from database.sandbox_db import SandboxTrades, db_session, get_configs, set_configs
+from sandbox.book_day import booking_instant
 from sandbox.charges import (
     CHARGE_COLUMNS,
     CHARGES_ENABLED_KEY,
@@ -117,26 +118,21 @@ def rates_in_force(segment_key: str, exchange: str, symbol: str) -> Segment:
     day is charged what it cost then (Trade's presets.json rate_history).
 
     Falls back to the schedule in sandbox/charges.py where there is no dated rate:
-    another segment, BSE equity, or a standalone install without trade_integrations.
+    another segment, or a standalone install without trade_integrations.
     """
     segment = SEGMENTS_BY_KEY[segment_key]
     preset_key = _PRESET_KEYS.get(segment_key)
     exchange = (exchange or "").upper()
-    if preset_key is None or (preset_key == "nse_equity" and exchange != "NSE"):
+    if preset_key is None:
         return segment
     try:
-        from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
-        from broker.stock_simulator.api.expiry_reference import expiry_reference_date
+        from broker.stock_simulator.api._trade_path import trade_dated_rates
 
-        ensure_trade_integrations_path()
-        from trade_integrations.dataflows.broker_charges.calculate import dated_rates
-
-        rates = dated_rates(
+        rates = trade_dated_rates(
             preset_key,
             exchange=exchange,
             # The calculator names no contract: price its BSE card as the Sensex.
             symbol=symbol or ("SENSEX" if exchange == "BFO" else ""),
-            as_of=expiry_reference_date(None),
         )
     except Exception:
         logger.warning(
@@ -159,34 +155,43 @@ def rates_in_force(segment_key: str, exchange: str, symbol: str) -> Segment:
     return replace(segment, **changes)
 
 
-def stage_exercise_stt(position, quantity: int, price: Decimal) -> None:
-    """Charge the exercise of a long option at expiry, in the settlement's commit.
+def stage_close_trade(position, quantity: int, price: Decimal, *, expiry: bool) -> None:
+    """Record a close that had no order (expiry settlement, end of a replay pass) as a trade,
+    in the close's own commit, so the Trade Book nets to the position. Nothing is committed here.
 
-    The STT leaves the balance and is recorded on a SELL trade at the settlement
-    price, which is where the tradebook and the cost report read charges from.
-    Nothing is committed here.
+    The only charge is the exercise of a long option at expiry: the STT leaves the balance and is
+    recorded on this row, which is where the tradebook and the cost report read charges from. No
+    brokerage is taken on either kind of close.
+
+    ``quantity`` is the position's signed quantity before the close. The trade id and order id
+    carry ``EXPIRY-`` or ``REPLAYEND-``, which Trade's books read as "no order was placed".
 
     ponytail: "in the money" is a settlement price above zero; an option settled at
     its last LTP just out of the money rounds to no STT at any real size.
     """
-    if quantity <= 0 or price <= 0:
+    from broker.stock_simulator.api.expiry_reference import expiry_reference_now
+
+    if not quantity:
         return
-    if classify_segment(position.exchange, position.product, position.symbol) != "fno_options":
-        return
-    if not brokerage_plan("fno_options")[0]:
-        return
-    charges = exercise_charges(
-        rates_in_force("fno_options", position.exchange, position.symbol),
-        _trade_value(position.symbol, position.exchange, quantity, price),
-    )
-    if not charges.total:
-        return
-    debited, reason = FundManager(position.user_id).stage_charges(
-        charges.total, f"Exercise STT: {position.symbol}"
-    )
-    if not debited:
-        raise RuntimeError(reason)  # the settlement rolls back and is retried
-    reference = f"EXPIRY-{uuid4().hex[:16]}"
+    charges = NO_CHARGES
+    if (
+        expiry
+        and quantity > 0
+        and price > 0
+        and classify_segment(position.exchange, position.product, position.symbol) == "fno_options"
+        and brokerage_plan("fno_options")[0]
+    ):
+        charges = exercise_charges(
+            rates_in_force("fno_options", position.exchange, position.symbol),
+            _trade_value(position.symbol, position.exchange, quantity, price),
+        )
+    if charges.total:
+        debited, reason = FundManager(position.user_id).stage_charges(
+            charges.total, f"Exercise STT: {position.symbol}"
+        )
+        if not debited:
+            raise RuntimeError(reason)  # the settlement rolls back and is retried
+    reference = f"{'EXPIRY' if expiry else 'REPLAYEND'}-{uuid4().hex[:16]}"
     db_session.add(
         SandboxTrades(
             tradeid=reference,
@@ -194,12 +199,13 @@ def stage_exercise_stt(position, quantity: int, price: Decimal) -> None:
             user_id=position.user_id,
             symbol=position.symbol,
             exchange=position.exchange,
-            action="SELL",
-            quantity=quantity,
+            action="SELL" if quantity > 0 else "BUY",
+            quantity=abs(quantity),
             price=price,
             product=position.product,
             strategy="",
             trade_timestamp=datetime.now(IST),
+            broker_timestamp=booking_instant() or expiry_reference_now().astimezone(IST),
             **charges.as_columns(),
         )
     )
@@ -329,7 +335,10 @@ def get_charge_settings(market=None) -> dict:
                     "sebi": plain(segment.sebi),
                     "gst": plain(segment.gst),
                     "exchange_txn": {
-                        exchange: plain(rate) for exchange, rate in segment.exchange_txn.items()
+                        exchange: plain(
+                            rates_in_force(segment.key, exchange, "").exchange_txn[exchange]
+                        )
+                        for exchange in segment.exchange_txn
                     },
                 },
             }

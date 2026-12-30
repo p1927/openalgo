@@ -31,8 +31,9 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import threading
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -50,14 +51,20 @@ from sqlalchemy import (
     Text,
     Time,
     UniqueConstraint,
+    and_,
     exists,
     func,
+    inspect,
+    or_,
 )
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import scoped_session, sessionmaker
 
 from database.engine_factory import create_db_engine
+from database.redacted_columns import RedactedJSON, RedactedText
+from sandbox.book_day import replay_day
+from services.strategy_module.session import session_started_at
 from utils.logging import get_logger
 from utils.thread_safe_cache import MISSING, LockedTTLCache
 
@@ -87,6 +94,8 @@ _webhook_token_cache: LockedTTLCache = LockedTTLCache(maxsize=2000, ttl=300)
 # invalidated whenever a run's realized figure changes, so the TTL only covers
 # a path that forgot to invalidate.
 _session_pnl_cache: LockedTTLCache = LockedTTLCache(maxsize=512, ttl=60)
+# (run, book) already recorded on the run's row, so a tick reads it at most once a minute.
+_noted_run_books: LockedTTLCache = LockedTTLCache(maxsize=512, ttl=60)
 
 
 def _forget_session_pnl(strategy_id: int | None) -> None:
@@ -138,7 +147,18 @@ STOP_REASONS = (
     "tick_stale",
     "recovery_failed",
     "error",
+    "leg_sl",
+    "leg_target",
+    "leg_trail",
 )
+
+#: Why a run that went flat with no stop request ended, by the kind of the exit that filled.
+_FLAT_REASONS = {
+    "exit_sl": "leg_sl",
+    "exit_target": "leg_target",
+    "exit_trail": "leg_trail",
+    "exit_expiry": "expiry",
+}
 
 ORDER_KINDS = (
     "entry",
@@ -154,6 +174,8 @@ ORDER_KINDS = (
     "exit_close_all",
     "exit_leg_manual",
     "exit_recovery",
+    # The end of a replay closed the position; no order was sent.
+    "exit_replay_end",
     # Signal mode: an exit driven by a long_exit / short_exit alert rather than
     # by a rule. Its own kind, so the audit trail can tell an operator-driven
     # exit from a rule-driven one from a signal-driven one.
@@ -376,6 +398,10 @@ class SmStrategyRun(Base):
     stop_requested_at = Column(DateTime, nullable=True)
     stop_requested_reason = Column(String(30), nullable=True)
 
+    # Which books the run has been in, comma separated: replayed days (ISO) and
+    # "live". NULL is a run that has only been live. The daily loss limit reads it.
+    book_days = Column(Text, nullable=True)
+
     # Final realized P&L, written on stop. While the run is live the authority
     # is in-process state plus the checkpoint rows, not this column.
     pnl_realized = Column(Numeric(18, 2), nullable=False, default=0)
@@ -435,7 +461,7 @@ class SmStrategyOrder(Base):
     filled_at = Column(DateTime, nullable=True)
     avg_fill_price = Column(Numeric(18, 4), nullable=True)
     filled_qty = Column(Integer, nullable=True)
-    reject_reason = Column(Text, nullable=True)
+    reject_reason = Column(RedactedText, nullable=True)
 
     __table_args__ = (
         Index("ix_sm_order_run_placed", "run_id", "placed_at"),
@@ -491,7 +517,7 @@ class SmWebhookEvent(Base):
 
     action = Column(String(20), nullable=True)
     mode = Column(String(10), nullable=True)
-    payload = Column(JSON, nullable=True)
+    payload = Column(RedactedJSON(), nullable=True)
 
     # String, not INET: SQLite has no inet type, and this holds IPv6 too.
     ip = Column(String(45), nullable=True)
@@ -501,7 +527,7 @@ class SmWebhookEvent(Base):
     )
 
     result = Column(String(50), nullable=False)
-    error = Column(Text, nullable=True)
+    error = Column(RedactedText, nullable=True)
 
     __table_args__ = (Index("ix_sm_webhook_strategy_received", "strategy_id", "received_at"),)
 
@@ -535,8 +561,8 @@ class SmStrategyEvent(Base):
     kind = Column(String(40), nullable=False)
     severity = Column(String(10), nullable=False, default="info")
     leg_id = Column(Integer, nullable=True)
-    message = Column(Text, nullable=False)
-    payload = Column(JSON, nullable=True)
+    message = Column(RedactedText, nullable=False)
+    payload = Column(RedactedJSON(), nullable=True)
 
     __table_args__ = (
         Index("ix_sm_event_strategy_ts", "strategy_id", "ts"),
@@ -553,6 +579,11 @@ def init_db() -> None:
     """Create the strategy-module tables if they do not exist."""
     logger.debug("Initializing Strategy Module DB")
     Base.metadata.create_all(bind=engine)
+    # create_all never alters a table. An install that restarts without running
+    # upgrade/migrate_strategy_module.py must still get this before the first run.
+    if "book_days" not in {c["name"] for c in inspect(engine).get_columns("sm_strategy_run")}:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("ALTER TABLE sm_strategy_run ADD COLUMN book_days TEXT")
 
 
 # ---------------------------------------------------------------------------
@@ -1228,6 +1259,7 @@ def create_run(
             trigger_source=trigger_source,
             webhook_event_id=webhook_event_id,
             resolved_expiries=resolved_expiries,
+            book_days=day.isoformat() if (day := replay_day()) else None,
         )
         db_session.add(row)
         db_session.commit()
@@ -1698,8 +1730,46 @@ def get_run(run_id: int) -> SmStrategyRun | None:
         return None
 
 
+def _books(book_days: str | None) -> set[str]:
+    return set(book_days.split(",")) if book_days else {"live"}
+
+
+_run_book_lock = threading.Lock()
+
+
+def note_run_book(run_id: int) -> None:
+    """Record that a running run is in the current book (the replayed day, or live).
+
+    Its P&L cannot be split between books, so a run that has been in two counts
+    its loss in both and its profit in neither (realized_pnl_since).
+    """
+    day = replay_day()
+    book = day.isoformat() if day else "live"
+    if _noted_run_books.get((run_id, book)):
+        return
+    # One lock from the read to the commit, or two ticks of different books each drop the other's.
+    with _run_book_lock:
+        try:
+            db_session.expire_all()
+            run = db_session.query(SmStrategyRun).filter_by(id=run_id).first()
+            if run is None:
+                return
+            if book not in _books(run.book_days):
+                run.book_days = ",".join(sorted(_books(run.book_days) | {book}))
+                strategy_id = run.strategy_id
+                db_session.commit()
+                _forget_session_pnl(strategy_id)
+            _noted_run_books[(run_id, book)] = True
+        except Exception:
+            db_session.rollback()
+            logger.exception("Could not record the book of run %s", run_id)
+
+
 def realized_pnl_since(
-    strategy_id: int, since: datetime, exclude_run_id: int | None = None
+    strategy_id: int,
+    since: datetime,
+    exclude_run_id: int | None = None,
+    replayed: date | None = None,
 ) -> float:
     """What this strategy has already banked this session, as a signed figure.
 
@@ -1708,9 +1778,18 @@ def realized_pnl_since(
     and every scheduler-driven one, is judged on the day rather than on
     whichever run happens to be open. A loss is negative.
 
+    Under a replay (``replayed``) it is that day's runs instead: every run that
+    was on the replayed day, however long ago by the wall clock, so seeking or
+    re-arming lifts nothing, and the live runs of that date's own session. A
+    live session never counts a run that was only ever on replayed days.
+
     ``exclude_run_id`` leaves the live run out, because its own figure is read
     from run state where it is current rather than from the row where it is
     only written at finalisation.
+
+    That run's Sandbox/Live mode splits the sum: the other mode's runs count only
+    when they are a loss in total, so a switch never lets paper profit lift a
+    Live limit, or Live profit a paper one.
     """
     # started_at is stored as naive UTC, so an aware boundary has to be
     # converted rather than compared: SQLite would otherwise compare the
@@ -1725,7 +1804,7 @@ def realized_pnl_since(
     # one worker that serves everything else too. finish_run and
     # reconcile_run_pnl invalidate it, so the TTL is a safety net rather than
     # the mechanism.
-    key = (strategy_id, since, exclude_run_id)
+    key = (strategy_id, since, exclude_run_id, replayed)
     cached = _session_pnl_cache.get(key)
     if cached is not None:
         return cached
@@ -1735,13 +1814,50 @@ def realized_pnl_since(
     # out, is then returned to this tick but not cached for the next ones.
     generation = _session_pnl_cache.generation
     try:
-        query = db_session.query(SmStrategyRun.pnl_realized).filter(
+        in_window = SmStrategyRun.started_at >= since
+        book = "live"
+        if replayed is not None:
+            book = replayed.isoformat()
+            opens = session_started_at(datetime.combine(replayed, datetime.max.time()))
+            opens = opens.astimezone(UTC).replace(tzinfo=None)
+            in_window = and_(
+                SmStrategyRun.started_at >= opens,
+                SmStrategyRun.started_at < opens + timedelta(days=1),
+            )
+        query = db_session.query(
+            SmStrategyRun.pnl_realized,
+            SmStrategyRun.book_days,
+            in_window.label("in_window"),
+            SmStrategyRun.mode,
+        ).filter(
             SmStrategyRun.strategy_id == strategy_id,
-            SmStrategyRun.started_at >= since,
+            or_(in_window, SmStrategyRun.book_days.contains(book)),
         )
         if exclude_run_id is not None:
             query = query.filter(SmStrategyRun.id != exclude_run_id)
-        total = float(sum(float(row[0] or 0.0) for row in query.all()))
+        mine = None
+        if exclude_run_id:
+            mine = (
+                db_session.query(SmStrategyRun.mode)
+                .filter(SmStrategyRun.id == exclude_run_id)
+                .scalar()
+            )
+        total = other = 0.0
+        for pnl, book_days, started_in_window, mode in query.all():
+            books = _books(book_days)
+            # A live run belongs to the session it started in; a replayed one to its days.
+            if not (
+                (book in books and (book != "live" or started_in_window))
+                or (replayed is not None and "live" in books and started_in_window)
+            ):
+                continue
+            pnl = float(pnl or 0.0)
+            counted = pnl if len(books) == 1 else min(pnl, 0.0)
+            if mine and mode != mine:
+                other += counted
+            else:
+                total += counted
+        total += min(other, 0.0)
         _session_pnl_cache.fill(key, total, generation)
         return total
     except Exception:
@@ -1929,15 +2045,15 @@ def list_open_runs() -> list[SmStrategyRun]:
         return []
 
 
-def has_open_live_run() -> bool | None:
-    """True when a live-mode run has not stopped; None when it cannot be read."""
+def has_open_run(mode: str) -> bool | None:
+    """True when a run of ``mode`` has not stopped; None when it cannot be read."""
     try:
         query = db_session.query(SmStrategyRun.id).filter(
-            SmStrategyRun.stopped_at.is_(None), SmStrategyRun.mode == "live"
+            SmStrategyRun.stopped_at.is_(None), SmStrategyRun.mode == mode
         )
         return query.first() is not None
     except Exception:
-        logger.exception("Could not check for an open live run")
+        logger.exception("Could not check for an open %s run", mode)
         return None
 
 
@@ -2375,6 +2491,15 @@ def list_orders(run_id: int) -> list[dict]:
     except Exception:
         logger.exception("Could not list orders for run %s", run_id)
         return []
+
+
+def flat_stop_reason(run_id: int) -> str:
+    """The stop reason of a batch run that went flat on its own: the leg rule of the last exit order
+    placed that filled, else manual."""
+    for order in reversed(list_orders(run_id)):
+        if order["kind"] != "entry" and order["filled_qty"]:
+            return _FLAT_REASONS.get(order["kind"], "manual")
+    return "manual"
 
 
 def list_orders_for_strategy(strategy_id: int, run_id: int | None = None) -> list[dict]:

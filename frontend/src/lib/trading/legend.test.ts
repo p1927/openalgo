@@ -125,6 +125,14 @@ describe('buildChartLegend', () => {
 })
 
 describe('legendHtml', () => {
+  it('marks an old replay price after the reading, and says nothing for a current one (D752)', () => {
+    expect(buildChartLegend(input({ stale: true })).at(-1)).toEqual({
+      text: '* old price',
+      tone: 'meta',
+    })
+    expect(legendHtml(buildChartLegend(input()))).not.toContain('old price')
+  })
+
   it('leaves the symbol on the inherited theme colour and dims the meta', () => {
     const html = legendHtml(buildChartLegend(input()))
     expect(html).toContain('<b>NIFTY25AUG26FUT</b>')

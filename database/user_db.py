@@ -125,6 +125,8 @@ class User(Base):
 
     def check_password(self, password):
         """Verify password using Argon2 with pepper"""
+        if not isinstance(password, str):
+            return False  # a request without the field, or with a number, is a wrong password
         peppered_password = password + PASSWORD_PEPPER
         try:
             ph.verify(self.password_hash, peppered_password)

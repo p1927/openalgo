@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { oiProfileApi } from '@/api/oi-profile'
+import { STALE_TITLE } from '@/components/ui/stale-mark'
 import { useBrokerStore } from '@/stores/brokerStore'
 import { render, screen, waitFor } from '@/test/test-utils'
 import type { OptionChainResponse, OptionData, OptionStrike } from '@/types/option-chain'
@@ -137,10 +138,8 @@ describe('a leg priced from an earlier session (replay)', () => {
     row.ce = { ...(row.ce as OptionData), ltp: 143, stale: true }
     serve([row])
     render(<OptionChain />)
-    expect(
-      (await screen.findAllByTitle("Earlier session's close: not traded on this day"))[0]
-    ).toHaveTextContent('143')
-    expect(screen.getByText(/that contract has not traded on this day/i)).toBeInTheDocument()
+    expect((await screen.findAllByTitle(STALE_TITLE))[0].parentElement).toHaveTextContent('143')
+    expect(screen.getByText(/that contract has no recent trade/i)).toBeInTheDocument()
   })
 })
 

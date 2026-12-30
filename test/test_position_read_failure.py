@@ -220,7 +220,7 @@ SPECS = {
         error={"status": "error", "message": "Invalid session"},
     ),
     "compositedge": Spec(
-        path="/portfolio/positions", book=_xts_book, error=XTS_ERROR, reads_flat=True
+        path="/portfolio/positions", book=_xts_book, error=XTS_ERROR
     ),
     "definedge": Spec(
         path="/positions",
@@ -391,7 +391,7 @@ SPECS = {
         error={"error": "invalid credentials"},
     ),
     "ibulls": Spec(path="/portfolio/positions", book=_xts_book, error=XTS_ERROR),
-    "iifl": Spec(path="/portfolio/positions", book=_xts_book, error=XTS_ERROR, reads_flat=True),
+    "iifl": Spec(path="/portfolio/positions", book=_xts_book, error=XTS_ERROR),
     "iiflcapital": Spec(
         path="/positions",
         br_symbol="SBIN-EQ",
@@ -659,7 +659,7 @@ SPECS = {
         },
         patches={"apply_rate_limit": _no_rate_limit},
     ),
-    "wisdom": Spec(path="/portfolio/positions", book=_xts_book, error=XTS_ERROR, reads_flat=True),
+    "wisdom": Spec(path="/portfolio/positions", book=_xts_book, error=XTS_ERROR),
     "zebu": Spec(path="PositionBook", br_symbol="SBIN-EQ", book=_noren_book, error=NOREN_ERROR),
     "zerodha": Spec(
         path="/portfolio/positions",
@@ -765,6 +765,12 @@ def harness(monkeypatch):
     def build(broker, scenario, held=HELD):
         spec = SPECS[broker]
         module = importlib.import_module(f"broker.{broker}.api.order_api")
+
+        # A module first imported while the lookups below are faked keeps the fakes for
+        # the whole process (`from database.token_db import ...`): import these now.
+        for part in ("mapping/order_data", "mapping/gtt_data", "api/gtt_api"):
+            if os.path.exists(f"broker/{broker}/{part}.py"):
+                importlib.import_module(f"broker.{broker}.{part.replace('/', '.')}")
 
         # Symbol master lookups, everywhere a plugin might reach them.
         import database.token_db as token_db
@@ -1302,6 +1308,7 @@ JUNK = (
 @pytest.mark.parametrize("broker", BROKERS)
 def test_junk_reply_is_never_a_flat_book_or_a_close(harness, monkeypatch, broker, junk):
     import services.close_position_service as closing
+    import services.gtt_orderbook_service  # noqa: F401 - never first imported under the fake analyze mode
     import services.positionbook_service as positionbook
 
     if broker == "pocketful" and junk == {"status": "success"}:

@@ -1427,6 +1427,10 @@ export default function StrategyBuilder() {
     }
   }, [chargeRequestKey, hasNoLegs, connectedBroker, setIsChargesLoading, setPlanCharges])
 
+  // Old replay prices the backfill below took, by symbol: such a leg is outside the loaded chain,
+  // so nothing else says so until its first tick (D752).
+  const [staleBackfill, setStaleBackfill] = useState<Record<string, number>>({})
+
   // Backfill price for legs that were added without one (typically the far-
   // expiry leg of a calendar/diagonal — the loaded chain only covers the
   // near expiry, so those legs start at price=0 and we need /multiquotes
@@ -1445,7 +1449,11 @@ export default function StrategyBuilder() {
         const res = await queuedFetch(() =>
           apiClient.post<{
             status: string
-            results?: Array<{ symbol: string; exchange: string; data?: { ltp?: number } }>
+            results?: Array<{
+              symbol: string
+              exchange: string
+              data?: { ltp?: number; stale?: boolean }
+            }>
           }>('/multiquotes', {
             apikey: apiKey,
             symbols: needs.map((l) => ({ symbol: l.symbol, exchange })),
@@ -1460,6 +1468,13 @@ export default function StrategyBuilder() {
             }
           }
           if (Object.keys(priceBySymbol).length === 0) return
+          const old = res.data.results.filter((r) => r.data?.stale && priceBySymbol[r.symbol])
+          if (old.length > 0) {
+            setStaleBackfill((prev) => ({
+              ...prev,
+              ...Object.fromEntries(old.map((r) => [r.symbol, priceBySymbol[r.symbol]])),
+            }))
+          }
           setLegs((prev) =>
             prev.map((l) => {
               if (l.price > 0 || l.marketPrice !== undefined) return l
@@ -1486,25 +1501,35 @@ export default function StrategyBuilder() {
   // Chain-derived fallback prices (used until the first WS tick arrives).
   // PnLTab itself handles real-time streaming internally to scope tick-
   // driven re-renders (so ticks don't cascade into PayoffChart/Greeks/etc).
-  const fallbackPricesByLeg = useMemo(() => {
+  const { fallbackPricesByLeg, fallbackStaleLegs } = useMemo(() => {
     const map: Record<string, number> = {}
-    if (!activeChain) return map
+    const old = new Set<string>()
+    const out = { fallbackPricesByLeg: map, fallbackStaleLegs: old }
+    if (!activeChain) return out
+    const staleContracts = new Set<string>()
     const priceByContract = new Map<string, number>()
     for (const row of activeChain.chain) {
       if (row.ce) {
         priceByContract.set(contractPriceKey(activeChain.exchange, row.ce.symbol), row.ce.ltp)
+        if (row.ce.stale) staleContracts.add(contractPriceKey(activeChain.exchange, row.ce.symbol))
       }
       if (row.pe) {
         priceByContract.set(contractPriceKey(activeChain.exchange, row.pe.symbol), row.pe.ltp)
+        if (row.pe.stale) staleContracts.add(contractPriceKey(activeChain.exchange, row.pe.symbol))
       }
     }
     for (const leg of legs) {
       if (!leg.exchange || !leg.symbol) continue
       const price = priceByContract.get(contractPriceKey(leg.exchange, leg.symbol))
       if (price !== undefined) map[leg.id] = price
+      if (staleContracts.has(contractPriceKey(leg.exchange, leg.symbol))) old.add(leg.id)
+      if (price === undefined && staleBackfill[leg.symbol] !== undefined) {
+        map[leg.id] = staleBackfill[leg.symbol]
+        old.add(leg.id)
+      }
     }
-    return map
-  }, [activeChain, legs])
+    return out
+  }, [activeChain, legs, staleBackfill])
 
   // Add legs from a template
   const handleTemplatePick = useCallback(
@@ -2401,6 +2426,7 @@ export default function StrategyBuilder() {
                 legs={legs}
                 fnoExchange={fnoExchange}
                 fallbackPrices={fallbackPricesByLeg}
+                fallbackStale={fallbackStaleLegs}
                 formatCurrency={formatCurrency}
                 planCharges={planCharges}
                 perLegChargesMap={perLegCharges}

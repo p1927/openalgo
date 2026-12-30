@@ -389,11 +389,14 @@ export default function LatencyDashboard() {
   const handleRefresh = async () => {
     setIsRefreshing(true)
     try {
-      await queryClient.invalidateQueries({ queryKey: latencyKeys.all })
+      // Without throwOnError a failed re-read still resolves.
+      await queryClient.invalidateQueries({ queryKey: latencyKeys.all }, { throwOnError: true })
+      showToast.success('Data refreshed', 'monitoring')
+    } catch {
+      showToast.error('Failed to refresh latency data', 'monitoring')
     } finally {
       setIsRefreshing(false)
     }
-    showToast.success('Data refreshed', 'monitoring')
   }
 
   const handleExport = () => {
