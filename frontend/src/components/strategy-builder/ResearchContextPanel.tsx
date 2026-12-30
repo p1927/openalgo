@@ -16,6 +16,7 @@ export interface RankedStrategy {
   tier?: string | null
   score?: number | null
   pop?: number | null
+  iv_assumed?: boolean | null
   rationale?: string | null
 }
 
@@ -223,6 +224,7 @@ export function ResearchContextPanel({
                       {s.pop !== undefined && s.pop !== null && (
                         <span className="text-[10px] tabular-nums text-muted-foreground">
                           PoP {fmtPct(s.pop, 0)}
+                          {s.iv_assumed ? ' (IV assumed 18%)' : ''}
                         </span>
                       )}
                     </div>

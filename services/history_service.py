@@ -9,6 +9,7 @@ from database.token_db import get_token
 from services.broker_busy import BrokerBusyError, broker_busy_result
 from utils import real_threading
 from utils.broker_backpressure import check_queue_wait
+from utils.broker_session_refused import guard_market_read
 from utils.constants import VALID_EXCHANGES
 from utils.logging import get_logger
 
@@ -111,6 +112,7 @@ def import_broker_module(broker_name: str) -> Any | None:
         return None
 
 
+@guard_market_read("price history")
 def get_history_with_auth(
     auth_token: str,
     feed_token: str | None,

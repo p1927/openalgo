@@ -86,6 +86,51 @@ def guard_book_read(book: str) -> Callable:
     return decorate
 
 
+def _has_figure(value: Any) -> bool:
+    """A number other than 0 anywhere in a quote, depth, history or multiquote answer."""
+    if isinstance(value, dict):
+        return any(_has_figure(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_figure(item) for item in value)
+    try:
+        return float(value) != 0
+    except (TypeError, ValueError):
+        return False
+
+
+def guard_market_read(what: str) -> Callable:
+    """The same for quotes, depth and history: ``(auth_token, feed_token, broker, ...)``.
+
+    Several plugins answer a dead token with a price of 0, which a price check or a
+    chart reads as the market. An answer with any figure in it is passed through.
+    """
+
+    def decorate(func: Callable) -> Callable:
+        @functools.wraps(func)
+        def wrapper(auth_token, feed_token, broker, *args, **kwargs):
+            with watch_for_refused_token() as refused, watch_for_unreadable_replies() as bad:
+                success, response, status = func(
+                    auth_token, feed_token, broker, *args, **kwargs
+                )
+            if status in (400, 404, 429):  # a bad request, no such thing, or busy
+                return success, response, status
+            data = response.get("data", response.get("results"))
+            if success and _has_figure(data):
+                return success, response, status
+            if refused:
+                return False, {"status": "error", "message": session_ended_message(broker)}, 500
+            if success:
+                said = data if isinstance(data, dict) else {}
+                failed = said.get("status") == "error" or said.get("error")
+                if failed or any(not _says_empty(body) for body in bad):
+                    return False, {"status": "error", "message": _unread_message(broker, what)}, 500
+            return success, response, status
+
+        return wrapper
+
+    return decorate
+
+
 SESSION_ENDED_FOR_APIKEY = "Your broker session has ended. Log in to your broker again in OpenAlgo."
 _INVALID_APIKEY = "Invalid openalgo apikey"
 

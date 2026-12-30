@@ -54,6 +54,7 @@ export default function WhatsAppIndex() {
   const [bundle, setBundle] = useState<WhatsAppConfigBundle | null>(null)
   const [pairState, setPairState] = useState<WhatsAppPairState | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [sendPhone, setSendPhone] = useState('')
   const [sendMessage, setSendMessage] = useState('')
   const { socket } = useSocketContext()
@@ -63,7 +64,9 @@ export default function WhatsAppIndex() {
       const b = await whatsappApi.getConfig()
       setBundle(b)
       setPairState(b.pair_state)
+      setLoadFailed(false)
     } catch {
+      setLoadFailed(true)
       showToast.error('Failed to load WhatsApp data', 'whatsapp')
     }
   }, [])
@@ -238,6 +241,29 @@ export default function WhatsAppIndex() {
   const cfg = bundle?.config
   const pairing = pairState?.status === 'starting' || pairState?.status === 'awaiting_scan'
   const isPaired = cfg?.is_paired
+
+  // Until the config has been read, pairing is unknown: never "Not paired".
+  if (!bundle) {
+    return (
+      <div data-page-flush className={PAGE}>
+        {loadFailed ? (
+          <div className="space-y-3 p-4">
+            <div className={FAULT}>
+              <CircleAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
+              <span>The WhatsApp status could not be read.</span>
+            </div>
+            <Button variant="outline" className={TOUCH} onClick={() => void refresh()}>
+              <RefreshCcw /> Retry
+            </Button>
+          </div>
+        ) : (
+          <div className="flex items-center justify-center py-16 text-text-2">
+            <Spinner size={20} />
+          </div>
+        )}
+      </div>
+    )
+  }
 
   const statusLine = (
     <CardDescription className="text-sm leading-5">

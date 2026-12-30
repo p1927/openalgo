@@ -172,3 +172,13 @@ def test_a_long_backslash_run_is_fast():
     started = time.perf_counter()
     redact_text("\\" * 100_000 + "u00")
     assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize("name", ["userSession", "api_session_key", "UniqueKey", "AppIdKey"])
+def test_a_brokers_session_field_is_masked(name):
+    for text in (f"{{'stat': 'Ok', '{name}': '{S}'}}", f'{{"data": {{"{name}": "{S}"}}}}', f"{name}={S}"):
+        assert S not in redact_text(text), text
+
+
+def test_a_record_unique_key_stays():
+    assert redact_text("unique_key=news-123456") == "unique_key=news-123456"

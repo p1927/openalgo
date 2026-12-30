@@ -117,4 +117,17 @@ describe('CheesePicks', () => {
     expect(screen.getByText('Updating...')).toBeInTheDocument()
     expect(screen.getByText('BUY 24500 CE')).toBeInTheDocument()
   })
+
+  it('says a probability of profit was priced on an assumed IV (D531)', () => {
+    const assumed = { ...combo, metrics: { ...combo.metrics, iv_assumed: true } }
+    render(
+      <CheesePicks
+        state={{ phase: 'ready', cheese: { ...okPayload, combos: [assumed] } }}
+        onPick={vi.fn()}
+        onAddCombo={vi.fn()}
+        formatCurrency={fmt}
+      />
+    )
+    expect(screen.getByText(/IV assumed 18%/)).toBeInTheDocument()
+  })
 })
