@@ -1,6 +1,6 @@
-"""Chartink's scheduled square-off closes only what the strategy itself opened.
+"""Chartink's exits (square-off, SELL and COVER) close only what the strategy itself opened.
 
-It used to send a target of no position for every mapped symbol, which closed whatever the
+The square-off used to send a target of no position for every mapped symbol, which closed whatever the
 account held there, in Live at the broker. The strategy book is real; the broker's order
 book and position book, the order placement and the alert bus are fakes.
 """
@@ -9,6 +9,7 @@ import queue
 from types import SimpleNamespace
 
 import pytest
+from flask import Flask
 from sqlalchemy import create_engine
 from sqlalchemy.orm import scoped_session, sessionmaker
 from sqlalchemy.pool import NullPool
@@ -18,6 +19,7 @@ import database.strategy_book_db as book
 import restx_api  # noqa: F401 - imported first, as the app does, to settle its import cycle
 import services.position_strategies_service as service
 import services.positionbook_service as positionbook
+from limiter import limiter
 from utils.event_bus import bus
 
 NAME = "chartink_scan"
@@ -148,3 +150,45 @@ def test_unknown_ownership_sends_nothing_and_says_so(world, why):
     square_off()
     assert orders(world) == []
     assert "SBIN" in told(world) and "left open" in told(world)
+
+
+def alert(world, monkeypatch, name):
+    """A Chartink alert through the webhook, then whatever it queued."""
+    world.strategy.is_active, world.strategy.is_intraday = True, False
+    monkeypatch.setattr(chartink, "get_strategy_by_webhook_id", lambda _id: world.strategy)
+    app = Flask(__name__)
+    app.config["RATELIMIT_ENABLED"] = False
+    limiter.init_app(app)
+    app.register_blueprint(chartink.chartink_bp)
+    body = {"scan_name": name, "stocks": "SBIN"}
+    assert app.test_client().post("/chartink/webhook/w", json=body).status_code == 200
+    chartink.smart_order_queue.put(None)
+    chartink.process_orders()
+
+
+@pytest.mark.parametrize("name", ["SELL scan", "COVER scan"])
+def test_an_exit_alert_leaves_what_the_strategy_never_opened(world, monkeypatch, name):
+    world.account["SBIN"] = 50 if name.startswith("SELL") else -50
+    alert(world, monkeypatch, name)
+    assert orders(world) == []
+    assert name.split()[0] in told(world) and "left open" in told(world)
+
+
+@pytest.mark.parametrize("name, entry, out", [("SELL", "BUY", "SELL"), ("COVER", "SELL", "BUY")])
+def test_an_exit_alert_still_closes_the_strategys_own(world, monkeypatch, name, entry, out):
+    side = 1 if entry == "BUY" else -1
+    placed("1", entry, 10)
+    world.account["SBIN"] = 15 * side  # five placed by hand
+    alert(world, monkeypatch, f"{name} scan")
+    assert orders(world) == [("SBIN", out, "10")]
+
+
+def test_an_exit_alert_reads_a_fill_the_feed_never_reported(world, monkeypatch):
+    placed("1", "BUY", 10, filled=False)
+    world.rows.append(
+        {"orderid": "1", **SBIN, "action": "BUY", "quantity": 10, "order_status": "complete"}
+    )
+    world.account["SBIN"] = 10
+    alert(world, monkeypatch, "SELL scan")
+    assert orders(world) == [("SBIN", "SELL", "10")]
+    assert world.alerts == []
