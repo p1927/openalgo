@@ -348,3 +348,22 @@ def test_a_tick_without_a_book_pays_the_spread_of_the_quote(monkeypatch, action,
     db_session.expire_all()
     order = SandboxOrders.query.filter_by(id=order.id).one()
     assert (order.order_status, order.average_price) == ("complete", Decimal(expected))
+
+
+def test_a_gapped_stop_does_not_fill_against_the_book_from_before_the_gap(monkeypatch):
+    from sandbox import websocket_execution_engine
+    from sandbox.execution_engine import ExecutionEngine
+
+    websocket_execution_engine._books.clear()
+    near, far = [_place("SELL", "SL-M", {**QUOTE, "stale": True}, trigger_price=t) for t in (99, 95)]
+    rest = {}
+    monkeypatch.setattr(ExecutionEngine, "_fetch_quote", lambda *a: dict(rest))
+    engine = websocket_execution_engine.WebSocketExecutionEngine()
+    engine._running = True
+    engine._pending_orders_index = {"NSE:ZEEL": [near.orderid, far.orderid]}
+
+    for ltp in (99.0, 90.0):  # both ticks well inside a second
+        rest.update(ltp=ltp, bid=ltp - 1, ask=ltp + 1)
+        engine._on_market_data({"symbol": "ZEEL", "exchange": "NSE", "data": {"ltp": ltp}})
+
+    assert [_order(o.orderid).average_price for o in (near, far)] == [Decimal(98), Decimal(89)]

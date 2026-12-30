@@ -114,7 +114,8 @@ def _start_feed_calls():
         logger.debug("Feed subscription calls not run: the process is shutting down")
 
 
-# A broker's LTP tick has no bid or ask; one REST quote a second per contract supplies them
+# A broker's LTP tick has no bid or ask; a REST quote supplies them. Kept per last price, so the orders
+# one tick reaches share it and a price that gapped never fills against the book from before the gap
 _books = LockedTTLCache(maxsize=512, ttl=1)
 
 
@@ -647,7 +648,7 @@ class WebSocketExecutionEngine:
                 **price_bands.of(order.symbol, order.exchange),  # an LTP tick carries no band
             }
             if not (bid or ask) and _takes_liquidity(order, ltp):
-                quote.update(self._book_for(order.symbol, order.exchange))
+                quote.update(self._book_for(order.symbol, order.exchange, ltp))
 
             # Use the existing execution engine's order processing logic
             self._execution_engine._process_order(order, quote)
@@ -665,17 +666,17 @@ class WebSocketExecutionEngine:
         except Exception as e:
             logger.exception(f"Error checking/executing order {order_id}: {e}")
 
-    def _book_for(self, symbol: str, exchange: str) -> dict:
+    def _book_for(self, symbol: str, exchange: str, ltp: Decimal) -> dict:
         """The REST quote's book (and staleness) for a tick that carries none; {} when there is no
         quote, and the fill is then at the last price as for any quote without a book.
         """
-        book = _books.get((symbol, exchange))
+        book = _books.get((symbol, exchange, ltp))
         if book is None:
             rest = self._execution_engine._fetch_quote(symbol, exchange)
             if not rest:
                 return {}
             book = {k: rest[k] for k in ("bid", "ask", "stale") if rest.get(k)}
-            _books[(symbol, exchange)] = book
+            _books[(symbol, exchange, ltp)] = book
         return book
 
     def _start_health_monitor(self):
