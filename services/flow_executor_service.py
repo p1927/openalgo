@@ -36,7 +36,7 @@ from services.flow_node_contracts import (
     select_expiry,
 )
 from services.flow_openalgo_client import FlowOpenAlgoClient, get_flow_client
-from services.flow_protective_stops import no_resend, run_later_stops
+from services.flow_protective_stops import no_resend, note_entry, run_later_stops
 from utils import real_threading as _real_threading
 from utils.constants import (
     CRYPTO_EXCHANGES,
@@ -435,6 +435,7 @@ class WorkflowContext:
         self.variables: dict[str, Any] = {}
         self.condition_results: dict[str, bool] = {}
         self.sent_stops: dict[str, set[tuple]] = {}  # Fork (Trade D816): node id -> legs stopped
+        self.entry_orders: list[str] = []  # Fork (Trade D816): ids of accepted entries
         # Which workflow this run belongs to, so a subscription it opens can be
         # released when that workflow is deactivated or deleted.
         self.workflow_id = workflow_id
@@ -4446,7 +4447,7 @@ def execute_node_chain(
     elif node_type == "start":
         executor.log("Workflow started")
     elif node_type == "placeOrder":
-        with no_resend(executor, context.sent_stops.get(node_id)):  # Fork (Trade D816)
+        with no_resend(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
             result = executor.execute_place_order(node_data)
     elif node_type == "smartOrder":
         result = executor.execute_smart_order(node_data)
@@ -4463,10 +4464,10 @@ def execute_node_chain(
     elif node_type == "closePositions":
         result = executor.execute_close_positions(node_data)
     elif node_type == "basketOrder":
-        with no_resend(executor, context.sent_stops.get(node_id)):  # Fork (Trade D816)
+        with no_resend(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
             result = executor.execute_basket_order(node_data)
     elif node_type == "splitOrder":
-        with no_resend(executor, context.sent_stops.get(node_id)):  # Fork (Trade D816)
+        with no_resend(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
             result = executor.execute_split_order(node_data)
     elif node_type == "getQuote":
         result = executor.execute_get_quote(node_data)
@@ -4652,6 +4653,8 @@ def execute_node_chain(
                 executor.log(report, "error")
                 executor.errors[-1]["message"] = f"{message} {report}"
             return
+
+    note_entry(node, result, context)  # Fork (Trade D816)
 
     # Determine which edges to follow
     edges_to_follow = edge_map.get(node_id, [])

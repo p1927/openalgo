@@ -5,6 +5,10 @@ none of the stops wired after it. Only the SL and SL-M orders later in that bran
 only against what the failed node's orders are shown to have FILLED: never the requested
 quantity, never for an unfilled or unread fill, and only through the reduce-only proof, so a stop
 can never open or enlarge a position. No entry is sent again and no other order node runs.
+
+A refused stop node gets the same pass for what the run's entries filled, so the stops wired after
+it are not lost with it. A stop node the run can reach without one of the entries wired before it
+sends only through the reduce-only proof: that entry may refuse, or not yet have sent, its leg.
 """
 
 import copy
@@ -37,6 +41,7 @@ _VALUE_NODES = {
     "mathExpression": "execute_math_expression",
     "getQuote": "execute_get_quote",
 }
+_TRIGGERS = ("start", "webhookTrigger", "priceAlert", "orderUpdateTrigger")
 _OPPOSITE = {"BUY": "SELL", "SELL": "BUY"}
 _FINISHED = ("complete", "rejected", "cancelled")
 
@@ -73,6 +78,59 @@ def _later_nodes(
             (behind if past else reachable).append(node)
             queue.append((node["id"], past))
     return reachable, behind
+
+
+def _reach(starts: list[str], edge_map: dict, without: str | None = None) -> set[str]:
+    seen: set[str] = set()
+    queue = [s for s in starts if s != without]
+    while queue:
+        current = queue.pop()
+        if current not in seen:
+            seen.add(current)
+            queue += [
+                t for e in edge_map.get(current, []) if (t := str(e.get("target"))) != without
+            ]
+    return seen
+
+
+def _around_an_entry(node_id: str, nodes: list, edge_map: dict) -> bool:
+    """Whether the run can reach ``node_id`` without one of the order nodes wired before it."""
+    targets = {str(e.get("target")) for edges in edge_map.values() for e in edges}
+    roots = [n["id"] for n in nodes if n.get("type") in _TRIGGERS] or [
+        n["id"] for n in nodes if n["id"] not in targets
+    ]
+    run = _reach(roots, edge_map)
+    return any(
+        n.get("type") in _SENDS_ORDERS
+        and n["id"] != node_id
+        and n["id"] in run
+        and node_id in _reach([n["id"]], edge_map)
+        and node_id in _reach(roots, edge_map, without=n["id"])
+        for n in nodes
+    )
+
+
+def _is_stop(node: dict, context: Any) -> bool:
+    """Whether every order the node asks for is an SL or SL-M."""
+    data = node.get("data", {})
+    common = data.get("priceType", "MARKET")
+    rows = data.get("orders")
+    kinds = (
+        [r.get("pricetype") or r.get("priceType") or common for r in rows if isinstance(r, dict)]
+        if isinstance(rows, list)
+        else [common]
+    )
+    return bool(kinds) and all(
+        str(context.resolve_raw(k) if isinstance(k, str) else k).upper() in ("SL", "SL-M")
+        for k in kinds
+    )
+
+
+def note_entry(node: dict, result: Any, context: Any) -> None:
+    """Keep an accepted entry's order ids: a later stop that is refused reads their fills."""
+    if node.get("type") in _SENDS_ORDERS and isinstance(result, dict):
+        if not _is_stop(node, context):
+            context.entry_orders += _order_ids(result)[0]
 
 
 def _order_ids(result: dict) -> tuple[list[str], list[str]]:
@@ -274,9 +332,9 @@ class _StopsOnly:
 
 
 class _NotAgain:
-    """The run's client for a stop node that already stopped some legs after a failed entry, now
-    reached from another entry: those legs are not sent twice, and its other stops go only
-    through the reduce-only proof, since the failed entry's unfilled legs are in them too."""
+    """The run's client for a stop node shared by entries, or that already stopped some legs after
+    a failure: those legs are not sent twice, and its other stops go only through the reduce-only
+    proof, since a refused entry's unfilled legs may be in them."""
 
     def __init__(self, executor: Any, sent: set):
         self.client = executor.client
@@ -342,15 +400,21 @@ class _NotAgain:
             )
             for o in orders
         ]
-        ok = all(r.get("status") == "success" for r in results)
-        return {"status": "success" if ok else "error", "results": results}
+        why = "; ".join(str(r.get("error")) for r in results if r.get("status") != "success")
+        if why:
+            return {"status": "error", "error": why, "results": results}
+        return {"status": "success", "results": results}
 
 
 @contextmanager
-def no_resend(executor: Any, sent: set | None) -> Iterator[None]:
-    """Run one order node without repeating the legs in ``sent``."""
+def no_resend(
+    executor: Any, context: Any, node_id: str, nodes: list, edge_map: dict
+) -> Iterator[None]:
+    """Run one stop-capable order node: legs already stopped are not repeated, and a node the run
+    reaches around an entry sends its stops through the reduce-only proof."""
     client = executor.client
-    if sent:
+    sent = context.sent_stops.get(node_id, set())
+    if sent or _around_an_entry(node_id, nodes, edge_map):
         executor.client = _NotAgain(executor, sent)
     try:
         yield
@@ -400,12 +464,20 @@ def run_later_stops(
     if not any(n.get("type") in _ORDER_NODES for n in reachable + behind):
         return ""
     ids, lost = _order_ids(result)
-    if not ids and not lost:
+    stop_failed = _is_stop(node, context)  # then the entries' fills are what still needs stops
+    if stop_failed:
+        fills, notes = _fills(executor.client, context.entry_orders)
+        for key, filled in _fills(executor.client, ids)[0].items():  # its own stops rest unfilled
+            fills[key] = fills.get(key, 0.0) + filled
+        if not context.entry_orders and not fills:
+            return "No later stop was placed: this run shows no filled entry; check the position."
+    elif not ids and not lost:
         if not _may_be_sent(result):
             return ""
         return "No later stop was placed: whether this order filled is unknown; check the position."
-    fills, notes = _fills(executor.client, ids)
-    notes += [f"{leg}: no clear answer, fill UNKNOWN, no stop placed for it" for leg in lost]
+    else:
+        fills, notes = _fills(executor.client, ids)
+        notes += [f"{leg}: no clear answer, fill UNKNOWN, no stop placed for it" for leg in lost]
     gate = _StopsOnly(executor.client, fills)
     before = copy.deepcopy(context.variables)
     counted: set[str] = set()  # what value nodes wrote here; their own branch writes them again
@@ -425,9 +497,10 @@ def run_later_stops(
         if n.get("type") in _ORDER_NODES
     ]
     notes = gate.notes + notes
-    notes += [
-        f"{_qty(left)} {symbol} filled ({side}) has NO stop"
-        for (symbol, _, _, side), left in gate.fills.items()
-        if left > 0
-    ]
+    if not stop_failed:  # else earlier stops of the run may cover what is left
+        notes += [
+            f"{_qty(left)} {symbol} filled ({side}) has NO stop"
+            for (symbol, _, _, side), left in gate.fills.items()
+            if left > 0
+        ]
     return "Protective stops only: " + "; ".join(notes) + "." if notes else ""
