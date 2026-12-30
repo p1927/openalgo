@@ -8,8 +8,8 @@ from database.analyzer_db import AnalyzerLog, db_session
 from database.apilog_db import async_log_order
 from database.apilog_db import executor as log_executor
 from database.auth_db import get_auth_token_broker
-from database.settings_db import get_analyze_mode, set_analyze_mode
-from database.strategy_module_db import has_open_live_run
+from database.settings_db import get_analyze_mode, read_analyze_mode, set_analyze_mode
+from database.strategy_module_db import has_open_run
 from events.agent_events import NeedsYouEvent
 from utils.event_bus import bus
 from utils.keyed_locks import LockBusy
@@ -79,11 +79,31 @@ def mode_transition(timeout: float | None = MODE_TRANSITION_TIMEOUT_SECONDS) -> 
         _MODE_LOCK.release()
 
 
-def _paper_bots_trade() -> bool:
-    """Whether an agent bot trades on paper, so the sandbox must run on a live platform too."""
+def paper_still_trades() -> bool:
+    """Whether paper has something running without the switch, so the sandbox must run on a live
+    platform too: a paper agent bot, an open sandbox strategy run, or a paper position, resting
+    order or GTT. An unreadable book keeps the sandbox running, which only ever touches paper.
+    """
     from database.agent_db import any_paper_bot
+    from database.sandbox_db import open_paper_book
 
-    return any_paper_bot()
+    if any_paper_bot():
+        return True
+    try:
+        held, resting = open_paper_book()
+    except Exception:
+        logger.exception("The paper book could not be read; the sandbox keeps running")
+        return True
+    return bool(held or resting) or has_open_run("sandbox") is not False
+
+
+def run_sandbox_for_run(mode: str) -> None:
+    """Start the sandbox for a sandbox strategy run opened while the platform is in Live mode."""
+    if mode != "sandbox" or read_analyze_mode() is not False:
+        return
+    from services.agent.bots import run_the_sandbox
+
+    run_the_sandbox()
 
 
 def _reconcile_sandbox(mode: bool, *, with_scheduler: bool, catchup: bool) -> None:
@@ -119,8 +139,8 @@ def _reconcile_sandbox(mode: bool, *, with_scheduler: bool, catchup: bool) -> No
         elif success:
             logger.info("Execution engine started for Analyze mode")
     else:
-        if _paper_bots_trade():
-            logger.info("Analyzer mode disabled - the sandbox keeps running for the paper bots")
+        if paper_still_trades():
+            logger.info("Analyzer mode disabled - the sandbox keeps running for open paper trading")
             return
         success, message = stop_execution_engine()
         if not success:
@@ -147,6 +167,74 @@ def _live_account() -> tuple[str, str | None, str | None]:
     return user.username, token, broker
 
 
+def _tell_left_behind(username: str, subject: str, text: str) -> str:
+    """Send a left-behind warning to the "Needs you" alert channels, and give it back."""
+    try:
+        bus.publish(
+            NeedsYouEvent(
+                username=username,
+                bot="OpenAlgo",
+                kind="engine",
+                origin="engine",
+                subject=subject,
+                text=text,
+            )
+        )
+    except Exception:
+        logger.exception("The alert channels were not told: %s", subject)
+    return text
+
+
+def _named(symbols: list[str]) -> str:
+    more = f" and {len(symbols) - 5} more" if len(symbols) > 5 else ""
+    return ", ".join(symbols[:5]) + more
+
+
+def warn_left_behind(was_analyze: bool | None, analyze: bool) -> str | None:
+    """What a switch leaves behind in the other book, or None. ``was_analyze`` None: the mode
+    before could not be read, so it warns rather than stay silent."""
+    if analyze and was_analyze is not True:
+        return warn_live_left_behind()
+    if not analyze and was_analyze is not False:
+        return warn_paper_left_behind()
+    return None
+
+
+def warn_paper_left_behind() -> str | None:
+    """Say what stays open in the paper account after a switch from Analyze to Live.
+
+    Returns the warning, also sent to the "Needs you" alert channels, or None when the
+    paper book was read and is flat. It never blocks or reroutes anything.
+    """
+    from database.sandbox_db import open_paper_book
+    from database.user_db import find_user_by_username
+
+    try:
+        held, resting = open_paper_book()
+    except Exception:
+        logger.exception("The paper book could not be read after the switch to Live")
+        found = "Your paper positions could not be read, so some may still be open."
+    else:
+        if not held and not resting:
+            return None
+        found = " ".join(
+            f"Your paper account still has {what}: {_named(symbols)}."
+            for what, symbols in (("open positions", held), ("waiting orders", resting))
+            if symbols
+        )
+    try:
+        user = find_user_by_username()
+    except Exception:
+        logger.exception("Could not read the user to tell about the paper positions")
+        user = None
+    text = (
+        f"OpenAlgo is now in Live mode. {found} New exits from signals, scripts and this app "
+        "now go to your Live account: they do not close paper positions and can open real "
+        "ones. Switch back to Analyze to close them."
+    )
+    return _tell_left_behind(user.username if user else "", "Paper positions left open in Live mode", text)
+
+
 def warn_live_left_behind() -> str | None:
     """Say what stays open in the Live account after a switch from Live to Analyze.
 
@@ -166,8 +254,7 @@ def warn_live_left_behind() -> str | None:
         logger.exception("The Live positions could not be read after the switch to Analyze")
         held, problem = [], "the read failed"
     if held:
-        named = ", ".join(held[:5]) + (f" and {len(held) - 5} more" if len(held) > 5 else "")
-        found = f"Your Live account still has open positions: {named}."
+        found = f"Your Live account still has open positions: {_named(held)}."
     elif problem:
         found = "Your Live positions could not be read, so some may still be open."
     else:
@@ -177,29 +264,16 @@ def warn_live_left_behind() -> str | None:
         "app now trade on paper only and will not close them. Switch back to Live, or close "
         "them at your broker."
     )
-    try:
-        bus.publish(
-            NeedsYouEvent(
-                username=username,
-                bot="OpenAlgo",
-                kind="engine",
-                origin="engine",
-                subject="Live positions left open in Analyze mode",
-                text=text,
-            )
-        )
-    except Exception:
-        logger.exception("The alert channels were not told about the Live positions")
-    return text
+    return _tell_left_behind(username, "Live positions left open in Analyze mode", text)
 
 
-def was_analyze_mode() -> bool:
-    """The mode before a switch. Unreadable counts as Live, so the switch warns."""
+def was_analyze_mode() -> bool | None:
+    """The mode before a switch; None when it cannot be read, so the switch warns."""
     try:
         return bool(get_analyze_mode())
     except Exception:
         logger.exception("The mode before the switch could not be read")
-        return False  # warn rather than stay silent
+        return None
 
 
 def apply_analyze_mode(
@@ -224,7 +298,7 @@ def apply_analyze_mode(
         with_scheduler: Also start or stop the square-off scheduler.
         catchup: When turning on, run the missed-settlement catch-up.
         timeout: See :func:`mode_transition`.
-        warnings: Gets the :func:`warn_live_left_behind` text of a switch to Analyze.
+        warnings: Gets the :func:`warn_left_behind` text of the switch.
 
     Returns:
         The persisted mode: True for analyzer (sandbox) mode.
@@ -243,7 +317,7 @@ def apply_analyze_mode(
             persisted = bool(get_analyze_mode())
             _reconcile_sandbox(persisted, with_scheduler=with_scheduler, catchup=catchup)
     # Outside the lock: a slow broker must not hold up the next switch.
-    if persisted and not was_analyze and (warning := warn_live_left_behind()):
+    if warning := warn_left_behind(was_analyze, persisted):
         if warnings is not None:
             warnings.append(warning)
     return persisted
@@ -286,7 +360,7 @@ def get_analyzer_status_with_auth(
                 "total_logs": logs_count,
                 # A live strategy-module run sends real orders whatever the toggle says.
                 # None = unreadable, never "no".
-                "live_strategy_running": has_open_live_run(),
+                "live_strategy_running": has_open_run("live"),
             },
         }
 

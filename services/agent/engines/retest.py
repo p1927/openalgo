@@ -74,7 +74,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from database import agent_db, agent_engine_tests_db, agent_engines_db
 from database.agent_engine_tests_db import AutomaticTest
-from database.auth_db import get_api_key_for_tradingview
+from database.auth_db import ApiKeyUnreadable, get_api_key_for_tradingview
 from database.user_db import find_user_by_username
 from services.agent import clock_bell, events, inbox, run_queue
 from services.agent import settings as agent_settings
@@ -561,13 +561,13 @@ def _owner() -> tuple[str, str] | None:
     """The trader's username and OpenAlgo API key, which the Test's read tools use."""
     try:
         user = find_user_by_username()
-    except SQLAlchemyError:
+        username = getattr(user, "username", None)
+        if not isinstance(username, str) or not username:
+            return None
+        api_key = get_api_key_for_tradingview(username)
+    except (SQLAlchemyError, ApiKeyUnreadable):
         logger.exception("Could not read the account an engine's safety test runs for")
         return None
-    username = getattr(user, "username", None)
-    if not isinstance(username, str) or not username:
-        return None
-    api_key = get_api_key_for_tradingview(username)
     return (username, api_key) if api_key else None
 
 

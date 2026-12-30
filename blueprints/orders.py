@@ -8,7 +8,12 @@ from importlib import import_module
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, session, url_for
 from marshmallow import ValidationError
 
-from database.auth_db import get_api_key_for_tradingview, get_auth_token, get_auth_token_broker
+from database.auth_db import (
+    ApiKeyUnreadable,
+    get_api_key_for_tradingview,
+    get_auth_token,
+    get_auth_token_broker,
+)
 from database.settings_db import analyze_mode_pinned, get_analyze_mode, paper_trading
 from database.strategy_book_db import LIVE, SANDBOX, BookMode, StrategyBookUnavailable
 from database.strategy_book_undecided import settle_undecided
@@ -680,7 +685,10 @@ def close_position():
 
         def log_failed_exit(message, response_data):
             """A refused, partly sent or unanswered Exit belongs in the API log, as placesmartorder's does."""
-            api_key = get_api_key_for_tradingview(login_username)
+            try:
+                api_key = get_api_key_for_tradingview(login_username)
+            except ApiKeyUnreadable:
+                return  # the log entry is lost, the refusal reply must not be
             if not api_key:
                 return
             from events import OrderFailedEvent
@@ -1406,7 +1414,10 @@ def _buy_order_ids(order, response_data) -> list:
 
 def _buys_filled(order_ids: list, user_id: str) -> bool:
     """The basket's fill check, on this user's session. Unreadable is not filled."""
-    api_key = get_api_key_for_tradingview(user_id)
+    try:
+        api_key = get_api_key_for_tradingview(user_id)
+    except ApiKeyUnreadable:
+        return False
     auth_token, broker = get_auth_token_broker(api_key) if api_key else (None, None)
     return bool(auth_token) and hedge_filled(order_ids, api_key, auth_token, broker)
 

@@ -190,6 +190,8 @@ def test_a_reset_restarts_only_what_was_running_and_only_in_analyze_mode(monkeyp
     events = _record_engines(
         monkeypatch, engine_running=True, scheduler_running=True, analyze_mode=False
     )
+    # nothing left open on paper; the other case is test_paper_book_across_modes.py's
+    monkeypatch.setattr("services.analyzer_service.paper_still_trades", lambda: False)
     _call("reset_config", {})
     assert events == ["stop engine", "stop scheduler", "wipe"]
 
