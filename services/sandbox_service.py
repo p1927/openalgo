@@ -657,15 +657,15 @@ def sandbox_cancel_all_orders(
         message = f"Canceled {len(canceled_orders)} orders. Failed to cancel {len(failed_cancellations)} orders."
 
         return (
-            True,
+            not failed_cancellations,
             {
-                "status": "success",
+                "status": "error" if failed_cancellations else "success",
                 "message": message,
                 "canceled_orders": canceled_orders,
                 "failed_cancellations": failed_cancellations,
                 "mode": "analyze",
             },
-            200,
+            500 if failed_cancellations else 200,
         )
 
     except Exception as e:

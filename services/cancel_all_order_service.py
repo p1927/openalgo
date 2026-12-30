@@ -172,8 +172,9 @@ def cancel_all_orders_with_auth(
         return False, error_response, 500
 
     # Prepare response data
+    # An order still resting is not a success, as for Close All.
     response_data = {
-        "status": "success",
+        "status": "error" if failed_cancellations else "success",
         "canceled_orders": canceled_orders,
         "failed_cancellations": failed_cancellations,
         "message": f"Canceled {len(canceled_orders)} orders. Failed to cancel {len(failed_cancellations)} orders.",
@@ -187,6 +188,8 @@ def cancel_all_orders_with_auth(
         api_key=original_data.get("apikey", ""),
     ))
 
+    if failed_cancellations:
+        return False, response_data, 500
     return True, response_data, 200
 
 
