@@ -363,3 +363,24 @@ describe('Action Center: an approved order the broker did not keep', () => {
     expect(within(rowOf('INFY')).queryByText(/Cancelled|unclear/)).not.toBeInTheDocument()
   })
 })
+
+describe('Action Center: All Orders tells the decisions apart', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+
+  it('names a rejected row and its reason, and an approved one', async () => {
+    respondWith([
+      { id: 1, symbol: 'SBIN', status: 'rejected', broker_status: null, rejected_reason: 'Expired' },
+      { id: 2, symbol: 'TCS', status: 'approved', broker_status: 'open' },
+    ])
+    render(<ActionCenterPage />)
+    await screen.findByText('SBIN')
+
+    expect(within(rowOf('SBIN')).getByText('Rejected')).toBeInTheDocument()
+    expect(within(rowOf('SBIN')).getByText('Expired')).toBeInTheDocument()
+    expect(within(rowOf('SBIN')).queryByText('Approved')).not.toBeInTheDocument()
+    expect(within(rowOf('TCS')).getByText('Approved')).toBeInTheDocument()
+  })
+})
