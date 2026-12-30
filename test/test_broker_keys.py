@@ -1622,6 +1622,9 @@ def _run_startup_check(tmp_path, redirect_url):
     """Run the real startup check against a copy of .sample.env."""
     root = tmp_path / "install"
     (root / "utils").mkdir(parents=True)
+    # A package, as in a real download: a bare folder loses to any other ``utils``
+    # on the path (PYTHONPATH naming the checkout), which would write .env there.
+    (root / "utils" / "__init__.py").write_text("", encoding="utf-8")
     (root / "utils" / "env_check.py").write_text(
         (ROOT / "utils" / "env_check.py").read_text(encoding="utf-8"), encoding="utf-8"
     )
@@ -1667,6 +1670,9 @@ def _bare_install(tmp_path):
     """A fresh download: the startup check and .sample.env, no .env, no database."""
     root = tmp_path / "fresh"
     (root / "utils").mkdir(parents=True)
+    # A package, as in a real download: a bare folder loses to any other ``utils``
+    # on the path (PYTHONPATH naming the checkout), which would write .env there.
+    (root / "utils" / "__init__.py").write_text("", encoding="utf-8")
     (root / "utils" / "env_check.py").write_text(
         (ROOT / "utils" / "env_check.py").read_text(encoding="utf-8"), encoding="utf-8"
     )

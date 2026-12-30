@@ -145,6 +145,9 @@ os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB_DIR}/openalgo-test.db"
 os.environ["SANDBOX_DATABASE_URL"] = f"sqlite:///{_TEST_DB_DIR}/sandbox-test.db"
 os.environ["LOGS_DATABASE_URL"] = f"sqlite:///{_TEST_DB_DIR}/logs-test.db"
 os.environ["LATENCY_DATABASE_URL"] = f"sqlite:///{_TEST_DB_DIR}/latency-test.db"
+# Importing database/historify_db creates the file: not in the checkout.
+os.environ["HISTORIFY_DATABASE_PATH"] = f"{_TEST_DB_DIR}/historify-test.duckdb"
+os.environ["WS_PROXY_STATS_FILE"] = f"{_TEST_DB_DIR}/ws_proxy_stats.json"
 
 # Same isolation reasoning applies to logging: utils/logging.setup_logging()
 # always writes ERROR+ entries to `{LOG_DIR}/errors.jsonl`, defaulting to the
@@ -468,9 +471,7 @@ def _no_module_loaded_under_two_names():
 # Reassigned rather than configured, because these are not settings: nothing an
 # operator installs should have a knob for where a trader's strategies live.
 def _isolate_openscript_state() -> None:
-    from pathlib import Path
-
-    here = Path("strategies") / "test"
+    here = Path(_TEST_DB_DIR) / "strategies"
     here.mkdir(parents=True, exist_ok=True)
 
     from services import openscript_commands, openscript_run_config, openscript_running
@@ -485,6 +486,31 @@ def _isolate_openscript_state() -> None:
 
 
 _isolate_openscript_state()
+
+
+#: Other files a run would leave in the checkout, by the module constant that names each.
+_CHECKOUT_FILES = (
+    ("services.agent.builder", "SESSION_DB_PATH", Path),
+    ("blueprints.python_strategy", "CONFIG_FILE", Path),
+    ("broker.rmoney.api.auth_api", "_SESSION_FILE", str),
+)
+
+
+@pytest.fixture(autouse=True)
+def _state_files_out_of_the_checkout():
+    """Point each file above at the test directory once a test has imported its module.
+
+    A test that needs its own file still patches the constant, after this.
+    """
+    import sys
+
+    for name, attribute, kind in _CHECKOUT_FILES:
+        module = sys.modules.get(name)
+        current = getattr(module, attribute, None)
+        if current is not None:
+            checkout = Path(__file__).resolve().parents[1]
+            if (checkout / current).is_relative_to(checkout):
+                setattr(module, attribute, kind(Path(_TEST_DB_DIR) / Path(current).name))
 
 
 # A fake sleep for one module, never for the whole interpreter.
