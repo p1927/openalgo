@@ -107,6 +107,9 @@ class ConfigurableEMABot:
         # Position tracking
         self.position = None
         self.held_for_approval = False
+        # The last closed bar already dealt with: one bar gives at most one entry. The bar
+        # closed before the start counts as dealt with, so a restart does not send it again.
+        self.seen_bar = None
         self.entry_price = 0
         self.stoploss_price = 0
         self.target_price = 0
@@ -365,6 +368,21 @@ class ConfigurableEMABot:
 
         return None
 
+    def act_on(self, data):
+        """Enter on the last closed bar's signal, once."""
+        if len(data) < 2:
+            return
+        column = next((c for c in ("datetime", "date", "timestamp") if c in data.columns), None)
+        bar = str(data[column].iloc[-2] if column else data.index[-2])
+        first_read = self.seen_bar is None
+        new_bar = bar != self.seen_bar
+        self.seen_bar = bar
+        if first_read or not new_bar:
+            return
+        signal = self.check_for_signal(data)
+        if signal:
+            self.place_entry_order(signal)
+
     def stop_if_queued(self, response):
         """An order queued for approval (Semi-Auto) is NOT placed, and one with no clear
         answer may be. Either way the bot keeps its position as it was, sends nothing further
@@ -603,9 +621,7 @@ class ConfigurableEMABot:
                             print(f"[STRATEGY] Initial data loaded: {len(data)} candles")
                             initial_data_fetched = True
 
-                        signal = self.check_for_signal(data)
-                        if signal:
-                            self.place_entry_order(signal)
+                        self.act_on(data)
                     else:
                         if not initial_data_fetched:
                             print("[WARNING] Waiting for historical data...")
