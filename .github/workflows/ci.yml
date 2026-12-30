@@ -115,8 +115,14 @@ jobs:
             test/test_manual_scripts_not_collected.py test/test_socket_origin.py \
             test/test_tests_reach_no_network.py \
             test/test_tests_leave_the_stack_alone.py \
+            test/test_conftest_exported_broker.py \
             test/test_history_service_source_validation.py \
             test/test_historify_custom_timeframes.py \
+            test/test_historify_unknown_volume.py \
+            test/test_chain_unknown_volume.py \
+            test/test_candle_volume_unknown_totals.py \
+            test/test_history_day_total_volume.py \
+            test/test_endpoint_auth_gaps.py \
             test/test_gthread_historify_writes.py \
             test/test_gthread_hosts_historify_jobs.py \
             test/test_rate_limits_simple.py \
@@ -132,6 +138,7 @@ jobs:
             test/test_core_credential_logging.py \
             test/test_multi_option_greeks_regression.py \
             test/test_history_format.py \
+            test/test_history_unknown_volume.py \
             test/test_precompress_assets.py \
             test/test_broker_credential_logging.py \
             test/test_option_symbol_service_validation.py \
@@ -337,6 +344,7 @@ jobs:
             test/test_alerts_formatting.py \
             test/test_alerts_routing.py \
             test/test_alerts_webhooks.py \
+            test/test_webhook_alert_dedupe.py \
             test/test_migrate_agent.py \
             test/test_migrate_agent_usage_source.py \
             test/test_agent_turn_context.py \
@@ -426,11 +434,15 @@ jobs:
         run: |
           uv run pytest \
             test/test_multileg_hedge_guard.py \
+            test/test_flow_partial_legs.py \
             test/test_multileg_hedge_adversarial.py \
             test/test_signal_and_account_hedge_holds.py \
+            test/test_tradebook_order_time.py \
+            test/test_replay_mis_booking_instant.py \
             test/sandbox/test_expiry_reference_cache.py \
             test/sandbox/test_carried_expiry_day_margin.py \
             test/test_eval_gate_fork_fixes.py \
+            test/test_conftest_argument_order.py \
             test/test_historify_metadata_enrich.py \
             test/test_strategy_owner_alert.py \
             test/test_stream_redaction.py \
@@ -544,6 +556,7 @@ jobs:
             test/test_sandbox_freeze_quantity.py \
             test/test_sandbox_routing_and_book_user.py \
             test/test_sandbox_reserved_strategy_name.py \
+            test/test_entry_lost_reply.py \
             test/test_scalping_order_require_analyze.py \
             test/test_scheduler_registry_restx.py \
             test/test_scheduler_registry_service.py \
@@ -954,6 +967,7 @@ jobs:
           test/test_alerts_formatting.py
           test/test_alerts_routing.py
           test/test_alerts_webhooks.py
+          test/test_webhook_alert_dedupe.py
           test/test_migrate_agent.py
           test/test_migrate_agent_usage_source.py
           test/test_agent_turn_context.py

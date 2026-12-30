@@ -279,6 +279,11 @@ def transform_tradebook_data(tradebook_data):
                     "brokerUpdateTime",
                 )
                 or "",
+                **(
+                    {}
+                    if _first_present(row, "fillTimestamp", "exchangeTimestamp")
+                    else {"order_time": True}
+                ),
             }
         )
 

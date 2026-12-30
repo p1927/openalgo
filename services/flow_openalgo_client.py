@@ -76,6 +76,46 @@ class FlowOpenAlgoClient:
                 "code": status_code,
             }
 
+    def _handle_legs_response(
+        self, success: bool, response: dict[str, Any], status_code: int
+    ) -> dict[str, Any]:
+        """_handle_response for a send of several orders.
+
+        Fork (Trade): the service answers a top-level success even when a leg was refused,
+        held back or unanswered, and the run would go on to its next order node. It is a
+        success only when the broker accepted every order (split slices included).
+        """
+        from services.basket_order_service import leg_accepted
+
+        result = self._handle_response(success, response, status_code)
+        if result["status"] != "success":
+            return result
+        rows = []
+        for leg in result.get("results") or []:
+            name = {key: leg[key] for key in ("symbol", "leg") if key in leg}
+            rows += [{**name, **row} for row in leg.get("split_results") or []] or [leg]
+        failed = [row for row in rows if not leg_accepted(row)]
+        if not failed:
+            return result
+
+        def what(row: dict[str, Any]) -> str:
+            name = row.get("symbol") or response.get("symbol") or f"leg {row.get('leg', '?')}"
+            if row.get("not_sent"):
+                state = "not sent"
+            elif row.get("outcome_unknown"):
+                state = "no clear answer, may be at the broker"
+            else:
+                state = "not placed"
+            size = f" x{row['quantity']}" if row.get("quantity") else ""
+            return f"{name}{size} {state} ({row.get('message') or 'no reason'})"
+
+        result["status"] = "error"
+        result["message"] = (
+            f"{len(rows) - len(failed)} of {len(rows)} orders accepted. Check the order book. "
+            + "; ".join(what(row) for row in failed)
+        )
+        return result
+
     # --- Order Operations ---
 
     @_in_the_runs_mode
@@ -244,7 +284,7 @@ class FlowOpenAlgoClient:
         basket_data = {"strategy": strategy, "orders": orders}
 
         success, response, status_code = place_basket_order(basket_data, api_key=self.api_key)
-        return self._handle_response(success, response, status_code)
+        return self._handle_legs_response(success, response, status_code)
 
     @_in_the_runs_mode
     def split_order(
@@ -278,7 +318,7 @@ class FlowOpenAlgoClient:
         }
 
         success, response, status_code = split_order(order_data, api_key=self.api_key)
-        return self._handle_response(success, response, status_code)
+        return self._handle_legs_response(success, response, status_code)
 
     # --- Market Data Operations ---
 
@@ -495,7 +535,7 @@ class FlowOpenAlgoClient:
         }
 
         success, response, status_code = place_options_order(order_data, api_key=self.api_key)
-        return self._handle_response(success, response, status_code)
+        return self._handle_legs_response(success, response, status_code)
 
     @_in_the_runs_mode
     def options_multi_order(
@@ -534,7 +574,7 @@ class FlowOpenAlgoClient:
         success, response, status_code = place_options_multiorder(
             multiorder_data, api_key=self.api_key
         )
-        return self._handle_response(success, response, status_code)
+        return self._handle_legs_response(success, response, status_code)
 
     # --- Market Calendar ---
 

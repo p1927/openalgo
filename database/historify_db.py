@@ -14,6 +14,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
 
@@ -217,6 +218,31 @@ def sync_id_sequences(conn, apply: bool = True) -> list[dict[str, Any]]:
     return changes
 
 
+#: Unused indexes that block an ALTER on market_data (#1779 removes them; upgrade/migrate_historify_drop_indexes.py).
+_UNUSED_INDEXES = ("idx_market_data_timestamp", "idx_market_data_exchange_time", "idx_market_data_interval_time")
+
+
+def drop_volume_not_null(conn, apply: bool = True) -> bool:
+    """A volume the source did not give is stored as NULL, so an older database loses the column's NOT NULL.
+    Returns whether the change was needed; `apply=False` only reports."""
+    row = conn.execute(
+        "SELECT is_nullable FROM information_schema.columns "
+        "WHERE table_name = 'market_data' AND column_name = 'volume'"
+    ).fetchone()
+    if row is None or row[0] == "YES":
+        return False
+    if apply:
+        for index in _UNUSED_INDEXES:
+            conn.execute(f"DROP INDEX IF EXISTS {index}")
+        conn.execute("ALTER TABLE market_data ALTER COLUMN volume DROP NOT NULL")
+    return True
+
+
+def _volume_column(values: pd.Series) -> pd.Series:
+    """Whole units, unknown (never 0) where the source gave none."""
+    return np.trunc(pd.to_numeric(values, errors="coerce").astype("float64")).astype("Int64")
+
+
 @_serialized_write
 def init_database():
     """
@@ -237,12 +263,14 @@ def init_database():
                 high DOUBLE NOT NULL,
                 low DOUBLE NOT NULL,
                 close DOUBLE NOT NULL,
-                volume BIGINT NOT NULL,
+                volume BIGINT,
                 oi BIGINT DEFAULT 0,
                 created_at TIMESTAMP DEFAULT current_timestamp,
                 PRIMARY KEY (symbol, exchange, interval, timestamp)
             )
         """)
+
+        drop_volume_not_null(conn)
 
         # Watchlist table
         conn.execute("""
@@ -667,6 +695,8 @@ def upsert_market_data(df: pd.DataFrame, symbol: str, exchange: str, interval: s
         # Ensure required columns exist
         if "oi" not in df.columns:
             df["oi"] = 0
+
+        df["volume"] = _volume_column(df["volume"])
 
         # Ensure timestamp is integer (epoch seconds)
         if df["timestamp"].dtype != "int64":
@@ -1113,7 +1143,7 @@ def _get_aggregated_ohlcv(
                 MAX(high) as high,
                 MIN(low) as low,
                 LAST(close ORDER BY timestamp) as close,
-                SUM(volume) as volume,
+                CASE WHEN COUNT(volume) = COUNT(*) THEN SUM(volume) END as volume,
                 LAST(oi ORDER BY timestamp) as oi
             FROM market_data
             WHERE symbol = ? AND exchange = ? AND interval = '1m'
@@ -1216,7 +1246,7 @@ def _get_daily_aggregated_ohlcv(
                 MAX(high) as high,
                 MIN(low) as low,
                 LAST(close ORDER BY timestamp) as close,
-                SUM(volume) as volume,
+                CASE WHEN COUNT(volume) = COUNT(*) THEN SUM(volume) END as volume,
                 LAST(oi ORDER BY timestamp) as oi
             FROM market_data
             WHERE symbol = ? AND exchange = ? AND interval = 'D'
@@ -1745,7 +1775,7 @@ def import_from_csv(
         df["high"] = pd.to_numeric(df["high"], errors="coerce")
         df["low"] = pd.to_numeric(df["low"], errors="coerce")
         df["close"] = pd.to_numeric(df["close"], errors="coerce")
-        df["volume"] = pd.to_numeric(df["volume"], errors="coerce").fillna(0).astype("int64")
+        df["volume"] = _volume_column(df["volume"])
         df["oi"] = pd.to_numeric(df["oi"], errors="coerce").fillna(0).astype("int64")
 
         # Drop rows with NaN values in OHLC
@@ -1841,7 +1871,7 @@ def import_from_parquet(
         df["high"] = pd.to_numeric(df["high"], errors="coerce")
         df["low"] = pd.to_numeric(df["low"], errors="coerce")
         df["close"] = pd.to_numeric(df["close"], errors="coerce")
-        df["volume"] = pd.to_numeric(df["volume"], errors="coerce").fillna(0).astype("int64")
+        df["volume"] = _volume_column(df["volume"])
         df["oi"] = pd.to_numeric(df["oi"], errors="coerce").fillna(0).astype("int64")
 
         # Drop rows with NaN values in OHLC
@@ -2558,7 +2588,7 @@ def export_to_parquet(
                             MAX(high) as high,
                             MIN(low) as low,
                             LAST(close ORDER BY timestamp) as close,
-                            SUM(volume) as volume,
+                            CASE WHEN COUNT(volume) = COUNT(*) THEN SUM(volume) END as volume,
                             LAST(oi ORDER BY timestamp) as oi
                         FROM market_data
                         WHERE symbol = ? AND exchange = ? AND interval = '1m'
@@ -2920,7 +2950,7 @@ def export_to_zip(
                                     MAX(high) as high,
                                     MIN(low) as low,
                                     LAST(close ORDER BY timestamp) as close,
-                                    SUM(volume) as volume,
+                                    CASE WHEN COUNT(volume) = COUNT(*) THEN SUM(volume) END as volume,
                                     LAST(oi ORDER BY timestamp) as oi
                                 FROM market_data
                                 WHERE symbol = ? AND exchange = ? AND interval = '1m'

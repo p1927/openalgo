@@ -91,7 +91,7 @@ def create_database():
                 high DOUBLE NOT NULL,
                 low DOUBLE NOT NULL,
                 close DOUBLE NOT NULL,
-                volume BIGINT NOT NULL,
+                volume BIGINT,
                 oi BIGINT DEFAULT 0,
                 created_at TIMESTAMP DEFAULT current_timestamp,
                 PRIMARY KEY (symbol, exchange, interval, timestamp)

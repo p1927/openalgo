@@ -131,6 +131,16 @@ os.environ["TRADE_NO_DOTENV"] = "1"
 # loopback, which the network refusal allows, so it would answer the tests with its own
 # token and replay. The discard port answers nothing, as on a runner with no stack.
 os.environ["STOCK_SIMULATOR_URL"] = "http://127.0.0.1:9"
+# Nor the shell's broker: an exported REDIRECT_URL picks the broker a test routes to, and
+# the keys beside it are an operator's. Before the imports below, which read them.
+for _name in (
+    "REDIRECT_URL",
+    "BROKER_API_KEY",
+    "BROKER_API_SECRET",
+    "BROKER_API_KEY_MARKET",
+    "BROKER_API_SECRET_MARKET",
+):
+    os.environ.pop(_name, None)
 
 # This checkout's Trade sidecar ahead of whatever copy the environment has installed, from
 # the start: otherwise the first test to ask decided which one every later test got.
@@ -643,3 +653,16 @@ def switch(monkeypatch):
     )
     monkeypatch.setattr(session, "forces_sandbox_routing", lambda: False)
     return state
+
+
+def pytest_configure(config):
+    """Keep one directory's files together on the command line, in the order each was first named.
+
+    pytest 9 gives a directory's ``conftest.py`` fixtures only to the files named before another
+    directory's: ``sandbox/a.py test_b.py sandbox/c.py`` ran ``c`` without them.
+    """
+    first: dict[str, int] = {}
+    folder = {arg: os.path.dirname(os.path.abspath(arg.split("::")[0])) for arg in config.args}
+    for arg in config.args:
+        first.setdefault(folder[arg], len(first))
+    config.args.sort(key=lambda arg: first[folder[arg]])

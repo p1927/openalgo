@@ -4,11 +4,11 @@
  "machine": "windows-88a1605f1a",
  "python": "3.14.0",
  "commit": "90b1cf678",
- "reason": "main tightened the CI security scans (#2745): one scan step that could not fail now can, and npm is audited, so steps_that_cannot_fail falls 4 to 3 and ecosystems_never_audited 1 to 0",
+ "reason": "each weekly scan step ends with a gate that can fail, so steps_that_cannot_fail falls 3 to 0",
  "cases": {
   "hygiene-python-pins": false,
   "hygiene-frontend-lock": true,
-  "hygiene-security-scans-can-fail": false,
+  "hygiene-security-scans-can-fail": true,
   "hygiene-socket-binds": true,
   "hygiene-cors-disabled-honoured": false,
   "hygiene-socketio-foreign-origin": true,
@@ -34,8 +34,7 @@
   "hygiene-security-headers.missing_headers": 19.0,
   "hygiene-security-headers.pages_not_reached": 0.0,
   "hygiene-security-scans-can-fail.ecosystems_never_audited": 0.0,
-  "hygiene-security-scans-can-fail.failing.security-control-not-enforced": 1.0,
-  "hygiene-security-scans-can-fail.steps_that_cannot_fail": 3.0,
+  "hygiene-security-scans-can-fail.steps_that_cannot_fail": 0.0,
   "hygiene-socket-binds.wildcard_binds": 0.0,
   "hygiene-socketio-foreign-origin.failing.security-control-not-enforced": 0.0,
   "hygiene-socketio-foreign-origin.foreign_origin_connections": 0.0

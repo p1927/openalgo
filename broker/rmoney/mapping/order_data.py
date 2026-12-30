@@ -3,7 +3,12 @@ import json
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
 from utils.position_read import says_no_positions
-from utils.xts_order_data import exact_order_id, position_rows, traded_average_price
+from utils.xts_order_data import (
+    exact_order_id,
+    position_rows,
+    trade_fill,
+    traded_average_price,
+)
 
 logger = get_logger(__name__)
 
@@ -238,9 +243,7 @@ def transform_tradebook_data(tradebook_data):
         exchange = trade.get("ExchangeSegment", "")
         mapped_exchange = exchange_mapping.get(exchange, exchange)
 
-        # Ensure quantity and average price are converted to the correct types
-        quantity = int(trade.get("OrderQuantity", 0))
-        average_price = float(trade.get("OrderAverageTradedPrice", 0.0))
+        quantity, average_price = trade_fill(trade)
 
         transformed_trade = {
             "symbol": trade.get("TradingSymbol", ""),
@@ -252,6 +255,7 @@ def transform_tradebook_data(tradebook_data):
             "trade_value": quantity * average_price,
             "orderid": exact_order_id(trade.get("AppOrderID")),
             "timestamp": trade.get("OrderGeneratedDateTime", ""),
+            "order_time": True,  # when the order was made, not when it filled
         }
         transformed_data.append(transformed_trade)
     return transformed_data

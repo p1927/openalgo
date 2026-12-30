@@ -746,7 +746,7 @@ class BrokerData:
         total_volume = sum(int(float(v)) for v in volumes if v) if volumes else 0
         
         # Deterministic dummy OI based on security_id for sandbox
-        dummy_oi = int(hashlib.md5(str(security_id).encode()).hexdigest()[:8], 16) % 100000 + 1000
+        dummy_oi = int(hashlib.md5(str(security_id).encode(), usedforsecurity=False).hexdigest()[:8], 16) % 100000 + 1000
 
         result = {
             "ltp": ltp,

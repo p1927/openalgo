@@ -15,6 +15,7 @@ from services.history_service import get_history
 from services.tradebook_service import get_tradebook
 from utils.logging import get_logger
 from utils.session import check_session_validity
+from utils.trade_time import TRADE_TIME_FORMATS
 
 logger = get_logger(__name__)
 
@@ -57,9 +58,7 @@ def parse_trade_timestamp(timestamp_str, fallback_date=None):
 
     # List of formats to try (order matters - more specific first)
     formats = [
-        "%d-%b-%Y %H:%M:%S",  # AngelOne: "17-Dec-2025 10:54:03"
-        "%H:%M:%S %d-%m-%Y",  # Flattrade: "09:41:01 17-12-2025"
-        "%d-%m-%Y %H:%M:%S",  # "17-12-2025 09:41:01"
+        *TRADE_TIME_FORMATS,
         "%Y-%m-%d %H:%M:%S",  # ISO-like: "2025-12-17 10:30:00"
         "%Y-%m-%dT%H:%M:%S",  # ISO: "2025-12-17T10:30:00"
     ]

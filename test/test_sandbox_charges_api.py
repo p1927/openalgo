@@ -205,7 +205,12 @@ def _segment(plan, key):
 # ---------------------------------------------------------------------------
 
 
-def test_the_page_opens_on_the_default_plan_with_charges_on():
+def test_the_page_opens_on_the_default_plan_with_charges_on(monkeypatch):
+    # The BSE rates shown are dated: hold the day before the 2027-01-01 change.
+    monkeypatch.setattr(
+        "broker.stock_simulator.api.expiry_reference.expiry_reference_date",
+        lambda _key: date(2026, 12, 31),
+    )
     plan = _plan()
 
     assert plan["enabled"] is True
