@@ -38,6 +38,7 @@ import { Input } from '@/components/ui/input'
 import { StaleMark } from '@/components/ui/stale-mark'
 import { type PriceableItem, useLivePrice } from '@/hooks/useLivePrice'
 import { useMarketStatus } from '@/hooks/useMarketStatus'
+import { useReadTime, useReplaySimNow } from '@/hooks/useSimulatorStatus'
 import { MICRO, RULE_LINE as RULE } from '@/lib/classes'
 import { ChromeIcon } from '@/lib/trading/glyphs'
 import { needsPreviousClose, previousClose } from '@/lib/trading/previousClose'
@@ -615,15 +616,17 @@ export function WatchlistPanel({ apiKey, onPick, search, activeSymbol }: Props) 
    * caption.
    */
   const stale = lastSnapshotAt != null && Date.now() - lastSnapshotAt > SNAPSHOT_REFRESH_MS * 2
+  const simNow = useReplaySimNow()
+  const snapshotTime = useReadTime(lastSnapshotAt == null ? null : new Date(lastSnapshotAt), simNow)
   const feedNote =
     priceable.length === 0 || isLive
       ? null
-      : !isAnyMarketOpen
+      : !isAnyMarketOpen && !simNow
         ? 'Market closed. Showing last traded prices.'
         : !isFallbackMode
           ? null
           : stale && lastSnapshotAt
-            ? `Not updating. Last updated ${new Date(lastSnapshotAt).toLocaleTimeString()}`
+            ? `Not updating. Last updated ${snapshotTime}`
             : 'Live feed unavailable. Refreshing over REST.'
 
   /* ── list actions ─────────────────────────────────────────────────────── */

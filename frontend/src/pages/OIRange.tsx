@@ -31,7 +31,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
+import { useReadTime, useReplayDayChanges, useReplaySimNow } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { openInterestInLots, totalOi } from '@/lib/openInterestLots'
 import Plot from '@/lib/Plot2D'
@@ -155,6 +155,11 @@ export default function OIRange() {
   }, [selectedExchange, exchangeDefaults])
 
   const replayDayChanges = useReplayDayChanges()
+  const readTime = useReadTime(
+    lastUpdated,
+    useReplaySimNow(),
+    (at) => `${formatDateTimeIst(at)} IST`
+  )
 
   // Fetch expiries when underlying changes
   // biome-ignore lint/correctness/useExhaustiveDependencies: replayDayChanges re-runs the fetch
@@ -738,7 +743,7 @@ export default function OIRange() {
       >
         {hasData && lastUpdated && (
           <span className="text-text-3 absolute top-8 left-4 z-10 font-mono text-xs leading-4 whitespace-nowrap md:top-3 md:right-44 md:left-auto">
-            Last updated: {formatDateTimeIst(lastUpdated)} IST
+            Last updated: {readTime}
           </span>
         )}
         {isLoading && !oiData ? (

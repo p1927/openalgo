@@ -1,6 +1,7 @@
 import { renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  replayTickMs,
   type SimulatorClock,
   useReadTime,
   useReplayRewinds,
@@ -74,5 +75,13 @@ describe('useReadTime', () => {
     expect(result.current).toBe('SIM 09:15:00')
     rerender({ at: new Date(first.getTime() + 1000), now: '2026-06-30T09:20:00+05:30' })
     expect(result.current).toBe('SIM 09:20:00')
+  })
+})
+
+describe('replayTickMs', () => {
+  it('gives a replayed tick its own instant and leaves a live one to the caller', () => {
+    expect(replayTickMs({ simulated: true, timestamp: 1751773500000 })).toBe(1751773500000)
+    expect(replayTickMs({ simulated: false, timestamp: 1751773500000 })).toBeNull()
+    expect(replayTickMs({ simulated: true, timestamp: '2026-07-06T09:15:00+05:30' })).toBeNull()
   })
 })

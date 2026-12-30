@@ -36,7 +36,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { useFeedWord } from '@/hooks/useFeedWord'
-import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
+import { useReadTime, useReplayDayChanges, useReplaySimNow } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import Plot from '@/lib/Plot2D'
 import { PLOT_SANS, plotAxis, plotFrame, plotLook } from '@/lib/plotLook'
@@ -128,6 +128,11 @@ export default function GammaDensity() {
   }, [selectedExchange, exchangeDefaults])
 
   const replayDayChanges = useReplayDayChanges()
+  const readTime = useReadTime(
+    lastUpdated,
+    useReplaySimNow(),
+    (at) => `${formatDateTimeIst(at)} IST`
+  )
 
   // Fetch expiries when underlying changes
   // biome-ignore lint/correctness/useExhaustiveDependencies: replayDayChanges re-runs the fetch
@@ -512,9 +517,7 @@ export default function GammaDensity() {
         Shaded band = ±1σ expected range. The density curve marks strikes where dealer Γ×OI is
         concentrated — spot gravitates to (long gamma) or accelerates away from (short gamma) these
         zones. Greeks use the Black-76 model (opengreeks).
-        {lastUpdated && (
-          <span className="ml-1">Last updated: {formatDateTimeIst(lastUpdated)} IST.</span>
-        )}
+        {lastUpdated && <span className="ml-1">Last updated: {readTime}.</span>}
       </p>
     </div>
   )

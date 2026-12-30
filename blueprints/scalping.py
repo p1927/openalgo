@@ -29,6 +29,7 @@ from database.settings_db import get_analyze_mode
 from restx_api.idempotency_key import idempotent, session_owner
 from services.expiry_service import get_expiry_dates
 from services.history_service import get_history
+from services.option_greeks_service import market_now
 from services.option_chain_service import get_option_chain
 from services.option_symbol_service import no_underlying_future_message, resolve_underlying_quote
 from utils.latency_monitor import track_latency
@@ -189,7 +190,7 @@ def chart_history():
         keep_days = 1
     else:
         keep_days = CHART_INTERVAL_TRADING_DAYS[interval]
-        today = datetime.now(IST).date()
+        today = market_now().astimezone(IST).date()  # the replayed day under a replay
         start_date = (today - timedelta(days=keep_days * 2 + 5)).strftime("%Y-%m-%d")
         end_date = today.strftime("%Y-%m-%d")
 
