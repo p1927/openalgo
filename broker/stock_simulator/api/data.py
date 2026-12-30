@@ -300,9 +300,14 @@ class BrokerData:
             day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until, tick=bar_tick(exchange))
         if day_frame.empty:
             return []
+        day_frame = day_frame.sort_values("ts_ist")
+        # Recorder bars also carry the vendor's running day total: the day's last one is the day's volume, even
+        # when a bar is unknown (a recording that started late, D506). Without it, only a whole sum is a total.
+        totals = (
+            day_frame.groupby("day")["volume_cum"].agg(lambda c: c.iloc[-1]) if "volume_cum" in day_frame else {}
+        )
         daily = (
-            day_frame.sort_values("ts_ist")
-            .assign(volume=lambda f: pd.to_numeric(f["volume"], errors="coerce"))
+            day_frame.assign(volume=lambda f: pd.to_numeric(f["volume"], errors="coerce"))
             .groupby("day", sort=True)
             .agg(
                 open=("open", "first"),
@@ -312,6 +317,9 @@ class BrokerData:
                 volume=("volume", lambda v: v.sum(min_count=len(v))),  # any unknown: unknown (D410)
             )
         )
+        for day, total in totals.items():
+            if pd.notna(total):
+                daily.loc[day, "volume"] = total
         return [
             {
                 "timestamp": day,
