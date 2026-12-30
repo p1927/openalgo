@@ -20,9 +20,11 @@ import database.action_center_db as action_center
 import database.chartink_db as chartink_db
 import database.strategy_book_db as book
 import restx_api  # noqa: F401 - imported first, as the app does, to settle its import cycle
+import services.gtt_orderbook_service as gtt_book
 import services.orderbook_service as orderbook
 import services.position_strategies_service as service
 import services.positionbook_service as positionbook
+import services.reduce_only_service as reduce_only
 from limiter import limiter
 from utils.event_bus import bus
 
@@ -101,6 +103,11 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(action_center, "get_unsent_orders", lambda _u: world.unsent)
     monkeypatch.setattr(service, "get_order_update_status", lambda: {"u": {"connected": True}})
     monkeypatch.setattr(bus, "publish", world.alerts.append)
+    world.resting, world.gtts = [], []  # what still rests after an exit
+    monkeypatch.setattr(reduce_only, "_orders", lambda *_a: world.resting)
+    monkeypatch.setattr(
+        gtt_book, "get_gtt_orderbook_with_auth", lambda *_a: (True, {"data": world.gtts}, 200)
+    )
     yield world
     own.remove()
     session.remove()
@@ -452,3 +459,39 @@ def test_the_square_off_names_the_resting_stop_it_did_not_cancel(world):
     square_off()
     assert orders(world) == []
     assert "2 SL-M" in told(world) and "did not cancel" in told(world)
+
+
+def test_a_square_off_names_the_hand_stop_it_leaves_resting_and_cancels_nothing(world):
+    placed(world, "1", "BUY", 10)
+    world.account["SBIN"] = 10
+    world.resting = [row("99", "SELL", 10, "trigger pending", pricetype="SL-M")]
+
+    square_off()
+
+    assert [payload["quantity"] for _, payload in world.sent] == ["10"]  # one close, no cancel
+    [alert] = world.alerts
+    assert "closed what it opened. Still resting on SBIN: order 99 (SELL 10 SL-M)" in alert.text
+    assert alert.subject == "Chartink square-off left orders resting"
+
+
+def test_a_part_close_names_a_stop_larger_than_what_is_left(world):
+    placed(world, "1", "BUY", 10)
+    world.account["SBIN"] = 15  # five of it are not the strategy's
+    world.gtts = [{"trigger_id": "g1", "symbol": "SBIN", "exchange": "NSE", "status": "ACTIVE",
+                   "legs": [{"action": "SELL", "quantity": 15, "product": "MIS"}]}]
+
+    square_off()
+
+    [alert] = world.alerts
+    assert "GTT g1" in alert.text and "more than the 5 left open" in alert.text
+
+
+def test_an_exit_that_only_waits_for_approval_names_no_stop(world):
+    placed(world, "1", "BUY", 10)
+    world.account["SBIN"] = 10
+    world.resting = [row("99", "SELL", 10, "trigger pending", pricetype="SL-M")]
+    world.answer = (True, "New placeorder order queued for approval")
+
+    square_off()
+
+    assert world.alerts == []  # the position is still open: its stop must not be called a leftover

@@ -667,6 +667,7 @@ def _close_own(strategy_id, asked, alert=None, symbols=None):
 
     what = f"{alert} alert" if alert else "square-off"
     strategy, left, sent = None, [], 0
+    closed = []  # (symbol, exchange, product, closing side, left open) of the exits sent
     try:
         strategy = get_strategy(strategy_id)
         if not strategy:
@@ -796,6 +797,8 @@ def _close_own(strategy_id, asked, alert=None, symbols=None):
                     left.append(f"{symbol} {position:g}: the closing order failed ({detail})")
                     continue
                 sent += 1
+                if "queued for approval" not in str(detail):  # Semi-Auto: still open
+                    closed.append((symbol, exchange, product, side, abs(position) - close))
                 time_module.sleep(0.1)  # Under the order API's 10 a second
             rest = abs(position) - max(mine, pending)
             if rest > 0:
@@ -810,8 +813,9 @@ def _close_own(strategy_id, asked, alert=None, symbols=None):
                 logger.info(f"{what} of strategy {strategy_id}: {sent} closing order(s) sent")
             else:
                 append_log(f"squareoff_{strategy_id}", f"squareoff completed: {sent} order(s) sent")
-            if left:
-                _tell_left_open(strategy, "; ".join(left), what)
+            resting = _resting_behind(api_key, mode, closed) if closed else ""
+            if left or resting:
+                _tell_left_open(strategy, "; ".join(left), what, resting)
         # This thread has no request teardown.
         remove_all_scoped_sessions()
 
@@ -833,11 +837,37 @@ def _holdings(strategy, api_key, mode):
     return account, held
 
 
-def _tell_left_open(strategy, left, what="square-off"):
-    text = (
-        f"The {what} of Chartink strategy {strategy.name} left open: {left}. "
-        "Check your order book and Action Center, then close what you do not want to keep."
-    )
+def _resting_behind(api_key, mode, closed):
+    """Fork (Trade D696): the stops, targets and GTTs the sent exits leave resting. Cancels nothing."""
+    from services.reduce_only_service import leftover_stops
+
+    try:
+        auth_token, broker = get_auth_token_broker(api_key)
+        book = (api_key, auth_token, broker, mode == SANDBOX)
+        whole = [(symbol, exchange, product) for symbol, exchange, product, _side, rest in closed if rest <= 0]
+        texts = [leftover_stops(*book, "", "", "", legs=whole)] if whole else []
+        texts += [
+            leftover_stops(*book, symbol, exchange, product, side=side, remaining=rest)
+            for symbol, exchange, product, side, rest in closed
+            if rest > 0
+        ]
+        return "".join(texts).strip()
+    except Exception:
+        logger.exception("Resting stops behind a Chartink exit could not be read")
+        return "Resting stops and GTTs could not be read: check for one on what was just closed."
+
+
+def _tell_left_open(strategy, left, what="square-off", resting=""):
+    text = f"The {what} of Chartink strategy {strategy.name}"
+    if left:
+        text += (
+            f" left open: {left}. "
+            "Check your order book and Action Center, then close what you do not want to keep."
+        )
+    else:
+        text += " closed what it opened."
+    if resting:
+        text = f"{text} {resting}"
     logger.warning(text)
     bus.publish(
         NeedsYouEvent(
@@ -845,7 +875,9 @@ def _tell_left_open(strategy, left, what="square-off"):
             bot="OpenAlgo",
             kind="engine",
             origin="engine",
-            subject=f"Chartink {what} left positions open",
+            subject=f"Chartink {what} left positions open"
+            if left
+            else f"Chartink {what} left orders resting",
             text=text,
         )
     )
