@@ -38,9 +38,10 @@ from database.settings_db import analyze_mode_pinned, get_analyze_mode
 from utils.broker_backpressure import BrokerBusyError, BusyResponse
 from utils.constants import CRYPTO_EXCHANGES
 from utils.freeze_slices import exit_slices, partly_sent, send_exit_slices
-from utils.httpx_client import watch_for_answers
+from utils.httpx_client import watch_for_answers, watch_for_refused_token
 from utils.logging import get_logger
 from utils.order_outcome import Outcome, all_filled, judge, send_order
+from utils.position_read import session_ended_message
 from utils.sandbox_routing import has_own_paper_venue
 from utils.square_off import option_group
 
@@ -106,6 +107,12 @@ class _Unreadable(Exception):
     """A position or order figure that cannot be read, so nothing can be proven."""
 
 
+def _unread(book: str, response: Any) -> str:
+    """Fork (Trade D763): carries the read's own words, so a dead session says log in again."""
+    said = response.get("message") if isinstance(response, dict) else None
+    return f"{book} could not be read" + (f". {str(said).rstrip('.')}" if said else "")
+
+
 def _text(value: Any) -> str:
     return str(value or "").strip().upper()
 
@@ -137,7 +144,7 @@ def _positions(api_key: str, auth_token: str, broker: str, analyze: bool) -> lis
         ok, response, _ = get_positionbook(api_key=api_key)
     rows = response.get("data") if ok and isinstance(response, dict) else None
     if not isinstance(rows, list):
-        raise _Unreadable("the position book could not be read")
+        raise _Unreadable(_unread("the position book", response))
     return rows
 
 
@@ -157,7 +164,7 @@ def _orders(api_key: str, auth_token: str, broker: str, analyze: bool) -> list[d
     data = response.get("data") if ok and isinstance(response, dict) else None
     rows = data.get("orders") if isinstance(data, dict) else None
     if not isinstance(rows, list):
-        raise _Unreadable("the order book could not be read")
+        raise _Unreadable(_unread("the order book", response))
     return rows
 
 
@@ -565,10 +572,11 @@ def hedge_uncovered_by(
         held = _held(rows, symbol, exchange, product)
         if held <= 0 or not _uncovers(rows, {(symbol, exchange, product, "SELL"): held}):
             return None
-    except Exception:
+    except Exception as exc:
         logger.exception("Could not read the positions to check a hedge sale")
+        why = f" ({exc})" if isinstance(exc, _Unreadable) else ""
         return (
-            f"{symbol} was not sold: the positions could not be read, so it may be covering a short. "
+            f"{symbol} was not sold: the positions could not be read{why}, so it may be covering a short. "
             "Nothing was sent. Try again in a moment."
         )
     return (
@@ -851,6 +859,27 @@ def _send_slices(
 
 
 def send_freeze_safe(
+    broker_module: Any,
+    order_data: dict[str, Any],
+    auth_token: str,
+    broker: str | None,
+    api_key: str | None,
+) -> tuple:
+    """:func:`_send_freeze_safe`, with a dead session said as such (fork, Trade D763).
+
+    A token the broker refused placed nothing. Noren says that with HTTP 200 and
+    no order id, which otherwise reads as an order that was sent."""
+    with watch_for_refused_token() as refused:
+        response, data, orderid = _send_freeze_safe(
+            broker_module, order_data, auth_token, broker, api_key
+        )
+    sent = orderid or (isinstance(data, dict) and data.get("orderids"))
+    if refused and broker and not sent and isinstance(data, dict):
+        data = {**data, "status": "error", "message": session_ended_message(broker)}
+    return response, data, orderid
+
+
+def _send_freeze_safe(
     broker_module: Any,
     order_data: dict[str, Any],
     auth_token: str,
