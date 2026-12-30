@@ -1,4 +1,4 @@
-"""Trade D981, D982: the one "Needs you" alert for a stop or exit that did not go out, and for a
+"""Trade D981, D985: the one "Needs you" alert for a stop or exit that did not go out, and for a
 strategy that died holding a position. Alerting only: nothing here sends or changes an order.
 
 A /python strategy, the strategy kit, an example, an SDK script and an OpenScript run all reach
