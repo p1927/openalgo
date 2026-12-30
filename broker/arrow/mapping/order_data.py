@@ -112,6 +112,7 @@ def transform_order_data(orders):
                 "order_status": _STATUS_MAP.get(
                     order.get("orderStatus"), order.get("orderStatus", "")
                 ),
+                "filled_quantity": order.get("cumulativeFillQty"),
                 "timestamp": order.get("orderTime") or order.get("requestTime", ""),
             }
         )

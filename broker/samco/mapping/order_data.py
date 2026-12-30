@@ -209,7 +209,6 @@ def transform_order_data(orders):
         # filled_quantity), so omitting these would hide partial fills entirely.
         # Samco reports pending qty as unfilledQuantity in the order book and
         # pendingQuantity in the order-status response; accept either.
-        filled_qty = _to_int(order.get("filledQuantity"))
         pending_qty = _to_int(
             order.get("unfilledQuantity")
             if order.get("unfilledQuantity") is not None
@@ -228,7 +227,7 @@ def transform_order_data(orders):
             "orderid": order.get("orderNumber", ""),
             "order_status": map_order_status(order.get("orderStatus", "")),
             "timestamp": order.get("orderTime", ""),
-            "filled_quantity": filled_qty,
+            "filled_quantity": order.get("filledQuantity"),
             "pending_quantity": pending_qty,
             # Parse each candidate before choosing: averagePrice is often the
             # placeholder "--"/"0.00" on a filled order, and a truthy placeholder

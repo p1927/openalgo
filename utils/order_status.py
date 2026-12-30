@@ -1,0 +1,65 @@
+"""One vocabulary and one filled quantity for every broker's order book.
+
+Each plugin maps what it knows of its broker's status words; this is applied to
+its rows afterwards, so a word a plugin passes through still reaches consumers as
+complete, open, trigger pending, cancelled or rejected. A word nobody knows is
+left as it is: it is never read as filled, cancelled or rejected.
+"""
+
+import math
+from typing import Any
+
+_WORDS = {
+    "complete": ("complete", "completed", "filled", "executed", "traded", "fully executed"),
+    "open": (
+        "open", "pending", "new", "replaced", "modified", "transit", "open pending",
+        "modify pending", "validation pending", "cancel pending", "put order req received",
+        "after market order req received", "modify after market order req received",
+        "partially filled", "partiallyfilled", "partially executed", "part traded", "partial",
+        "pendingnew", "pendingcancel", "pendingreplace",
+    ),
+    "trigger pending": ("trigger pending", "untriggered"),
+    "cancelled": ("cancelled", "canceled", "expired", "lapsed"),
+    "rejected": ("rejected", "failed"),
+}  # fmt: skip
+_STATUS = {word: status for status, words in _WORDS.items() for word in words}
+
+
+def book_status(raw: Any) -> str:
+    """``raw`` in OpenAlgo's words, or itself lowercased when the word is not known."""
+    text = str(raw or "").strip().lower()
+    return _STATUS.get(" ".join(text.replace("_", " ").split()), text)
+
+
+def _stated_quantity(value: Any) -> int | float | None:
+    """A quantity the broker stated, or None for blank, unreadable or negative."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number < 0:
+        return None
+    return int(number) if number.is_integer() else number
+
+
+def normalise_book_rows(rows: list) -> list:
+    """Order-book rows in place: the status word, and ``filled_quantity`` only when stated.
+
+    A missing filled quantity is not zero and not the ordered quantity, so a
+    blank one, or one above the order's quantity, is left out.
+    """
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if "order_status" in row:
+            row["order_status"] = book_status(row["order_status"])
+        if "filled_quantity" in row:
+            filled = _stated_quantity(row["filled_quantity"])
+            ordered = _stated_quantity(row.get("quantity"))
+            if filled is None or (ordered and filled > ordered):
+                del row["filled_quantity"]
+            else:
+                row["filled_quantity"] = filled
+    return rows

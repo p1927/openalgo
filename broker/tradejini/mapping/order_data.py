@@ -95,6 +95,7 @@ def map_order_data(order_data):
                 "canceled": "cancelled",
             }
             order["order_status"] = status_map.get(raw_status, raw_status)
+            order["filled_quantity"] = order_info.get("fill_quantity")
             order["orderid"] = str(order_info.get("order_id", ""))
             order["price"] = float(order_info.get("limit_price", 0) or 0)
             # Tradejini price types are limit/market/stoplimit/stopmarket - map
@@ -184,6 +185,7 @@ def transform_order_data(orders):
             "action": order.get("action", ""),
             "exchange": order.get("exchange", ""),
             "order_status": order.get("order_status", ""),
+            "filled_quantity": order.get("filled_quantity"),
             "orderid": str(order.get("orderid", "")),
             "price": float(order.get("price", 0)),
             "pricetype": order.get("pricetype", "").upper(),
