@@ -176,3 +176,63 @@ describe('idempotency key on exits, cancels and changes', () => {
     expect(webKeys()[1]).not.toBe(webKeys()[0])
   })
 })
+
+describe('a position Close pressed again before its reply', () => {
+  const web = vi.mocked(webClient.post)
+  // A long (sold) and a short (bought back) go the same route, so one is named each way.
+  const close = (name: string) => tradingApi.closePosition(name, 'NFO', 'NRML', 'live')
+  const slow = () => {
+    let answer: (value: unknown) => void = () => {}
+    let fail: (error: unknown) => void = () => {}
+    web.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          answer = resolve
+          fail = reject
+        })
+    )
+    return { answer: () => answer(ok()), fail: () => fail(status(500, { status: 'error' })) }
+  }
+
+  beforeEach(() => {
+    web.mockReset().mockResolvedValue(ok())
+    vi.useRealTimers()
+  })
+
+  it.each(['LONG', 'SHORT'])('sends one exit and says so (%s)', async (name) => {
+    const reply = slow()
+    const first = close(name)
+    const second = await close(name)
+    expect(second.status).toBe('error')
+    expect(second.message).toContain('not sent again')
+    expect(web).toHaveBeenCalledTimes(1)
+    await close(`${name}-OTHER`) // another position is never held
+    expect(web).toHaveBeenCalledTimes(2)
+    reply.answer()
+    await first
+    await close(name) // a repeat after the reply is read goes
+    expect(web).toHaveBeenCalledTimes(3)
+  })
+
+  it('frees the position when the first Close fails', async () => {
+    const reply = slow()
+    const first = close('FAILED')
+    expect((await close('FAILED')).status).toBe('error')
+    reply.fail()
+    await expect(first).rejects.toThrow()
+    await close('FAILED')
+    expect(web).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not hold an exit back behind a reply that never comes', async () => {
+    vi.useFakeTimers()
+    web.mockImplementationOnce(() => new Promise(() => {}))
+    void close('HUNG')
+    vi.advanceTimersByTime(29_000)
+    expect((await close('HUNG')).status).toBe('error')
+    vi.advanceTimersByTime(2_000)
+    expect((await close('HUNG')).status).toBe('success')
+    expect(web).toHaveBeenCalledTimes(2)
+    vi.useRealTimers()
+  })
+})

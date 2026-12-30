@@ -153,6 +153,24 @@ _ECHOED_KEY = (  # a provider quoting the key back: "detected your API key as X"
     r"(?P<prefix>\b(?:api[ _-]?(?:key|secret)|access[ _-]?token)(?:\s+(?:as|is|provided))?\s*:?\s+[\"']?)"
     r"(?P<value>(?=[\w\-]*\d)(?=[\w\-]*[A-Za-z])[\w\-]{12,}|(?-i:[A-Z0-9]{16})(?![\w\-]))"
 )
+# Who the account is, as broker profile, funds, order and login bodies say it. OpenAlgo only: not part of the
+# block the three redactors share. A quoted key (dict or JSON) is masked whatever its value; in prose only names
+# that cannot mean OpenAlgo's own user or an OAuth app, and only before something shaped like an id.
+_ACCOUNT_KEY = (
+    r"(?<=[\"'])(?:dhanClientId|x-client-code|client[_-]?(?:id|code)|user_?(?:id|name|shortname)|fy_id|ucc"
+    r"|(?:act|acc|usr|acct)_?id|account_?(?:id|number)|placed_by|email(?:_id)?|mobile(?:_?number|_?no)?"
+    r"|phone(?:_?number)?|pan(?:_?number|_no)?|greetingName|bank_?account(?:_?number|_no)?|ifsc|dp_?id|boid)"
+    r"\\*[\"']\s*:\s*"
+)
+_ACCOUNT_QUOTED = (
+    r"(?P<prefix>" + _ACCOUNT_KEY + r"(?P<quote>\\*[\"']))(?P<value>(?:(?!(?P=quote))(?:\\.|[^\\\r\n]))+)(?=(?P=quote))"
+)
+_ACCOUNT_NUMBER = r"(?P<prefix>" + _ACCOUNT_KEY + r")(?P<value>\d{4,})"
+_ACCOUNT_LABELLED = (  # Client ID: X, UCC: X, Mobile: 98765***, &clientId=X
+    r"(?P<prefix>(?:dhanClientId|\bclient ?id|\bclient_?code|\bucc|\bmobile(?: ?number|_?no)?)\s*[:=]\s*)"
+    r"(?P<value>(?=[\w+*\-]*\d)[\w+*\-]{4,})"
+)
+_ACCOUNT_EMAIL = r"(?P<prefix>\bemail(?:_id)?\s*[:=]\s*)(?P<value>[^\s'\",;&<>()\[\]{}]+@[^\s'\",;&<>()\[\]{}]+)"
 _STATUS_WORDS = frozenset(
     "expired missing required invalid incorrect revoked rejected unavailable none null true false not must empty"
     " please header".split()
@@ -252,6 +270,10 @@ SENSITIVE_PATTERNS = [
     (_TUPLE_VALUE, _mask_value),
     (_ENCODED_QUERY, _mask_value),
     (_ECHOED_KEY, _mask_value),
+    (_ACCOUNT_QUOTED, _mask_quoted),
+    (_ACCOUNT_NUMBER, _mask_value),
+    (_ACCOUNT_LABELLED, _mask_value),
+    (_ACCOUNT_EMAIL, _mask_value),
     # Legacy callback diagnostics also used prose rather than key=value:
     # "Received authorization code: X", "The request token is X", and
     # similar forms. Keep the useful label while removing the replayable

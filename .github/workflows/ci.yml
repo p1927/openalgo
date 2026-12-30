@@ -487,6 +487,7 @@ jobs:
             test/test_python_strategy_exchange_aware.py \
             test/test_ema_example_one_entry_per_bar.py \
             test/test_python_examples_no_second_entry.py \
+            test/test_python_examples_unread_fill.py \
             test/test_noren_trade_book_fill.py \
             test/test_order_book_status_and_fill.py \
             test/test_order_update_unstated_fill.py \
