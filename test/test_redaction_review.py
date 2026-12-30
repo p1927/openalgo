@@ -164,3 +164,11 @@ def test_flashed_error_text_is_redacted_before_it_reaches_the_cookie():
         flashed = session["_flashes"]
     assert S not in str(flashed)
     assert flashed[1] == ("error", "Strategy file not found")
+
+
+def test_a_long_backslash_run_is_fast():
+    import time
+
+    started = time.perf_counter()
+    redact_text("\\" * 100_000 + "u00")
+    assert time.perf_counter() - started < 5

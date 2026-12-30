@@ -134,7 +134,7 @@ _ENCODED_QUERY = (  # ...%3Fapi_key%3Dvalue%26...
     r"|client_secret|token|secret|password|auth_code|enctoken)%3D)(?P<value>(?:(?!%26|%23)[^\s&#'\"<>]){4,})"
 )
 #: A letter, digit, `_` or `-` written as a unicode escape, as a key name in raw JSON may be (D742).
-_NAME_ESCAPE = re.compile(r"\\+u00(2d|5f|3\d|4[1-9a-f]|5[0-9a]|6[1-9a-f]|7[0-9a])", re.IGNORECASE)
+_NAME_ESCAPE = re.compile(r"(?<!\\)\\+u00(2d|5f|3\d|4[1-9a-f]|5[0-9a]|6[1-9a-f]|7[0-9a])", re.IGNORECASE)
 _COMMA_CHAR = r"(?:(?!&[\w.\-%]*=)[^\s'\",;{}\[\]()<>])"
 _COMMA_VALUE = (  # password=ab,cd: a comma not followed by `name=` or a space belongs to the password
     r"(?P<prefix>(?:password|passwd|passphrase)\s*[=:]\s*)(?P<value>(?!\*\*\*|\[redacted\]|<redacted>)"
