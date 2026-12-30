@@ -1,6 +1,8 @@
 from flask import Blueprint
 from flask_restx import Api
 
+from utils.broker_session_refused import explain_apikey_response
+
 api_v1_bp = Blueprint("api_v1", __name__, url_prefix="/api/v1")
 api = Api(
     api_v1_bp,
@@ -9,6 +11,8 @@ api = Api(
     description="API for OpenAlgo Trading Platform",
     doc=False,
 )
+# Fork (Trade D761): a right key with no broker session is told to log in.
+api_v1_bp.after_request(explain_apikey_response)
 
 # Import namespaces
 from .analyzer import api as analyzer_ns

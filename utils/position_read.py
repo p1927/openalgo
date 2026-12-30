@@ -33,6 +33,7 @@ from collections.abc import Callable
 from typing import Any
 
 from utils.broker_backpressure import BrokerBusyError
+from utils.httpx_client import watch_for_refused_token
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -170,11 +171,16 @@ class PositionReadError(Exception):
     it sent one.
     """
 
-    def __init__(self, broker: str, detail: str = "", reason: str = ""):
+    def __init__(self, broker: str, detail: str = "", reason: str = "", refused: bool = False):
         self.broker = broker
         self.detail = detail
         self.reason = reason
-        super().__init__(position_read_failed_message(broker))
+        # Fork (Trade D761): a refused token is fixed by logging in, not by trying again.
+        super().__init__(
+            f"{session_ended_message(broker)} No order was sent."
+            if refused
+            else position_read_failed_message(broker)
+        )
 
 
 class PositionBookUnreadable(Exception):
@@ -188,6 +194,12 @@ class PositionBookUnreadable(Exception):
 def broker_display_name(broker: str) -> str:
     """Return the name a trader knows the broker by."""
     return BROKER_DISPLAY_NAMES.get(broker, broker)
+
+
+def session_ended_message(broker: str) -> str:
+    """The sentence for a token the broker refused (fork, Trade D761)."""
+    name = broker_display_name(broker)
+    return f"Your {name} session has expired. Log in to {name} again in OpenAlgo."
 
 
 def position_read_failed_message(broker: str) -> str:
@@ -309,7 +321,8 @@ def read_position_book(
     """
     name = broker_display_name(broker)
     try:
-        response = fetch()
+        with watch_for_refused_token() as refused:
+            response = fetch()
     except (PositionReadError, BrokerBusyError):
         # A read the broker pacer refused under the gthread worker was never
         # sent. It keeps its own sentence and its busy answer, which the
@@ -318,7 +331,9 @@ def read_position_book(
         raise
     except Exception as exc:
         logger.exception(f"{name} position book could not be read, no order sent")
-        raise PositionReadError(broker, f"{type(exc).__name__}: {exc}") from exc
+        raise PositionReadError(
+            broker, f"{type(exc).__name__}: {exc}", refused=bool(refused)
+        ) from exc
 
     try:
         ok = bool(is_ok(response))
@@ -343,7 +358,7 @@ def read_position_book(
 
     detail = _preview(response)
     logger.error(f"{name} position book read failed, no order sent. Response: {detail}")
-    raise PositionReadError(broker, detail, _broker_reason(response))
+    raise PositionReadError(broker, detail, _broker_reason(response), refused=bool(refused))
 
 
 def refuse_smart_order_on_read_failure(func: Callable) -> Callable:
