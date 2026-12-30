@@ -363,7 +363,7 @@ class SquareOffManager:
         for position in SquareOff(positions, lambda p: p.quantity, lambda p: p.exchange):
             try:
                 pm = PositionManager(position.user_id)
-                if pm.short_covered_by(position.symbol, position.exchange, "MIS"):
+                if pm.short_covered_by(position.symbol, position.exchange, position.product):
                     logger.warning(f"Auto square-off: {hedge_held_message(position.symbol)}")
                     failed.add(position.id)
                     continue
