@@ -285,9 +285,15 @@ class Turn:
         self.scripts: list[list[Any]] = []
         started, release = self.tool_started, self.release
 
+        def turns_named() -> bool:
+            return all(t.run_id for t in list(live_turns._turns.values()) if not t.answered)
+
         @tool
         def get_funds() -> str:
             """The trader's funds."""
+            # This tool runs on the producer's thread, ahead of the server's read of the
+            # `start` frame: a follow-up or a Stop sent before that finds no run id.
+            wait_until(turns_named)
             started.set()
             release.wait(WAIT)
             return "Available cash 50000"
