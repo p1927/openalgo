@@ -1774,6 +1774,10 @@ def realized_pnl_since(
     ``exclude_run_id`` leaves the live run out, because its own figure is read
     from run state where it is current rather than from the row where it is
     only written at finalisation.
+
+    That run's Sandbox/Live mode splits the sum: the other mode's runs count only
+    when they are a loss in total, so a switch never lets paper profit lift a
+    Live limit, or Live profit a paper one.
     """
     # started_at is stored as naive UTC, so an aware boundary has to be
     # converted rather than compared: SQLite would otherwise compare the
@@ -1812,14 +1816,22 @@ def realized_pnl_since(
             SmStrategyRun.pnl_realized,
             SmStrategyRun.book_days,
             in_window.label("in_window"),
+            SmStrategyRun.mode,
         ).filter(
             SmStrategyRun.strategy_id == strategy_id,
             or_(in_window, SmStrategyRun.book_days.contains(book)),
         )
         if exclude_run_id is not None:
             query = query.filter(SmStrategyRun.id != exclude_run_id)
-        total = 0.0
-        for pnl, book_days, started_in_window in query.all():
+        mine = None
+        if exclude_run_id:
+            mine = (
+                db_session.query(SmStrategyRun.mode)
+                .filter(SmStrategyRun.id == exclude_run_id)
+                .scalar()
+            )
+        total = other = 0.0
+        for pnl, book_days, started_in_window, mode in query.all():
             books = _books(book_days)
             # A live run belongs to the session it started in; a replayed one to its days.
             if not (
@@ -1828,7 +1840,12 @@ def realized_pnl_since(
             ):
                 continue
             pnl = float(pnl or 0.0)
-            total += pnl if len(books) == 1 else min(pnl, 0.0)
+            counted = pnl if len(books) == 1 else min(pnl, 0.0)
+            if mine and mode != mine:
+                other += counted
+            else:
+                total += counted
+        total += min(other, 0.0)
         _session_pnl_cache.fill(key, total, generation)
         return total
     except Exception:
