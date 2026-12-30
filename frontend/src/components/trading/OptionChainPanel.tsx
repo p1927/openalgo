@@ -367,7 +367,8 @@ export function OptionChainPanel({ apiKey, onPick, activeSymbol }: Props) {
     }
   )
 
-  const marketOpen = isMarketOpen(prefs.exchange)
+  // A replayed chain (`simulated`) moves while the real market is closed
+  const marketOpen = Boolean(chain?.simulated) || isMarketOpen(prefs.exchange)
 
   const retry = () => {
     setUnderlyingError(null)

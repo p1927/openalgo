@@ -349,7 +349,8 @@ def get_open_position(
         raise
     except Exception as e:
         logger.error(f"Error in get_open_position: {e}")
-        return "0"  # Return default quantity on error
+        # A position that could not be looked up is not a flat position.
+        raise PositionReadError("fivepaisa", f"{type(e).__name__}: {e}") from e
 
 
 def place_order_api(data: dict[str, Any], auth: str) -> dict[str, Any]:

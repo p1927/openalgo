@@ -10,7 +10,9 @@ Every order, GTT, position and holding carries ``replay_run_id``, the pass that 
 Only the last is ever cancelled or sold here. ``end_previous_pass()`` cancels the resting orders and
 GTTs, and closes the positions, of an explicit run other than the current one (wrap, re-arm, disarm,
 fallback, market open alike), at the last price the sandbox saw; the flat row stays so books show
-the close, and a ``REPLAYEND-`` trade row (no charges) records it in the Trade Book.
+the close, and a ``REPLAYEND-`` trade row (no charges) records it in the Trade Book. The close is
+booked to the day the position was traded (the later of its last fill and the last instant the
+pass was seen at), never to the day or the live session that found it ended (D749).
 
 While a replay runs, explicit or fallback, only its own rows are filled, triggered, squared off or
 repriced (``of_this_pass``), and it may not trade into what it may not touch
@@ -25,6 +27,7 @@ Called by everything that places, fills, reads or squares off the book.
 from __future__ import annotations
 
 import threading
+from datetime import datetime
 
 from sqlalchemy import or_
 
@@ -45,6 +48,10 @@ _lock = threading.Lock()
 
 #: The stamp of the automatic market-closed replay.
 FALLBACK = "fallback"
+
+#: run id -> the last instant (IST) of its replay clock seen here
+# ponytail: in memory, so after a restart an ended pass's close is booked to its last fill's day
+_last_seen: dict[str, datetime] = {}
 
 
 def is_explicit(stamp: str | None) -> bool:
@@ -76,6 +83,11 @@ def _current_run_id() -> str | None:
     run_id = simulation_run_id(status)
     if not run_id:
         raise RuntimeError("an explicit replay reports no run id")
+    if (status.get("clock") or {}).get("sim_now"):
+        from sandbox.book_day import IST
+        from sandbox.replay_range import clock_of
+
+        _last_seen[run_id] = clock_of(status).astimezone(IST).replace(tzinfo=None)
     return run_id
 
 
@@ -192,7 +204,17 @@ def _cancel_resting(orders, gtts) -> None:
 
 
 def _close(position) -> None:
-    """Close one replay position, booking its P&L into the funds; the flat row stays."""
+    """Close one replay position, booking its P&L to the day it was traded; the flat row stays."""
+    from sandbox.book_day import booking_at, last_fill_at
+
+    at = max(
+        filter(None, (last_fill_at(position), _last_seen.get(position.replay_run_id))), default=None
+    )
+    with booking_at(at):
+        _book_close(position)
+
+
+def _book_close(position) -> None:
     from sandbox.charge_manager import stage_close_trade
     from sandbox.position_manager import (
         _notify_position_feed_closed,

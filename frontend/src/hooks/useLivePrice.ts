@@ -121,8 +121,9 @@ export function useLivePrice<T extends PriceableItem>(
     enabled: enabled && items.length > 0,
   })
 
-  // Effective live status
-  const isLive = wsConnected && anyMarketOpen && !wsPaused
+  // Effective live status. Replay ticks are live whatever the wall clock says.
+  const replaying = items.some((i) => marketData.get(`${i.exchange}:${i.symbol}`)?.data?.simulated)
+  const isLive = wsConnected && (anyMarketOpen || replaying) && !wsPaused
 
   /**
    * Fetch MultiQuotes data from API
