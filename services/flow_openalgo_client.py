@@ -31,7 +31,10 @@ def _in_the_runs_mode(send):
 def _may_be_sent(result: dict[str, Any]) -> bool:
     """Whether an order send's answer leaves an order at the broker, or possibly there."""
     from services.basket_order_service import leg_accepted, refused_by
+    from utils.freeze_slices import partly_sent
 
+    if partly_sent(result):  # a paper exit part-placed answers with the refused slice's 4xx
+        return True
     rows = [
         row for leg in result.get("results") or [] for row in leg.get("split_results") or [leg]
     ]
@@ -104,6 +107,7 @@ class FlowOpenAlgoClient:
                     response.get("message", "Unknown error"), self.api_key
                 ),
                 "code": status_code,
+                **{k: response[k] for k in ("closed_quantity",) if k in response},
             }
 
     def _handle_legs_response(
