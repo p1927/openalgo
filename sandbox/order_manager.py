@@ -28,8 +28,7 @@ from database.sandbox_db import SandboxOrders, SandboxPositions, SandboxTrades, 
 from database.symbol import SymToken
 from database.token_db import get_symbol_info
 from sandbox import price_bands
-from sandbox.book_day import booking_instant
-from sandbox.book_day import replay_day, stamped_on
+from sandbox.book_day import booking_instant, replay_day, stamped_on
 from sandbox.fund_manager import FundManager
 from sandbox.position_locks import holds_position_lock
 from sandbox.position_manager import expired_contract_refusal
@@ -639,11 +638,11 @@ class OrderManager:
         from sandbox.session_boundary import day_order_lapsed
         from sandbox.squareoff_manager import SquareOffManager
 
-        square_off_time = SquareOffManager().square_off_times.get(exchange)
-        if not square_off_time:
-            return None
         # The replay clock under stock_simulator, else the wall clock.
         now = booking_instant() or expiry_reference_now()
+        square_off_time = SquareOffManager().cutoff(exchange, now.date())
+        if not square_off_time:
+            return None
         if dt_time(9, 0) <= now.time() < square_off_time:  # the market's open to the square-off
             return None
 

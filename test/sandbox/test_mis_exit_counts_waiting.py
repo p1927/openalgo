@@ -32,7 +32,7 @@ def manager(monkeypatch):
     monkeypatch.setattr(expiry_reference, "expiry_reference_now", lambda *a: datetime(2030, 3, 4, 15, 20))
     monkeypatch.setattr(
         squareoff_manager, "SquareOffManager",
-        lambda: SimpleNamespace(square_off_times={"NFO": datetime(2030, 3, 4, 15, 15).time()}),
+        lambda: SimpleNamespace(cutoff=lambda exchange, day: datetime(2030, 3, 4, 15, 15).time()),
     )
     manager = om_mod.OrderManager(USER)
     manager.fund_manager.initialize_funds()

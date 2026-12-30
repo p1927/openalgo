@@ -16,7 +16,7 @@ from database.settings_db import analyze_mode_pinned, get_analyze_mode
 from services.pending_order_expiry import refuse_if_barred
 from utils.broker_backpressure import BrokerBusyError, RefusalRecorder
 from utils.logging import get_logger
-from utils.order_outcome import leg_accepted, shortfall
+from utils.order_outcome import leg_accepted, missed_legs
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -118,19 +118,7 @@ def _not_placed(api_type: str, order_data: dict[str, Any], response: dict[str, A
     rows = [row for row in response["results"] if isinstance(row, dict)]
     if api_type in ("splitorder", "optionsorder"):  # the rows are slices of one order
         rows = [{"symbol": response.get("symbol") or order_data.get("symbol"), "split_results": rows}]
-    lines = []
-    for row in rows:
-        missed = shortfall(row)
-        if not missed:
-            continue
-        leg = row.get("symbol") or " ".join(
-            str(row[key]) for key in ("offset", "option_type") if row.get(key)
-        )
-        name = " ".join(str(word) for word in (row.get("action"), leg) if word)
-        lines.append(f"{name or 'Order'}: {missed}")
-    if len(lines) > 5:
-        lines[5:] = [f"{len(lines) - 5} more"]
-    return "; ".join(lines)
+    return missed_legs(rows)
 
 
 def _summarize_order_ids(order_ids: list[str]) -> str:
@@ -462,11 +450,16 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                 has_failures = not all(map(leg_accepted, leaf_results))
                 broker_order_id = _summarize_order_ids(order_ids)
                 broker_status = "rejected" if lost else "partial" if has_failures else "open"
-                update_broker_status(pending_order_id, broker_order_id, broker_status)
                 response_data["broker_order_id"] = broker_order_id
                 response_data["broker_order_ids"] = order_ids
                 if has_failures:
                     response_data["not_placed"] = _not_placed(api_type, order_data, response_data)
+                update_broker_status(
+                    pending_order_id,
+                    broker_order_id,
+                    broker_status,
+                    not_placed=response_data.get("not_placed"),
+                )
                 logger.info(
                     f"Batch order executed: pending_order_id={pending_order_id}, "
                     f"submitted={len(order_ids)}, status={broker_status}"

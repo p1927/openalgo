@@ -234,14 +234,16 @@ class HoldingsManager:
                         )
 
                         self._pay_delivery(fund_manager, reserved, cost, position.symbol)
-                        logger.debug(f"Added to holding: {position.symbol}, Qty: {holding.quantity}")
+                        logger.debug(
+                            f"Added to holding: {position.symbol}, Qty: {holding.quantity}"
+                        )
 
                     else:
                         # Reducing holding (SELL)
                         sold = min(-position.quantity, holding.quantity)
-                        profit = (
-                            (position.average_price - holding.average_price) * sold
-                        ).quantize(Decimal("0.01"))
+                        profit = ((position.average_price - holding.average_price) * sold).quantize(
+                            Decimal("0.01")
+                        )
                         holding.quantity += position.quantity
                         self._book_sale(fund_manager, position, cost, profit)
 
@@ -273,7 +275,9 @@ class HoldingsManager:
                     db_session.add(holding)
 
                     self._pay_delivery(fund_manager, reserved, cost, position.symbol)
-                    logger.debug(f"Created new holding: {position.symbol}, Qty: {position.quantity}")
+                    logger.debug(
+                        f"Created new holding: {position.symbol}, Qty: {position.quantity}"
+                    )
 
                 # Delete the position after settling
                 db_session.delete(position)
@@ -281,7 +285,9 @@ class HoldingsManager:
 
             from sandbox.fund_manager import FundManager
 
-            FundManager(self.user_id).stage_unrealized_pnl()  # the settled rows' P&L left the positions
+            FundManager(
+                self.user_id
+            ).stage_unrealized_pnl()  # the settled rows' P&L left the positions
             db_session.commit()
 
             logger.debug(f"Settled {settled_count} CNC positions for user {self.user_id}")
@@ -330,7 +336,9 @@ class HoldingsManager:
         earlier = sold_at is not None and session_day(sold_at) != live_session_day()
         with booking_at(sold_at if earlier else None):
             ok, message = fund_manager.stage_credit_sale_proceeds(
-                proceeds, f"T+1 settlement: {position.symbol} SELL from Holdings", realized_pnl=profit
+                proceeds,
+                f"T+1 settlement: {position.symbol} SELL from Holdings",
+                realized_pnl=profit,
             )
         if not ok:
             raise RuntimeError(f"T+1 {position.symbol}: {message}")

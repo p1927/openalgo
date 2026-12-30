@@ -202,6 +202,23 @@ def shortfall(row: dict[str, Any]) -> str:
     return f"{state} ({reason.rstrip('.')})" if reason else state
 
 
+def missed_legs(rows: Sequence[Any]) -> str:
+    """Every leg of a batch's result rows that is not confirmed placed, one clause each."""
+    lines = []
+    for row in rows:
+        missed = shortfall(row) if isinstance(row, dict) else ""
+        if not missed:
+            continue
+        leg = row.get("symbol") or " ".join(
+            str(row[key]) for key in ("offset", "option_type") if row.get(key)
+        )
+        name = " ".join(str(word) for word in (row.get("action"), leg) if word)
+        lines.append(f"{name or 'Order'}: {missed}")
+    if len(lines) > 5:
+        lines[5:] = [f"{len(lines) - 5} more"]
+    return "; ".join(lines)
+
+
 def refusal_reason(response_data: Any) -> str:
     """The broker's words in a failed reply, "" when it gave none."""
     if not isinstance(response_data, dict):

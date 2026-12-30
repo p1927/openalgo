@@ -25,10 +25,10 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytz
-
 from sqlalchemy import delete, insert, select
 
-from database.sandbox_db import SandboxOrders, SandboxReplayMark, db_session, engine as sandbox_engine
+from database.sandbox_db import SandboxOrders, SandboxReplayMark, db_session
+from database.sandbox_db import engine as sandbox_engine
 from utils.logging import get_logger
 from utils.stock_simulator_session import forces_sandbox_routing
 
@@ -287,14 +287,13 @@ def _sweep(engine) -> None:
     _forget(_since.keys() - pending)
 
     bars_by_symbol: dict[tuple[str, str], list[dict]] = {}
-    cuts = SquareOffManager().square_off_times
+    square_off = SquareOffManager()
     marked = [since for _terms_, since in _since.values() if since <= now]
     since_day = datetime.fromtimestamp(min(marked), IST).date() if marked else None
     queue: list[tuple[float, tuple, int, SandboxOrders, dict]] = []  # bar time, _rank, table order
 
     def queue_next(turn: int, order, since: float) -> None:
         """Queue the first bar after `since` whose range reaches the order."""
-        cut = cuts.get(order.exchange) if order.product == "MIS" else None
         for bar in bars_by_symbol[order.symbol, order.exchange]:
             start = bar["timestamp"]
             if not since < start <= now:  # before it rested, or not replayed yet
@@ -302,6 +301,7 @@ def _sweep(engine) -> None:
             at = datetime.fromtimestamp(start, IST)
             if day_order_lapsed(order, at):
                 return  # its session closed before this bar
+            cut = square_off.cutoff(order.exchange, at.date()) if order.product == "MIS" else None
             if cut and at.time() >= cut:
                 if at.date() < datetime.fromtimestamp(now, IST).date():
                     continue

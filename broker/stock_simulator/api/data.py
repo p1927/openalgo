@@ -97,7 +97,7 @@ class BrokerData:
         return chain
 
     def get_depth(self, symbol: str, exchange: str) -> dict[str, Any]:
-        """The book recorded at the quote's instant; where none was, a one-level book marked synthetic."""
+        """The book recorded when the quote's price was known; where none was, a one-level book marked synthetic."""
         quote = self.get_quotes(symbol, exchange)
         ltp = float(quote.get("ltp") or 0)
         depth = {
@@ -114,7 +114,8 @@ class BrokerData:
         }
         if quote.get("stale"):  # an earlier session's close: nobody to trade with (D671)
             return {**depth, "stale": True, "totalbuyqty": 0, "totalsellqty": 0, "bids": [], "asks": []}
-        rows = self._recorded_book(symbol, exchange, quote.get("sim_ts"))
+        # A replayed bar holds its open (`price_ts`), so a later book of that minute would show where it went (D798).
+        rows = self._recorded_book(symbol, exchange, quote.get("price_ts") or quote.get("sim_ts"))
         sides = {
             side: [
                 {"price": row["price"], "quantity": int(row["quantity"])}

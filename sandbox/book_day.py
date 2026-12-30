@@ -27,6 +27,7 @@ from database.sandbox_db import (
     db_session,
 )
 from sandbox import replay_range
+from sandbox.replay_pass import is_explicit
 from services.strategy_module.session import IST, session_day
 
 ZERO = Decimal("0.00")
@@ -64,15 +65,20 @@ def stamped_on(broker_stamp, wall_stamp, day: date):
     return func.date(func.coalesce(broker_stamp, wall_stamp)) == day.isoformat()
 
 
-def mark_account(funds) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+def mark_account(funds, live=True) -> tuple[Decimal, Decimal, Decimal, Decimal]:
     """(positions unrealized, holdings unrealized, P&L of holding sales not yet settled, portfolio
     value) for a funds row. Value = cash + margin + holdings at cost + all three P&L figures.
 
     A holding sold today is a negative CNC row until T+1: its P&L is already fixed, so it is taken
     out of both unrealized figures. The third figure counts only sales of this live session.
+    ``live``: leave an explicit replay's positions out, as the live day's history does (D749).
     """
     mine = {"user_id": funds.user_id}
-    positions = SandboxPositions.query.filter_by(**mine).filter(SandboxPositions.quantity != 0).all()
+    positions = (
+        SandboxPositions.query.filter_by(**mine).filter(SandboxPositions.quantity != 0).all()
+    )
+    if live:
+        positions = [p for p in positions if not is_explicit(p.replay_run_id)]
     holdings = {
         (h.symbol, h.exchange): h
         for h in SandboxHoldings.query.filter_by(**mine).filter(SandboxHoldings.quantity != 0)
@@ -95,7 +101,13 @@ def mark_account(funds) -> tuple[Decimal, Decimal, Decimal, Decimal]:
         else:
             sold_earlier += profit
     value = (
-        funds.available_balance + funds.used_margin + cost + unrealized + held + sold_today + sold_earlier
+        funds.available_balance
+        + funds.used_margin
+        + cost
+        + unrealized
+        + held
+        + sold_today
+        + sold_earlier
     ).quantize(ZERO)
     return unrealized, held, sold_today, value
 
@@ -111,7 +123,7 @@ def daily_pnl_records(user_id: str, limit: int | None = None) -> list[SandboxDai
         )
         return query.limit(limit).all()
     funds = SandboxFunds.query.filter_by(user_id=user_id).first()
-    held = mark_account(funds)[3] if funds else ZERO
+    held = mark_account(funds, live=False)[3] if funds else ZERO
     query = SandboxDayFigures.query.filter(
         SandboxDayFigures.user_id == user_id, SandboxDayFigures.day <= day
     ).order_by(SandboxDayFigures.day.desc())
