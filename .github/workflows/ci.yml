@@ -255,6 +255,10 @@ jobs:
             test/test_migrate_agent_mcp_connectors.py \
             test/test_attribution_names.py \
             test/test_outbound_chat_redaction.py \
+            test/test_apikey_unreadable.py \
+            test/test_day_loss_limit_across_modes.py \
+            test/test_paper_book_across_modes.py \
+            test/test_stored_record_redaction.py \
             test/test_broker_order_ops_a_to_j.py \
             test/test_broker_order_ops_k_to_z.py \
             test/test_cancel_all_partial_is_not_success.py \
