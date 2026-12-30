@@ -61,6 +61,9 @@ class _Reading(StrEnum):
 
 _REASON_LIMIT = 200
 
+#: Said after the broker's words when they leave the order open.
+MAY_BE_PLACED = "It may have been placed. Check the order book before placing it again."
+
 #: 408 is a timeout, and 499 a gateway's word for one.
 _TIMEOUT_STATUSES = frozenset({408, 499})
 
@@ -240,6 +243,20 @@ def refused_reply(response_data: Any, order_id: Any) -> bool:
         and isinstance(response_data, dict)
         and _failed_node(response_data) is not None
     )
+
+
+def unclear_reply(response_data: Any) -> bool:
+    """A failed reply that does not prove nothing is at the broker.
+
+    Its words leave the order open ("timed out", "already exists"), or it has no
+    status of the broker's at all: the plugin's own "could not read the reply".
+    Such an order must not be called refused, or it is sent twice.
+    """
+    failed = _failed_node(response_data) if isinstance(response_data, dict) else None
+    if failed is None:
+        return False
+    stated = any(key in _lowered(failed) for key in _STATUS_KEYS)
+    return not stated or _leaves_open(response_data)
 
 
 def send_order(broker_module: Any, order_data: dict[str, Any], auth_token: str) -> tuple:

@@ -13,7 +13,7 @@ from database.qty_freeze_db import get_freeze_qty_for_option
 from database.token_db import get_symbol, get_symbol_info
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE
 from utils.logging import get_logger
-from utils.order_outcome import refusal_reason, refused_reply
+from utils.order_outcome import refusal_reason, refused_reply, unclear_reply
 
 logger = get_logger(__name__)
 
@@ -121,7 +121,7 @@ def send_exit_slices(place: Callable, order_data: dict[str, Any], auth: str, siz
             return res, response, orderid
         why = refusal_reason(response) if not (status in (200, 201) and response.get("status") == "success") else ""
         # Only a definite refusal is one: a timeout or a server error may have been placed.
-        definite = refused_reply(response, orderid) if status in (200, 201) else (
+        definite = refused_reply(response, orderid) and not unclear_reply(response) if status in (200, 201) else (
             isinstance(status, int) and 400 <= status < 500 and status != 408
         )
         if why and definite:

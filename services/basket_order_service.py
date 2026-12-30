@@ -27,7 +27,13 @@ from utils.event_bus import bus
 from utils.freeze_slices import partly_sent, unanswered_message
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
-from utils.order_outcome import all_filled, leg_accepted, refusal_reason, refused_reply
+from utils.order_outcome import (
+    all_filled,
+    leg_accepted,
+    refusal_reason,
+    refused_reply,
+    unclear_reply,
+)
 from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
@@ -232,6 +238,7 @@ def place_single_order(
             )
 
         refused = refused_reply(response_data, order_id)
+        definite = refused and not unclear_reply(response_data)
         if res.status == 200 and not refused:
             # No per-order event emission - a summary event is emitted at the end of all orders.
             # exchange/product identify the leg: a basket spans several contracts, so the
@@ -259,7 +266,7 @@ def place_single_order(
                 "symbol": order_data["symbol"],
                 "status": "error",
                 "message": message,
-                **unknown_mark(False, 400 if refused else res.status, None),
+                **unknown_mark(False, 400 if definite else res.status, None),
                 **(
                     {"outcome_unknown": True, "orderids": response_data.get("orderids") or []}
                     if partly_sent(response_data)

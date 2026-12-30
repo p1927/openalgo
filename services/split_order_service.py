@@ -29,6 +29,7 @@ from utils.order_outcome import (
     note_sandbox_order,
     refusal_reason,
     refused_reply,
+    unclear_reply,
 )
 
 # Initialize logger
@@ -135,6 +136,7 @@ def place_single_order(
             )
 
         refused = refused_reply(response_data, order_id)
+        definite = refused and not unclear_reply(response_data)
         if res.status == 200 and not refused:
             # No per-order event emission - a summary event is emitted at the end of all orders
             return {
@@ -158,7 +160,7 @@ def place_single_order(
                 "quantity": _size(order_data["quantity"]),
                 "status": "error",
                 "message": message,
-                **unknown_mark(False, 400 if refused else res.status, None),
+                **unknown_mark(False, 400 if definite else res.status, None),
                 **(
                     {"outcome_unknown": True, "orderids": response_data.get("orderids") or []}
                     if partly_sent(response_data)

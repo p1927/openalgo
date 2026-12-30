@@ -21,7 +21,12 @@ from utils.constants import (
 from utils.event_bus import bus
 from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
-from utils.order_outcome import refusal_reason, refused_reply
+from utils.order_outcome import (
+    MAY_BE_PLACED,
+    refusal_reason,
+    refused_reply,
+    unclear_reply,
+)
 from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
@@ -348,8 +353,11 @@ def place_smart_order_with_auth(
             for key in ("closed_quantity", "orderids")
             if isinstance(response_data, dict) and key in response_data
         }
+        unclear = refused and getattr(res, "status", None) == 200 and unclear_reply(response_data)
         if unanswered and not partial:
             message = UNANSWERED_ORDER_MESSAGE
+        elif unclear and not partial:
+            message = f"{message.rstrip('.')}. {MAY_BE_PLACED}"
         error_response = {"status": "error", "message": message, **partial}
         _name_after_partial(error_response, order_data, api_key, auth_token, broker, analyze)
         message = error_response["message"]
@@ -359,7 +367,7 @@ def place_smart_order_with_auth(
             api_key=api_key, error_message=message,
         ))
         status_code = res.status if res and hasattr(res, "status") else 500
-        if unanswered:
+        if unanswered or unclear:
             status_code = 502
         elif refused and status_code == 200:
             status_code = 400
