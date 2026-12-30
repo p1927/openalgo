@@ -29,9 +29,21 @@ def replay(monkeypatch, tmp_path):
             def status(self):
                 return {"clock": {"sim_now": f"{DAY}T{now}:00+05:30", "replay_date": DAY}}
 
-        frame = pd.DataFrame({"ts_ist": stamps, "day": DAY, "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0,
-                              "volume": 0, "bar_minutes": grain})
-        monkeypatch.setattr(ReplayCatalog, "frame", lambda self, symbol, exchange, through=None: frame)
+        frame = pd.DataFrame(
+            {
+                "ts_ist": stamps,
+                "day": DAY,
+                "open": 1.0,
+                "high": 1.0,
+                "low": 1.0,
+                "close": 1.0,
+                "volume": 0,
+                "bar_minutes": grain,
+            }
+        )
+        monkeypatch.setattr(
+            ReplayCatalog, "frame", lambda self, symbol, exchange, through=None: frame
+        )
         broker = BrokerData.__new__(BrokerData)
         broker._client = _Client()
         return broker
@@ -87,7 +99,9 @@ def test_the_history_reply_carries_the_warning(replay, monkeypatch):
 
     monkeypatch.setattr(history_service, "validate_symbol_exchange", lambda *a, **k: (True, None))
     monkeypatch.setattr(history_service, "import_broker_module", lambda name: _Module)
-    ok, body, _ = get_history_with_auth("t", None, "stock_simulator", "NIFTY", "NSE_INDEX", "5m", DAY, DAY)
+    ok, body, _ = get_history_with_auth(
+        "t", None, "stock_simulator", "NIFTY", "NSE_INDEX", "5m", DAY, DAY
+    )
     assert ok
     assert body["partial_candles"] and body["warnings"]
 
@@ -97,9 +111,21 @@ def test_an_option_candle_over_a_hole_says_so(replay, tmp_path):
     opt = tmp_path / "replay" / "india-bars-1m" / "options" / "NIFTY"
     opt.mkdir(parents=True)
     stamps = _minutes("09:15", "09:16") + _minutes("09:19", "09:24")
-    pd.DataFrame({"timestamp": stamps, "trading_day": DAY, "strike": 24000.0, "option_type": "CE",
-                  "expiry": "2026-10-20", "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 0.0,
-                  "open_interest": 1.0}).to_parquet(opt / "2026-10-20.parquet")
+    pd.DataFrame(
+        {
+            "timestamp": stamps,
+            "trading_day": DAY,
+            "strike": 24000.0,
+            "option_type": "CE",
+            "expiry": "2026-10-20",
+            "open": 1.0,
+            "high": 1.0,
+            "low": 1.0,
+            "close": 1.0,
+            "volume": 0.0,
+            "open_interest": 1.0,
+        }
+    ).to_parquet(opt / "2026-10-20.parquet")
     frame = broker.get_history("NIFTY20OCT2624000CE", "NFO", "5m", DAY, DAY)
     assert frame.attrs["partial_candles"] == [{"timestamp": _at("09:15"), "missing_minutes": 2}]
     assert "missing_minutes" not in frame.columns
