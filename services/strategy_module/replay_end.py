@@ -189,8 +189,7 @@ def _close_leg(
         strategy_id,
         strategy.user_id if strategy is not None else entry.user_id,
         "leg_exit_placed",
-        f"The {leg['symbol']} position of leg {leg_id} {why}. "
-        "No order was sent.",
+        f"The {leg['symbol']} position of leg {leg_id} {why}. No order was sent.",
         run_id=run_id,
         leg_id=leg_id,
     )
