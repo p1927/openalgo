@@ -14,6 +14,7 @@ from sqlalchemy import (
     Column,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -487,6 +488,27 @@ class SandboxGTTLeg(Base):
     )
 
 
+class SandboxReplayMark(Base):
+    """Fork (Trade): from which replay instant bars may fill a resting order or GTT leg
+    (sandbox/replay_range.py). Persisted so a level that traded while the app was down still counts."""
+
+    __tablename__ = "sandbox_replay_marks"
+
+    key = Column(String(64), primary_key=True)  # orderid, or "gtt:<leg id>"
+    terms = Column(String(200), nullable=False)  # the terms it rested with; a change marks it afresh
+    since = Column(Float, nullable=False)  # replay epoch
+
+
+class SandboxReplaySeen(Base):
+    """Fork (Trade): the last replay instant (IST) each explicit pass was seen at, to the minute. An ended
+    pass's close is booked there (sandbox/replay_pass.py), also after a restart."""
+
+    __tablename__ = "sandbox_replay_seen"
+
+    run_id = Column(String(120), primary_key=True)
+    seen = Column(DateTime, nullable=False)
+
+
 def init_db():
     """Initialize sandbox database and tables"""
     from database.db_init_helper import init_db_with_logging
@@ -934,3 +956,22 @@ def get_all_configs():
     except Exception as e:
         logger.exception(f"Error fetching all configs: {e}")
         return {}
+
+
+def open_paper_book() -> tuple[list[str], list[str]]:
+    """The symbols the paper account holds, and those with a resting order or an active GTT.
+
+    Raises when the book cannot be read: unreadable is not flat.
+    """
+    try:
+        held = db_session.query(SandboxPositions.symbol).filter(SandboxPositions.quantity != 0)
+        orders = db_session.query(SandboxOrders.symbol).filter(
+            SandboxOrders.order_status.in_(("open", "trigger pending"))
+        )
+        gtts = db_session.query(SandboxGTT.symbol).filter(SandboxGTT.gtt_status == "active")
+        return (
+            sorted({row.symbol for row in held}),
+            sorted({row.symbol for row in [*orders, *gtts]}),
+        )
+    finally:
+        db_session.remove()

@@ -8,6 +8,75 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: logging in to another account of the same broker no longer leaves stops silently dropped
+
+- While Live strategies, OpenScript runs, Python strategies or scalping protection run, a login to a different account
+  of the same broker is now refused, as a login to another broker already is. Stop them first, then switch.
+- Applies where the broker reports the account at login. Signing out keeps the last account for this check.
+
+### Fixed: a cancel or modify reply that cannot be read is no longer reported as done
+
+- Arrow, Alpaca, Sahi, Dhan, Dhan sandbox, Nubra and Angel count a cancel only when the reply confirms it. A gateway
+  page or an error body on a 200 now returns an error, so the order is treated as still resting.
+- Nubra and Sahi modify follow the same rule.
+
+### Strategies: an unexplained holding no longer proves a cancel filled nothing
+
+- **A cancel with no filled quantity and no trade is read as zero only when the
+  position book equals what the open runs hold**; a holding no run owns, or a
+  sibling run's, can no longer hide a fill and get the exit sent twice.
+
+### Scheduled runs: stops and one-time runs happen when set
+
+- **A one-time Flow runs at its chosen IST time**, not at midnight, and a time
+  that has passed is refused.
+- **A Python or OpenScript strategy whose scheduled stop did not run is stopped**,
+  and is not restarted after a restart of the server.
+- **A strategy waiting for master contracts is not started** after the trader
+  pressed Stop, or after its stop time.
+- **A Chartink square-off still runs when the scheduler wakes late** (up to five
+  minutes), and a square-off time already passed at restart is logged.
+- **The Flow editor shows "Only during market hours" off** for a schedule node
+  that the scheduler does not gate.
+
+### Strategies: a failed scheduled start is on the Events tab
+
+- **A scheduled start that fails before a run exists** now writes why to the
+  strategy's Events.
+
+### Strategies: a lost or withheld order is not called rejected
+
+- **The start warning tells lost replies and unsent legs apart from rejections**,
+  a signal entry with a lost reply says the order may be at the broker, and a
+  stop waiting on such an order says to Resolve it.
+
+### Strategies: settle a cancelled order by hand
+
+- **A too-high filled quantity is refused:** the position book must show what the strategies would
+  hold. If it shows more, settling needs you to say you hold the difference outside them.
+
+- **A cancelled order whose filled quantity the broker does not state** can now be
+  Resolved in the Orders tab: check the order in the broker's app and enter what
+  filled (0 to the order quantity). A figure the trade or position book
+  contradicts is refused. Nothing is sent by resolving.
+
+### Strategies: Close leg says what really happened
+
+- **Closing the last open leg no longer reports the run stopped** while another
+  order of the run is still unconfirmed.
+- **A close whose broker reply was lost says the order may be at the broker**,
+  not that the exit was refused.
+
+### Strategies: square-off on every trading day
+
+- **An intraday strategy is squared off on every weekday**, whatever days the
+  scheduler starts it on.
+
+### Strategies: a breached stop no longer repeats on every tick
+
+- **A stop or target that stays breached is retried at once, then after 1, 2, 4
+  seconds up to a minute**, and written to Events once per episode.
+
 ### Basket, split and options multi-order
 
 - **A sliced buy-back must be filled in every slice before a sell goes out.** The

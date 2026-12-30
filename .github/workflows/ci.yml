@@ -165,6 +165,7 @@ jobs:
             test/test_position_read_failure.py \
             test/test_paytm_cancel_order_errors.py \
             test/test_flow_scheduler_resilience.py \
+            test/test_scheduled_paths.py \
             test/test_latency_groups.py \
             test/sandbox/test_charges.py \
             test/test_migrate_sandbox_charges.py \
@@ -254,6 +255,10 @@ jobs:
             test/test_migrate_agent_mcp_connectors.py \
             test/test_attribution_names.py \
             test/test_outbound_chat_redaction.py \
+            test/test_broker_order_ops_a_to_j.py \
+            test/test_broker_order_ops_k_to_z.py \
+            test/test_cancel_all_partial_is_not_success.py \
+            test/test_empty_order_book_wording.py \
             test/test_broker_close_matching_k_to_z.py \
             test/test_broker_close_matching_a_to_j.py \
             test/test_close_one_matches_exactly.py \
@@ -438,6 +443,7 @@ jobs:
             test/test_close_event_carries_warning.py \
             test/test_fractional_order_size.py \
             test/test_hedge_refused_replies.py \
+            test/test_broker_session_expired_reads.py \
             test/test_indmoney_book_reads.py \
             test/test_indmoney_broker_fixes.py \
             test/test_indmoney_funds_failed_read.py \
@@ -491,10 +497,12 @@ jobs:
             test/test_atomic_write.py \
             test/test_atomic_write_inplace_fallback.py \
             test/test_basket_require_analyze.py \
+            test/test_bot_config_unread.py \
             test/test_broker_credentials.py \
             test/test_broker_env_sync_master_contract.py \
             test/test_broker_env_sync_stock_simulator.py \
             test/test_broker_switch_while_logged_in.py \
+            test/test_cancel_reply_is_the_brokers_answer.py \
             test/test_cancel_rejected_is_still_live.py \
             test/test_chart_window_replay_clock.py \
             test/test_default_broker.py \

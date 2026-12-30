@@ -1252,3 +1252,29 @@ def test_an_entry_from_an_earlier_session_counts_as_past_its_square_off():
     )
     store.db_session.commit()
     assert engine._squared_off_mis(run.id, leg) is True
+
+
+def test_an_intraday_square_off_runs_every_trading_day_whatever_the_start_days():
+    # Trade 2026-12-30: with start days MON, a run started on a Tuesday was never squared off.
+    sid = _make(
+        _config(
+            strategy_type="intraday",
+            exit_time=dt_time(15, 15),
+            scheduler=_scheduler_config(days=["MON"]),
+        )
+    )
+    jobs = sched._planned_jobs(store.get_strategy_unscoped(sid))
+    days = {job["job_id"].rsplit(":", 1)[1]: job["day_of_week"] for job in jobs}
+    assert days == {"start": "mon", "stop": "mon,tue,wed,thu,fri"}
+
+
+def test_a_scheduled_start_that_fails_before_a_run_exists_is_on_the_events():
+    # Trade 2026-12-30: only the log said the morning's entry never happened.
+    sid = _make(_config(scheduler=_scheduler_config()))
+    with patch.object(
+        engine, "start_run", return_value=StartResult(ok=False, error="expiry not listed")
+    ):
+        sched.run_scheduled_start(sid)
+
+    said = [(e["severity"], e["message"]) for e in store.list_events(sid)]
+    assert ("warn", "Scheduled start did not happen: expiry not listed") in said

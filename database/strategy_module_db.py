@@ -62,6 +62,7 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import scoped_session, sessionmaker
 
 from database.engine_factory import create_db_engine
+from database.redacted_columns import RedactedJSON, RedactedText
 from sandbox.book_day import replay_day
 from services.strategy_module.session import session_started_at
 from utils.logging import get_logger
@@ -449,7 +450,7 @@ class SmStrategyOrder(Base):
     filled_at = Column(DateTime, nullable=True)
     avg_fill_price = Column(Numeric(18, 4), nullable=True)
     filled_qty = Column(Integer, nullable=True)
-    reject_reason = Column(Text, nullable=True)
+    reject_reason = Column(RedactedText, nullable=True)
 
     __table_args__ = (
         Index("ix_sm_order_run_placed", "run_id", "placed_at"),
@@ -505,7 +506,7 @@ class SmWebhookEvent(Base):
 
     action = Column(String(20), nullable=True)
     mode = Column(String(10), nullable=True)
-    payload = Column(JSON, nullable=True)
+    payload = Column(RedactedJSON(), nullable=True)
 
     # String, not INET: SQLite has no inet type, and this holds IPv6 too.
     ip = Column(String(45), nullable=True)
@@ -515,7 +516,7 @@ class SmWebhookEvent(Base):
     )
 
     result = Column(String(50), nullable=False)
-    error = Column(Text, nullable=True)
+    error = Column(RedactedText, nullable=True)
 
     __table_args__ = (Index("ix_sm_webhook_strategy_received", "strategy_id", "received_at"),)
 
@@ -549,8 +550,8 @@ class SmStrategyEvent(Base):
     kind = Column(String(40), nullable=False)
     severity = Column(String(10), nullable=False, default="info")
     leg_id = Column(Integer, nullable=True)
-    message = Column(Text, nullable=False)
-    payload = Column(JSON, nullable=True)
+    message = Column(RedactedText, nullable=False)
+    payload = Column(RedactedJSON(), nullable=True)
 
     __table_args__ = (
         Index("ix_sm_event_strategy_ts", "strategy_id", "ts"),
@@ -1774,6 +1775,10 @@ def realized_pnl_since(
     ``exclude_run_id`` leaves the live run out, because its own figure is read
     from run state where it is current rather than from the row where it is
     only written at finalisation.
+
+    That run's Sandbox/Live mode splits the sum: the other mode's runs count only
+    when they are a loss in total, so a switch never lets paper profit lift a
+    Live limit, or Live profit a paper one.
     """
     # started_at is stored as naive UTC, so an aware boundary has to be
     # converted rather than compared: SQLite would otherwise compare the
@@ -1812,14 +1817,22 @@ def realized_pnl_since(
             SmStrategyRun.pnl_realized,
             SmStrategyRun.book_days,
             in_window.label("in_window"),
+            SmStrategyRun.mode,
         ).filter(
             SmStrategyRun.strategy_id == strategy_id,
             or_(in_window, SmStrategyRun.book_days.contains(book)),
         )
         if exclude_run_id is not None:
             query = query.filter(SmStrategyRun.id != exclude_run_id)
-        total = 0.0
-        for pnl, book_days, started_in_window in query.all():
+        mine = None
+        if exclude_run_id:
+            mine = (
+                db_session.query(SmStrategyRun.mode)
+                .filter(SmStrategyRun.id == exclude_run_id)
+                .scalar()
+            )
+        total = other = 0.0
+        for pnl, book_days, started_in_window, mode in query.all():
             books = _books(book_days)
             # A live run belongs to the session it started in; a replayed one to its days.
             if not (
@@ -1828,7 +1841,12 @@ def realized_pnl_since(
             ):
                 continue
             pnl = float(pnl or 0.0)
-            total += pnl if len(books) == 1 else min(pnl, 0.0)
+            counted = pnl if len(books) == 1 else min(pnl, 0.0)
+            if mine and mode != mine:
+                other += counted
+            else:
+                total += counted
+        total += min(other, 0.0)
         _session_pnl_cache.fill(key, total, generation)
         return total
     except Exception:
@@ -2016,15 +2034,15 @@ def list_open_runs() -> list[SmStrategyRun]:
         return []
 
 
-def has_open_live_run() -> bool | None:
-    """True when a live-mode run has not stopped; None when it cannot be read."""
+def has_open_run(mode: str) -> bool | None:
+    """True when a run of ``mode`` has not stopped; None when it cannot be read."""
     try:
         query = db_session.query(SmStrategyRun.id).filter(
-            SmStrategyRun.stopped_at.is_(None), SmStrategyRun.mode == "live"
+            SmStrategyRun.stopped_at.is_(None), SmStrategyRun.mode == mode
         )
         return query.first() is not None
     except Exception:
-        logger.exception("Could not check for an open live run")
+        logger.exception("Could not check for an open %s run", mode)
         return None
 
 

@@ -1625,12 +1625,13 @@ def cancel_all_orders_api(data, auth):
         else:
             error_msg = f"Failed to get order book: {order_book_response.get('data', {}).get('msg', 'Unknown error')}"
             logger.error(f"cancel_all_orders_api - {error_msg}")
-            return [], []
+            # "Nothing cancelled" would read as success while the orders stay working.
+            raise RuntimeError("Order book not read, no order cancelled")
 
     except Exception as e:
         error_msg = f"Exception in cancel_all_orders_api: {str(e)}"
         logger.exception(f"cancel_all_orders_api - {error_msg}")
-        return [], []
+        raise
 
 
 def modify_order(data, auth):

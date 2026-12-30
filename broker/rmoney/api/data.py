@@ -999,11 +999,13 @@ class BrokerData:
             if compression_value != "D":
                 final_df = _fit_to_session(final_df, exchange)
 
-            # Log sample timestamps for verification
-            sample_time = pd.to_datetime(final_df["timestamp"].iloc[0], unit="s")
-            logger.debug(
-                f"First candle: {sample_time.strftime('%Y-%m-%d') if compression_value == 'D' else sample_time}"
-            )
+            # Log sample timestamps for verification. Every bar can have been dropped
+            # above (undrawable, or after the close with no session bar to fold into).
+            if not final_df.empty:
+                sample_time = pd.to_datetime(final_df["timestamp"].iloc[0], unit="s")
+                logger.debug(
+                    f"First candle: {sample_time.strftime('%Y-%m-%d') if compression_value == 'D' else sample_time}"
+                )
 
             return final_df
 

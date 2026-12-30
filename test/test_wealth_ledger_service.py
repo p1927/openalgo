@@ -25,6 +25,11 @@ def _init_dbs():
 
     init_sandbox_db()
     init_strategy_book_db()
+    # "After charges" needs charges on: the database is shared with every earlier test.
+    from database.sandbox_db import set_configs
+    from sandbox.charges import CHARGES_ENABLED_KEY
+
+    set_configs({CHARGES_ENABLED_KEY: "true"})
     yield
 
 

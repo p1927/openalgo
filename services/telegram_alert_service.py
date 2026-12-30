@@ -342,7 +342,10 @@ class TelegramAlertService:
                 self._queue_failed(telegram_id, message)
                 return False
 
-            resp = self._post(bot_token, telegram_id, message, markdown=True)
+            resp = self._post_message(
+                bot_token, {"chat_id": telegram_id, "text": message, "parse_mode": "Markdown"}
+            )
+
             if resp.status_code == 200:
                 logger.info(f"Telegram notification sent to {telegram_id}")
                 self._send_queued(telegram_id, bot_token)
@@ -363,17 +366,19 @@ class TelegramAlertService:
             self._queue_failed(telegram_id, message)
             return False
 
-    def _post(self, token: str, telegram_id: int, text: str, markdown: bool) -> httpx.Response:
-        """The one ``sendMessage`` of this service: sent again as plain text when Markdown does not parse."""
+    def _post_message(self, token: str, payload: dict[str, Any]) -> httpx.Response:
+        """The one request of this service to the Bot API: redacted, and sent again as
+        plain text when Telegram cannot parse its Markdown."""
         url = f"{TELEGRAM_API_BASE}/bot{token}/sendMessage"
-        payload = {"chat_id": telegram_id, "text": text}
-        if markdown:
-            payload["parse_mode"] = "Markdown"
         resp = _http_client.post(url, json=redact_outbound(payload))
-        if markdown and resp.status_code == 400 and "can't parse entities" in resp.text:
+        if (
+            "parse_mode" in payload
+            and resp.status_code == 400
+            and "can't parse entities" in resp.text
+        ):
             logger.warning(f"Telegram Markdown parse error, retrying as plain text: {resp.text}")
-            payload.pop("parse_mode")
-            resp = _http_client.post(url, json=redact_outbound(payload))
+            plain = {key: value for key, value in payload.items() if key != "parse_mode"}
+            resp = _http_client.post(url, json=redact_outbound(plain))
         return resp
 
     def _queue_failed(self, telegram_id: int, message: str) -> None:
@@ -428,7 +433,10 @@ class TelegramAlertService:
                             logger.error(f"Telegram alert {queued['id']} never delivered, dropped after a day")
                         mark_notification_sent(queued["id"], False, "expired")
                         continue
-                    resp = self._post(token, telegram_id, queued["message"], markdown=must)
+                    payload = {"chat_id": telegram_id, "text": queued["message"]}
+                    if must:
+                        payload["parse_mode"] = "Markdown"
+                    resp = self._post_message(token, payload)
                     if resp.status_code != 200:
                         logger.error(f"Telegram API error {resp.status_code}: {resp.text}")
                         return

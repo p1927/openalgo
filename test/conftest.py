@@ -128,6 +128,12 @@ dotenv.main.load_dotenv = dotenv.load_dotenv
 # nothing reads the operator's into this process or a child of it.
 os.environ["TRADE_NO_DOTENV"] = "1"
 
+# This checkout's Trade sidecar ahead of whatever copy the environment has installed, from
+# the start: otherwise the first test to ask decided which one every later test got.
+from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path  # noqa: E402
+
+ensure_trade_integrations_path()
+
 # One fresh directory per pytest process - concurrent runs never share a file.
 _TEST_DB_DIR = tempfile.mkdtemp(prefix="openalgo-test-db-")
 os.environ["TEST_DB_DIR"] = _TEST_DB_DIR
@@ -162,6 +168,8 @@ os.environ["WS_PROXY_STATS_FILE"] = f"{_TEST_DB_DIR}/ws_proxy_stats.json"
 # passing test look like a live outage. Scoped into the same per-process tmp
 # dir for the same concurrent-session reason as the DB paths above.
 os.environ["LOG_DIR"] = os.path.join(_TEST_DB_DIR, "log")
+# And the Trade hub (market data, ledgers): never the one the shell or a .env names.
+os.environ["TRADE_STACK_HUB_DIR"] = os.path.join(_TEST_DB_DIR, "hub")
 
 # The agent's own key goes to an owner-only file beside the test database,
 # never into the developer's Windows Credential Manager or macOS Keychain.
@@ -575,6 +583,17 @@ def _rate_limits_start_empty():
         limiter.reset()
     yield
     limiter.enabled = enabled
+
+
+@pytest.fixture(autouse=True)
+def _queued_reports_dropped():
+    """No report a test queued is sent into the next test's chat apps or webhooks."""
+    yield
+    import sys
+
+    module = sys.modules.get("services.agent.report_delivery")
+    if module is not None:
+        module.forget_waiting()
 
 
 def pytest_configure(config):

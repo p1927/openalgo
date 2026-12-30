@@ -81,7 +81,7 @@ def test_analyzer_status_says_whether_a_live_strategy_run_is_open():
     for answer in (True, False, None):
         with (
             patch.object(analyzer_service, "get_analyze_mode", return_value=True),
-            patch.object(analyzer_service, "has_open_live_run", return_value=answer),
+            patch.object(analyzer_service, "has_open_run", return_value=answer),
             patch.object(analyzer_service, "db_session"),
             patch.object(analyzer_service.log_executor, "submit"),
         ):
