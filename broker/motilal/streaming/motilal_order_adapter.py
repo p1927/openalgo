@@ -40,6 +40,7 @@ from broker.motilal.mapping.transform_data import (
 )
 from database.auth_db import get_auth_token, get_user_id
 from utils.logging import get_logger
+from utils.order_status import push_fill
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter, to_openalgo_symbol
 
 logger = get_logger(__name__)
@@ -206,9 +207,13 @@ class MotilalOrderUpdateAdapter(BaseOrderUpdateAdapter):
             pricetype = "SL" if price > 0 else "SL-M"
 
         quantity = _to_int(data.get("orderqty"))
-        filled_quantity = _to_int(data.get("qtytradedtoday") or data.get("totalqtytraded"))
-        pending_quantity = _to_int(
-            data.get("totalqtyremaining"), max(quantity - filled_quantity, 0)
+        # The last operand keeps a stated 0 today when no total is sent.
+        fill = push_fill(
+            data.get("qtytradedtoday")
+            or data.get("totalqtytraded")
+            or data.get("qtytradedtoday"),
+            quantity,
+            data.get("totalqtyremaining"),
         )
 
         return {
@@ -222,8 +227,7 @@ class MotilalOrderUpdateAdapter(BaseOrderUpdateAdapter):
             "pricetype": pricetype,
             "product": reverse_map_product_type(data.get("producttype", "") or "", exchange),
             "order_status": order_status,
-            "filled_quantity": filled_quantity,
-            "pending_quantity": pending_quantity,
+            **fill,
             "average_price": average_price,
             "rejection_reason": (data.get("error") or "") if order_status == "rejected" else "",
         }

@@ -20,6 +20,7 @@ import os
 
 from database.auth_db import get_auth_token
 from utils.logging import get_logger
+from utils.order_status import push_fill
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter, to_openalgo_symbol
 
 logger = get_logger(__name__)
@@ -94,8 +95,6 @@ class ArrowOrderUpdateAdapter(BaseOrderUpdateAdapter):
         order_status = _STATUS_MAP.get(raw_status, raw_status.lower() or "open")
 
         quantity = _num(data.get("quantity"), int)
-        filled = _num(data.get("cumulativeFillQty"), int)
-        leaves = _num(data.get("leavesQuantity"), int, default=max(quantity - filled, 0))
 
         # Symbol -> OpenAlgo format (get_oa_symbol on Arrow's brsymbol, with
         # the instrument token as an extra key), same as the REST mapping.
@@ -115,8 +114,7 @@ class ArrowOrderUpdateAdapter(BaseOrderUpdateAdapter):
             "pricetype": _PRICETYPE_MAP.get(data.get("order", ""), data.get("order", "")),
             "product": _PRODUCT_MAP.get(data.get("product", ""), data.get("product", "")),
             "order_status": order_status,
-            "filled_quantity": filled,
-            "pending_quantity": leaves,
+            **push_fill(data.get("cumulativeFillQty"), quantity, data.get("leavesQuantity")),
             "average_price": _num(data.get("averagePrice")),
             "rejection_reason": data.get("rejectionReason", "") if order_status == "rejected" else "",
         }

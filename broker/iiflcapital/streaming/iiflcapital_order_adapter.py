@@ -104,6 +104,7 @@ from database.token_db import get_symbol
 from utils.event_bus import bus
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
+from utils.order_status import stated_quantity
 from websocket_proxy.order_adapter import to_openalgo_symbol
 
 logger = get_logger(__name__)
@@ -643,15 +644,15 @@ class IiflCapitalOrderUpdateAdapter:
             "pricetype": reverse_map_order_type(str(data.get("orderType") or "")),
             "product": reverse_map_product_type(str(data.get("product") or "")),
             "order_status": order_status,
-            "filled_quantity": _to_int(data.get("filledQuantity")),
-            "pending_quantity": _to_int(data.get("pendingQuantity")),
+            "filled_quantity": stated_quantity(data.get("filledQuantity")),
+            "pending_quantity": stated_quantity(data.get("pendingQuantity")),
             "average_price": _to_float(data.get("averageTradedPrice")),
             "rejection_reason": (
                 str(data.get("rejectionReason") or "") if order_status == "rejected" else ""
             ),
         }
 
-    def _normalize_trade(self, data: dict) -> dict:
+    def _normalize_trade(self, data: dict) -> dict | None:
         token = str(data.get("instrumentId") or "")
         trading_symbol = str(data.get("tradingSymbol") or "")
         broker_exchange = str(data.get("exchange") or "").upper()
@@ -662,7 +663,9 @@ class IiflCapitalOrderUpdateAdapter:
             else trading_symbol
         )
 
-        filled_qty = _to_int(data.get("filledQuantity"))
+        filled_qty = stated_quantity(data.get("filledQuantity"))
+        if filled_qty is None:
+            return None
         traded_price = _to_float(data.get("tradedPrice"))
 
         return {
