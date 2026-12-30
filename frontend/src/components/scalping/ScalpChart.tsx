@@ -55,7 +55,7 @@ interface Candle {
   high: number
   low: number
   close: number
-  volume: number
+  volume: number | null
 }
 
 // Indices trade no volume of their own (the backend sends 0), so their charts
@@ -184,7 +184,7 @@ export function ScalpChart({
         interval: intervalRef.current,
         exchange,
         lotsize: null,
-        bar: hasVolume(exchange) ? bar : { ...bar, volume: undefined },
+        bar: { ...bar, volume: hasVolume(exchange) ? (bar.volume ?? undefined) : undefined },
         prevClose: idx > 0 ? arr[idx - 1].close : null,
         fmt: (n) => n.toFixed(decimals),
         fmtVolume: compactVolume,
@@ -467,6 +467,6 @@ function toBar(k: Candle) {
     high: k.high,
     low: k.low,
     close: k.close,
-    volume: k.volume,
+    volume: k.volume ?? undefined,
   }
 }
