@@ -33,7 +33,7 @@ def price_monitor(monkeypatch):
 
     fake_executor = types.ModuleType("services.flow_executor_service")
 
-    def execute_workflow(workflow_id, webhook_data=None, api_key=None):
+    def execute_workflow(workflow_id, webhook_data=None, api_key=None, **_kwargs):
         fired.append(workflow_id)
         done.set()
         return {"status": "success"}
@@ -1587,7 +1587,7 @@ def test_already_running_does_not_consume_a_one_shot_alert(price_monitor, monkey
     import sys
 
     sys.modules["services.flow_executor_service"].execute_workflow = (
-        lambda wid, webhook_data=None, api_key=None: (
+        lambda wid, webhook_data=None, api_key=None, **_kw: (
             price_monitor.fired.append(wid),
             price_monitor.done.set(),
             {"status": "error", "already_running": True},
@@ -1630,7 +1630,7 @@ def test_a_broker_rejection_still_consumes_the_one_shot(price_monitor):
     import sys
 
     sys.modules["services.flow_executor_service"].execute_workflow = (
-        lambda wid, webhook_data=None, api_key=None: (
+        lambda wid, webhook_data=None, api_key=None, **_kw: (
             price_monitor.fired.append(wid),
             price_monitor.done.set(),
             {"status": "error", "message": "insufficient margin"},
