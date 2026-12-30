@@ -889,6 +889,22 @@ describe('built-in volume and average', () => {
     expect(legendEl.textContent).toContain(`V ${under}`)
   })
 
+  it('draws an unknown bar volume as a gap, not 0, on the plain and the transformed chart', () => {
+    const { state, legendEl } = mount()
+    const unknown = null as unknown as number
+    state.rawBars = state.rawBars.map((b, i) => ({ ...b, volume: [10, 20, 30, unknown][i] }))
+    state.setPriceData()
+    expect(state.volume.getData().map((b) => b.close)).toEqual([10, 20, 30, NaN])
+    state.updateLiveBar(state.rawBars[3])
+    expect(state.volume.getData().at(-1)?.close).toBeNaN()
+    expect(legendEl.textContent).not.toContain('V ')
+    state.ctype = 'kagi'
+    state.buildChart()
+    // A gap, never the line thickness the Kagi element keeps in `volume`.
+    expect(state.volume.getData().at(-1)?.close).toBeNaN()
+    expect(legendEl.textContent).not.toContain('V ')
+  })
+
   it('replays a transformed chart from the raw bar that completed the picked element', async () => {
     const { terminal, state } = mount()
     state.ctype = 'renko'

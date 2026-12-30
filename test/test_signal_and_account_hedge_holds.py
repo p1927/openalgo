@@ -4,7 +4,7 @@ A signal exit never sells a long that covers a held short, a signal short entry 
 to be shown filled, and neither ever holds a buy-back or a whole-run stop.
 """
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -498,6 +498,119 @@ def test_a_lagging_book_does_not_let_two_exits_close_the_same_quantity(
             broker.push()
 
     assert broker.sent == [("BUY", SHORT)] * (1 if hand_closed else 2)
+
+
+def test_an_expired_exit_still_counts_through_one_sent_after_it(broker, monkeypatch):
+    """Trade D771: the later exit read a book that did not show the earlier one, so it keeps counting it."""
+    broker.fill_at_once = True
+    runs = []
+    for name in ("first", "second", "third"):
+        sid = _make(name)
+        assert _signal(sid, "short_entry", 2).ok
+        broker.push()
+        runs.append((store.strategy_to_dict(store.get_strategy(sid, USER)), _run_id(sid)))
+    broker.sent.clear()
+    broker.others = [_other(SHORT, 65)]  # one of the three was bought back by hand
+    _, stale = broker.positions("sandbox", "k")
+    monkeypatch.setattr(order_dispatch, "fetch_positions", lambda *a: (True, stale))
+
+    later = [timedelta()]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + later[0]
+
+    monkeypatch.setattr(engine, "datetime", Clock)
+
+    for which, seconds in enumerate((0, 40, 70)):  # the first is forgotten before the third
+        later[0] = timedelta(seconds=seconds)
+        strategy, run_id = runs[which]
+        engine._exit_legs(run_id, strategy, [2], "exit_sl", "sandbox", "k", USER)
+        broker.push()
+
+    assert broker.sent == [("BUY", SHORT)] * 2
+
+
+def _short_runs(broker, *names):
+    """Runs each short 65 of one contract, as (strategy, run_id), with orders then left working."""
+    broker.fill_at_once = True
+    runs = []
+    for name in names:
+        sid = _make(name)
+        assert _signal(sid, "short_entry", 2).ok
+        broker.push()
+        runs.append((store.strategy_to_dict(store.get_strategy(sid, USER)), _run_id(sid)))
+    broker.sent.clear()
+    broker.fill_at_once = False
+    return runs
+
+
+def _stop_fires(run):
+    strategy, run_id = run
+    [out] = engine._exit_legs(run_id, strategy, [2], "exit_sl", "sandbox", "k", USER)
+    return out
+
+
+@pytest.mark.parametrize("when", ["on_dispatch", "on_an_alert", "by_the_broker_later"])
+def test_a_refused_exit_does_not_hold_another_of_the_same_contract(broker, when):
+    """Trade D771: an exit the broker refused closed nothing, so it counts against no other."""
+    first, second = _short_runs(broker, "first", "second")
+    broker.others = [_other(SHORT, 65)]  # one of the two was bought back by hand
+
+    if when == "by_the_broker_later":
+        assert _stop_fires(first)["ok"]
+        broker.fill(list(broker.orders)[-1], quantity=0, status="rejected")
+        broker.push()
+    else:
+        broker.answer = "reject"
+        if when == "on_an_alert":
+            assert not _signal(first[0]["id"], "short_exit", 2).ok
+        else:
+            assert not _stop_fires(first)["ok"]
+        broker.answer = "accept"
+
+    out = _stop_fires(second)
+
+    assert out["ok"], out
+
+
+def test_a_refused_exit_is_retried_after_another_went_out(broker):
+    first, second = _short_runs(broker, "first", "second")
+    assert _stop_fires(first)["ok"]
+    refused = list(broker.orders)[-1]
+    assert _stop_fires(second)["ok"]
+    broker.fill(list(broker.orders)[-1])
+    broker.fill(refused, quantity=0, status="rejected")
+    broker.push()
+
+    out = _stop_fires(first)
+
+    assert out["ok"], out
+
+
+def test_an_expired_exit_still_counts_through_one_sent_after_it(broker, monkeypatch):
+    """Trade D771: the later exit read a book that did not show the earlier one, so it keeps counting it."""
+    runs = _short_runs(broker, "first", "second", "third")
+    broker.others = [_other(SHORT, 65)]  # one of the three was bought back by hand
+    _, stale = broker.positions("sandbox", "k")
+    monkeypatch.setattr(order_dispatch, "fetch_positions", lambda *a: (True, stale))
+    later = [timedelta()]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + later[0]
+
+    monkeypatch.setattr(engine, "datetime", Clock)
+
+    for run, seconds in zip(runs, (0, 40, 70), strict=True):  # the first expires before the third
+        later[0] = timedelta(seconds=seconds)
+        broker.fill_at_once = True
+        _stop_fires(run)
+        broker.push()
+
+    assert broker.sent == [("BUY", SHORT)] * 2
 
 
 def test_an_exit_already_sent_does_not_hold_a_position_entered_after_it(broker):
