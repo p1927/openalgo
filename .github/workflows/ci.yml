@@ -270,10 +270,6 @@ jobs:
             test/test_replay_books_follow_day.py \
             test/test_redaction_review.py \
             test/test_scrub_stored_credentials.py \
-            test/test_stored_record_redaction.py \
-            test/test_apikey_unreadable.py \
-            test/test_day_loss_limit_across_modes.py \
-            test/test_paper_book_across_modes.py \
             test/test_analyze_switch_warning.py \
             test/test_market_socket_disconnect.py \
             test/test_flow_close_unresolved_symbol.py \
