@@ -661,6 +661,48 @@ def test_a_leg_entered_again_keeps_its_earlier_exit_counted(broker, monkeypatch)
     assert broker.sent == []
 
 
+def _later(monkeypatch, seconds):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(seconds=seconds)
+
+    monkeypatch.setattr(engine, "datetime", Clock)
+
+
+def test_a_retried_part_filled_exit_is_counted_once(broker, monkeypatch):
+    """Trade D771: the retry replaces the exit it repeats, so another run's stop still fires."""
+    first, second = _short_runs(broker, "first", "second")
+    assert _stop_fires(first)["ok"]
+    broker.fill(list(broker.orders)[-1], quantity=25, status="cancelled")
+    broker.push()
+    assert _stop_fires(first)["ok"]  # the other 40, left working
+    _later(monkeypatch, 70)
+
+    out = _stop_fires(second)
+
+    assert out["ok"], out
+
+
+def test_a_settled_unread_exit_expires_while_the_leg_entered_again_is_exiting(broker, monkeypatch):
+    """Trade D771: the new position's working exit does not keep the old position's one counted."""
+    first, second = _short_runs(broker, "first", "second")
+    broker.fill_at_once = True
+    broker.readable = False
+    assert _stop_fires(first)["ok"]
+    broker.push()
+    broker.readable = True
+    assert _signal(first[0]["id"], "short_entry", 2).ok
+    broker.push()
+    broker.fill_at_once = False
+    assert _stop_fires(first)["ok"]  # left working
+    _later(monkeypatch, 70)
+
+    out = _stop_fires(second)
+
+    assert out["ok"], out
+
+
 @pytest.mark.parametrize("product", ["NRML", "CNC"])
 @pytest.mark.parametrize("settled", [False, True])
 def test_a_cash_leg_stop_is_not_held_as_closed_outside(broker, product, settled):

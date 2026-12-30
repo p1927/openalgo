@@ -627,7 +627,10 @@ class ExecutionEngine:
         last traded price; once resting it fills at its limit (``_process_order``).
         """
         if order.price_type not in ("LIMIT", "SL"):
-            self._process_order(order, quote)
+            self._process_order(order, quote)  # carries the same stale guard
+            return
+        if quote_looks_stale(quote):
+            logger.warning(f"Deferring order {order.orderid} ({order.symbol}): stale quote (issue #1638)")
             return
         price = taker_price(order.action, quote)
         if within_limit(order, price) and price > 0:

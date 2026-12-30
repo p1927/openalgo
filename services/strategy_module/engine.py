@@ -1026,9 +1026,9 @@ _held_hedges: dict[tuple[int, str, bool], object] = {}  # the value: the IST day
 #: fires on every tick, and each fire must not be another broker read.
 _ACCOUNT_REREAD_S = 5.0
 _account_holds = LockedTTLCache(maxsize=512, ttl=_ACCOUNT_REREAD_S)
-#: Fork (Trade D771): (api_key, mode, symbol, exchange, product, position) -> {(run_id, leg_id, when that
-#: leg was entered, when the exit was let through): (what the account had left to close, None if the book
-#: could not be read; the quantity sent; let through; entered)}, one record per exit sent. The
+#: Fork (Trade D771): (api_key, mode, symbol, exchange, product, position) -> {(run_id, leg_id, entry order
+#: row): (what the account had left to close, None if the book could not be read; the quantity sent; let
+#: through; entered)}, one record per position: a retry replaces it, a re-entry gets its own. The
 #: position book lags an exit, so the next exit of the same contract and side takes off what was sent since
 #: a figure was read. An entry lasts _EXIT_LAG_S, and as long as its exit is still in flight; a leg entered
 #: after it is not bound by it, and a refused exit drops out (forget_sent_exit).
@@ -1299,12 +1299,17 @@ def _gone_hold(
     return reason
 
 
-def _exit_in_flight(run_id: int, leg_id: str) -> bool:
-    """Whether the leg still has an exit order working."""
+def _exit_in_flight(run_id: int, leg_id: str, entry_row: int | None) -> bool:
+    """Whether the position entered by ``entry_row`` still has an exit order working."""
     leg = ((state.get_run_state(run_id) or {}).get("legs") or {}).get(leg_id) or {}
-    if leg.get("status") == "open" and leg.get("exit_order_id"):
+    outgoing = leg.get("superseded") or {}
+    if outgoing.get("exit_order_id") and outgoing.get("entry_order_id") == entry_row:
         return True
-    return bool((leg.get("superseded") or {}).get("exit_order_id"))
+    return bool(
+        leg.get("status") == "open"
+        and leg.get("exit_order_id")
+        and leg.get("entry_order_id") == entry_row
+    )
 
 
 def _take_after_sent_exits(
@@ -1317,42 +1322,42 @@ def _take_after_sent_exits(
     key = (api_key, mode, leg["symbol"], leg["exchange"], product, leg["position"])
     entry = store.get_order(leg["entry_order_id"]) if leg.get("entry_order_id") else None
     entered = entry.placed_at.replace(tzinfo=UTC) if entry and entry.placed_at else None
-    own = (run_id, str(leg["leg_id"]), entered)  # this position, however often it was sent
+    own = (run_id, str(leg["leg_id"]), leg.get("entry_order_id"))  # this position
     now = datetime.now(UTC)
     lag = timedelta(seconds=_EXIT_LAG_S)
     with _sent_exits_lock:  # no broker or database call in here
         sent = _sent_exits.setdefault(key, {})
         for other, (_, gone, at, _) in list(sent.items()):
-            if now - at > lag and not _exit_in_flight(*other[:2]):
+            if now - at > lag and not _exit_in_flight(*other):
                 del sent[other]
                 # The figures read after it may not have shown it: they keep counting it.
                 for later, (seen, qty, when, since) in list(sent.items()):
                     if seen is not None and when >= at and (since is None or at >= since):
                         sent[later] = (seen - gone, qty, when, since)
         if found is None:
-            sent[(*own, now)] = (None, quantity, now, entered)
+            sent[own] = (None, quantity, now, entered)
             return quantity
         # An exit sent on an unreadable book has no figure of its own: it comes off every one.
         unseen = sum(
             qty
             for other, (seen, qty, at, _) in sent.items()
-            if seen is None and other[:3] != own and (entered is None or at >= entered)
+            if seen is None and other != own and (entered is None or at >= entered)
         )
         bounds = [
             seen
             - sum(
                 qty
                 for other, (figure, qty, when, since) in sent.items()
-                if other[:3] != own
+                if other != own
                 and (figure is None or when >= at)
                 and (since is None or at >= since)
             )
             for first, (seen, _, at, _) in sent.items()
-            if seen is not None and first[:3] != own and (entered is None or at >= entered)
+            if seen is not None and first != own and (entered is None or at >= entered)
         ]
         left = min([found - unseen, *bounds])
         if left >= quantity:
-            sent[(*own, now)] = (found, quantity, now, entered)
+            sent[own] = (found, quantity, now, entered)
     return left
 
 
@@ -1364,8 +1369,8 @@ def forget_sent_exit(run_id: int, leg_id: Any, symbol: str, position: str) -> No
             if (key[2], key[5]) != (symbol, position):
                 continue
             mine = [other for other in sent if other[:2] == (run_id, str(leg_id))]
-            if mine:  # only the last one sent: an earlier exit of this leg still counts
-                del sent[max(mine, key=lambda other: other[3])]
+            if mine:  # only the last one sent: an earlier position's exit still counts
+                del sent[max(mine, key=lambda other: sent[other][2])]
 
 
 def _closed_outside_in_trades(

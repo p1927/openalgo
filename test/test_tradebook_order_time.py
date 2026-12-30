@@ -4,6 +4,7 @@ import importlib
 
 import pytest
 
+NOREN = ("flattrade", "shoonya", "zebu", "tradesmart")
 XTS = ("compositedge", "iifl", "ibulls", "jainamxts", "rmoney", "wisdom")
 
 
@@ -17,6 +18,16 @@ XTS = ("compositedge", "iifl", "ibulls", "jainamxts", "rmoney", "wisdom")
         ("paytm", {"order_date_time": "30-12-2026 10:00:00"}, True),
         ("mstock", {"ORDER_DATE_TIME": "30-12-2026 10:00:00"}, True),
         ("fyers", {"orderDateTime": "30-Dec-2026 10:00:00"}, True),
+        *(
+            (b, {"fltm": "30-12-2026 10:00:00", "norentm": "09:59:00 30-12-2026"}, False)
+            for b in NOREN
+        ),
+        *((b, {"norentm": "09:59:00 30-12-2026"}, True) for b in NOREN),
+        *(
+            (b, {"fltm": "01-01-1980 00:00:00", "norentm": "09:59:00 30-12-2026"}, True)
+            for b in NOREN
+        ),
+        ("tradejini", {"time": "2026-12-30 10:00:00"}, True),
         ("zerodha", {"fill_timestamp": "2026-12-30 10:00:00"}, False),
         ("zerodha", {"order_timestamp": "2026-12-30 10:00:00"}, True),
         ("arrow", {"fillTime": "10:00:00"}, False),
@@ -58,3 +69,19 @@ def test_nubra_marks_a_time_that_is_not_a_fill_time(monkeypatch):
         [{"filledQty": 1, "timestamps": {key: at}} for key in ("filledAt", "lastUpdatedAt")]
     )
     assert "order_time" not in filled and updated["order_time"] is True
+
+
+@pytest.mark.parametrize(
+    "broker, shown",
+    [
+        ("flattrade", "10:00:00 30-12-2026"),
+        ("tradesmart", "10:00:00 30-12-2026"),
+        ("shoonya", "10:00:00"),
+        ("zebu", "10:00:00"),
+    ],
+)
+def test_a_noren_trade_is_timed_by_its_fill_in_the_layout_the_book_already_used(broker, shown):
+    mapping = importlib.import_module(f"broker.{broker}.mapping.order_data")
+    row = {"fltm": "30-12-2026 10:00:00", "norentm": "09:59:00 30-12-2026"}
+    [trade] = mapping.transform_tradebook_data([row])
+    assert trade["timestamp"] == shown

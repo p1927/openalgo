@@ -433,3 +433,52 @@ def test_a_bar_of_an_untraded_strike_fills_nothing(market, monkeypatch):
     market.look()
     statuses = {o.order_status for o in SandboxOrders.query.filter(SandboxOrders.orderid.in_(orderids))}
     assert statuses == {"open", "trigger pending"}
+
+
+@pytest.mark.parametrize("action, levels", [("SELL", (110, 90)), ("BUY", (90, 110))])
+def test_a_bar_holding_both_exits_judges_the_stop_first(market, monkeypatch, action, levels):
+    """One bar reaches a target and a stop: which traded first is unknown, so the stop (the worse fill) goes
+    first, whichever was placed first. The GTT OCO rule, for two plain orders."""
+    target_price, stop_trigger = levels
+    target = market.place(action, "LIMIT", price=target_price)
+    stop = market.place(action, "SL-M", trigger_price=stop_trigger)
+    market.look()
+    seen = []
+    real = ExecutionEngine._process_order
+    monkeypatch.setattr(
+        ExecutionEngine, "_process_order",
+        lambda self, order, quote: (seen.append(order.orderid), real(self, order, quote))[1],
+    )
+    market.bars = [market.bar(market.now + 60, high=111, low=89)]
+    market.look()
+
+    assert [o for o in seen if o in (stop, target)][:2] == [stop, target]
+
+
+def test_a_bar_holding_both_exits_of_held_shares_takes_the_stop(market):
+    """Only one of them can sell the shares: it was the target (placed first), a profit no tape showed."""
+    market.place("BUY", "MARKET", product="CNC")
+    target = market.place("SELL", "LIMIT", price=110, product="CNC")
+    stop = market.place("SELL", "SL-M", trigger_price=90, product="CNC")
+    market.look()
+    market.bars = [market.bar(market.now + 60, high=111, low=89)]
+    market.look()
+
+    assert _order(stop).average_price == Decimal("89.5")
+    assert _order(target).order_status == "rejected"
+
+
+def test_an_exit_the_bar_opened_past_goes_before_the_stop(market):
+    target = market.place("SELL", "LIMIT", price=110)
+    stop = market.place("SELL", "SL-M", trigger_price=90)
+    market.look()
+    seen = []
+    real = ExecutionEngine._execute_order
+    market.bars = [market.bar(market.now + 60, open_=112, high=113, low=89)]
+    ExecutionEngine._execute_order = lambda self, o, p: (seen.append(o.orderid), real(self, o, p))[1]
+    try:
+        market.look()
+    finally:
+        ExecutionEngine._execute_order = real
+
+    assert seen[:2] == [target, stop]

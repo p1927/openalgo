@@ -6,9 +6,10 @@ Without either nothing here applies. The key covers the whole alert, so two aler
 that differ in anything are two signals, whatever id they carry.
 
 A delivery is claimed while it runs (in memory, so a crash leaves nothing behind)
-and remembered on disk for ``WINDOW_SECONDS`` only if it succeeded. Any failure
-forgets it, and an unreadable store lets the alert run: an alert is never dropped
-for one that did nothing.
+and remembered on disk for ``WINDOW_SECONDS`` if it succeeded, or if it failed
+after sending orders (a resend would send them again). Any other failure forgets
+it, and an unreadable store lets the alert run: an alert is never dropped for one
+that did nothing.
 """
 
 import hashlib

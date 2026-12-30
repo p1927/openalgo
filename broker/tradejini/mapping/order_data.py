@@ -383,6 +383,7 @@ def transform_tradebook_data(trades):
             "quantity": int(trade.get("fillQty", trade.get("quantity", 0))),
             "symbol": openalgo_symbol or trading_symbol,
             "timestamp": trade.get("time", trade.get("timestamp", "")),
+            "order_time": True,  # not known to be the fill's time
             "trade_value": float(trade.get("fillValue", trade.get("trade_value", 0.0))),
         }
 
