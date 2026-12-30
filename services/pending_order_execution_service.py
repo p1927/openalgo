@@ -286,7 +286,7 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
             update_broker_status(pending_order_id, None, "rejected")
             return False, {"status": "error", "message": "Authentication failed"}, 403
 
-        # Fork (Trade D937): a stored token the broker refuses is found before the send, whatever
+        # Fork (Trade D940): a stored token the broker refuses is found before the send, whatever
         # the order type. Only here is "not sent" certain: a failed send is never offered back.
         # A check that could not tell ("unknown") sends as before. Sandbox asks no broker.
         if analyze is False and check_token(broker, auth_token)[0] == "refused":
