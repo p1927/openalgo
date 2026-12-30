@@ -476,7 +476,7 @@ def map_position_data(position_data):
                 position["producttype"] = "CNC"
             elif producttype == "INTRADAY":
                 position["producttype"] = "MIS"
-            elif exchange in ["NFO", "MCX", "BFO", "CDS"] and producttype == "CARRYFORWARD":
+            elif lookup_exchange in ["NFO", "MCX", "BFO", "CDS"] and producttype == "CARRYFORWARD":
                 position["producttype"] = "NRML"
 
     return position_data
