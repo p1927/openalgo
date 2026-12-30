@@ -900,7 +900,7 @@ def _may_have_gone(answers: list, res: Any, status: Any) -> bool:
 
 
 class CloseAllGuard:
-    """What one live Close All may send (Trade D747), asked for each square-off order of the plugin.
+    """What one live Close All may send (Trade D751), asked for each square-off order of the plugin.
 
     An exit an earlier Close All sent, or may have sent, is not sent again until the books show what
     became of it, for at most :data:`RECENT_SEND_SECONDS` (longer only while the order book shows it
@@ -1055,7 +1055,7 @@ def note_scalping_close_all(
     broker: str, leg: tuple[str, str, str], action: str, quantity: float, orderid: str, held: float
 ) -> None:
     """Remember what Scalping's Close All sent, or may have sent, so that a live Close All pressed
-    before the books show it does not send it again (D747)."""
+    before the books show it does not send it again (D751)."""
     order = {"symbol": leg[0], "exchange": leg[1], "product": leg[2], "action": action, "quantity": quantity}
     results = [{**order, "status": "success", "orderid": orderid}] if orderid else []
     key = _leg_key(order)

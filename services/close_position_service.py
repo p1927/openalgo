@@ -26,7 +26,7 @@ CLOSE_ALL_UNDER_WAY = (
 )
 # Fork (Trade D743, D746): one live Close All in flight per account, this one or Scalping's. Two read the same
 # book and each sends every exit. A press after the first returned but before the books moved is CloseAllGuard's
-# (D747).
+# (D751).
 # ponytail: keyed by broker (one account per broker login) and held in this process (gunicorn has one worker),
 # so a restart forgets what was sent.
 _closing_all: dict[str, threading.Lock] = {}

@@ -89,7 +89,7 @@ def test_no_exit_path_calls_the_broker_around_the_slicing(broker):
 @pytest.mark.parametrize("answers,left", [((), None), (("ok", "refused"), "no margin")])
 def test_close_all_never_reports_success_over_a_refused_exit(monkeypatch, freeze, answers, left):
     """Many plugins drop the broker's answer in their close-all loop."""
-    reduce_only_service.reset_recent()  # an earlier case's exit of this contract is not sent again (D747)
+    reduce_only_service.reset_recent()  # an earlier case's exit of this contract is not sent again (D751)
     sent: list = []
     place = _fake_place(sent, answers)
 

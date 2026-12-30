@@ -988,7 +988,7 @@ def _close_tracked(auth_token, broker, api_key, mode, tracked):
 
     from services.reduce_only_service import CloseAllGuard, note_scalping_close_all
 
-    # What a live Close All sent a moment ago is not sent again (D747).
+    # What a live Close All sent a moment ago is not sent again (D751).
     guard = CloseAllGuard(broker, api_key, auth_token, False) if mode == "live" else None
     left_out = [leg.symbol for leg in closes.left_out]
     # Buy-backs first (Trade D714), and no hedge is sold over a short still open (D743).

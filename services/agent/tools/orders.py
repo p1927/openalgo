@@ -1734,7 +1734,7 @@ class OrdersToolkit(OpenAlgoToolkit):
         if held == 0:
             return _NothingToClose(symbol=symbol, exchange=exchange, product=product)
 
-        # The long that covers a held short is not sold on its own (D712, D747).
+        # The long that covers a held short is not sold on its own (D712, D751).
         covering = self._covering_refusal(symbol, exchange, product)
         if covering:
             return False, {"status": "error", "message": covering}, 409

@@ -1,4 +1,4 @@
-"""Trade D747: a Scalping stop on a long option does not sell it while it covers a held short."""
+"""Trade D751: a Scalping stop on a long option does not sell it while it covers a held short."""
 
 import pytest
 from scalping_desk import LEG, fall_on

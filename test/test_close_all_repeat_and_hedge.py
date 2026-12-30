@@ -1,4 +1,4 @@
-"""Trade D747: a second Close All does not send an exit again while the first may still be on its way,
+"""Trade D751: a second Close All does not send an exit again while the first may still be on its way,
 and neither Close All, a Scalping stop nor the agent's close sells a long that covers a held short."""
 
 from types import SimpleNamespace

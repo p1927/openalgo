@@ -1341,7 +1341,7 @@ class ScalpingRiskMonitor:
         return partial(self._look_again, run) if is_unclear or run.is_called_off else None
 
     def _keeps_hedge(self, run: _ExitRun) -> bool:
-        """Whether this stop may not sell its long now, as it covers a held short (D712, D747).
+        """Whether this stop may not sell its long now, as it covers a held short (D712, D751).
 
         Said once a day. The stop stays on and is tried again, so it sells once the short is
         bought back. It goes by the positions the exit has just read, so it costs no read, and a
