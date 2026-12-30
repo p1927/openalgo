@@ -2,6 +2,7 @@ import { AlertTriangle } from 'lucide-react'
 import type { ReactNode, Ref } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { useFeedWord } from '@/hooks/useFeedWord'
 import { cn } from '@/lib/utils'
 import { MICRO, MISSING, RULE } from './bookStyles'
 
@@ -67,6 +68,7 @@ export function FeedTag({
   isPaused: boolean
   isQuiet?: boolean
 }) {
+  const feedWord = useFeedWord()
   if (!isPaused && !isLive && !isQuiet) return null
   return (
     <Badge
@@ -80,7 +82,7 @@ export function FeedTag({
           isLive && !isPaused ? 'bg-profit motion-safe:animate-pulse' : 'bg-warning'
         )}
       />
-      {isPaused ? 'Paused' : isLive ? 'Live' : 'No new prices'}
+      {isPaused ? 'Paused' : isLive ? feedWord : 'No new prices'}
     </Badge>
   )
 }
