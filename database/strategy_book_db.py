@@ -1414,6 +1414,33 @@ def get_open_book(user_id: str, mode: BookMode) -> OpenBook:
         }
 
 
+def get_strategy_orders(user_id: str, strategy: str, mode: BookMode) -> list[dict[str, Any]]:
+    """Every order one strategy placed in one mode that the book still has a tag for.
+
+    Filled, resting or refused alike: a caller asks the order book which. Raises
+    StrategyBookUnavailable, as `get_strategy_legs`.
+    """
+    owners = owners_of(user_id)
+    with _reading():
+        tags: list[Any] = (
+            db_session.query(StrategyOrderTag)
+            .filter_by(mode=mode, strategy=strategy, closes_position=False)
+            .filter(StrategyOrderTag.user_id.in_(owners))
+            .all()
+        )
+        return [
+            {
+                "orderid": tag.orderid,
+                "symbol": tag.symbol,
+                "exchange": tag.exchange,
+                "product": tag.product,
+                "booked_quantity": float(tag.applied_quantity or 0),
+                "placed_today": _exchange_day_of(tag.created_at) == get_exchange_date(),
+            }
+            for tag in tags
+        ]
+
+
 def get_filled_orders(
     user_id: str, mode: BookMode, strategies: Collection[str], symbols: Collection[str]
 ) -> list[FilledOrder]:

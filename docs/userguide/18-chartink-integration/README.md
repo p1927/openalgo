@@ -23,8 +23,8 @@ Use exactly one action keyword in the scan/alert name:
 |---|---|
 | `BUY` | Long entry using the mapped quantity |
 | `SHORT` | Short entry using the mapped quantity |
-| `SELL` | Smart-order exit with zero quantity and zero target |
-| `COVER` | Smart-order cover with zero quantity and zero target |
+| `SELL` | Exit of what this strategy opened on the symbol |
+| `COVER` | Cover of what this strategy opened on the symbol |
 
 The parser checks BUY, SELL, SHORT and COVER in that order. A name containing several keywords can select an unintended action, so keep the name unambiguous.
 
@@ -42,6 +42,8 @@ Illustrative receiver payload:
 
 Keep the generated webhook URL private: its identifier selects the strategy. Unlike a direct `/api/v1/placeorder` request, the native receiver does not ask the sender to include the OpenAlgo API key in this payload.
 
+A SELL or COVER alert closes only what the strategy's own orders opened on the symbol, never more than the account still holds, with a MARKET order. Shares you or another strategy bought are left alone and named in a "Needs you" alert. If OpenAlgo cannot tell what the strategy opened (the order book or position book cannot be read, or two strategies share the name), nothing is sent and the alert says so: close it yourself.
+
 ## Resent Alerts
 
 If the same alert arrives twice, two orders are placed. To stop that for entry alerts, add `?dedupe=triggered_at` to the webhook URL you give Chartink: `/chartink/webhook/<webhook_id>?dedupe=triggered_at`. An alert identical to one accepted in the last 300 seconds (same `triggered_at`, scan and stocks) is then answered `"duplicate": true` and places nothing. A sender that writes its own message can put a `dedupe_id` field in it instead.
@@ -58,6 +60,7 @@ For Intraday:
 - Before start, orders are refused.
 - From entry-end onward, BUY/SHORT entries are refused while SELL/COVER exits remain eligible until square-off.
 - At or after square-off, webhook orders are refused. The module schedules its separate square-off workflow.
+- The scheduled square-off closes only what the strategy's own orders opened, never more than the account still holds. Anything else on a mapped symbol, or a part OpenAlgo cannot attribute, is left open and named in a "Needs you" alert.
 
 Positional strategies do not apply those intraday time checks. Deactivation does not itself close existing positions. Confirm the scheduled square-off's actual orders and positions rather than treating a schedule as a fill guarantee.
 

@@ -61,6 +61,8 @@ def _configure_execution(monkeypatch, api_type, order_data, broker):
             return SimpleNamespace(broker=broker)
 
     monkeypatch.setattr(auth_db, "Auth", SimpleNamespace(query=AuthQuery()))
+    # The token check asks the real broker plugin: these tests have a token that works.
+    monkeypatch.setattr(execution_service, "check_token", lambda broker, token: ("valid", ""))
     return updates
 
 

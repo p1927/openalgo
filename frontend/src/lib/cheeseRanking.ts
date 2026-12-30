@@ -41,6 +41,12 @@ export interface CheeseCombo {
     carry_source?: string | null
     max_profit: number | null
     max_loss: number | null
+    /** After charges; the gross pair above is not shown. */
+    net_max_profit?: number | null
+    net_max_loss?: number | null
+    /** True: that side has no bound, so its figure is only the chart window's edge. */
+    unlimited_profit?: boolean
+    unlimited_loss?: boolean
     net_debit_credit: number | null
     round_trip_charges: number | null
     breakevens: number[] | null

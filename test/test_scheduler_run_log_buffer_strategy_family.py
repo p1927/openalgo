@@ -147,7 +147,7 @@ def test_chartink_squareoff_logs_completion_on_success():
     messages = [e["message"] for e in buf.get_logs_since("squareoff_c1")]
     assert messages == [
         "starting squareoff for strategy c1",
-        "squareoff completed: 1 order(s) queued",
+        "squareoff queued",
     ]
 
 

@@ -1,5 +1,6 @@
-import { fireEvent, render } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { strategySynthesisApi } from '@/api/strategy-synthesis'
 import DrawTargetPayoff from './DrawTargetPayoff'
 
 // The canvas internally reads the rendered SVG width through a
@@ -392,5 +393,72 @@ describe('DrawTargetPayoff — placed point click & double-click', () => {
     ) as SVGCircleElement
     fireEvent.doubleClick(firstPoint, { clientX: 300, clientY: 110 })
     expect(placedPointCount()).toBe(1)
+  })
+})
+
+describe('DrawTargetPayoff — win chance', () => {
+  beforeEach(() => {
+    ;(globalThis as unknown as { ResizeObserver: typeof ResizeObserver }).ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as typeof ResizeObserver
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  it('says "Not estimated" instead of the 50% placeholder', async () => {
+    vi.mocked(strategySynthesisApi.synthesize).mockResolvedValue({
+      status: 'success',
+      data: {
+        underlying_ltp: 0,
+        win_probability_estimated: false,
+        results: [
+          {
+            shape_score: 0.9,
+            composite_score: 0.5,
+            leg_count_penalty: 0,
+            win_probability: 0.5,
+            rupee_score: null,
+            max_profit: 100,
+            max_loss: -100,
+            breakevens: [],
+            legs: [],
+          },
+        ],
+      },
+    })
+    render(
+      <DrawTargetPayoff
+        underlying="NIFTY"
+        exchange="NFO"
+        expiry="04AUG26"
+        strikes={STRIKES}
+        spotPrice={null}
+        resolveContract={vi.fn()}
+        onAdd={vi.fn()}
+      />
+    )
+    const svg = getSvg()
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 600,
+      bottom: 220,
+      width: 600,
+      height: 220,
+      toJSON: () => ({}),
+    })
+    for (const [clientX, clientY] of [
+      [100, 150],
+      [400, 50],
+    ]) {
+      fireEvent.pointerDown(svg, { clientX, clientY })
+      fireEvent.pointerUp(svg, { clientX, clientY })
+      fireEvent.click(svg, { clientX, clientY })
+    }
+    fireEvent.click(screen.getByRole('button', { name: /find matching legs/i }))
+    expect(await screen.findByText('Not estimated')).toBeTruthy()
   })
 })

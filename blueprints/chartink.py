@@ -5,7 +5,7 @@ import queue
 import threading
 import time as time_module
 import uuid
-from collections import deque
+from collections import defaultdict, deque
 from datetime import datetime, time, timedelta
 from time import time
 
@@ -24,7 +24,8 @@ from flask import (
     url_for,
 )
 
-from database.auth_db import get_api_key_for_tradingview
+from database import action_center_db
+from database.auth_db import get_api_key_for_tradingview, get_auth_token_broker
 from database.chartink_db import (
     ChartinkStrategy,
     ChartinkSymbolMapping,
@@ -43,13 +44,17 @@ from database.chartink_db import (
     update_strategy_times,
 )
 from database.settings_db import get_analyze_mode, mode_change_refusal
+from database.strategy_book_db import LIVE, SANDBOX, get_strategy_orders, position_contract
 from database.symbol import enhanced_search_symbols
+from events.agent_events import NeedsYouEvent
 from limiter import limiter
 from services import webhook_alert_dedupe
 from utils import runtime
 from utils.db_sessions import releases_scoped_sessions, remove_all_scoped_sessions
+from utils.event_bus import bus
+from utils.httpx_client import UNANSWERED_ORDER_MESSAGE
 from utils.logging import get_logger
-from utils.session import check_session_validity
+from utils.session import check_session_validity, get_exchange_date
 
 logger = get_logger(__name__)
 
@@ -193,6 +198,11 @@ def process_orders():
                 if smart_order is None:  # Poison pill
                     break
 
+                if smart_order["endpoint"] == "close_own":
+                    _close_own(**smart_order["payload"], asked=smart_order["analyze"])
+                    time_module.sleep(1)  # Spaced like a smart order
+                    continue
+
                 try:
                     ok, detail = _place(
                         "placesmartorder", smart_order["payload"], smart_order.get("analyze")
@@ -275,7 +285,7 @@ def queue_order(endpoint, payload):
     ensure_order_processor()
 
     item = {"endpoint": endpoint, "payload": payload, "analyze": bool(get_analyze_mode())}
-    if endpoint == "placesmartorder":
+    if endpoint in ("placesmartorder", "close_own"):
         smart_order_queue.put(item)
     else:  # placeorder
         regular_order_queue.put(item)
@@ -528,7 +538,7 @@ if runtime.gthread_active():
 
 @releases_scoped_sessions
 def squareoff_positions(strategy_id):
-    """Square off all positions for intraday strategy"""
+    """Square off what an intraday strategy opened (Trade D944)."""
     from services.scheduler_run_log_buffer import append_log
 
     job_id = f"squareoff_{strategy_id}"
@@ -536,43 +546,251 @@ def squareoff_positions(strategy_id):
     try:
         strategy = get_strategy(strategy_id)
         if not strategy or not strategy.is_intraday:
-            append_log(job_id, f"skipped: strategy not found or not intraday for strategy {strategy_id}")
+            append_log(
+                job_id, f"skipped: strategy not found or not intraday for strategy {strategy_id}"
+            )
             return
-
-        # Get API key for authentication
-        api_key = get_api_key_for_tradingview(strategy.user_id)
-        if not api_key:
+        if not get_api_key_for_tradingview(strategy.user_id):
             logger.error(f"No API key found for strategy {strategy_id}")
             append_log(job_id, f"failed: no API key for strategy {strategy_id}")
+            _tell_left_open(strategy, "everything, as there is no API key to close it with")
             return
-
-        # Get all symbol mappings
-        mappings = get_symbol_mappings(strategy_id)
-
-        for mapping in mappings:
-            # Use placesmartorder with quantity=0 and position_size=0 for squareoff
-            payload = {
-                "apikey": api_key,
-                "strategy": strategy.name,
-                "symbol": mapping.chartink_symbol,
-                "exchange": mapping.exchange,
-                "action": "SELL",  # Direction doesn't matter for closing
-                "product": mapping.product_type,
-                "pricetype": "MARKET",
-                "quantity": "0",
-                "position_size": "0",  # This will close the position
-                "price": "0",
-                "trigger_price": "0",
-                "disclosed_quantity": "0",
-            }
-
-            # Queue the order instead of executing directly
-            queue_order("placesmartorder", payload)
-
-        append_log(job_id, f"squareoff completed: {len(mappings)} order(s) queued")
+        # Queued behind the exits already waiting, so what they close is not closed twice.
+        queue_order("close_own", {"strategy_id": strategy_id})
+        append_log(job_id, "squareoff queued")
     except Exception as e:
         logger.exception(f"Error in squareoff_positions for strategy {strategy_id}: {str(e)}")
         append_log(job_id, f"failed: {e}")
+
+
+#: An order in one of these can fill no more. Any other status, known or not, still waits.
+_ENDED = ("complete", "rejected", "cancelled", "canceled")
+
+#: (strategy id, contract) -> the exchange day on which an exit of it was sent with no
+#: answer, or only partly: it may be at the broker under no order id.
+# ponytail: in memory, so a restart forgets it; a table keyed the same if that bites.
+_unconfirmed_exits: dict[tuple, str] = {}
+
+
+def _may_be_sent(detail):
+    """Whether a failed order may have reached the broker all the same."""
+    text = str(detail)
+    return any(
+        said in text
+        for said in (UNANSWERED_ORDER_MESSAGE, "only partly sent", "only partly placed")
+    )
+
+
+def _waiting_exits(strategy, api_key, mode):
+    """``(quantity still to fill by (contract, side), contracts where that is not known)``.
+
+    What the strategy's own orders still have to do, at the broker or in the Action Center.
+    Raises when either cannot be read.
+    """
+    from services.orderbook_service import get_orderbook
+
+    waiting, unknown = defaultdict(float), set()
+    orders = get_strategy_orders(strategy.user_id, strategy.name, mode)
+    if orders:
+        ok, answer, _status = get_orderbook(api_key=api_key)
+        if not ok:
+            raise RuntimeError(answer.get("message") or "no order book")
+        rows = {str(row.get("orderid")): row for row in answer["data"]["orders"]}
+        for order in orders:
+            contract = position_contract(order["symbol"], order["exchange"], order["product"], mode)
+            row = rows.get(order["orderid"])
+            if row is None:
+                # An earlier day's day order is over; one of today must be listed.
+                if order["placed_today"]:
+                    unknown.add(contract)
+            elif str(row.get("order_status") or "").strip().lower() not in _ENDED:
+                # What the book booked is already off the strategy's figure; in Live
+                # what it has not is netted from the order book by `strategy_positions`.
+                done = order["booked_quantity"]
+                if not done and mode == LIVE:
+                    done = float(row.get("filled_quantity") or 0)
+                side = str(row.get("action") or "").upper()
+                waiting[contract, side] += max(float(row.get("quantity") or 0) - done, 0.0)
+    for data in action_center_db.get_unsent_orders(strategy.user_id):
+        if data.get("strategy") != strategy.name or not data.get("symbol"):
+            continue
+        # Queued in the other mode, approving it is refused.
+        if data.get("queued_analyze") in (True, False):
+            if data["queued_analyze"] != (mode == SANDBOX):
+                continue
+        contract = position_contract(data["symbol"], data["exchange"], data["product"], mode)
+        waiting[contract, str(data.get("action") or "").upper()] += float(data["quantity"])
+    return waiting, unknown
+
+
+def _close_own(strategy_id, asked, alert=None, symbols=None):
+    """Close what the strategy itself opened and the account still holds, never more.
+
+    The one exit of a Chartink strategy: the square-off (every mapped symbol) and the SELL
+    and COVER alerts (``alert``, on their ``symbols``; Trade D941). A target of no position would close whatever is held on a mapped symbol, the strategy's
+    or not. The strategy book says what is the strategy's. An exit of its own that still
+    waits is not sent again (Trade D947). Where either is not known, nothing is sent, and the trader is
+    told what was left open.
+    """
+    from services.scheduler_run_log_buffer import append_log
+
+    what = f"{alert} alert" if alert else "square-off"
+    strategy, left, sent = None, [], 0
+    try:
+        strategy = get_strategy(strategy_id)
+        if not strategy:
+            return
+        api_key = get_api_key_for_tradingview(strategy.user_id)
+        mappings = [
+            m
+            for m in get_symbol_mappings(strategy_id)
+            if symbols is None or m.chartink_symbol in symbols
+        ]
+        mode = SANDBOX if get_analyze_mode() else LIVE
+        try:
+            account, held = _holdings(strategy, api_key, mode)
+            waiting, unknown = _waiting_exits(strategy, api_key, mode)
+        except Exception as e:
+            logger.exception(f"{what} of strategy {strategy_id}: holdings could not be read")
+            names = ", ".join(sorted({m.chartink_symbol for m in mappings}))
+            left.append(f"{names}: what is held could not be read ({e}); nothing was sent")
+            return
+        # The book knows a strategy by its name only.
+        twins = any(
+            s.id != strategy.id and s.name == strategy.name
+            for s in get_user_strategies(strategy.user_id)
+        )
+        done = set()
+        for mapping in mappings:
+            symbol, exchange, product = (
+                mapping.chartink_symbol,
+                mapping.exchange,
+                mapping.product_type,
+            )
+            contract = position_contract(symbol, exchange, product, mode)
+            position = account.get(contract, 0.0)
+            if contract in done or not position:
+                continue
+            done.add(contract)
+            side = "SELL" if position > 0 else "BUY"
+            if _unconfirmed_exits.get((strategy.id, contract)) == get_exchange_date():
+                left.append(
+                    f"{symbol} {position:g}: an earlier exit may already be at the broker, "
+                    "so none was sent"
+                )
+                continue
+            if contract in unknown:
+                left.append(
+                    f"{symbol} {position:g}: an order of this strategy is not in the order book, "
+                    "so it cannot be told whether an exit still waits"
+                )
+                continue
+            pending = waiting.get((contract, side), 0.0)
+            if pending:
+                left.append(
+                    f"{symbol}: an exit of this strategy for {pending:g} is still waiting (order "
+                    "book or Action Center), so that much was not sent again"
+                )
+            legs = [
+                leg
+                for leg in held["legs"] + held["undecided"]
+                if leg["strategy"] == strategy.name
+                and position_contract(leg["symbol"], leg["exchange"], leg["product"], mode)
+                == contract
+            ]
+            # An undecided leg has no "confirmed": it may be of the other mode.
+            if twins or not all(leg.get("confirmed") for leg in legs):
+                left.append(
+                    f"{symbol} {position:g}: OpenAlgo cannot tell what this strategy opened"
+                )
+                continue
+            own = sum(leg["quantity"] for leg in legs)
+            mine = min(abs(own), abs(position)) if own * position > 0 else 0.0
+            # What waits comes off the strategy's figure and off what the account can give.
+            close = 0.0
+            if own * position > 0:
+                close = max(min(abs(own), abs(position)) - pending, 0.0)
+            if close:
+                payload = {
+                    "apikey": api_key,
+                    "strategy": strategy.name,
+                    "symbol": symbol,
+                    "exchange": exchange,
+                    "action": side,
+                    "product": product,
+                    "pricetype": "MARKET",
+                    "quantity": f"{close:.10g}",
+                }
+                try:
+                    ok, detail = _place("placeorder", payload, asked)
+                    maybe = not ok and _may_be_sent(detail)
+                except Exception as e:
+                    logger.exception(f"{what} of strategy {strategy_id}: no answer for {symbol}")
+                    ok, detail, maybe = False, e, True
+                if maybe:
+                    _unconfirmed_exits[strategy.id, contract] = get_exchange_date()
+                    left.append(
+                        f"{symbol} {position:g}: the closing order may already be at the broker "
+                        f"({detail}); it will not be sent again today"
+                    )
+                    continue
+                if not ok:
+                    left.append(f"{symbol} {position:g}: the closing order failed ({detail})")
+                    continue
+                sent += 1
+                time_module.sleep(0.1)  # Under the order API's 10 a second
+            rest = abs(position) - max(mine, pending)
+            if rest > 0:
+                signed = rest if position > 0 else -rest
+                left.append(f"{symbol} {signed:g}: not opened by this strategy")
+    except Exception as e:
+        logger.exception(f"Error in the {what} of strategy {strategy_id}: {str(e)}")
+        left.append(f"the {what} failed ({e}); check what is still open")
+    finally:
+        if strategy:
+            if alert:
+                logger.info(f"{what} of strategy {strategy_id}: {sent} closing order(s) sent")
+            else:
+                append_log(f"squareoff_{strategy_id}", f"squareoff completed: {sent} order(s) sent")
+            if left:
+                _tell_left_open(strategy, "; ".join(left), what)
+        # This thread has no request teardown.
+        remove_all_scoped_sessions()
+
+
+def _holdings(strategy, api_key, mode):
+    """``(account positions by contract, what the strategy book says is whose)``."""
+    from services.position_strategies_service import strategy_positions
+    from services.positionbook_service import get_positionbook
+
+    broker = get_auth_token_broker(api_key)[1]
+    held = strategy_positions(strategy.user_id, mode, broker, settle=True)
+    ok, answer, _status = get_positionbook(api_key=api_key)
+    if not ok:
+        raise RuntimeError(answer.get("message") or "no position book")
+    account = {}
+    for row in answer.get("data") or []:
+        contract = position_contract(row["symbol"], row["exchange"], row["product"], mode)
+        account[contract] = account.get(contract, 0.0) + float(row["quantity"] or 0)
+    return account, held
+
+
+def _tell_left_open(strategy, left, what="square-off"):
+    text = (
+        f"The {what} of Chartink strategy {strategy.name} left open: {left}. "
+        "Check your order book and Action Center, then close what you do not want to keep."
+    )
+    logger.warning(text)
+    bus.publish(
+        NeedsYouEvent(
+            username=strategy.user_id,
+            bot="OpenAlgo",
+            kind="engine",
+            origin="engine",
+            subject=f"Chartink {what} left positions open",
+            text=text,
+        )
+    )
 
 
 @chartink_bp.route("/")
@@ -1191,6 +1409,7 @@ def webhook(webhook_id):
 
         # Process each symbol
         processed_symbols = []
+        exits = []
         for symbol in symbols:
             symbol = symbol.strip()
             if not symbol:
@@ -1201,7 +1420,13 @@ def webhook(webhook_id):
                 logger.warning(f"No mapping found for symbol {symbol} in strategy {strategy.id}")
                 continue
 
-            # Prepare base payload
+            # SELL and COVER close only what the strategy itself opened (Trade D941)
+            if use_smart_order:
+                exits.append(mapping.chartink_symbol)
+                processed_symbols.append(symbol)
+                continue
+
+            # For BUY and SHORT, use regular order with configured quantity
             payload = {
                 "apikey": api_key,
                 "strategy": strategy.name,
@@ -1210,38 +1435,27 @@ def webhook(webhook_id):
                 "action": action,
                 "product": mapping.product_type,
                 "pricetype": "MARKET",
+                "quantity": str(mapping.quantity),
             }
 
-            # Add quantity based on order type
-            if use_smart_order:
-                # For SELL and COVER, use smart order with quantity=0 and position_size=0
-                payload.update(
-                    {
-                        "quantity": "0",
-                        "position_size": "0",
-                        "price": "0",
-                        "trigger_price": "0",
-                        "disclosed_quantity": "0",
-                    }
-                )
-                endpoint = "placesmartorder"
-            else:
-                # For BUY and SHORT, use regular order with configured quantity
-                payload.update({"quantity": str(mapping.quantity)})
-                endpoint = "placeorder"
-
             logger.info(
-                "Queueing %s symbol=%s exchange=%s action=%s qty=%s",
-                endpoint,
-                payload.get("symbol"),
-                payload.get("exchange"),
-                payload.get("action"),
-                payload.get("quantity"),
+                "Queueing placeorder symbol=%s exchange=%s action=%s qty=%s",
+                payload["symbol"],
+                payload["exchange"],
+                payload["action"],
+                payload["quantity"],
             )
 
             # Queue the order instead of executing directly
-            queue_order(endpoint, payload)
+            queue_order("placeorder", payload)
             processed_symbols.append(symbol)
+
+        if exits:
+            exit_alert = "SELL" if "SELL" in scan_name else "COVER"
+            logger.info("Queueing %s exit for strategy %s: %s", exit_alert, strategy.id, exits)
+            queue_order(
+                "close_own", {"strategy_id": strategy.id, "alert": exit_alert, "symbols": exits}
+            )
 
         webhook_alert_dedupe.finish(dedupe_key, bool(processed_symbols))
 
