@@ -232,6 +232,20 @@ class SandboxHoldings(Base):
     __table_args__ = (UniqueConstraint("user_id", "symbol", "exchange", name="unique_holding"),)
 
 
+class SandboxDayFigures(Base):
+    """Day P&L and charges by trading day, what a replay reads (sandbox/book_day.py)."""
+
+    __tablename__ = "sandbox_day_figures"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(50), nullable=False, index=True)
+    day = Column(Date, nullable=False)
+    realized_pnl = Column(DECIMAL(15, 2), nullable=False, default=Decimal("0.00"))
+    charges = Column(DECIMAL(15, 2), nullable=False, default=Decimal("0.00"))
+
+    __table_args__ = (UniqueConstraint("user_id", "day", name="unique_day_figures"),)
+
+
 class SandboxFunds(Base):
     """Sandbox funds table - simulated capital and margin tracking"""
 
