@@ -536,7 +536,7 @@ if runtime.gthread_active():
 
 @releases_scoped_sessions
 def squareoff_positions(strategy_id):
-    """Square off what an intraday strategy opened (Trade D940)."""
+    """Square off what an intraday strategy opened (Trade D944)."""
     from services.scheduler_run_log_buffer import append_log
 
     job_id = f"squareoff_{strategy_id}"
