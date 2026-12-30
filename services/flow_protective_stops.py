@@ -5,6 +5,9 @@ none of the stops wired after it. Only the SL and SL-M orders later in that bran
 only against what the failed node's orders are shown to have FILLED: never the requested
 quantity, never for an unfilled or unread fill, and only through the reduce-only proof, so a stop
 can never open or enlarge a position. No entry is sent again and no other order node runs.
+
+A refused stop node gets the same pass for what the run's entries filled, so the stops wired after
+it are not lost with it.
 """
 
 import copy
@@ -73,6 +76,29 @@ def _later_nodes(
             (behind if past else reachable).append(node)
             queue.append((node["id"], past))
     return reachable, behind
+
+
+def _is_stop(node: dict, context: Any) -> bool:
+    """Whether every order the node asks for is an SL or SL-M."""
+    data = node.get("data", {})
+    common = data.get("priceType", "MARKET")
+    rows = data.get("orders")
+    kinds = (
+        [r.get("pricetype") or r.get("priceType") or common for r in rows if isinstance(r, dict)]
+        if isinstance(rows, list)
+        else [common]
+    )
+    return bool(kinds) and all(
+        str(context.resolve_raw(k) if isinstance(k, str) else k).upper() in ("SL", "SL-M")
+        for k in kinds
+    )
+
+
+def note_entry(node: dict, result: Any, context: Any) -> None:
+    """Keep an accepted entry's order ids: a later stop that is refused reads their fills."""
+    if node.get("type") in _SENDS_ORDERS and isinstance(result, dict):
+        if not _is_stop(node, context):
+            context.entry_orders += _order_ids(result)[0]
 
 
 def _order_ids(result: dict) -> tuple[list[str], list[str]]:
@@ -400,12 +426,20 @@ def run_later_stops(
     if not any(n.get("type") in _ORDER_NODES for n in reachable + behind):
         return ""
     ids, lost = _order_ids(result)
-    if not ids and not lost:
+    stop_failed = _is_stop(node, context)  # then the entries' fills are what still needs stops
+    if stop_failed:
+        fills, notes = _fills(executor.client, context.entry_orders)
+        for key, filled in _fills(executor.client, ids)[0].items():  # its own stops rest unfilled
+            fills[key] = fills.get(key, 0.0) + filled
+        if not context.entry_orders and not fills:
+            return "No later stop was placed: this run shows no filled entry; check the position."
+    elif not ids and not lost:
         if not _may_be_sent(result):
             return ""
         return "No later stop was placed: whether this order filled is unknown; check the position."
-    fills, notes = _fills(executor.client, ids)
-    notes += [f"{leg}: no clear answer, fill UNKNOWN, no stop placed for it" for leg in lost]
+    else:
+        fills, notes = _fills(executor.client, ids)
+        notes += [f"{leg}: no clear answer, fill UNKNOWN, no stop placed for it" for leg in lost]
     gate = _StopsOnly(executor.client, fills)
     before = copy.deepcopy(context.variables)
     counted: set[str] = set()  # what value nodes wrote here; their own branch writes them again
@@ -425,9 +459,10 @@ def run_later_stops(
         if n.get("type") in _ORDER_NODES
     ]
     notes = gate.notes + notes
-    notes += [
-        f"{_qty(left)} {symbol} filled ({side}) has NO stop"
-        for (symbol, _, _, side), left in gate.fills.items()
-        if left > 0
-    ]
+    if not stop_failed:  # else earlier stops of the run may cover what is left
+        notes += [
+            f"{_qty(left)} {symbol} filled ({side}) has NO stop"
+            for (symbol, _, _, side), left in gate.fills.items()
+            if left > 0
+        ]
     return "Protective stops only: " + "; ".join(notes) + "." if notes else ""

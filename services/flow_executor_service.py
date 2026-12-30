@@ -36,7 +36,7 @@ from services.flow_node_contracts import (
     select_expiry,
 )
 from services.flow_openalgo_client import FlowOpenAlgoClient, get_flow_client
-from services.flow_protective_stops import no_resend, run_later_stops
+from services.flow_protective_stops import no_resend, note_entry, run_later_stops
 from utils import real_threading as _real_threading
 from utils.constants import (
     CRYPTO_EXCHANGES,
@@ -435,6 +435,7 @@ class WorkflowContext:
         self.variables: dict[str, Any] = {}
         self.condition_results: dict[str, bool] = {}
         self.sent_stops: dict[str, set[tuple]] = {}  # Fork (Trade D816): node id -> legs stopped
+        self.entry_orders: list[str] = []  # Fork (Trade D816): ids of accepted entries
         # Which workflow this run belongs to, so a subscription it opens can be
         # released when that workflow is deactivated or deleted.
         self.workflow_id = workflow_id
@@ -4652,6 +4653,8 @@ def execute_node_chain(
                 executor.log(report, "error")
                 executor.errors[-1]["message"] = f"{message} {report}"
             return
+
+    note_entry(node, result, context)  # Fork (Trade D816)
 
     # Determine which edges to follow
     edges_to_follow = edge_map.get(node_id, [])
