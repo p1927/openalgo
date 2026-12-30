@@ -48,6 +48,7 @@ class SandboxAutoSquareOffEvent(OrderEvent):
     cancelled_orders: int = 0
     closed_positions: int = 0
     unfilled: list = field(default_factory=list)  # symbols whose exit was sent and still rests
+    held: list = field(default_factory=list)  # Trade D743: longs not sold, they cover an open short
 
 
 @dataclass

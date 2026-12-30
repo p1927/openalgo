@@ -111,7 +111,7 @@ def _quote(ltp):
     return {"ltp": float(ltp), "bid": float(ltp) - 0.5, "ask": float(ltp) + 0.5}
 
 
-def _place(om, action, quantity, ltp, price_type="MARKET", price=None, trigger=None, symbol=CE):
+def _place(om, action, quantity, ltp, price_type="MARKET", price=None, trigger=None, symbol=CE, product="NRML"):
     ok, body, _ = om.place_order(
         {
             "symbol": symbol,
@@ -121,7 +121,7 @@ def _place(om, action, quantity, ltp, price_type="MARKET", price=None, trigger=N
             "price": price,
             "trigger_price": trigger,
             "price_type": price_type,
-            "product": "NRML",
+            "product": product,
         },
         prefetched_quote=_quote(ltp),
     )
@@ -337,3 +337,110 @@ def test_part_fills_hold_the_premium_of_each_part_and_one_contract_note(om, monk
     # one note on 13162.50: exch 4.61+0.07, sebi 0.01, gst 18% x 24.69 = 4.44 -> 29.13
     assert _funds().total_charges == D("29.13")
     assert _funds().available_balance == CAPITAL - D("13162.50") - D("29.13")
+
+
+# The 15:15 MIS square-off and a long that covers a carried short (Trade D743(3), D746(2), D853).
+# NIFTY30DEC2726000CE sold at 100 (99.50) NRML; NIFTY30JUN2624500CE bought at 40 (40.50) MIS, both 65.
+
+
+@pytest.fixture
+def desk(om, monkeypatch):
+    """The paper account plus one square-off manager, as the scheduler keeps one."""
+    om.px = 40
+    monkeypatch.setattr(ee.ExecutionEngine, "_fetch_quote", lambda self, s, e: _quote(om.px))
+    monkeypatch.setattr(pm_mod, "contract_session_window", _session)
+    monkeypatch.setattr(so_mod, "get_effective_session_window", lambda *a: None)
+    sweeper, events = so_mod.SquareOffManager(), []
+    monkeypatch.setattr("utils.event_bus.bus.publish", events.append)
+
+    def sweep(day, hour, minute, month=6):
+        om.clock.now = IST.localize(datetime(2026, month, day, hour, minute))
+        events.clear()
+        sweeper.check_and_square_off()
+        db_session.expire_all()
+        return [symbol for e in events for symbol in getattr(e, "held", [])]
+
+    om.sweep = sweep
+    return om
+
+
+def _session(symbol, exchange, day):
+    return {"end_ms": int(IST.localize(datetime(day.year, day.month, day.day, 15, 30)).timestamp() * 1000)}
+
+
+def _open():
+    db_session.expire_all()
+    return {p.symbol: p.quantity for p in SandboxPositions.query.filter_by(user_id=USER) if p.quantity}
+
+
+def _hedged(desk, short=FAR):
+    _place(desk, "SELL", LOT, 100, symbol=short)
+    _place(desk, "BUY", LOT, 40, symbol=HEDGE, product="MIS")
+
+
+def test_the_square_off_keeps_the_hedge_past_the_close_and_says_so_once_a_day(desk):
+    _hedged(desk)
+
+    assert desk.sweep(1, 15, 16) == [HEDGE]
+    assert desk.sweep(1, 15, 17) == []  # told already
+    assert desk.sweep(1, 15, 31) == []
+    assert desk.sweep(2, 10, 0) == [HEDGE]  # still held the next day: said again
+
+    assert _open() == {FAR: -LOT, HEDGE: LOT}
+    assert SandboxOrders.query.filter_by(user_id=USER).count() == 2  # no exit was ever sent
+
+
+def test_the_kept_hedge_is_sold_as_soon_as_the_short_is_bought_back(desk):
+    _hedged(desk)
+    desk.sweep(1, 15, 16)
+    desk.px = 400
+    _place(desk, "BUY", LOT, 400, symbol=FAR)
+
+    desk.sweep(1, 15, 20)
+
+    assert _open() == {}
+    sold = SandboxOrders.query.filter_by(user_id=USER, symbol=HEDGE, action="SELL").one()
+    assert sold.average_price == D("399.50")
+
+
+def test_a_hedge_expiring_with_its_short_settles_with_it_at_the_close(desk, monkeypatch):
+    desk.clock.now = IST.localize(datetime(2026, 6, 30, 11, 0))
+    monkeypatch.setattr(pm_mod, "_simulator_index_intrinsic", lambda s: D("600" if s == CE else "100"))
+    _hedged(desk, short=CE)
+
+    assert desk.sweep(30, 15, 16) == [HEDGE]
+    assert _open() == {CE: -LOT, HEDGE: LOT}
+    desk.sweep(30, 15, 31)
+
+    assert _open() == {}
+    assert SandboxOrders.query.filter_by(user_id=USER).count() == 2
+    # short (99.50 - 600) x 65 = -32532.50; long (100 - 40.50) x 65 = 3867.50
+    assert _funds().realized_pnl == D("-28665.00")
+    assert _funds().used_margin == 0
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_the_catch_up_prices_a_released_hedge_today_and_a_missed_square_off_then(desk, monkeypatch, held):
+    """A restart after the day turned: the old 15:15 price is only for a long nothing was holding."""
+    from sandbox import catch_up_processor as cu
+
+    if held:
+        _place(desk, "SELL", LOT, 100, symbol=FAR)
+    _place(desk, "BUY", LOT, 40, symbol=HEDGE, product="MIS")
+    for trade in SandboxTrades.query.filter_by(user_id=USER):
+        trade.trade_timestamp = datetime(2026, 6, 1, 11, 0)
+    db_session.commit()
+    db_session.query(SandboxPositions).filter_by(user_id=USER, symbol=HEDGE).update(
+        {"updated_at": datetime(2026, 6, 1, 5, 30)}
+    )
+    db_session.commit()
+    desk.px, desk.clock.now = 400, IST.localize(datetime(2026, 6, 2, 10, 0))
+    if held:
+        _place(desk, "BUY", LOT, 400, symbol=FAR)
+    monkeypatch.setattr(cu, "_missed_square_off", lambda *a: (datetime(2026, 6, 1, 15, 15), D("60")))
+
+    cu.catch_up_mis_squareoff(only_priced=True)
+
+    assert _open() == {}
+    sold = SandboxOrders.query.filter_by(user_id=USER, symbol=HEDGE, action="SELL").one()
+    assert sold.average_price == D("399.50" if held else "60.00")

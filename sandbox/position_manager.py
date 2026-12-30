@@ -361,12 +361,21 @@ def _simulator_index_intrinsic(symbol):
     return Decimal(str(max(0.0, round(sign * (close - parsed["strike"]), 2))))
 
 
-def get_expiry_settlement_price(position):
+def read_settlement_close(symbol):
+    """:func:`_simulator_index_intrinsic` when the config settles on it, else None. It may fetch the close from
+    vendors, so it is read BEFORE the position is claimed: the claim holds the sandbox's write lock (Trade)."""
+    is_option = symbol.endswith("CE") or symbol.endswith("PE")
+    if is_option and get_config("option_expiry_settlement", "ltp") != "ltp":
+        return None
+    return _simulator_index_intrinsic(symbol)
+
+
+def get_expiry_settlement_price(position, settlement_close):
     """Settlement price for an expired position, per sandbox config.
 
     Options (``option_expiry_settlement`` config):
       - ``ltp`` (default): under stock_simulator, an index option settles at
-        intrinsic value on the underlying's close (`_simulator_index_intrinsic`).
+        intrinsic value on the underlying's close (``settlement_close``, from :func:`read_settlement_close`).
         Otherwise the last stored LTP. Near expiry an option's LTP
         converges to intrinsic value, so this lands close to the real
         exchange settlement -- an ITM option keeps its value instead of
@@ -381,21 +390,18 @@ def get_expiry_settlement_price(position):
     ltp = Decimal(str(position.ltp)) if position.ltp else Decimal("0")
 
     if is_option:
-        if get_config("option_expiry_settlement", "ltp") == "ltp":
-            intrinsic = _simulator_index_intrinsic(symbol)
-            if intrinsic is not None:
-                logger.info(f"Option {symbol} expired - settling at intrinsic: {intrinsic}")
-                return intrinsic
+        if settlement_close is not None:
+            logger.info(f"Option {symbol} expired - settling at intrinsic: {settlement_close}")
+            return settlement_close
         if get_config("option_expiry_settlement", "ltp") == "ltp" and ltp > 0:
             logger.info(f"Option {symbol} expired - settling at last LTP: {ltp}")
             return ltp
         logger.info(f"Option {symbol} expired - settling at 0 (worthless)")
         return Decimal("0")
 
-    close = _simulator_index_intrinsic(symbol)
-    if close is not None:
-        logger.info(f"Future {symbol} expired - settling at the index close: {close}")
-        return close
+    if settlement_close is not None:
+        logger.info(f"Future {symbol} expired - settling at the index close: {settlement_close}")
+        return settlement_close
     if ltp > 0:
         logger.info(f"Future {symbol} expired - settling at last LTP: {ltp}")
         return ltp
@@ -474,6 +480,11 @@ def settle_expired_position(position) -> bool:
     from sandbox.replay_pass import current_run_id, may_settle_expired
 
     run_id = current_run_id()  # before the claim: see may_settle_expired
+    close = failure = None
+    try:
+        close = read_settlement_close(position.symbol)  # before the claim too: it may go to vendors
+    except Exception as exc:  # said below, only for a position that is this pass's to settle
+        failure = exc
     if not claim_position_for_settlement(position, position.quantity):
         db_session.rollback()
         logger.info(f"Expired position {position.symbol} was settled or changed elsewhere")
@@ -488,8 +499,10 @@ def settle_expired_position(position) -> bool:
     symbol = position.symbol
     quantity = position.quantity
     try:
+        if failure:
+            raise failure
         price = close_position_row(
-            position, get_expiry_settlement_price(position), "Expired contract settlement"
+            position, get_expiry_settlement_price(position, close), "Expired contract settlement"
         )
         stage_close_trade(position, quantity, price, expiry=True)
     except Exception:
