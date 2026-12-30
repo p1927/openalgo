@@ -7448,13 +7448,21 @@ def _find_or_make_chat(
     return None if made is None else int(made["id"])
 
 
-def mark_run_chat(conversation_id: int, routine_id: int) -> None:
-    """Mark a chat as a routine run's own, which the sidebar leaves out."""
+def mark_run_chat(conversation_id: int, routine_id: int, run_id: int | None = None) -> None:
+    """Mark a chat as a routine run's own, which the sidebar leaves out.
+
+    ``run_id`` links that run to it now, before its turn starts: a turn that ends
+    first must still find its run to report (:func:`run_of_chat`).
+    """
     try:
         db_session.query(AgConversation).filter(AgConversation.id == conversation_id).update(
             {AgConversation.kind: "run", AgConversation.routine_id: routine_id},
             synchronize_session=False,
         )
+        if run_id is not None:
+            db_session.query(AgRoutineRun).filter(AgRoutineRun.id == run_id).update(
+                {AgRoutineRun.conversation_id: conversation_id}, synchronize_session=False
+            )
         db_session.commit()
     except Exception:
         db_session.rollback()
@@ -8051,7 +8059,10 @@ def return_waiting_run(run_id: int) -> None:
     try:
         db_session.query(AgRoutineRun).filter(
             AgRoutineRun.id == run_id, AgRoutineRun.status == "starting"
-        ).update({AgRoutineRun.status: "waiting"}, synchronize_session=False)
+        ).update(
+            {AgRoutineRun.status: "waiting", AgRoutineRun.conversation_id: None},
+            synchronize_session=False,
+        )
         db_session.commit()
     except Exception:
         db_session.rollback()
