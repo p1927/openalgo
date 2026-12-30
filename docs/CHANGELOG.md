@@ -11,7 +11,9 @@ fix, live in [docs/releases](releases/).
 ### Fixed: a Flow stop with no clear answer is not sent a second time
 
 - When a stop order's reply is lost, or it waits for approval, a later stop of the same run goes out only for
-  what the entries hold beyond it. The run log says to check the order book.
+  what the entries hold beyond every stop the run already sent there; with no entry, none goes. The run log
+  says to check the order book.
+- A multi-leg options node whose whole reply is lost blocks only stops on the same side as its own.
 - A multi-leg or options stop keeps its split size, so a stop above the exchange freeze quantity is not
   refused for going out as one order.
 
