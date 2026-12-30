@@ -312,6 +312,20 @@ def test_a_jump_past_a_gtt_expiry_fires_only_what_traded_before_it(market, monke
     assert SandboxGTT.query.filter_by(gtt_id=gtt_id).one().gtt_status == ("expired" if after_expiry else "triggered")
 
 
+def test_a_level_of_a_finished_day_fires_and_is_booked_to_that_day(market):
+    """The clock went into the next day before anyone looked."""
+    gtt_id = _gtt(market, triggerprice_sl=90, price=95)
+    market.bars = [market.bar(PLACED + 60, low=80)]
+    market.now = PLACED + 86400
+
+    market.look()
+
+    [(order, _level)] = _fired(gtt_id)
+    assert order.order_status == "complete"
+    [trade] = SandboxTrades.query.filter_by(user_id=USER).all()
+    assert trade.broker_timestamp == datetime.fromtimestamp(PLACED + 60, replay_range.IST).replace(tzinfo=None)
+
+
 def test_a_fired_gtt_limit_is_filled_by_a_later_bar(market):
     gtt_id = _gtt(market, triggerprice_sl=90, price=85)
     market.bars = [market.bar(PLACED + 60, low=88), market.bar(PLACED + 120, low=80)]

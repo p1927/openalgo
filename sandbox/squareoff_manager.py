@@ -136,6 +136,12 @@ class SquareOffManager:
             # The periodic check: the websocket engine does not poll
             run_id = self._run_id = end_previous_pass()
 
+            # Bars first: a level reached before the close or the square-off fills before they cancel it
+            from sandbox import replay_range
+            from sandbox.execution_engine import ExecutionEngine
+
+            replay_range.sweep_new_bar(ExecutionEngine())
+
             # The broker's own "now": the replay clock under stock_simulator, else the wall clock.
             now = expiry_reference_now()
 
