@@ -11,7 +11,7 @@ A step or a restart can carry the clock into a later day, so the bars are read f
 order is judged only up to its own session's close, and what an earlier day's bar fills is booked to that day.
 
 A stop is also judged on the bar it was placed (or modified) in: when in that minute the range traded is
-unknown, so it is taken as after placement (Trade D796, pessimistic by design). A limit is not.
+unknown, so it is taken as after placement (Trade D797, pessimistic by design). A limit is not.
 
 # ponytail: the placing bar is one minute; a 5-minute archive bar older than that is left to the LTP.
 """
