@@ -1111,3 +1111,18 @@ def test_a_batch_run_still_ends_when_it_goes_flat(placed):
     assert went_flat is True
     assert store.get_run(run.id).stopped_at is not None
     assert store.get_strategy(strategy.id, USER).status == "stopped"
+
+
+def test_a_signal_entry_with_a_lost_reply_is_not_recorded_as_rejected(placed):
+    # Trade 2026-12-30: logged as "rejected", which invites placing it again by hand.
+    strategy = _make()
+    with patch.object(
+        signals.order_dispatch,
+        "dispatch_order",
+        return_value=DispatchResult(ok=False, unknown=True, error="timeout"),
+    ):
+        signals.handle_signal(strategy, "long_entry", leg_id=1)
+
+    said = [e for e in store.list_events(strategy.id) if "Reply lost" in e["message"]]
+    assert [e["severity"] for e in said] == ["critical"]
+    assert not any("rejected" in e["message"] for e in store.list_events(strategy.id))

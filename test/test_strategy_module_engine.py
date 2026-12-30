@@ -1581,3 +1581,16 @@ def test_close_leg_says_the_run_is_still_running_and_that_a_lost_exit_may_be_liv
 
     assert (closed["ok"], closed["run_stopped"]) == (True, False)
     assert "still running" in closed["warning"]
+
+
+def test_a_stop_blocked_by_a_lost_reply_says_it_waits_for_resolve(api_key):
+    # Trade 2026-12-30: the only event was "exit orders are being attempted".
+    sid = _make()
+    run_id = _start(
+        sid, dispatch=lambda **kw: DispatchResult(ok=False, unknown=True, error="timeout")
+    ).run_id
+
+    assert engine.stop_run(run_id, USER)["stop_pending"] is True
+
+    said = [e for e in store.list_events(sid) if "press Resolve" in e["message"]]
+    assert [(e["kind"], e["severity"]) for e in said] == [("run_stop_failed", "critical")]
