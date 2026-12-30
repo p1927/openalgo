@@ -103,8 +103,11 @@ def master_contract_download():
 
     try:
         init_db()
-        replay_date, window_end = listing_window()
-        rows = build_symtoken_rows(data_root=data_root, replay_date=replay_date, window_end=window_end)
+        replay_date, window_end, live = listing_window()
+        live_failed: list[str] | None = [] if live else None
+        rows = build_symtoken_rows(
+            data_root=data_root, replay_date=replay_date, window_end=window_end, live_failed=live_failed
+        )
         if not rows:
             msg = f"No symtoken rows for replay_date={replay_date}"
             update_status(broker, "error", msg)
@@ -117,7 +120,7 @@ def master_contract_download():
 
         fingerprint = mc_cache_fingerprint(
             replay_date=replay_date, underlyings=load_mc_underlyings(), data_root=data_root,
-            window_end=window_end,
+            window_end=window_end, live=live and not live_failed,  # a partial live build is rebuilt next check
         )
         duration = int(time.time() - started)
         exchange_stats = {

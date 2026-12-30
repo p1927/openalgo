@@ -142,7 +142,7 @@ def _broker_error_message(response_data):
 
 
 def _pick_float(data, *keys):
-    """Return the first parseable numeric value under the given keys."""
+    """Return the first parseable numeric value under the given keys, or None: unknown is not 0."""
     for key in keys:
         value = data.get(key)
         if value is None or value == "":
@@ -151,7 +151,7 @@ def _pick_float(data, *keys):
             return float(value)
         except (TypeError, ValueError):
             continue
-    return 0.0
+    return None
 
 
 def parse_basket_margin_response(response_data):
@@ -289,14 +289,11 @@ def calculate_margin_api(positions, auth, api_key=None):
         else:
             skipped_count += 1
 
-    if not transformed_positions:
+    if skipped_count or not transformed_positions:
         return BrokerResponse(400), {
             "status": "error",
             "message": "No valid positions to calculate margin. Check if symbols are valid.",
         }
-
-    if skipped_count > 0:
-        logger.warning(f"Skipped positions (invalid/missing symbols): {skipped_count}")
 
     if len(transformed_positions) == 1:
         logger.info("Dhan margin route: single-order calculator")

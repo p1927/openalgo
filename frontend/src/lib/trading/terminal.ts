@@ -1152,6 +1152,16 @@ function nextPaint(): Promise<void> {
   })
 }
 
+/** The fill toast. A price nobody stated arrives as 0 (a MARKET order's own price too): none is shown. */
+export function filledNotice(
+  side: string,
+  qty: number,
+  price: number,
+  fmt: (p: number) => string
+): string {
+  return `filled: ${side} ${qty}${price > 0 ? ` @ ${fmt(price)}` : ''}`
+}
+
 export class TradingTerminal {
   private alerts: AlertController | null = null
   private alertUi: AlertUi | null = null
@@ -8388,7 +8398,7 @@ export class TradingTerminal {
         this.toast(`rejected: ${e.rejectionReason || 'see order book'}`, 'err')
       if (e.status === 'complete')
         this.toast(
-          `filled: ${e.action} ${e.quantity} @ ${this.fmt(e.averagePrice || e.price)}`,
+          filledNotice(e.action, e.quantity, e.averagePrice || e.price, (p) => this.fmt(p)),
           'ok'
         )
       if (!working) this.pollBook() // fills/cancels move the position book too

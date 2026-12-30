@@ -115,7 +115,7 @@ def parse_margin_response(response_data):
         data = response_data.get("data", {})
 
         # Extract top-level margin values
-        required_margin = data.get("required_margin", 0)
+        required_margin = data.get("required_margin")
         final_margin = data.get("final_margin", 0)
 
         # Calculate margin benefit (difference between required and final margin)

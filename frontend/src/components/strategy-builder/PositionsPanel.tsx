@@ -41,6 +41,8 @@ export interface PositionsPanelProps {
   estPremium: number
   /** Broker-computed margin requirement. undefined while loading / unavailable. */
   marginRequired?: number | null
+  /** The figure is the paper simulator's rule of thumb, not a broker margin. */
+  marginIsEstimate?: boolean
   isMarginLoading?: boolean
   /**
    * Whether the broker supports the /margin endpoint. `false` hides the row
@@ -103,6 +105,7 @@ export function PositionsPanel({
   netCredit,
   estPremium,
   marginRequired,
+  marginIsEstimate,
   isMarginLoading,
   marginSupported,
   planCharges,
@@ -202,7 +205,7 @@ export function PositionsPanel({
   ] as const
   if (marginSupported === true) {
     metricItems.push({
-      label: 'Margin Req.',
+      label: marginIsEstimate ? 'Margin (paper estimate)' : 'Margin Req.',
       value: isMarginLoading
         ? 'Calculating…'
         : marginRequired !== null && marginRequired !== undefined

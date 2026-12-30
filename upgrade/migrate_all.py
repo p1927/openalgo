@@ -125,6 +125,7 @@ MIGRATIONS = [
     ("migrate_replay_run_id.py", "Sandbox Replay Ownership Columns"),
     ("migrate_sandbox_average_price.py", "Sandbox Average Price Precision"),
     ("migrate_broker_timestamp.py", "Sandbox DAY Order Session Column"),
+    ("migrate_split_adjusted_through.py", "Sandbox Holdings Split/Bonus Watermark"),
     ("migrate_chart_sync.py", "Chart Sync (web chart setup for devices)"),
 ]
 
@@ -155,6 +156,8 @@ REQUIRED_MIGRATIONS = frozenset(
         "migrate_replay_run_id.py",
         # Without its column every sandbox order is refused.
         "migrate_broker_timestamp.py",
+        # Without its column every sandbox holdings read is refused.
+        "migrate_split_adjusted_through.py",
         # Not migrate_chart_sync.py: the app creates its tables at startup, and
         # a feature traders without a device never use must not stop an
         # upgrade or a Docker start when its script fails.

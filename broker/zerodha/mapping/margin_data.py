@@ -186,7 +186,7 @@ def parse_margin_response(response_data):
             # final.total is what Kite web UI displays and is materially lower
             # — e.g. a Bull Put Spread's initial.total of ~Rs.2.26L collapses
             # to a fraction once the spread's capped max-loss is recognized.
-            total_margin_required = final.get("total", 0)
+            total_margin_required = final.get("total")  # None = not given, never 0
             span_margin = final.get("span", 0)
             exposure_margin = final.get("exposure", 0)
             option_premium = final.get("option_premium", 0)
@@ -275,6 +275,8 @@ def parse_margin_response(response_data):
                 span_margin += order.get("span", 0)
                 exposure_margin += order.get("exposure", 0)
                 total_margin_required += order.get("total", 0)
+            if not data or any(order.get("total") is None for order in data):
+                total_margin_required = None
 
             # No margin benefit for simple orders (no spread optimization)
             margin_benefit = 0

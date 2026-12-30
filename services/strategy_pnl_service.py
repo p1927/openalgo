@@ -97,9 +97,9 @@ def pnl_from_book(
         ltp = ltp_by_key.get(key)
         unrealized = 0.0
         if abs(qty) > 1e-9:
-            if ltp is None:
-                # Open per the book but absent from the position book, so it
-                # cannot be marked to market. Surfaced rather than silently
+            if ltp is None or not avg:  # Fork (Trade): an average of 0 is unknown
+                # Open per the book but absent from the position book, or of
+                # unknown cost, so it cannot be marked to market. Surfaced rather than silently
                 # counted as zero.
                 entry["unpriced_legs"] += 1
             else:

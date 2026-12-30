@@ -47,7 +47,7 @@ def simulate():
         interval = data.get("interval", "1m").strip()
         days = int(data.get("days", 1))
         adjustment_points = int(data.get("adjustment_points", 50))
-        lot_size = int(data.get("lot_size", 65))
+        lot_size = int(data["lot_size"]) if data.get("lot_size") else None
         lots = int(data.get("lots", 1))
 
         if not underlying or not exchange or not expiry_date:
