@@ -587,16 +587,11 @@ class BrokerData:
 
         except Exception as e:
             logger.error(f"Error in get_quotes: {str(e)}", exc_info=True)
-            return {
-                "ask": 0.0,
-                "bid": 0.0,
-                "high": 0.0,
-                "low": 0.0,
-                "ltp": 0.0,
-                "open": 0.0,
-                "prev_close": 0.0,
-                "volume": 0,
-            }
+            # Fork (Trade D763): a feed that could not be read is not a price of 0.
+            raise ConnectionError(
+                f"Error fetching quotes: {e}. If your Tradejini session has expired, "
+                "log in to it again in OpenAlgo."
+            ) from e
         finally:
             # Always close WebSocket after quotes request to prevent FD leaks
             try:
