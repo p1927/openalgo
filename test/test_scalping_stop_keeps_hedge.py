@@ -1,11 +1,11 @@
 """Trade D751: a Scalping stop on a long option does not sell it while it covers a held short."""
 
 import pytest
-from scalping_desk import LEG, fall_on
+from scalping_desk import EXPIRY, LEG, fall_on
 
 pytest_plugins = ["scalping_desk"]
 
-SHORT = {**LEG, "symbol": "NIFTY30DEC2625900CE", "quantity": "-75"}
+SHORT = {**LEG, "symbol": f"NIFTY{EXPIRY}25900CE", "quantity": "-75"}
 
 
 def _with_short(desk, exchange, held: dict) -> None:
