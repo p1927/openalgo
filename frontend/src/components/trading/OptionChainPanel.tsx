@@ -48,7 +48,7 @@ import {
 import { STALE_TITLE } from '@/components/ui/stale-mark'
 import { useMarketStatus } from '@/hooks/useMarketStatus'
 import { useOptionChainLive } from '@/hooks/useOptionChainLive'
-import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
+import { useReadTime, useReplayDayChanges, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
 import { MICRO, RULE_LINE as RULE } from '@/lib/classes'
 import { sideOi } from '@/lib/openInterestLots'
 import { putCallRatio } from '@/lib/putCallRatio'
@@ -369,6 +369,9 @@ export function OptionChainPanel({ apiKey, onPick, activeSymbol }: Props) {
       pauseWhenHidden: true,
     }
   )
+
+  const { clock: simClock } = useSimulatorStatus({ enabled: Boolean(chain?.simulated) })
+  const readTime = useReadTime(lastUpdate, chain?.simulated ? simClock?.sim_now : undefined)
 
   // A replayed chain (`simulated`) moves while the real market is closed
   const marketOpen = Boolean(chain?.simulated) || isMarketOpen(prefs.exchange)
@@ -822,16 +825,12 @@ export function OptionChainPanel({ apiKey, onPick, activeSymbol }: Props) {
           the numbers above have stopped moving. */}
       {rows.length > 0 &&
         (chainError && lastUpdate ? (
-          <p className={cn(CAPTION, RULE, 'text-warning')}>
-            Not updating. Last loaded {lastUpdate.toLocaleTimeString()}
-          </p>
+          <p className={cn(CAPTION, RULE, 'text-warning')}>Not updating. Last loaded {readTime}</p>
         ) : marketOpen && !isStreaming && lastUpdate ? (
           // Streaming is the point of this panel. If the socket is not up the
           // numbers are still refreshed by the structural poll, just far more
           // slowly, and saying so beats letting them read as live.
-          <p className={cn(CAPTION, RULE, 'text-warning')}>
-            Not streaming. Last update {lastUpdate.toLocaleTimeString()}
-          </p>
+          <p className={cn(CAPTION, RULE, 'text-warning')}>Not streaming. Last update {readTime}</p>
         ) : !marketOpen ? (
           // The panel already backs the poll off to a minute when the market is
           // shut; saying so is what stops a static chain reading as a stalled

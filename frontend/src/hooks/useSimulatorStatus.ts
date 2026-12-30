@@ -130,3 +130,17 @@ export function formatSimNow(simNow: string | undefined): string {
   const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(\.\d+)?\+05:30$/.exec(simNow ?? '')
   return m ? `${m[1]} ${m[2]} IST` : (simNow ?? '—')
 }
+
+/** When a read landed, on the market's clock: "SIM 09:15:00" under a replay (`simNow` set), else
+ * this machine's time. Held from the moment of the read, so it stops when the reads do.
+ * ponytail: the clock is the last status poll, so it can trail by one poll times the replay speed. */
+export function useReadTime(at: Date | null, simNow: string | undefined): string {
+  const read = at?.getTime()
+  const [stamp, setStamp] = useState({ read, simNow })
+  // The first clock can arrive after the first read.
+  if (stamp.read !== read || (!stamp.simNow && simNow)) setStamp({ read, simNow })
+  if (!at) return '-'
+  if (!simNow) return at.toLocaleTimeString()
+  const held = stamp.simNow ?? simNow
+  return `SIM ${/T(\d{2}:\d{2}:\d{2})/.exec(held)?.[1] ?? held}`
+}

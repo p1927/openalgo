@@ -48,7 +48,12 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/co
 import { Table, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useOptionChainLive } from '@/hooks/useOptionChainLive'
 import { useOptionChainPreferences } from '@/hooks/useOptionChainPreferences'
-import { formatSimNow, useReplayDayChanges, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
+import {
+  formatSimNow,
+  useReadTime,
+  useReplayDayChanges,
+  useSimulatorStatus,
+} from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { sideOi } from '@/lib/openInterestLots'
 import { putCallRatio } from '@/lib/putCallRatio'
@@ -217,6 +222,10 @@ export default function OptionChain() {
     convertExpiryForAPI(selectedExpiry),
     strikeCount,
     { enabled: !!selectedExpiry, oiRefreshInterval: chainPollInterval, pauseWhenHidden: true }
+  )
+  const readTime = useReadTime(
+    lastUpdate,
+    simStatus?.mode === 'replay' ? simClock?.sim_now : undefined
   )
 
   // Fetch underlyings when exchange changes. Keyed on this exchange's own
@@ -835,9 +844,7 @@ export default function OptionChain() {
                   Bar: {barDataSource === 'oi' ? 'OI' : 'Volume'} ({barStyle})
                 </div>
               </div>
-              <div className="text-text-3 font-mono max-md:w-full">
-                Last Update: {lastUpdate ? lastUpdate.toLocaleTimeString() : '-'}
-              </div>
+              <div className="text-text-3 font-mono max-md:w-full">Last Update: {readTime}</div>
             </div>
           )}
 
