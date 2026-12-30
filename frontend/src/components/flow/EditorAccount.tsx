@@ -16,6 +16,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
+import { useModeName } from '@/stores/themeStore'
 import { RULE } from './EditorFrame'
 
 // Tablet hit areas reach 36 for touch; the 1280 band keeps 28.
@@ -55,6 +56,7 @@ export function EditorAccount({
   onLogout,
   className,
 }: EditorAccountProps) {
+  const modeName = useModeName()
   return (
     <div className={cn('flex shrink-0 items-center gap-1', className)}>
       <span
@@ -70,10 +72,8 @@ export function EditorAccount({
       {/* Mode Badge */}
       <span className={cn(MODE_PLATE, 'h-5 px-1.5')}>
         {/* The app's toolbar plate: the long words only from 1800, where the band has room. */}
-        <span className="hidden min-[1800px]:inline">
-          {appMode === 'live' ? 'Live Mode' : 'Analyze Mode'}
-        </span>
-        <span className="min-[1800px]:hidden">{appMode === 'live' ? 'Live' : 'Analyze'}</span>
+        <span className="hidden min-[1800px]:inline">{modeName} Mode</span>
+        <span className="min-[1800px]:hidden">{modeName}</span>
       </span>
 
       {/* Mode Toggle */}

@@ -60,6 +60,8 @@ interface ThemeStore {
    */
   railExpanded: boolean | null
   isTogglingMode: boolean
+  /** The last read of the mode failed, so `appMode` is only what was last seen. */
+  modeUnread: boolean
 
   setMode: (mode: ThemeMode) => void
   setColor: (color: ThemeColor) => void
@@ -80,6 +82,7 @@ export const useThemeStore = create<ThemeStore>()(
       nav: 'rail',
       railExpanded: null,
       isTogglingMode: false,
+      modeUnread: false,
 
       setMode: (mode) => {
         // Only allow theme change in live mode
@@ -111,7 +114,7 @@ export const useThemeStore = create<ThemeStore>()(
 
       setAppMode: (appMode) => {
         const previousMode = get().appMode
-        set({ appMode })
+        set({ appMode, modeUnread: false })
         if (typeof document !== 'undefined') {
           // Remove all mode classes first
           document.documentElement.classList.remove('analyzer', 'sandbox', 'dark')
@@ -220,14 +223,18 @@ export const useThemeStore = create<ThemeStore>()(
               if (currentMode !== backendMode) {
                 get().setAppMode(backendMode)
               }
+              set({ modeUnread: false })
               return true
             }
             // If backend returns error status but response.ok, keep current appMode
           }
           // If request fails (401, etc.) - user is logged out, keep current appMode
           // This preserves the theme across logout for visual continuity
+          // A signed-out reader has no mode to be wrong about; any other failure leaves it unknown.
+          if (response.status !== 401) set({ modeUnread: true })
         } catch (_error) {
           // On error, keep current appMode - preserves theme across logout
+          set({ modeUnread: true })
         }
         return false
       },
@@ -261,6 +268,12 @@ export const useThemeStore = create<ThemeStore>()(
     }
   )
 )
+
+/** The mode as a badge names it: a mode that could not be read is never shown as Analyze. */
+export const useModeName = (): 'Live' | 'Analyze' | 'Unknown' =>
+  useThemeStore((state) =>
+    state.modeUnread ? 'Unknown' : state.appMode === 'live' ? 'Live' : 'Analyze'
+  )
 
 // The mode can change from the API or another tab: re-read it when this tab regains focus.
 if (typeof window !== 'undefined') {

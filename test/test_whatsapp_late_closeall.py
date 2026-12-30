@@ -37,3 +37,28 @@ def test_a_closeall_with_no_send_time_is_refused() -> None:
 
     assert closed == []
     assert "did not say when" in replies[0]
+
+
+@pytest.fixture(autouse=True)
+def _no_switch(monkeypatch):
+    monkeypatch.setattr(bot, "_mode_set_at", 0.0)
+
+
+def test_a_closeall_sent_before_the_mode_was_switched_is_refused(monkeypatch) -> None:
+    from database import settings_db
+
+    sent_at = int(time.time() - 60)
+    assert bot._note_mode_set in settings_db._mode_listeners
+    bot._note_mode_set()
+
+    closed, replies = _run(sent_at)
+
+    assert closed == []
+    assert "switched" in replies[0]
+
+
+def test_a_closeall_sent_after_the_switch_runs(monkeypatch) -> None:
+    monkeypatch.setattr(bot, "log_command", lambda *args: None)
+    monkeypatch.setattr(bot, "_mode_set_at", time.time() - 120)
+
+    assert _run(int(time.time() - 60)) == ([True], [])

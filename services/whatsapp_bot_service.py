@@ -95,6 +95,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from database.settings_db import on_analyze_mode_set
 from database.whatsapp_db import (
     clear_rejected_session,
     clear_session_blob,
@@ -235,12 +236,30 @@ def _export_live_session(wa) -> bytes:
 #: delivered when it reconnects, possibly hours later and against different positions.
 _CLOSEALL_MAX_AGE_SECONDS = 300
 
+#: When the Sandbox/Live mode was last written here. A /closeall sent before that was meant for
+#: the other mode (Trade). ponytail: in memory, so a switch followed by a restart is forgotten.
+_mode_set_at = 0.0
+
+
+def _note_mode_set() -> None:
+    global _mode_set_at
+    _mode_set_at = time.time()
+
+
+on_analyze_mode_set(_note_mode_set)
+
 
 def _late_refusal(sent_at: int | None) -> str | None:
     """Why a /closeall sent at ``sent_at`` (epoch seconds or milliseconds) must not run now."""
     if not sent_at:
         return "/closeall was not run: WhatsApp did not say when you sent it. Close positions in OpenAlgo."
-    age = time.time() - (sent_at / 1000 if sent_at > 1e11 else sent_at)
+    sent = sent_at / 1000 if sent_at > 1e11 else sent_at
+    if sent < _mode_set_at:
+        return (
+            "/closeall was not run: the Analyze/Live mode was switched after you sent it. "
+            "Check your positions and send it again."
+        )
+    age = time.time() - sent
     if age <= _CLOSEALL_MAX_AGE_SECONDS:
         return None
     return (

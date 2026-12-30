@@ -30,7 +30,7 @@ import { ChromeIcon } from '@/lib/trading/glyphs'
 import { currencySign } from '@/lib/trading/quoteCurrency'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
-import { useThemeStore } from '@/stores/themeStore'
+import { useModeName } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
 import { CloseButton } from './dialogs/DialogParts'
 import { MarketDepthPanel } from './MarketDepthPanel'
@@ -338,8 +338,8 @@ export function PlaceOrderDialog({
   onSuccess,
   onError,
 }: PlaceOrderDialogProps) {
+  const modeName = useModeName()
   const { apiKey } = useAuthStore()
-  const appMode = useThemeStore((s) => s.appMode)
   const fieldId = useId()
 
   // Form state
@@ -810,9 +810,7 @@ export function PlaceOrderDialog({
               {symbol}
             </span>
           </DialogTitle>
-          <span className={cn(MODE_PLATE, 'h-5 px-1.5')}>
-            {appMode === 'live' ? 'Live' : 'Analyze'}
-          </span>
+          <span className={cn(MODE_PLATE, 'h-5 px-1.5')}>{modeName}</span>
           <DialogClose asChild>
             <CloseButton />
           </DialogClose>
