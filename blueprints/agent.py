@@ -5764,12 +5764,7 @@ def _steer_group(
 
 def _stop_for_restart(turn: live_turns.LiveTurn) -> None:
     """Stop the running turn and the work it started; the queue then sends the held messages."""
-    run_id = turn.run_id
-    if run_id:
-        live_turns.mark_stopping(run_id)
-        _cancel_run_by_id(run_id)
-    else:
-        turn.abandon()
+    turn.stop_run(_cancel_run_by_id)
 
 
 @agent_bp.route(

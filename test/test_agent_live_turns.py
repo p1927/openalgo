@@ -257,6 +257,27 @@ def test_stop_cancels_a_running_turn():
     page.close()
 
 
+def test_a_stop_before_the_start_frame_is_read_still_ends_in_done(monkeypatch):
+    from blueprints import agent as agent_routes
+
+    cancelled = {"type": "done", "reason": "cancelled"}
+    script = Script(START, cancelled)
+    stopped: list = []
+    monkeypatch.setattr(agent_routes, "_cancel_run_by_id", stopped.append)
+    page = start(script)
+
+    agent_routes._stop_for_restart(followed())
+
+    assert stopped == []
+    assert not live_turns.busy(7, USER)
+    script.say()
+    assert read(page, 1) == [START]
+    assert wait_for(lambda: stopped == ["run-1"])
+    script.say()
+    assert read(page, 1) == [cancelled]
+    page.close()
+
+
 def test_only_the_owner_follows_and_a_finished_turn_is_kept_for_a_moment(monkeypatch):
     script = Script(START, DONE)
     start(script).close()

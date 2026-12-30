@@ -363,11 +363,7 @@ def ended(chat: int) -> bool:
 
 
 def run_known(chat: int, user: str = USER) -> bool:
-    """Whether the server has read the running turn's ``start`` frame.
-
-    The tool can start before the drive has read it on a loaded machine, and a
-    Stop sent then abandons the turn: no ``done: cancelled`` reaches the page.
-    """
+    """Whether the server has read the running turn's ``start`` frame, so it names the run."""
     turn = live_turns.running(chat, user)
     return turn is not None and turn.run_id is not None
 

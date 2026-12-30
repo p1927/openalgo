@@ -134,6 +134,7 @@ class LiveTurn:
     _stopping: bool = field(default=False, init=False)
     _abandoned: bool = field(default=False, init=False)
     _ended_told: bool = field(default=False, init=False)
+    _stop_at_start: Callable[[str], object] | None = field(default=None, init=False)
     _lock: Any = field(default_factory=real_threading.Lock, init=False)
     _stored: Any = field(default_factory=real_threading.Event, init=False)
 
@@ -200,6 +201,9 @@ class LiveTurn:
         with self._lock:
             waited = bool(self._waiting)
             self._note(frame)
+            stop_run = self._stop_at_start if self.run_id is not None else None
+            if stop_run is not None:
+                self._stop_at_start = None
             waits_changed = bool(self._waiting) != waited
             if not self._overflowed:
                 if self._size + len(chunk) > MAX_TAPE_BYTES:
@@ -211,6 +215,11 @@ class LiveTurn:
             abandon = self._needs_follower_now()
         if waits_changed and self.background:
             events.routines_changed()
+        if stop_run is not None:
+            try:
+                stop_run(self.run_id)
+            except Exception:
+                logger.exception("Could not stop the turn in conversation %s", self.conversation_id)
         if abandon:
             self.abandon()
 
@@ -264,6 +273,22 @@ class LiveTurn:
     def mark_stopping(self) -> None:
         """Note that the run was asked to stop; the drive still records its end."""
         self._stopping = True
+
+    def stop_run(self, cancel_run: Callable[[str], object]) -> None:
+        """Stop the run by its id: now, or as soon as its ``start`` frame names it.
+
+        The drive goes on reading, so the run's own ``done`` reaches the followers.
+
+        Args:
+            cancel_run: Cancels a run by the id its ``start`` frame gave.
+        """
+        with self._lock:
+            self._stopping = True
+            run_id = self.run_id
+            if run_id is None:
+                self._stop_at_start = cancel_run
+        if run_id is not None:
+            cancel_run(run_id)
 
     def abandon(self) -> None:
         """Stop the run because nobody is left who could answer it, or it was deleted.
