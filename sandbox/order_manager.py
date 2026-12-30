@@ -705,8 +705,9 @@ class OrderManager:
             "Trading resumes at 09:00 AM IST."
         )
 
-    def _cnc_sell_rejection(self, symbol, exchange, product, quantity, exclude_orderid=None):
-        """Why a CNC SELL of `quantity` cannot be accepted (nothing / not enough to sell), else None."""
+    def _cnc_sell_rejection(self, symbol, exchange, product, quantity, exclude_orderid=None, resting=False):
+        """Why a CNC SELL of `quantity` cannot be accepted (nothing / not enough to sell), else None.
+        ``resting``: a GTT, which can fire once today's shares are delivered."""
         from sandbox.corporate_actions import apply_corporate_actions
 
         unadjusted = apply_corporate_actions(self.user_id, symbol, exchange)
@@ -728,8 +729,8 @@ class OrderManager:
         # sold repeatedly: hold 70, sell 10 (position -10, holding still 70), and a
         # naive check would offer 70 more.
         position_qty = existing_position.quantity if existing_position else 0
-        # ponytail: after today's buy, a sale of holdings can leave a few of today's shares sellable
-        if trade_to_trade(get_symbol_info(symbol, exchange), exchange):
+        # ponytail: today's buy is netted against today's sale of holdings, so those shares stay sellable
+        if not resting and trade_to_trade(get_symbol_info(symbol, exchange), exchange):
             position_qty = min(position_qty, 0)
         holdings_qty = (
             existing_holdings.quantity

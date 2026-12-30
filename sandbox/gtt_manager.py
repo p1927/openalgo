@@ -195,7 +195,7 @@ class GTTManager:
             and product == "CNC"
             and not is_option(symbol, exchange)
             and not is_future(symbol, exchange)
-            and orders._cnc_sell_rejection(symbol, exchange, product, quantity)
+            and orders._cnc_sell_rejection(symbol, exchange, product, quantity, resting=True)
         ):
             margin, error = self.fund_manager.calculate_margin_required(
                 symbol, exchange, product, quantity, price, action

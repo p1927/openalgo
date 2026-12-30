@@ -129,3 +129,14 @@ def test_a_gtt_cannot_be_modified_to_a_part_lot():
         response["trigger_id"], _gtt(OPTION, "NFO", "NRML", 80), last_price=100
     )
     assert not ok and "lot size" in response["message"], response
+
+
+def test_a_protective_gtt_on_shares_bought_today_reserves_nothing():
+    # It fires on a later day, when the shares are delivered: a protective exit is never refused (D677)
+    assert _order(T2T, "BUY", "CNC")[0]
+    funds = SandboxFunds.query.filter_by(user_id=USER).one()
+    funds.available_balance = 0
+    db_session.commit()
+    stop = {**_gtt(T2T, "NSE", "CNC", 10), "action": "SELL"}
+    ok, response, _ = GTTManager(USER).place_gtt(stop, last_price=100)
+    assert ok, response
