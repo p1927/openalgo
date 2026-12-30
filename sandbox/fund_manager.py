@@ -231,7 +231,7 @@ def apply_funds_change(
     return False, FUNDS_BUSY_MESSAGE
 
 
-def _released(values: dict, amount: Decimal, realized_pnl: Decimal, count_today: bool) -> dict:
+def _released(values: dict, amount: Decimal, realized_pnl: Decimal) -> dict:
     """New funds values after releasing ``amount`` of margin with ``realized_pnl``.
 
     The additions run in the same order the attribute assignments always did,
@@ -240,17 +240,13 @@ def _released(values: dict, amount: Decimal, realized_pnl: Decimal, count_today:
     available = values["available_balance"] + amount
     available += realized_pnl
     realized = values["realized_pnl"] + realized_pnl
-    new_values = {
+    return {
         "used_margin": values["used_margin"] - amount,
         "available_balance": available,
         "realized_pnl": realized,
         "total_pnl": realized + values["unrealized_pnl"],
+        "today_realized_pnl": (values["today_realized_pnl"] or Decimal("0.00")) + realized_pnl,
     }
-    if count_today:
-        new_values["today_realized_pnl"] = (
-            values["today_realized_pnl"] or Decimal("0.00")
-        ) + realized_pnl
-    return new_values
 
 
 class FundManager:
@@ -672,9 +668,7 @@ class FundManager:
             logger.exception(f"Error blocking margin for user {self.user_id}: {e}")
             return False, f"Error blocking margin: {str(e)}"
 
-    def stage_release_margin(
-        self, amount, realized_pnl=0, description="", count_today=True, log=True
-    ):
+    def stage_release_margin(self, amount, realized_pnl=0, description="", log=True):
         """Release blocked margin and book P&L WITHOUT committing.
 
         The same arithmetic and the same refusals as :meth:`release_margin`,
@@ -687,7 +681,6 @@ class FundManager:
             amount: Margin to release; never negative.
             realized_pnl: P&L to book; a loss is negative.
             description: For the log line.
-            count_today: Also add the P&L to today's realized P&L.
             log: Log the release here; the committing wrapper logs after its
                 commit instead.
 
@@ -720,12 +713,12 @@ class FundManager:
                 logger.error(f"{refused} for user {self.user_id}. {description}")
                 if not realized_pnl:
                     return False, refused, None
-                return True, refused, _released(funds, Decimal("0"), realized_pnl, count_today)
+                return True, refused, _released(funds, Decimal("0"), realized_pnl)
 
             return (
                 True,
                 f"Margin released: ₹{amount}, P&L: ₹{realized_pnl}",
-                _released(funds, amount, realized_pnl, count_today),
+                _released(funds, amount, realized_pnl),
             )
 
         ok, message = self._apply(compute)
@@ -901,7 +894,7 @@ class FundManager:
             logger.exception(f"Error crediting sale proceeds for user {self.user_id}: {e}")
             return False, f"Error crediting sale proceeds: {str(e)}"
 
-    def stage_charges(self, amount, description="", log=True, count_today=True):
+    def stage_charges(self, amount, description="", log=True):
         """Take a fill's brokerage and statutory charges out of the balance, WITHOUT committing.
 
         The execution engine stages this inside the transaction that claims the
@@ -924,7 +917,6 @@ class FundManager:
             amount: The charge; never negative.
             description: For the log line.
             log: Log the debit here.
-            count_today: False for a charge of an earlier session (MIS catch-up).
 
         Returns:
             ``(ok, message)``. Nothing is committed.
@@ -943,8 +935,7 @@ class FundManager:
                 {
                     "available_balance": funds["available_balance"] - amount,
                     "total_charges": (funds["total_charges"] or Decimal("0.00")) + amount,
-                    "today_charges": (funds["today_charges"] or Decimal("0.00"))
-                    + (amount if count_today else Decimal("0.00")),
+                    "today_charges": (funds["today_charges"] or Decimal("0.00")) + amount,
                 },
             )
 
