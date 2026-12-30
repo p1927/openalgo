@@ -68,6 +68,8 @@ _order_id_lock = threading.Lock()
 _last_order_day = None
 _last_order_seq = -1
 
+_DERIVATIVE_EXCHANGES = ["NFO", "BFO", "CDS", "BCD", "MCX", "NCDEX", "CRYPTO"]
+
 
 def margin_unchanged(held):
     """The order's margin is still the one read. Within a paisa: an older row may hold more places
@@ -91,6 +93,32 @@ def exchange_rule_refusal(symbol, exchange, *prices):
             if price and Decimal(str(round(float(price), 6))) % tick:
                 return f"Price {float(price):g} is not a multiple of the tick size {float(tick):g}"
     return None
+
+
+def segment_refusal(exchange: str, product: str) -> str | None:
+    """Cash equity is CNC or MIS; a derivative is NRML or MIS."""
+    if exchange in ["NSE", "BSE"] and product == "NRML":
+        return f"NRML product not allowed for {exchange} equity segment. Use CNC for delivery or MIS for intraday."
+    if exchange in _DERIVATIVE_EXCHANGES and product == "CNC":
+        return f"CNC product not allowed for {exchange} derivatives segment. Use NRML for carryforward or MIS for intraday."
+    return None
+
+
+def lot_refusal(info, exchange: str, quantity: int) -> str | None:
+    """A derivative is traded in whole lots."""
+    lot_size = (info.lotsize if info else None) or 1
+    if exchange in _DERIVATIVE_EXCHANGES and quantity % lot_size != 0:
+        return f"Quantity must be in multiples of lot size {lot_size}"
+    return None
+
+
+def trade_to_trade(info, exchange: str) -> bool:
+    """An NSE share in the BE / BZ series settles trade by trade: no intraday, no sale of shares bought
+    today. Known from brokers whose master keeps the series on the symbol or brsymbol."""
+    if exchange != "NSE" or not info:
+        return False
+    names = (getattr(info, "symbol", None), getattr(info, "brsymbol", None))
+    return any(str(name).upper().endswith(("-BE", "-BZ")) for name in names)
 
 
 def _order_position(manager, order_data, *args, **kwargs):
@@ -248,19 +276,19 @@ class OrderManager:
                     400,
                 )
 
-            # Validate lot size for F&O
-            if exchange in ["NFO", "BFO", "CDS", "BCD", "MCX", "NCDEX", "CRYPTO"]:
-                lot_size = symbol_obj.lotsize or 1
-                if quantity % lot_size != 0:
-                    return (
-                        False,
-                        {
-                            "status": "error",
-                            "message": f"Quantity must be in multiples of lot size {lot_size}",
-                            "mode": "analyze",
-                        },
-                        400,
-                    )
+            refusal = lot_refusal(symbol_obj, exchange, quantity)
+            if refusal:
+                return False, {"status": "error", "message": refusal, "mode": "analyze"}, 400
+
+            # MIS on a trade-to-trade share is refused; a sale of a held one still goes
+            if product == "MIS" and trade_to_trade(symbol_obj, exchange):
+                held = SandboxPositions.query.filter_by(
+                    user_id=self.user_id, symbol=symbol, exchange=exchange, product=product
+                ).first()
+                closing = (held.quantity if action == "SELL" else -held.quantity) if held else 0
+                if quantity > closing:
+                    message = f"{symbol} is a trade-to-trade share: intraday (MIS) is not allowed, use CNC"
+                    return False, {"status": "error", "message": message, "mode": "analyze"}, 400
 
             from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 
@@ -700,6 +728,9 @@ class OrderManager:
         # sold repeatedly: hold 70, sell 10 (position -10, holding still 70), and a
         # naive check would offer 70 more.
         position_qty = existing_position.quantity if existing_position else 0
+        # ponytail: after today's buy, a sale of holdings can leave a few of today's shares sellable
+        if trade_to_trade(get_symbol_info(symbol, exchange), exchange):
+            position_qty = min(position_qty, 0)
         holdings_qty = (
             existing_holdings.quantity
             if existing_holdings and existing_holdings.quantity > 0
@@ -812,28 +843,11 @@ class OrderManager:
                         {"status": "error", "message": "Quantity must be positive", "mode": "analyze"},
                         400,
                     )
-                # Validate lot size (from cache)
-                symbol_obj = get_symbol_info(order.symbol, order.exchange)
-                if symbol_obj and order.exchange in [
-                    "NFO",
-                    "BFO",
-                    "CDS",
-                    "BCD",
-                    "MCX",
-                    "NCDEX",
-                    "CRYPTO",
-                ]:
-                    lot_size = symbol_obj.lotsize or 1
-                    if new_quantity % lot_size != 0:
-                        return (
-                            False,
-                            {
-                                "status": "error",
-                                "message": f"Quantity must be in multiples of lot size {lot_size}",
-                                "mode": "analyze",
-                            },
-                            400,
-                        )
+                refusal = lot_refusal(
+                    get_symbol_info(order.symbol, order.exchange), order.exchange, new_quantity
+                )
+                if refusal:
+                    return False, {"status": "error", "message": refusal, "mode": "analyze"}, 400
                 if filled and new_quantity <= filled:
                     message = (
                         f"{filled} of this order has already filled. Enter a quantity above that, "
@@ -1449,21 +1463,9 @@ class OrderManager:
         exchange = order_data["exchange"].upper()
         product = order_data["product"].upper()
 
-        # Equity exchanges (NSE/BSE cash segment): Only CNC and MIS allowed
-        if exchange in ["NSE", "BSE"]:
-            if product == "NRML":
-                return (
-                    False,
-                    f"NRML product not allowed for {exchange} equity segment. Use CNC for delivery or MIS for intraday.",
-                )
-
-        # Derivatives exchanges (F&O, Commodity, Currency): Only NRML and MIS allowed
-        if exchange in ["NFO", "BFO", "MCX", "CDS", "BCD", "NCDEX", "CRYPTO"]:
-            if product == "CNC":
-                return (
-                    False,
-                    f"CNC product not allowed for {exchange} derivatives segment. Use NRML for carryforward or MIS for intraday.",
-                )
+        refusal = segment_refusal(exchange, product)
+        if refusal:
+            return False, refusal
 
         # Validate quantity
         try:

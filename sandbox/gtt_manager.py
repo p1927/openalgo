@@ -31,6 +31,7 @@ from decimal import Decimal
 
 from sqlalchemy import select, update
 
+from database.token_db import get_symbol_info
 from database.sandbox_db import (
     IST,
     SandboxGTT,
@@ -83,11 +84,16 @@ def _claim_timeout_seconds() -> int:
         return DEFAULT_CLAIM_TIMEOUT_SEC
 
 
-def _leg_refusal(symbol, exchange, legs) -> str | None:
-    """A GTT the exchange's rules refuse (an index, a price off the tick), before anything is staged."""
-    from sandbox.order_manager import exchange_rule_refusal
+def _leg_refusal(symbol, exchange, product, legs) -> str | None:
+    """A GTT the exchange's rules refuse (an index, a price off the tick, a product or lot its child order
+    would be refused for), before anything is staged."""
+    from sandbox.order_manager import exchange_rule_refusal, lot_refusal, segment_refusal
 
-    return exchange_rule_refusal(symbol, exchange, *(leg[k] for leg in legs for k in ("trigger_price", "price")))
+    info = get_symbol_info(symbol, str(exchange).upper())
+    refusal = segment_refusal(str(exchange).upper(), str(product).upper())
+    for leg in legs:
+        refusal = refusal or lot_refusal(info, str(exchange).upper(), int(leg["quantity"]))
+    return refusal or exchange_rule_refusal(symbol, exchange, *(leg[k] for leg in legs for k in ("trigger_price", "price")))
 
 
 def _oco_margin_mode() -> str:
@@ -232,7 +238,7 @@ class GTTManager:
             symbol = gtt_data.get("symbol")
             exchange = gtt_data.get("exchange")
             product = gtt_data.get("product")
-            refusal = _leg_refusal(symbol, exchange, legs)
+            refusal = _leg_refusal(symbol, exchange, product, legs)
             if refusal:
                 return False, {"status": "error", "mode": "analyze", "message": refusal}, 400
             trigger_type = "two-leg" if len(legs) == 2 else "single"
@@ -448,7 +454,7 @@ class GTTManager:
                     400,
                 )
 
-            refusal = _leg_refusal(gtt.symbol, gtt.exchange, legs)
+            refusal = _leg_refusal(gtt.symbol, gtt.exchange, gtt.legs[0].product, legs)
             if refusal:
                 return False, {"status": "error", "mode": "analyze", "message": refusal}, 400
 
