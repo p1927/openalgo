@@ -23,6 +23,7 @@ from sqlalchemy import or_
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from database.sandbox_db import SandboxHoldings, SandboxPositions, db_session
+from sandbox.corporate_actions import apply_corporate_actions
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.logging import get_logger
 
@@ -56,6 +57,7 @@ class HoldingsManager:
             from sandbox.replay_pass import end_previous_pass, of_this_pass
 
             run_id = end_previous_pass()
+            unadjusted = apply_corporate_actions(self.user_id)
 
             # Get all holdings, excluding zero-quantity holdings
             holdings = (
@@ -65,7 +67,14 @@ class HoldingsManager:
             )
 
             if update_mtm:  # a replay reprices only what it made
-                self._update_holdings_mtm([h for h in holdings if of_this_pass(h, run_id)])
+                # one whose split is unresolved keeps its last price: today's is in other share terms
+                self._update_holdings_mtm(
+                    [
+                        h
+                        for h in holdings
+                        if of_this_pass(h, run_id) and (h.symbol, h.exchange) not in unadjusted
+                    ]
+                )
 
             holdings_list = []
             total_pnl = Decimal("0.00")
@@ -97,6 +106,11 @@ class HoldingsManager:
                         "current_value": float(current_value),
                         "settlement_date": holding.settlement_date.strftime("%Y-%m-%d"),
                         **({"stale": True} if getattr(holding, "price_stale", False) else {}),
+                        **(
+                            {"corporate_action": unadjusted[(holding.symbol, holding.exchange)]}
+                            if (holding.symbol, holding.exchange) in unadjusted
+                            else {}
+                        ),
                     }
                 )
 
@@ -152,171 +166,184 @@ class HoldingsManager:
         funds and the deleted positions commit together.
         """
         with _t1_settlement_lock:
-            return self._process_t1_settlement(cutoff)
+            from sandbox.position_manager import claim_position_for_settlement
 
-    def _process_t1_settlement(self, cutoff=None):
-        from sandbox.position_manager import claim_position_for_settlement
+            try:
+                from sandbox.replay_pass import FALLBACK
 
-        try:
-            from sandbox.replay_pass import FALLBACK
+                ist = pytz.timezone("Asia/Kolkata")
+                today = datetime.now(ist).date()
+                settlement_cutoff = cutoff or datetime.combine(today, datetime.min.time())
 
-            ist = pytz.timezone("Asia/Kolkata")
-            today = datetime.now(ist).date()
-            settlement_cutoff = cutoff or datetime.combine(today, datetime.min.time())
-
-            # Get all CNC positions from yesterday or earlier
-            cnc_positions = (
-                SandboxPositions.query.filter_by(user_id=self.user_id, product="CNC")
-                .filter(SandboxPositions.created_at < settlement_cutoff)
-                # An explicit replay's open position never becomes a holding
-                .filter(
-                    or_(
-                        SandboxPositions.replay_run_id.is_(None),
-                        SandboxPositions.replay_run_id == FALLBACK,
-                        SandboxPositions.quantity == 0,
+                # Get all CNC positions from yesterday or earlier
+                cnc_positions = (
+                    SandboxPositions.query.filter_by(user_id=self.user_id, product="CNC")
+                    .filter(SandboxPositions.created_at < settlement_cutoff)
+                    # An explicit replay's open position never becomes a holding
+                    .filter(
+                        or_(
+                            SandboxPositions.replay_run_id.is_(None),
+                            SandboxPositions.replay_run_id == FALLBACK,
+                            SandboxPositions.quantity == 0,
+                        )
                     )
+                    .all()
                 )
-                .all()
-            )
 
-            if not cnc_positions:
-                logger.debug(f"No CNC positions to settle for user {self.user_id}")
-                return True, "No positions to settle"
+                if not cnc_positions:
+                    logger.debug(f"No CNC positions to settle for user {self.user_id}")
+                    return True, "No positions to settle"
 
-            settled_count = 0
+                # Holdings take every split/bonus up to each waiting position's buy date first, so
+                # both sides of a merge count shares the same way. Commits before anything is staged.
+                unadjusted = apply_corporate_actions(self.user_id)
+                settled_count = 0
 
-            for position in cnc_positions:
-                # Claim the row before folding it in. A run that loses the
-                # claim (another run settled it, or a fill changed it since
-                # the query) leaves it alone; the claim also re-reads it.
-                if not claim_position_for_settlement(position, position.quantity):
-                    logger.info(
-                        f"T+1: {position.symbol} was settled or changed elsewhere; skipping"
-                    )
-                    continue
+                for position in cnc_positions:
+                    if position.quantity and (position.symbol, position.exchange) in unadjusted:
+                        logger.warning(f"T+1: {unadjusted[(position.symbol, position.exchange)]}")
+                        continue
 
-                # Skip positions with zero quantity (already squared off)
-                if position.quantity == 0:
-                    db_session.delete(position)
-                    logger.debug(
-                        f"Deleted zero-quantity position: {position.symbol} {position.exchange}"
-                    )
-                    continue
-
-                # Initialize fund manager for margin operations
-                from sandbox.fund_manager import FundManager
-
-                fund_manager = FundManager(self.user_id)
-                reserved = Decimal(str(position.margin_blocked or 0))
-                cost = (abs(position.quantity) * position.average_price).quantize(Decimal("0.01"))
-
-                # Check if holding already exists
-                holding = SandboxHoldings.query.filter_by(
-                    user_id=self.user_id, symbol=position.symbol, exchange=position.exchange
-                ).first()
-
-                if holding:
-                    # Update existing holding
-
-                    if position.quantity > 0:
-                        # Adding to holding (BUY)
-                        # Calculate new average price
-                        total_value = (abs(holding.quantity) * holding.average_price) + (
-                            abs(position.quantity) * position.average_price
+                    # Claim the row before folding it in. A run that loses the
+                    # claim (another run settled it, or a fill changed it since
+                    # the query) leaves it alone; the claim also re-reads it.
+                    if not claim_position_for_settlement(position, position.quantity):
+                        logger.info(
+                            f"T+1: {position.symbol} was settled or changed elsewhere; skipping"
                         )
-                        total_quantity = abs(holding.quantity) + abs(position.quantity)
+                        continue
 
-                        holding.quantity += position.quantity
-                        holding.average_price = (
-                            total_value / total_quantity
-                            if total_quantity > 0
-                            else holding.average_price
+                    # Skip positions with zero quantity (already squared off)
+                    if position.quantity == 0:
+                        db_session.delete(position)
+                        logger.debug(
+                            f"Deleted zero-quantity position: {position.symbol} {position.exchange}"
                         )
+                        continue
+
+                    # Initialize fund manager for margin operations
+                    from sandbox.fund_manager import FundManager
+
+                    fund_manager = FundManager(self.user_id)
+                    reserved = Decimal(str(position.margin_blocked or 0))
+                    cost = (abs(position.quantity) * position.average_price).quantize(
+                        Decimal("0.01")
+                    )
+
+                    # Check if holding already exists
+                    holding = SandboxHoldings.query.filter_by(
+                        user_id=self.user_id, symbol=position.symbol, exchange=position.exchange
+                    ).first()
+
+                    bought_on = position.created_at.date()
+
+                    if holding:
+                        # Update existing holding
+                        if position.replay_run_id is None or holding.split_adjusted_through:
+                            holding.split_adjusted_through = max(
+                                holding.split_adjusted_through or bought_on, bought_on
+                            )
+
+                        if position.quantity > 0:
+                            # Adding to holding (BUY)
+                            # Calculate new average price
+                            total_value = (abs(holding.quantity) * holding.average_price) + (
+                                abs(position.quantity) * position.average_price
+                            )
+                            total_quantity = abs(holding.quantity) + abs(position.quantity)
+
+                            holding.quantity += position.quantity
+                            holding.average_price = (
+                                total_value / total_quantity
+                                if total_quantity > 0
+                                else holding.average_price
+                            )
+
+                            self._pay_delivery(fund_manager, reserved, cost, position.symbol)
+                            logger.debug(
+                                f"Added to holding: {position.symbol}, Qty: {holding.quantity}"
+                            )
+
+                        else:
+                            # Reducing holding (SELL)
+                            sold = min(-position.quantity, holding.quantity)
+                            profit = (
+                                (position.average_price - holding.average_price) * sold
+                            ).quantize(Decimal("0.01"))
+                            holding.quantity += position.quantity
+                            self._book_sale(fund_manager, position, cost, profit)
+
+                        if position.replay_run_id is None:
+                            holding.replay_run_id = None  # anything live in it makes it live
+                        holding.ltp = position.ltp
+                        holding.updated_at = datetime.now(ist)
+
+                        # If holding quantity becomes 0 after update, delete the holding
+                        if holding.quantity == 0:
+                            db_session.delete(holding)
+                            logger.debug(f"Deleted zero-quantity holding: {position.symbol}")
+
+                    else:
+                        # Create new holding (BUY position becoming holding)
+                        holding = SandboxHoldings(
+                            user_id=self.user_id,
+                            symbol=position.symbol,
+                            exchange=position.exchange,
+                            quantity=position.quantity,
+                            average_price=position.average_price,
+                            ltp=position.ltp or position.average_price,
+                            pnl=Decimal("0.00"),
+                            pnl_percent=Decimal("0.00"),
+                            settlement_date=today,
+                            replay_run_id=position.replay_run_id,
+                            split_adjusted_through=bought_on,
+                            created_at=datetime.now(ist),
+                        )
+                        db_session.add(holding)
 
                         self._pay_delivery(fund_manager, reserved, cost, position.symbol)
                         logger.debug(
-                            f"Added to holding: {position.symbol}, Qty: {holding.quantity}"
+                            f"Created new holding: {position.symbol}, Qty: {position.quantity}"
                         )
 
-                    else:
-                        # Reducing holding (SELL)
-                        sold = min(-position.quantity, holding.quantity)
-                        profit = ((position.average_price - holding.average_price) * sold).quantize(
-                            Decimal("0.01")
+                    # Delete the position after settling
+                    db_session.delete(position)
+                    settled_count += 1
+
+                from sandbox.fund_manager import FundManager
+
+                FundManager(
+                    self.user_id
+                ).stage_unrealized_pnl()  # the settled rows' P&L left the positions
+                db_session.commit()
+
+                logger.debug(f"Settled {settled_count} CNC positions for user {self.user_id}")
+
+                # Notify UI so Positions and Holdings auto-refresh once T+1 lands.
+                # Direct DB mutation (no order placement), so nothing else publishes
+                # for this transition.
+                if settled_count:
+                    try:
+                        from events import SandboxT1SettlementEvent
+                        from utils.event_bus import bus
+
+                        bus.publish(
+                            SandboxT1SettlementEvent(
+                                mode="analyze",
+                                api_type="sandbox.t1_settlement",
+                                settled_users=1,
+                                settled_positions=settled_count,
+                            )
                         )
-                        holding.quantity += position.quantity
-                        self._book_sale(fund_manager, position, cost, profit)
+                    except Exception as pub_err:
+                        logger.debug(f"Failed to publish SandboxT1SettlementEvent: {pub_err}")
 
-                    if position.replay_run_id is None:
-                        holding.replay_run_id = None  # anything live in it makes it live
-                    holding.ltp = position.ltp
-                    holding.updated_at = datetime.now(ist)
+                return True, f"Settled {settled_count} positions"
 
-                    # If holding quantity becomes 0 after update, delete the holding
-                    if holding.quantity == 0:
-                        db_session.delete(holding)
-                        logger.debug(f"Deleted zero-quantity holding: {position.symbol}")
-
-                else:
-                    # Create new holding (BUY position becoming holding)
-                    holding = SandboxHoldings(
-                        user_id=self.user_id,
-                        symbol=position.symbol,
-                        exchange=position.exchange,
-                        quantity=position.quantity,
-                        average_price=position.average_price,
-                        ltp=position.ltp or position.average_price,
-                        pnl=Decimal("0.00"),
-                        pnl_percent=Decimal("0.00"),
-                        settlement_date=today,
-                        replay_run_id=position.replay_run_id,
-                        created_at=datetime.now(ist),
-                    )
-                    db_session.add(holding)
-
-                    self._pay_delivery(fund_manager, reserved, cost, position.symbol)
-                    logger.debug(
-                        f"Created new holding: {position.symbol}, Qty: {position.quantity}"
-                    )
-
-                # Delete the position after settling
-                db_session.delete(position)
-                settled_count += 1
-
-            from sandbox.fund_manager import FundManager
-
-            FundManager(
-                self.user_id
-            ).stage_unrealized_pnl()  # the settled rows' P&L left the positions
-            db_session.commit()
-
-            logger.debug(f"Settled {settled_count} CNC positions for user {self.user_id}")
-
-            # Notify UI so Positions and Holdings auto-refresh once T+1 lands.
-            # Direct DB mutation (no order placement), so nothing else publishes
-            # for this transition.
-            if settled_count:
-                try:
-                    from events import SandboxT1SettlementEvent
-                    from utils.event_bus import bus
-
-                    bus.publish(
-                        SandboxT1SettlementEvent(
-                            mode="analyze",
-                            api_type="sandbox.t1_settlement",
-                            settled_users=1,
-                            settled_positions=settled_count,
-                        )
-                    )
-                except Exception as pub_err:
-                    logger.debug(f"Failed to publish SandboxT1SettlementEvent: {pub_err}")
-
-            return True, f"Settled {settled_count} positions"
-
-        except Exception as e:
-            db_session.rollback()
-            logger.exception(f"Error processing T+1 settlement for user {self.user_id}: {e}")
-            return False, f"Settlement error: {str(e)}"
+            except Exception as e:
+                db_session.rollback()
+                logger.exception(f"Error processing T+1 settlement for user {self.user_id}: {e}")
+                return False, f"Settlement error: {str(e)}"
 
     @staticmethod
     def _pay_delivery(fund_manager, reserved, cost, symbol):

@@ -12,6 +12,7 @@ import {
   type InboxView,
   type StoppedChannel,
 } from '@/api/agent'
+import { failedRequest } from '@/lib/basketExecution'
 import { notifyIfHidden } from '@/lib/trading/alertNotify'
 
 const EMPTY: InboxView = { rows: [], count: 0 }
@@ -56,7 +57,9 @@ export function useInbox(): UseInboxResult {
     mutationFn: ({ item, answer }: { item: InboxItem; answer: InboxAnswer }) =>
       answerInboxItem(item.id, answer),
     onMutate: () => setError(null),
-    onError: (failure) => setError(agentErrorMessage(failure, 'Could not send the answer')),
+    // An answer can approve an order: with no clear reply it may have gone through.
+    onError: (failure) =>
+      setError(failedRequest(failure, agentErrorMessage(failure, 'Could not send the answer'))),
     onSettled: refresh,
   })
   const dismissed = useMutation({

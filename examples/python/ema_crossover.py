@@ -25,6 +25,18 @@ slow_period = 10
 client = api(api_key=api_key, host="http://127.0.0.1:5000")
 
 
+def stop_if_queued(response):
+    """Semi-Auto queues an order for your approval: it is NOT placed, so stop here."""
+    if response.get("mode") != "semi_auto":
+        return response
+    message = (
+        f"Order #{response.get('pending_order_id')} waits for approval in the Action Center. "
+        "It is not placed; this script stops. Watch and close what you approve yourself."
+    )
+    print(message)
+    raise SystemExit(message)
+
+
 def calculate_ema_signals(df):
     """
     Calculate EMA crossover signals.
@@ -116,6 +128,7 @@ def ema_strategy():
                     quantity=quantity,
                     position_size=position,
                 )
+                stop_if_queued(response)
                 print("Buy Order Response:", response)
 
             # Execute Sell Order
@@ -131,6 +144,7 @@ def ema_strategy():
                     quantity=quantity,
                     position_size=position,
                 )
+                stop_if_queued(response)
                 print("Sell Order Response:", response)
 
             # Log strategy information

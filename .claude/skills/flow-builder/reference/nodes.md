@@ -84,7 +84,7 @@ Matching is case-insensitive: a payload sending `buy` is accepted for `BUY`.
 | Field | Accepted |
 |---|---|
 | `action` | `BUY`, `SELL` |
-| `exchange` | `BCD`, `BFO`, `BSE`, `BSE_INDEX`, `CDS`, `CRYPTO`, `GLOBAL_INDEX`, `MCX`, `MCX_INDEX`, `NCDEX`, `NCO`, `NFO`, `NSE`, `NSE_INDEX` |
+| `exchange` | `AMEX`, `BCD`, `BFO`, `BSE`, `BSE_INDEX`, `CDS`, `CRYPTO`, `GLOBAL_INDEX`, `MCX`, `MCX_INDEX`, `NASDAQ`, `NCDEX`, `NCO`, `NFO`, `NSE`, `NSE_INDEX`, `NYSE` |
 | `product` | `CNC`, `MIS`, `NRML` |
 | `priceType` | `LIMIT`, `MARKET`, `SL`, `SL-M` |
 | `optionType` | `CE`, `PE` |

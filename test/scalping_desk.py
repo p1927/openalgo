@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import date, timedelta
 from types import SimpleNamespace
 from typing import Any
 from weakref import WeakKeyDictionary
@@ -50,9 +51,11 @@ from services.scalping_risk_monitor_service import ScalpingRiskMonitor
 from utils import httpx_client, order_outcome
 from utils.lazy import LazyInit
 
-SYMBOL = "NIFTY30DEC2626000CE"
+# Never a literal date: the order paths refuse a contract whose expiry has passed.
+EXPIRY = (date.today() + timedelta(days=45)).strftime("%d%b%y").upper()
+SYMBOL = f"NIFTY{EXPIRY}26000CE"
 LEG = {"symbol": SYMBOL, "exchange": "NFO", "product": "NRML"}
-SECOND_LEG = {**LEG, "symbol": "NIFTY30DEC2626000PE"}
+SECOND_LEG = {**LEG, "symbol": f"NIFTY{EXPIRY}26000PE"}
 FREEZE = 1800
 LOT = 75
 

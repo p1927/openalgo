@@ -5,6 +5,7 @@ Provides SDK-like interface using internal OpenAlgo services
 """
 
 import functools
+import inspect
 import logging
 from typing import Any
 
@@ -58,11 +59,15 @@ def _notes_a_send(send):
     Fork (Trade): ``before_first_send`` is called once, before the first order leaves (a one-shot
     trigger is spent there), and ``placed_orderids`` keeps the ids this run was given."""
 
+    signature = inspect.signature(send)
+
     @functools.wraps(send)
     def noted(self, *args, **kwargs):
         if self.before_first_send:
             callback, self.before_first_send = self.before_first_send, None
             callback()
+        # Fork (Trade D851): what was asked, for the legs queued behind it
+        self.last_order = dict(signature.bind(self, *args, **kwargs).arguments)
         try:
             result = send(self, *args, **kwargs)
         except Exception:

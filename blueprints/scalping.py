@@ -25,6 +25,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from database.auth_db import get_api_key_for_tradingview
 from database.settings_db import get_analyze_mode
+from restx_api.idempotency_key import idempotent, session_owner
 from services.expiry_service import get_expiry_dates
 from services.history_service import get_history
 from services.option_chain_service import get_option_chain
@@ -625,6 +626,7 @@ def _validate_quantity(symbol: str, exchange: str, quantity: int) -> str | None:
 @scalping_bp.route("/scalping/api/order", methods=["POST"])
 @check_session_validity
 @track_latency("PLACE")
+@idempotent("scalping", owner=session_owner)
 def order():
     """Place a single MARKET order for a scalping leg (BUY/SELL CE/PE)."""
     data = request.get_json(silent=True) or {}

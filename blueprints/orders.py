@@ -1450,7 +1450,11 @@ def approve_all_pending_orders():
     """Approve and execute all pending orders"""
     login_username = session["user"]
 
-    from database.action_center_db import approve_pending_order, get_pending_orders
+    from database.action_center_db import (
+        approve_pending_order,
+        find_earlier_twin,
+        get_pending_orders,
+    )
     from extensions import socketio
     from services.pending_order_execution_service import (
         ALREADY_SUBMITTING_MESSAGE,
@@ -1533,6 +1537,18 @@ def approve_all_pending_orders():
             buy_ids = []
         if buy_failed and sides == {"SELL"}:
             failed_executions.append({"order_id": order.id, "error": _LEFT_PENDING_MESSAGE})
+            continue
+
+        # Fork (Trade D849): a script that sends its order again while the first one waits
+        # must not have both sent by one click. The later one stays pending.
+        twin = find_earlier_twin(order)
+        if twin is not None:
+            message = (
+                f"Left pending: identical to order {twin}, which was still waiting when this "
+                "one arrived. Approve it by itself if you want both."
+            )
+            failed_executions.append({"order_id": order.id, "error": message})
+            buy_failed = buy_failed or "BUY" in sides
             continue
 
         # Approve the order

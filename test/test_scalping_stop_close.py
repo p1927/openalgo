@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import greenlet
 import pytest
-from scalping_desk import FREEZE, LEG, fall_on, once, once_answered
+from scalping_desk import EXPIRY, FREEZE, LEG, fall_on, once, once_answered
 
 import blueprints.scalping as scalping
 import extensions
@@ -367,7 +367,7 @@ def test_the_next_close_is_let_through_once_the_first_has_any_answer(
 
 
 OTHERS = [
-    LEG_OF_STOP._replace(symbol="NIFTY30DEC2626000PE"),
+    LEG_OF_STOP._replace(symbol=f"NIFTY{EXPIRY}26000PE"),
     LEG_OF_STOP._replace(exchange="BFO"),
     LEG_OF_STOP._replace(product="MIS"),
 ]

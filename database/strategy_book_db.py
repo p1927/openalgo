@@ -916,6 +916,13 @@ def _book(
         figures.today_realized_pnl = 0.0
         figures.trade_date = today
     figures.quantity, figures.average_price, realized = net_fill(quantity, average, signed, price)
+    # Fork (Trade): with an unknown price on either side there is no P&L to book, and a
+    # position added to at an unknown price has an unknown (0) average.
+    unpriced, cost_unknown = not (price or priced), bool(quantity) and not average
+    if unpriced or cost_unknown:
+        known = 0.0
+        if quantity * signed > 0:
+            figures.average_price = 0.0
     figures.realized_pnl = float(figures.realized_pnl or 0) + realized * known
     figures.today_realized_pnl = float(figures.today_realized_pnl or 0) + realized * known
     # reassigned, not mutated: the ORM sees a JSON change only so
@@ -925,7 +932,7 @@ def _book(
     by_day[day] = by_day.get(day, 0.0) + realized * known
     figures.day_realized = by_day
     closing = min(abs(signed), abs(quantity))
-    if not (price or priced) or quantity * signed >= 0 or not closing * known:
+    if quantity * signed >= 0 or not closing * known:
         return None
     return {
         "user_id": leg.user_id,

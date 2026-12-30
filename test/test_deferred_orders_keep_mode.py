@@ -101,3 +101,39 @@ def test_a_telegram_close_all_button(monkeypatch, switch, data, asked):
     asyncio.run(bot.button_callback(SimpleNamespace(callback_query=query), None))
 
     assert not sent and "nothing was sent" in said[-1]
+
+
+def test_a_telegram_close_all_stops_the_strategies_before_it_closes(monkeypatch, switch):
+    # A strategy still running when the book reads flat enters again.
+    import asyncio
+
+    import services.telegram_bot_service as telegram
+
+    done = []
+
+    async def quiet(*args, **kwargs):
+        pass
+
+    async def in_app_world(func, *args, **kwargs):
+        if func is telegram._running_python_strategies:
+            return [("sid", "name")]
+        done.append("stop")
+        return True, ""
+
+    monkeypatch.setattr(telegram, "_linked_owner", lambda user_id: True)
+    monkeypatch.setattr(telegram, "get_telegram_user", lambda user_id: {"id": 1})
+    monkeypatch.setattr(telegram, "log_command", lambda *a: None)
+    bot = telegram.TelegramBotService.__new__(telegram.TelegramBotService)
+    bot._in_app_world = in_app_world
+    bot._get_sdk_client = lambda user_id: SimpleNamespace(
+        closeposition=lambda: done.append("close") or {"status": "success"}
+    )
+    query = SimpleNamespace(
+        answer=quiet, edit_message_text=quiet, data="confirm_closeall_with_strategies",
+        from_user=SimpleNamespace(id=1), message=SimpleNamespace(chat=SimpleNamespace(id=2)),
+    )
+    update = SimpleNamespace(callback_query=query)
+
+    asyncio.run(bot.button_callback(update, SimpleNamespace(bot=SimpleNamespace(send_message=quiet))))
+
+    assert done == ["stop", "close"]

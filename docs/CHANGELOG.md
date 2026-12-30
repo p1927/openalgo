@@ -8,6 +8,28 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: in Semi-Auto a Flow chain queues its later entry legs too, so a short does not wait without its hedge
+
+- After a queued order node, the entry orders wired after it are also queued for approval. Alerts, stops, exits,
+  waits and anything behind a condition still do not run; a leg behind a condition is named as not queued.
+
+### Added: an order or a Flow run sent twice after a lost reply is placed once
+
+- The order API takes an optional `idempotency_key`; a repeat is answered with the first reply and places
+  nothing. See "Retrying an order safely" in the API docs. Without a key nothing changes.
+- The web order dialogs, baskets, scalping, the chart's Buy and Sell, and Flow's Run Now send one, and use it
+  again only when they got no clear answer, within five minutes and until the page is reloaded.
+- Existing installs: `upgrade/migrate_order_idempotency.py` (the app also creates the table at startup).
+
+### Fixed: a Flow stop with no clear answer is not sent a second time
+
+- When a stop order's reply is lost, or it waits for approval, a later stop of the same run goes out only for
+  what the entries hold beyond every stop the run already sent there; with no entry, none goes. The run log
+  says to check the order book.
+- A multi-leg options node whose whole reply is lost blocks only stops on the same side as its own.
+- A multi-leg or options stop keeps its split size, so a stop above the exchange freeze quantity is not
+  refused for going out as one order.
+
 ### Fixed: an order update that states no filled quantity no longer says 0
 
 - `order_update` messages (WebSocket and Socket.IO) leave `filled_quantity`, and a `pending_quantity` that

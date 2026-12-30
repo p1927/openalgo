@@ -231,6 +231,17 @@ The four `notify` endpoints post a message you write. Each refuses with HTTP 409
 
 The **Alerts** page (`/alerts`) switches each channel on or off and chooses which order events it hears about. That switch applies to `notify` for Slack and Discord only. For Telegram and WhatsApp it, and the event groups for every channel, govern the automatic order alerts, which need no API call.
 
+## Retrying an order safely (`idempotency_key`)
+
+`placeorder`, `placesmartorder`, `basketorder`, `splitorder`, `optionsorder` and `optionsmultiorder` take an optional `idempotency_key` (1 to 128 characters). Make one for each order you intend, and send the same one again only when you got no clear answer.
+
+- The first request with a key places the order. A repeat places nothing and is answered with the first reply, marked `"replayed": true`.
+- While the first is still running, or if its outcome was never stored, a repeat gets HTTP 503 with `"outcome_unknown": true`. Check the order book.
+- A refused request, or one whose every leg was refused, releases the key, so it may be sent again.
+- The same key with a different order is refused (HTTP 409).
+- Keys are kept for 24 hours, across restarts.
+- Without a key nothing changes: two identical requests place two orders.
+
 ## WebSocket Protocol
 
 WebSocket streaming is not mounted below `/api/v1`. Clients connect to the proxy on port `8765`, authenticate, and send action messages. A signed-in device authenticates with `{"action": "authenticate", "access_token": "<token>"}` instead of the API key; see [the WebSocket format](../prompt/websockets-format.md#signed-in-devices).

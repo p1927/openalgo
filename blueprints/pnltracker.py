@@ -245,6 +245,15 @@ def get_pnl_data():
 
         trades = tradebook_response.get("data", [])
 
+        # Fork (Trade): a fill of unknown size (null quantity) leaves no P&L to draw.
+        unknown = sum(1 for trade in trades if "quantity" in trade and trade["quantity"] is None)
+        if unknown:
+            message = (
+                f"The broker does not state the filled quantity of {unknown} trade(s), "
+                "so today's P&L cannot be worked out."
+            )
+            return jsonify({"status": "error", "message": message}), 502
+
         # Log trades for debugging
         logger.info(f"Number of trades: {len(trades)}")
         if trades and len(trades) > 0:
