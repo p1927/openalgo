@@ -177,7 +177,8 @@ class PositionReadError(Exception):
         self.reason = reason
         # Fork (Trade D761): a refused token is fixed by logging in, not by trying again.
         super().__init__(
-            f"{session_ended_message(broker)} No order was sent."
+            f"OpenAlgo could not read your open position from {broker_display_name(broker)}, "
+            f"so no order was sent. {session_ended_message(broker)}"
             if refused
             else position_read_failed_message(broker)
         )

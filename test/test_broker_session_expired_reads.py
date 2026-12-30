@@ -114,7 +114,7 @@ def test_the_position_read_before_an_order_says_log_in_again(broker):
     def fetch():
         return httpx_client().get("https://api.flattrade.in/positions").json()
 
-    with pytest.raises(PositionReadError, match="Log in to Flattrade again"):
+    with pytest.raises(PositionReadError, match="could not read.*Log in to Flattrade again"):
         read_position_book("flattrade", fetch, lambda r: isinstance(r, list))
 
 
