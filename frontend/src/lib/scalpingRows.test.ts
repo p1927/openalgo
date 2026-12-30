@@ -250,3 +250,25 @@ describe('buildPositionRows', () => {
     })
   })
 })
+
+describe('a fill of unknown size', () => {
+  it('leaves the leg quantities and P&L unknown, never 0', () => {
+    const trade = {
+      orderid: '1',
+      symbol: 'S',
+      exchange: 'NFO',
+      product: 'NRML',
+      action: 'BUY' as const,
+      quantity: null,
+      average_price: 10,
+      trade_value: null,
+      timestamp: '10:00:00',
+    }
+    expect(buildPositionRows([], [trade], {})[0]).toMatchObject({
+      buyQty: null,
+      sellQty: null,
+      realizedPnl: null,
+      totalPnl: null,
+    })
+  })
+})

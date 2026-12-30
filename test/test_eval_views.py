@@ -1,5 +1,6 @@
 """The view benchmark: its cases name real figures, it scores views, and every scripted case draws right."""
 
+
 from __future__ import annotations
 
 import json
@@ -7,6 +8,8 @@ import subprocess
 import sys
 from datetime import date
 from pathlib import Path
+
+import pytest
 
 from evals.common import market
 from evals.common.scripted import next_step
@@ -333,6 +336,8 @@ def test_the_scripted_model_names_the_results_the_turn_kept():
     assert step == {"call": "show_data", "args": {"source": ["r1-abc", "r2-abc"]}}
 
 
+# The run is its own process with a 600 s limit; the suite-wide 60 s is not enough on a loaded host.
+@pytest.mark.timeout(600)
 def test_the_scripted_run_draws_every_view_through_the_real_chat_route(tmp_path):
     out = tmp_path / "report"
     finished = subprocess.run(

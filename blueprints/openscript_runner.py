@@ -111,6 +111,7 @@ from services.openscript_runner_service import (
 )
 from services.openscript_running import all_running
 from utils.db_sessions import releases_scoped_sessions
+from utils.atomic_write import set_aside_unreadable
 from utils.logging import get_logger
 from utils.schedule_window import missed_stop
 from utils.session import check_session_validity
@@ -373,9 +374,11 @@ def _load_schedules():
         stored = json.loads(raw)
     except ValueError:
         logger.exception("The OpenScript runner schedule file could not be read")
+        set_aside_unreadable(SCHEDULES_FILE)
         return {}
 
     if not isinstance(stored, dict):
+        set_aside_unreadable(SCHEDULES_FILE)
         return {}
     return {
         name: entry

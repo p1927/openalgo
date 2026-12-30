@@ -41,6 +41,11 @@ def _ensure_db_directory() -> None:
 
 _ensure_db_directory()
 
+# Before any engine connects: a zero-length database must not open as a new, flat one (Trade fork).
+from utils.empty_store_check import refuse_empty_trading_stores
+
+refuse_empty_trading_stores()
+
 # Show loading indicator early (before heavy imports) so user sees immediate feedback.
 # The full banner with "Ready" status prints later, right before the server accepts connections.
 if __name__ == "__main__":
