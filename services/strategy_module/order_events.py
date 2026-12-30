@@ -579,7 +579,7 @@ def position_and_ledger(
 
 
 def _proven_fill(row: Any) -> int | None:
-    """What a cancelled order with no stated filled quantity traded, or None when unproven.
+    """What a cancelled or rejected order with no stated filled quantity traded, or None when unproven.
 
     The order's trades in the trade book; with none, zero only when the position book equals what
     the open runs hold apart from this order (Trade D690).
@@ -834,6 +834,10 @@ def _apply_frame(order_id: str, row: Any, event: Any) -> None:
                 _report_unknown_fill(run_id, leg_id, order_id, order_action, order_qty, order_symbol)
                 return
             incoming_qty = proven
+        elif canonical_status == "rejected" and getattr(event, "filled_unstated", False):
+            # Only the remainder of a part-filled order can be rejected: take what the books show
+            # traded. A rejection they show nothing for stays the usual rejection of the whole.
+            incoming_qty = _proven_fill(row) or incoming_qty
 
         fold = store.fold_order_broker_frame(
             row_id,

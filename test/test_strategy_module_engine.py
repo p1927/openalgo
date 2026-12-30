@@ -1475,6 +1475,51 @@ def test_a_cancel_stating_no_filled_quantity_is_not_read_as_unfilled(
     assert len(events) == (0 if resent else 1)
 
 
+@pytest.mark.parametrize(
+    "trades, resent",
+    [([{"orderid": "EXIT-1", "quantity": 25}], "50"), ([], "75")],
+    ids=["trade-book-shows-a-part-fill", "nothing-in-the-trade-book"],
+)
+def test_a_rejection_stating_no_filled_quantity_takes_what_the_trade_book_shows(
+    api_key, trades, resent
+):
+    # Trade 2026-12-30: the remainder of a part-filled exit was rejected and all of it was sent again.
+    sid = _make(_config(legs=[dict(_config()["legs"][0], position="B")]))
+    run_id = _start(sid).run_id
+    order_events.apply_order_snapshot(
+        "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    )
+    sent, rejected = [], []
+
+    def place(**kw):
+        sent.append(kw["order"]["quantity"])
+        return DispatchResult(ok=True, broker_order_id=f"EXIT-{len(sent)}", response={})
+
+    row = {"symbol": _resolved().symbol, "exchange": "NFO", "product": "NRML"}
+
+    def book(*_args):
+        return True, {"data": [{**row, "quantity": int(resent) if rejected else 75}]}
+
+    with (
+        patch.object(engine.order_dispatch, "dispatch_order", side_effect=place),
+        patch.object(
+            engine.order_dispatch,
+            "fetch_order_status",
+            return_value=SimpleNamespace(ok=True, order={"order_status": "open"}, error=None),
+        ),
+        patch.object(
+            engine.order_dispatch, "fetch_tradebook", return_value=(True, {"data": trades})
+        ),
+        patch.object(engine.order_dispatch, "fetch_positions", side_effect=book),
+    ):
+        engine.stop_run(run_id, USER)
+        rejected.append(True)
+        order_events.apply_order_snapshot("EXIT-1", {"order_status": "rejected"})
+        engine.stop_run(run_id, USER)
+
+    assert sent == ["75", resent]
+
+
 def test_a_fill_and_a_rejection_that_were_never_pushed_are_read_from_the_broker(
     api_key, monkeypatch
 ):
