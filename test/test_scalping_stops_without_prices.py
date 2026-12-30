@@ -4,6 +4,7 @@ price marked stale moves no stop (Trade D671). The monitor and stop table are
 real; the feed, quotes, calendar and exit are fakes.
 """
 
+import threading
 import time
 
 import pytest
@@ -96,3 +97,47 @@ def test_a_tick_marked_stale_fires_no_stop(desk):  # noqa: F811
     time.sleep(0.05)
 
     assert not desk.exits
+
+
+def test_a_second_outage_is_told_again(blind, monkeypatch):
+    blind.monitor.check_blind_stops()
+    blind.tick(LIVE, 95.0)  # the feed is back, and drops again
+
+    blind.monitor.check_blind_stops()
+
+    assert len(blind.told) == 2
+
+
+def test_the_open_is_not_judged_on_time_spent_closed(blind, monkeypatch):
+    monkeypatch.setattr(mod, "BLIND_AFTER_SEC", 0.2)
+    monkeypatch.setattr(calendar_db, "is_market_open", lambda exchange: False)
+    blind.monitor.check_blind_stops()
+    time.sleep(0.3)
+    blind.monitor.check_blind_stops()
+    monkeypatch.setattr(calendar_db, "is_market_open", lambda exchange: True)
+    blind.quote = quoted(80.0)  # yesterday's close, before the first print
+
+    blind.monitor.check_blind_stops()
+    time.sleep(0.05)
+
+    assert not blind.exits and not blind.told
+
+
+def test_a_hung_quote_does_not_hold_the_scheduler_job(blind, monkeypatch):
+    hung, calls = threading.Event(), []
+
+    def slow(symbol, exchange, api_key=None):
+        calls.append(symbol)
+        hung.wait(5)
+        return True, quoted(80.0), 200
+
+    monkeypatch.setattr(quotes_service, "get_quotes", slow)
+    started = time.monotonic()
+
+    blind.monitor.check_blind_stops_soon()
+    wait_for(lambda: calls)
+    blind.monitor.check_blind_stops_soon()
+
+    assert time.monotonic() - started < 4 and calls == [LIVE]
+    hung.set()
+    wait_for(lambda: blind.exits)

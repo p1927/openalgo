@@ -628,6 +628,7 @@ class ScalpingRiskMonitor:
         #: When the websocket last priced a symbol, and the stops told they have no price.
         self._priced_at: dict[str, float] = {}
         self._told_blind: set[str] = set()
+        self._blind_check = threading.Lock()
         #: When another part of the app last unsubscribed the symbol of a stop.
         self._taken_at: dict[str, float] = {}
         self._watched_mode: str | None = None
@@ -1088,11 +1089,35 @@ class ScalpingRiskMonitor:
         if inner.get("stale"):
             return  # replay: an old price (Trade D671), no stop or target is judged on it
 
-        self._priced_at[_symkey(symbol, exchange)] = time.monotonic()
+        symkey = _symkey(symbol, exchange)
+        self._priced_at[symkey] = time.monotonic()
+        self._told_blind.discard(symkey)  # the next outage is told again
         self._judge(symbol, exchange, ltp)
 
+    def check_blind_stops_soon(self) -> None:
+        """Run check_blind_stops off the caller's thread, one at a time.
+
+        A broker that hangs on a quote must not hold up the pending-stop job.
+        """
+        if not self._states or not self._blind_check.acquire(blocking=False):
+            return
+
+        def check() -> None:
+            from utils.db_sessions import remove_all_scoped_sessions
+
+            try:
+                self.check_blind_stops()
+            except Exception:
+                logger.exception("Could not check the scalping stops for prices")
+            finally:
+                remove_all_scoped_sessions()
+                self._blind_check.release()
+
+        if not self._in_background(check):
+            self._blind_check.release()
+
     def check_blind_stops(self) -> None:
-        """Look after the stops whose websocket prices stopped. Run on the pending-stop job.
+        """Look after the stops whose websocket prices stopped.
 
         A dropped broker feed or a dead token leaves the subscription looking fine, so
         silence is what is measured: the price is then read over REST, and a stop with
@@ -1103,16 +1128,24 @@ class ScalpingRiskMonitor:
         now = time.monotonic()
         with self._lock:
             states = dict(self._states)
-        silent = {
-            (s["symbol"], s["exchange"])
-            for s in states.values()
-            if now - self._priced_at.setdefault(_symkey(s["symbol"], s["exchange"]), now)
-            >= BLIND_AFTER_SEC
-        }
+        watched = {(s["symbol"], s["exchange"]) for s in states.values()}
+        symkeys = {_symkey(*pair) for pair in watched}
+        # A stop put back later starts afresh.
+        for symkey in list(self._priced_at):
+            if symkey not in symkeys:
+                self._priced_at.pop(symkey, None)
+        self._told_blind &= symkeys
+        silent = []
+        for symbol, exchange in watched:
+            symkey = _symkey(symbol, exchange)
+            if not is_market_open(exchange):
+                # Time spent closed is not silence: at the open the feed gets the full wait
+                # before yesterday's close is read over REST.
+                self._priced_at[symkey] = now
+            elif now - self._priced_at.setdefault(symkey, now) >= BLIND_AFTER_SEC:
+                silent.append((symbol, exchange))
         api_key = self._resolve_api_key() if silent else None
         for symbol, exchange in silent:
-            if not is_market_open(exchange):
-                continue
             symkey = _symkey(symbol, exchange)
             ltp = self._rest_price(symbol, exchange, api_key)
             if ltp is not None:

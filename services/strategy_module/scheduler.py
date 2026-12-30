@@ -829,7 +829,7 @@ def reconcile_pending_stops() -> dict[str, int]:
         try:
             from services.scalping_risk_monitor_service import get_scalping_risk_monitor
 
-            get_scalping_risk_monitor().check_blind_stops()
+            get_scalping_risk_monitor().check_blind_stops_soon()
         except Exception:
             logger.exception("Could not check the scalping stops for prices")
 
