@@ -86,20 +86,35 @@ def previous_broker(username):
         return None
 
 
-def refusal_for_login(broker, username):
+def refusal_for_login(broker, username, account=None):
     """Why a login to `broker` may not go ahead, or None.
 
     A login to another broker than the one logged in now (or last, after a
     logout) is refused while that broker still runs Live automation. A Live
     strategy run records the broker it trades on, so a run on another broker
     refuses the login too, whatever the session and the login records say.
-    Logging back in to the same broker is always allowed.
+    Logging back in to the same broker and account is always allowed. Another
+    account of it is a switch too, when the login names the account and the one
+    before is known: a stop would read the new account's book and find nothing.
     """
     previous = previous_broker(username)
     if previous and previous != broker:
         refusal = switch_refusal(previous, username)
         if refusal:
             return refusal
+    if account and previous == broker:
+        try:
+            from database.auth_db import Auth
+
+            row = Auth.query.populate_existing().filter_by(name=username).first()
+            before = str(row.user_id or "").strip() if row else ""
+        except Exception:
+            logger.exception("Could not read the broker account logged in to last")
+            return "OpenAlgo could not check which broker account you used last. Try again."
+        if before and before != str(account).strip():
+            refusal = switch_refusal(broker, username, to="account")
+            if refusal:
+                return refusal
     try:
         from database.strategy_module_db import live_run_brokers
 
@@ -112,12 +127,13 @@ def refusal_for_login(broker, username):
     return None
 
 
-def switch_refusal(live_broker, username):
+def switch_refusal(live_broker, username, to="broker"):
     """Why the live broker's session cannot end for a switch now, or None.
 
     Args:
         live_broker: The broker logged in now.
         username: The OpenAlgo user.
+        to: What the login changes, "broker" or "account".
 
     Returns:
         str | None: A sentence for the trader naming what still runs.
@@ -154,6 +170,6 @@ def switch_refusal(live_broker, username):
         return None
     listed = items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
     return (
-        f"{name} still has {listed}. They are not moved to another broker. "
+        f"{name} still has {listed}. They are not moved to another {to}. "
         "First stop the strategies and protection, then switch. Nothing was changed."
     )

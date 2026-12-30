@@ -268,7 +268,13 @@ class TestTheSandbox:
 
         assert sandbox == []
 
-    def test_with_no_paper_bot_switching_analyzer_off_stops_it(self, sandbox: list[str]) -> None:
+    def test_with_no_paper_bot_switching_analyzer_off_stops_it(
+        self, sandbox: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from database import sandbox_db
+
+        monkeypatch.setattr(sandbox_db, "open_paper_book", lambda: ([], []))
+        monkeypatch.setattr(analyzer_service, "has_open_run", lambda _mode: False)
         analyzer_service._reconcile_sandbox(False, with_scheduler=True, catchup=False)
 
         assert sandbox == ["stop engine", "stop scheduler"]
