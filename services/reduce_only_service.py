@@ -954,6 +954,7 @@ class CloseAllGuard:
 
     def __init__(self, broker: str, api_key: str | None, auth_token: str | None, analyze: bool) -> None:
         self._user = f"close_all:{broker}"
+        self._broker = broker
         #: Where Scalping's Close All records what it sent (:func:`note_scalping_close_all`).
         self._users = (self._user, f"scalping_close_all:{broker}")
         self._books = (api_key, auth_token, broker, analyze)
@@ -1046,7 +1047,8 @@ class CloseAllGuard:
         group: tuple[str, str, str] | None,
         held: float,
     ) -> Callable:
-        """``place`` that remembers each order the broker has, or may have."""
+        """``place`` that remembers each order the broker has, or may have, and holds the position's
+        one-exit claim (D859) while it sends."""
 
         def note(data: dict[str, Any], orderid: str) -> None:
             order = {
@@ -1060,6 +1062,17 @@ class CloseAllGuard:
                 self._buy_backs.setdefault(group, []).append(orderid)
 
         def send(data: dict[str, Any], auth: str) -> tuple:
+            # Imported here: close_position_service imports this module.
+            from services.close_position_service import EXIT_UNDER_WAY, exit_claim
+
+            with exit_claim(self._broker, *key[:3]) as is_ours:
+                if not is_ours:  # a single exit is sending it: left, never waited for (D743(2))
+                    self.held_back = True
+                    message = EXIT_UNDER_WAY.format(symbol=key[0])
+                    return SimpleNamespace(status=409), {"status": "error", "message": message}, None
+                return claimed_send(data, auth)
+
+        def claimed_send(data: dict[str, Any], auth: str) -> tuple:
             with watch_for_answers() as answers:
                 try:
                     res, response, orderid = place(data, auth)
