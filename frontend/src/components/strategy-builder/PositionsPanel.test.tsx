@@ -80,3 +80,43 @@ describe('PositionsPanel hub plan bounds', () => {
     expect(screen.getByText('Gross max loss: Unlimited')).toBeInTheDocument()
   })
 })
+
+describe('PositionsPanel says what it cannot work out', () => {
+  const leg = {
+    id: 'l1',
+    segment: 'OPTION' as const,
+    side: 'SELL' as const,
+    lots: 1,
+    lotSize: 65,
+    expiry: '03NOV26',
+    strike: 22600,
+    optionType: 'CE' as const,
+    price: 80,
+    iv: 12,
+    active: true,
+    symbol: 'NIFTY03NOV2622600CE',
+  }
+
+  it('names a held leg with no entry price', () => {
+    renderPanel(null, { legs: [{ ...leg, price: 0 }], totalPnl: Number.NaN })
+
+    expect(screen.getByText(/No entry price for 1 leg,/)).toBeVisible()
+    expect(screen.getByText('Total P&L').nextElementSibling).toHaveTextContent('--')
+  })
+
+  it('names an expired leg that was never closed', () => {
+    // 3 Nov 2026 15:31 IST.
+    renderPanel(null, { legs: [leg], now: new Date('2026-11-03T10:01:00Z') })
+
+    expect(screen.getByText(/1 leg has expired and is not closed/)).toBeVisible()
+  })
+
+  it('says nothing of a leg closed before it expired', () => {
+    renderPanel(null, {
+      legs: [{ ...leg, exitPrice: 0 }],
+      now: new Date('2026-11-04T10:00:00Z'),
+    })
+
+    expect(screen.queryByText(/expired/)).toBeNull()
+  })
+})
