@@ -440,6 +440,7 @@ jobs:
         run: |
           uv run pytest \
             test/test_approve_all_part_placed_hedge.py \
+            test/test_exit_resend_safety.py \
             test/test_multileg_hedge_guard.py \
             test/test_flow_partial_legs.py \
             test/test_flow_protective_stops.py \
