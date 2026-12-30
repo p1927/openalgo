@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { migrateAccent, migrateThemeState, useThemeStore } from './themeStore'
 
 describe('the saved accent', () => {
@@ -99,5 +99,28 @@ describe('the theme store', () => {
     useThemeStore.getState().setColor('violet')
     expect(useThemeStore.getState().color).toBe('violet')
     expect(document.documentElement.getAttribute('data-theme')).toBe('violet')
+  })
+})
+
+describe('switching to LIVE', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('sends no toggle when the confirm is declined', async () => {
+    useThemeStore.setState({ appMode: 'analyzer', isTogglingMode: false })
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        new Response(JSON.stringify({ status: 'success', data: { analyze_mode: true } }))
+      )
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
+
+    const result = await useThemeStore.getState().toggleAppMode()
+
+    expect(result.success).toBe(false)
+    expect(window.confirm).toHaveBeenCalled()
+    expect(fetch.mock.calls.map(([url]) => String(url))).not.toContainEqual(
+      expect.stringContaining('/auth/analyzer-toggle')
+    )
+    expect(useThemeStore.getState().appMode).toBe('analyzer')
   })
 })
