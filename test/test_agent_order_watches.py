@@ -244,6 +244,20 @@ class TestTool:
 
         assert "Could not read order" in reply and "no order updates" not in reply
 
+    def test_an_order_that_cannot_be_read_is_told_why(
+        self, book: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        said = "Your Zerodha session has expired. Log in to Zerodha again in OpenAlgo."
+        monkeypatch.setattr(
+            orderstatus_service,
+            "get_order_status",
+            lambda *a, **k: (False, {"status": "error", "message": said}, 500),
+        )
+
+        reply = toolkit(conversation()).watch_order(ORDER_ID, "x")
+
+        assert said in reply
+
     def test_a_routine_s_run_watches_no_order(self, book: dict[str, Any]) -> None:
         reply = toolkit(conversation(), turn_origin="routine").watch_order(ORDER_ID, "x")
 

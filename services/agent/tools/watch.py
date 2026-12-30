@@ -261,6 +261,9 @@ class WatchToolkit(OpenAlgoToolkit):
         if not ok and status == 404:
             return None, f"No order {orderid} is in today's order book."
         order = order_watches.order_of(response) if ok else None
+        said = response.get("message") if not ok and isinstance(response, Mapping) else None
+        if said:  # the read's own reason, for one "log in again" (fork, Trade D763)
+            return None, f"Could not read order {orderid}: {said}"
         if order is None:
             return None, unread
         found = FoundOrder(

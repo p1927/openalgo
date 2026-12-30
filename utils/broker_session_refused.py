@@ -131,6 +131,26 @@ def guard_market_read(what: str) -> Callable:
     return decorate
 
 
+def send_order_change(
+    broker: str, send: Callable[[], tuple[Any, int]]
+) -> tuple[Any, int]:
+    """A broker's modify or cancel, ``(response, status)``, that says "log in again".
+
+    A refused token changed nothing at the broker, so a failed answer (or a plugin
+    that raised on it) is replaced; a success is passed through.
+    """
+    with watch_for_refused_token() as refused:
+        try:
+            response, status = send()
+        except Exception:
+            if not refused:
+                raise
+            response, status = None, 500
+    if refused and status != 200:
+        response = {"status": "error", "message": session_ended_message(broker)}
+    return response, status
+
+
 SESSION_ENDED_FOR_APIKEY = "Your broker session has ended. Log in to your broker again in OpenAlgo."
 _INVALID_APIKEY = "Invalid openalgo apikey"
 

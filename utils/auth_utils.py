@@ -857,6 +857,7 @@ def handle_auth_success(auth_token, user_session_key, broker, feed_token=None, u
     The old broker's session ends only once the new token is stored, so a
     login that fails at any step leaves the logged-in broker connected.
     """
+    user_id = user_id or g.get("broker_login_account")
     refused = _commit_refusal(user_session_key, broker, user_id)
     if refused is not None:
         return _refused_login(refused, broker)

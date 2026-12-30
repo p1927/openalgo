@@ -17,8 +17,11 @@ from broker.tradejini.api import order_api as tradejini_orders
 from services import (
     basket_order_service,
     cancel_all_order_service,
+    cancel_order_service,
     depth_service,
     history_service,
+    modify_order_service,
+    place_smart_order_service,
     quotes_service,
     reduce_only_service,
 )
@@ -343,3 +346,71 @@ def test_a_price_alert_that_cannot_read_its_price_says_so_once(monkeypatch):
     for _ in range(3):
         watcher._check_alert(alert)
     assert len(said) == 1 and "will not fire" in said[0] and "Log in" in said[0]
+
+
+@pytest.fixture
+def quiet_events(monkeypatch):
+    for module in (modify_order_service, cancel_order_service, place_smart_order_service):
+        monkeypatch.setattr(module.bus, "publish", lambda event: None)
+        monkeypatch.setattr(module, "get_analyze_mode", lambda: False)
+
+
+ZERODHA_DEAD = (403, b'{"status":"error","message":"Incorrect api_key or access_token.","error_type":"TokenException"}')
+_WRITES = [("zerodha", ZERODHA_DEAD), ("dhan", DHAN_DEAD), ("flattrade", NOREN_DEAD)]
+
+
+@pytest.mark.parametrize("name,reply", _WRITES)
+def test_a_modify_on_a_dead_token_says_log_in_again(broker, quiet_events, name, reply):
+    broker["reply"] = reply
+    order = _order(orderid="1", pricetype="LIMIT", price="10")
+    ok, response, _ = modify_order_service.modify_order_with_auth(order, "a:::tok", name, dict(order))
+    assert not ok and "Log in" in response["message"], response
+
+
+@pytest.mark.parametrize("name,reply", _WRITES)
+def test_a_cancel_on_a_dead_token_says_log_in_again(broker, quiet_events, name, reply):
+    broker["reply"] = reply
+    ok, response, _ = cancel_order_service.cancel_order_with_auth("1", "a:::tok", name, {"orderid": "1"})
+    assert not ok and "Log in" in response["message"], response
+
+
+@pytest.mark.parametrize("name,reply", _WRITES)
+def test_a_smart_order_on_a_dead_token_says_log_in_again_and_sends_nothing(
+    broker, quiet_events, name, reply
+):
+    broker["reply"] = reply
+    order = _order(position_size="0")
+    ok, response, _ = place_smart_order_service.place_smart_order_with_auth(
+        order, "a:::tok", name, dict(order)
+    )
+    assert not ok and "Log in" in response["message"], response
+
+
+def test_tradejini_names_a_feed_that_refused_the_token(monkeypatch):
+    """Its socket closes with "Unauthorized Access"; no HTTP reply ever says it."""
+    from broker.tradejini.api import data as tradejini
+
+    class Socket:
+        connected = False
+
+        def connect(self, _token):
+            self.unauthorized = True  # as _on_connection records the close
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(tradejini, "TradejiniWebSocket", Socket)
+    module = SimpleNamespace(BrokerData=tradejini.BrokerData)
+    monkeypatch.setattr(quotes_service, "import_broker_module", lambda name: module)
+    monkeypatch.setattr(quotes_service, "validate_symbol_exchange", lambda *a, **k: (True, None))
+    monkeypatch.setattr(tradejini, "get_token", lambda *a: "12345")
+    ok, response, _ = quotes_service.get_quotes_with_auth("t", None, "tradejini", "SBIN", "NSE")
+    assert not ok and "session has expired" in response["message"], response
+
+
+def test_tradejini_records_an_unauthorized_close():
+    from broker.tradejini.api import data as tradejini
+
+    socket = tradejini.TradejiniWebSocket()
+    socket._on_connection(None, {"s": "closed", "reason": "Unauthorized Access"})
+    assert socket.unauthorized
