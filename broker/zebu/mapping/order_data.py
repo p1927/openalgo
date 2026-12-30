@@ -3,7 +3,7 @@ import json
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
 from utils.position_read import says_no_positions
-from utils.trade_time import noren_trade_time
+from utils.trade_time import noren_fill, noren_trade_time
 
 logger = get_logger(__name__)
 
@@ -258,14 +258,15 @@ def transform_tradebook_data(tradebook_data):
             # Extract just the time part (HH:MM:SS) from "HH:MM:SS DD-MM-YYYY"
             timestamp = timestamp.split(" ")[0]
 
+        quantity, price = noren_fill(trade)
         transformed_trade = {
             "symbol": trade.get("tsym", ""),
             "exchange": trade.get("exch", ""),
             "product": trade.get("prd", ""),
             "action": trade.get("trantype", ""),
-            "quantity": trade.get("qty", 0),
-            "average_price": trade.get("avgprc", 0.0),
-            "trade_value": float(trade.get("avgprc", 0)) * int(trade.get("qty", 0)),
+            "quantity": quantity,
+            "average_price": price,
+            "trade_value": float(price) * int(quantity),
             "orderid": trade.get("norenordno", ""),
             "timestamp": timestamp,  # Now just "HH:MM:SS"
             **({"order_time": True} if order_time else {}),

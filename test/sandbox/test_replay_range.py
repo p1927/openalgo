@@ -482,3 +482,20 @@ def test_an_exit_the_bar_opened_past_goes_before_the_stop(market):
         ExecutionEngine._execute_order = real
 
     assert seen[:2] == [target, stop]
+
+
+def test_a_released_stop_limit_still_goes_before_the_target(market):
+    """Its trigger traded, its limit (89) rests: a bar rising to 111 reaches 89 first, and it is the stop."""
+    market.place("BUY", "MARKET", product="CNC")
+    target = market.place("SELL", "LIMIT", price=110, product="CNC")
+    stop = market.place("SELL", "SL", trigger_price=90, price=89, product="CNC")
+    market.look()
+    market.bars = [market.bar(market.now + 60, open_=88, high=88, low=85)]
+    market.ltp = 86
+    market.look()
+    assert _order(stop).order_status == "open"  # triggered, limit not reached
+    market.bars.append(market.bar(market.now + 60, open_=86, high=111, low=86))
+    market.look()
+
+    assert _order(stop).order_status == "complete"
+    assert _order(target).order_status == "rejected"
