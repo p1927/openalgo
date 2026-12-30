@@ -1,6 +1,7 @@
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
 from utils.position_read import says_no_positions
+from utils.trade_time import noren_trade_time
 
 logger = get_logger(__name__)
 
@@ -213,6 +214,7 @@ def transform_tradebook_data(tradebook_data):
         quantity = int(float(trade.get("qty", 0)))
         trade_value = round(avg_price * quantity, 2)
 
+        timestamp, order_time = noren_trade_time(trade)
         transformed_data.append({
             "symbol": trade.get("tsym", ""),
             "exchange": trade.get("exch", ""),
@@ -222,7 +224,8 @@ def transform_tradebook_data(tradebook_data):
             "average_price": avg_price,
             "trade_value": trade_value,
             "orderid": trade.get("norenordno", ""),
-            "timestamp": trade.get("norentm", ""),
+            "timestamp": timestamp,
+            **({"order_time": True} if order_time else {}),
         })
     return transformed_data
 
