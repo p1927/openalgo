@@ -129,6 +129,7 @@ jobs:
             test/test_whatsapp_late_closeall.py \
             test/test_chat_closeall_mode.py \
             test/test_screen_mode_routes.py \
+            test/test_order_price_check.py \
             test/test_replay_missing_bar.py \
             test/test_logout_csrf.py test/test_auth_logout.py \
             test/test_auth_resume.py test/test_auth_upsert_multisession.py test/test_auth_broker_post.py \
