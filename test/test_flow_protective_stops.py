@@ -34,6 +34,8 @@ def _run(
     refused=(PE,),
     positions=None,
     bought=False,
+    then=None,
+    seen=None,
 ):
     """Basket [SELL CE, SELL PE], PE refused; ``filled`` is what the book shows filled of the CE."""
     sent = _fake_broker(monkeypatch, refused)
@@ -87,6 +89,10 @@ def _run(
     context = flow.WorkflowContext()
     executor = flow.NodeExecutor(FlowOpenAlgoClient("k"), context, [])
     flow.execute_node_chain("a", nodes, edge_map, {}, executor, context, {})
+    if then:  # a second entry of the same run
+        flow.execute_node_chain(then, nodes, edge_map, {}, executor, context, {})
+    if seen is not None:
+        seen.update(context.variables, sent=sent)
     assert sent.count((side, CE)) == 1  # no resend
     return stops, executor.errors[0]["message"]
 
@@ -165,3 +171,37 @@ def test_a_sell_stop_on_a_long_that_covers_a_short_is_not_sent(monkeypatch):
     )
     assert stops == []
     assert "covers a short you hold" in message
+
+
+def test_a_shared_stop_node_still_stops_the_other_entry(monkeypatch):
+    """A second entry wired to the same stop node keeps its stop; the first leg is not resent."""
+    far = "NIFTY30DEC3026000CE"
+    other = {
+        "id": "o",
+        "type": "placeOrder",
+        "data": {**LEG, "symbol": far, "action": "SELL"},
+    }
+    rows = [
+        {**LEG, "symbol": s, "action": "BUY", "pricetype": "SL-M", "triggerPrice": 150}
+        for s in (CE, far, PE)
+    ]
+    count = {
+        "id": "v",
+        "type": "variable",
+        "data": {"operation": "increment", "variableName": "n"},
+    }
+    stop = {"id": "b", "type": "basketOrder", "data": {"orders": rows}}
+    seen: dict = {}
+    _run(
+        monkeypatch,
+        130,
+        [other, count, stop],
+        edges=[("a", "v"), ("o", "v"), ("v", "b")],
+        then="o",
+        seen=seen,
+        positions=[{**LEG, "symbol": s, "quantity": -130} for s in (CE, far)],
+    )
+    assert seen["sent"].count(("BUY", CE)) == 1
+    assert seen["sent"].count(("BUY", far)) == 1
+    assert ("BUY", PE) not in seen["sent"]  # refused at entry: a stop there would open it
+    assert float(seen["n"]) == 1

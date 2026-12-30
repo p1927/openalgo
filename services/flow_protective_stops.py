@@ -7,7 +7,10 @@ quantity, never for an unfilled or unread fill, and only through the reduce-only
 can never open or enlarge a position. No entry is sent again and no other order node runs.
 """
 
+import copy
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from database.settings_db import analyze_mode_pinned
@@ -144,7 +147,7 @@ class _StopsOnly:
     def __init__(self, client: FlowOpenAlgoClient, fills: dict):
         self.client = client
         self.fills = fills
-        self.sent = False
+        self.sent: set[tuple] = set()  # (symbol, exchange, product, action) a stop went for
         self.notes: list[str] = []
 
     def __getattr__(self, name: str) -> Any:  # value nodes read through the real client
@@ -223,7 +226,8 @@ class _StopsOnly:
                 )
             except Exception:
                 logger.exception("Protective stop send failed")
-                self.sent, self.fills[key] = True, self.fills[key] - size
+                self.sent.add((symbol, exchange, product, action))
+                self.fills[key] -= size
                 return self._refuse(
                     f"{action} stop {_qty(size)} {symbol}: no clear answer, check the order book"
                 )
@@ -232,7 +236,8 @@ class _StopsOnly:
         if refused:
             return self._refuse(f"{action} stop on {symbol} not sent: {refused}")
         if _may_be_sent(answer):  # never a second stop for the same fill
-            self.sent, self.fills[key] = True, self.fills[key] - size
+            self.sent.add((symbol, exchange, product, action))
+            self.fills[key] -= size
         if answer.get("status") != "success":
             why = answer.get("error") or answer.get("message") or "no reason"
             return self._refuse(f"{action} stop {_qty(size)} {symbol} failed ({why})")
@@ -268,6 +273,91 @@ class _StopsOnly:
         return {"status": "success" if ok else "error", "results": results}
 
 
+class _NotAgain:
+    """The run's client for a stop node that already stopped some legs after a failed entry, now
+    reached from another entry: those legs are not sent twice, and its other stops go only
+    through the reduce-only proof, since the failed entry's unfilled legs are in them too."""
+
+    def __init__(self, executor: Any, sent: set):
+        self.client = executor.client
+        self.log = executor.log
+        self.sent = sent
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.client, name)
+
+    def _send(self, method: str, order: dict) -> dict:
+        key = tuple(
+            str(v).upper()
+            for v in (
+                order["symbol"],
+                order["exchange"],
+                order.get("product_type", "MIS"),
+                order["action"],
+            )
+        )
+        if key in self.sent:
+            note = (
+                f"{key[3]} stop on {key[0]} not sent again: one was placed after a failed order "
+                "node; check its size covers the position"
+            )
+            self.log(note, "error")
+            return {"status": "success", "message": note}
+        if str(order.get("price_type", "")).upper() not in ("SL", "SL-M"):
+            return getattr(self.client, method)(**order)
+        proof = _StopsOnly(self.client, {(*key[:3], _OPPOSITE.get(key[3], "")): float("inf")})
+        return getattr(proof, method)(**order)
+
+    def place_order(self, **order: Any) -> dict:
+        return self._send("place_order", order)
+
+    def split_order(self, **order: Any) -> dict:
+        return self._send("split_order", order)
+
+    def basket_order(self, orders: list[dict], strategy: str = "flow_workflow") -> dict:
+        if any(o["pricetype"] not in ("SL", "SL-M") for o in orders):
+            left = [
+                o
+                for o in orders
+                if (
+                    str(o["symbol"]).upper(),
+                    str(o["exchange"]).upper(),
+                    str(o["product"]).upper(),
+                    str(o["action"]).upper(),
+                )
+                not in self.sent
+            ]
+            return self.client.basket_order(left, strategy=strategy)
+        results = [
+            self.place_order(
+                symbol=o["symbol"],
+                exchange=o["exchange"],
+                action=o["action"],
+                quantity=o["quantity"],
+                price_type=o["pricetype"],
+                product_type=o["product"],
+                price=o["price"],
+                trigger_price=o["triggerprice"],
+                strategy=strategy,
+            )
+            for o in orders
+        ]
+        ok = all(r.get("status") == "success" for r in results)
+        return {"status": "success" if ok else "error", "results": results}
+
+
+@contextmanager
+def no_resend(executor: Any, sent: set | None) -> Iterator[None]:
+    """Run one order node without repeating the legs in ``sent``."""
+    client = executor.client
+    if sent:
+        executor.client = _NotAgain(executor, sent)
+    try:
+        yield
+    finally:
+        executor.client = client
+
+
 def _run_node(later: dict, gate: _StopsOnly, executor: Any, context: Any) -> list[str]:
     """Run one later node as a stop or value node; what was not run, in words."""
     kind, data = str(later.get("type")), later.get("data", {})
@@ -279,7 +369,7 @@ def _run_node(later: dict, gate: _StopsOnly, executor: Any, context: Any) -> lis
     if unresolved:
         return [f"{name} not run: unresolved {unresolved}"]
     notes = []
-    gate.sent = False
+    gate.sent = set()
     client, executor.client = executor.client, gate
     try:
         outcome = getattr(executor, method)(data)
@@ -294,7 +384,7 @@ def _run_node(later: dict, gate: _StopsOnly, executor: Any, context: Any) -> lis
     finally:
         executor.client = client
     if gate.sent:
-        context.sent_stop_nodes.add(later["id"])
+        context.sent_stops.setdefault(later["id"], set()).update(gate.sent)
     return notes
 
 
@@ -317,8 +407,18 @@ def run_later_stops(
     fills, notes = _fills(executor.client, ids)
     notes += [f"{leg}: no clear answer, fill UNKNOWN, no stop placed for it" for leg in lost]
     gate = _StopsOnly(executor.client, fills)
+    before = copy.deepcopy(context.variables)
+    counted: set[str] = set()  # what value nodes wrote here; their own branch writes them again
     for later in reachable:
+        start = dict(context.variables)
         notes += _run_node(later, gate, executor, context)
+        if later.get("type") in _VALUE_NODES:
+            counted |= {k for k, v in context.variables.items() if start.get(k, ...) is not v}
+    for name in counted:
+        if name in before:
+            context.variables[name] = before[name]
+        else:
+            del context.variables[name]
     notes += [
         f"later {n.get('type')} node {n['id']} not run: it is behind a condition"
         for n in behind

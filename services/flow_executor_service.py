@@ -36,7 +36,7 @@ from services.flow_node_contracts import (
     select_expiry,
 )
 from services.flow_openalgo_client import FlowOpenAlgoClient, get_flow_client
-from services.flow_protective_stops import run_later_stops
+from services.flow_protective_stops import no_resend, run_later_stops
 from utils import real_threading as _real_threading
 from utils.constants import (
     CRYPTO_EXCHANGES,
@@ -434,7 +434,7 @@ class WorkflowContext:
     def __init__(self, workflow_id: int | None = None):
         self.variables: dict[str, Any] = {}
         self.condition_results: dict[str, bool] = {}
-        self.sent_stop_nodes: set[str] = set()  # Fork (Trade D816)
+        self.sent_stops: dict[str, set[tuple]] = {}  # Fork (Trade D816): node id -> legs stopped
         # Which workflow this run belongs to, so a subscription it opens can be
         # released when that workflow is deactivated or deleted.
         self.workflow_id = workflow_id
@@ -950,21 +950,6 @@ class NodeExecutor:
         self.store_output(node_data, result)
         return result
 
-    # Exchange lot sizes are revised by the exchanges periodically, so a
-    # hardcoded table goes stale silently and mis-sizes every order placed
-    # against it. The master contract is refreshed daily and is authoritative;
-    # the table below is only a last resort for an unseeded database.
-    _FALLBACK_LOT_SIZES = {
-        "NIFTY": 65,
-        "BANKNIFTY": 30,
-        "FINNIFTY": 60,
-        "MIDCPNIFTY": 120,
-        "NIFTYNXT50": 25,
-        "SENSEX": 20,
-        "BANKEX": 30,
-        "SENSEX50": 25,
-    }
-
     @staticmethod
     def _invalid_price_reason(price_type: str, price: float, trigger_price: float) -> str | None:
         """Why this price type cannot be sent, or None when it is usable.
@@ -990,9 +975,9 @@ class NodeExecutor:
         """Lot size for an underlying, from the master contract.
 
         Fails closed. A lookup error means the lot size is *unknown*, and
-        guessing it sizes a real order wrongly - the fallback table is used only
+        guessing it sizes a real order wrongly - the exchange circular's dated lot is used only
         when the master contract is genuinely unseeded for this exchange, and
-        only for an underlying whose lot size we ship.
+        only for an underlying that table covers.
 
         Raises:
             LotSizeUnavailable: the lot size cannot be established.
@@ -1064,14 +1049,18 @@ class NodeExecutor:
                 f"{underlying} has no contract on {fo_exchange} in the master contract. "
                 "Check the symbol, or re-download the master contract."
             )
-        fallback = self._FALLBACK_LOT_SIZES.get(underlying)
-        if fallback is None:
+        # An unseeded database only: the dated, circular-cited table (never a second copy of it here).
+        try:
+            from trade_integrations.stock_simulator.lot_sizes import lot_size
+
+            fallback = lot_size(underlying)
+        except (ImportError, LookupError) as exc:
             raise self.LotSizeUnavailable(
                 f"The master contract has no {fo_exchange} contracts loaded and no "
-                f"built-in lot size for {underlying}. Download the master contract first."
-            )
+                f"dated lot size is known for {underlying}. Download the master contract first."
+            ) from exc
         self.log(
-            f"Master contract has no {fo_exchange} contracts loaded; using the built-in "
+            f"Master contract has no {fo_exchange} contracts loaded; using the exchange circular "
             f"lot size {fallback} for {underlying}",
             "warning",
         )
@@ -4420,8 +4409,6 @@ def execute_node_chain(
         raise Exception(f"Maximum node visits ({MAX_NODE_VISITS}) exceeded")
 
     visited_count[node_id] = visited_count.get(node_id, 0) + 1
-    if node_id in context.sent_stop_nodes:  # Fork (Trade D816): never a second stop from one node
-        return
 
     node = next((n for n in nodes if n["id"] == node_id), None)
     if not node:
@@ -4459,7 +4446,8 @@ def execute_node_chain(
     elif node_type == "start":
         executor.log("Workflow started")
     elif node_type == "placeOrder":
-        result = executor.execute_place_order(node_data)
+        with no_resend(executor, context.sent_stops.get(node_id)):  # Fork (Trade D816)
+            result = executor.execute_place_order(node_data)
     elif node_type == "smartOrder":
         result = executor.execute_smart_order(node_data)
     elif node_type == "optionsOrder":
@@ -4475,9 +4463,11 @@ def execute_node_chain(
     elif node_type == "closePositions":
         result = executor.execute_close_positions(node_data)
     elif node_type == "basketOrder":
-        result = executor.execute_basket_order(node_data)
+        with no_resend(executor, context.sent_stops.get(node_id)):  # Fork (Trade D816)
+            result = executor.execute_basket_order(node_data)
     elif node_type == "splitOrder":
-        result = executor.execute_split_order(node_data)
+        with no_resend(executor, context.sent_stops.get(node_id)):  # Fork (Trade D816)
+            result = executor.execute_split_order(node_data)
     elif node_type == "getQuote":
         result = executor.execute_get_quote(node_data)
     elif node_type == "getDepth":
