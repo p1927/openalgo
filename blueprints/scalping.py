@@ -904,7 +904,7 @@ def close_all():
     if not tracked:
         return jsonify({"status": "success", "message": "No scalping positions to close", "results": []})
 
-    # Live Close All and this one never run beside each other: each would sell what the other does (D745).
+    # Live Close All and this one never run beside each other: each would sell what the other does (D746).
     from services.close_position_service import CLOSE_ALL_UNDER_WAY, scalping_close_all_claim
 
     if mode != "live":
@@ -962,7 +962,7 @@ def _close_tracked(auth_token, broker, api_key, mode, tracked):
     bought_back: dict[tuple, bool] = {}
 
     def short_still_open(long_leg) -> bool:
-        """Whether a short of the account this long covers is not shown bought back (D743, D745).
+        """Whether a short of the account this long covers is not shown bought back (D743, D746).
 
         Under any product, tracked or not. One of a size nobody can read counts as open. Only a
         short this Close All buys back is waited for, as D714 does.

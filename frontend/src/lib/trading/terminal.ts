@@ -7613,6 +7613,12 @@ export class TradingTerminal {
     void this.loadSymbol(this.lastPick)
   }
 
+  /** A replay moved back: the bars held and cached are now partly in the future. Drop and load again. */
+  async reloadAfterRewind(): Promise<void> {
+    await this.cachedBars?.clear()
+    if (!this.destroyed) this.reloadCurrent()
+  }
+
   private reloadCurrent() {
     if (!this.sym) return
     this.loadSymbol({ symbol: this.sym.symbol, exchange: this.sym.exchange, name: this.sym.name })

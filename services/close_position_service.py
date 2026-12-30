@@ -24,7 +24,7 @@ CLOSE_ALL_UNDER_WAY = (
     "A Close All is already under way for this account. Nothing was sent. "
     "Check your positions before pressing it again."
 )
-# Fork (Trade D743, D745): one live Close All in flight per account, this one or Scalping's. Two read the same
+# Fork (Trade D743, D746): one live Close All in flight per account, this one or Scalping's. Two read the same
 # book and each sends every exit.
 # ponytail: keyed by broker (one account per broker login) and held in this process (gunicorn has one worker).
 # A second press after the first returned but before the book moved is not caught.
