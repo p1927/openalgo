@@ -10,6 +10,7 @@ import database.auth_db as auth_db
 import services.order_router_service as order_router_service
 import services.pending_order_execution_service as execution_service
 from services.action_center_service import parse_pending_order
+from utils.httpx_client import UNANSWERED_ORDER_MESSAGE
 
 
 def _configure_execution(monkeypatch, api_type, order_data, broker):
@@ -500,3 +501,37 @@ def test_an_order_the_broker_then_rejects_is_not_reported_as_placed(monkeypatch,
     assert updates == [(1, "OID-1", word)]
     assert success is ok
     assert response["status"] == ("success" if ok else "error")
+
+
+@pytest.mark.parametrize(
+    "answer, kept",
+    [
+        ((False, {"message": UNANSWERED_ORDER_MESSAGE}, 500), True),
+        (TimeoutError("no answer"), True),
+        ((False, {"message": "Insufficient funds"}, 400), False),
+    ],
+    ids=["no answer", "raised", "refused"],
+)
+def test_an_approval_with_no_clear_answer_says_so_on_its_row(monkeypatch, answer, kept):
+    order_data = {"strategy": "s", "symbol": "SBIN", "exchange": "NSE", "action": "SELL"}
+    _configure_execution(monkeypatch, "placeorder", order_data, "zerodha")
+    said = []
+    monkeypatch.setattr(
+        execution_service,
+        "update_broker_status",
+        lambda *_args, not_placed=None: said.append(not_placed),
+    )
+    monkeypatch.setattr(execution_service, "find_sent_twin", lambda _order: None)
+
+    def place_order(**_kwargs):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setitem(
+        sys.modules, "services.place_order_service", SimpleNamespace(place_order=place_order)
+    )
+
+    execution_service.execute_approved_order(42)
+
+    assert [str(text or "").startswith("Outcome unknown") for text in said] == [kept]

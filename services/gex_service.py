@@ -97,10 +97,14 @@ def get_gex_data(
             ce_gamma = 0
             pe_gamma = 0
             current_lotsize = 1
+            ce_oi_unpriced = pe_oi_unpriced = False
 
             # Process CE
             if ce and ce.get("symbol"):
                 ce_ltp = priced_ltp(ce)
+                # open interest with no current price has an exposure nobody can work out, not zero
+                if ce_oi and not ce_ltp > 0:
+                    ce_oi_unpriced = True
                 current_lotsize = ce.get("lotsize", 1) or 1
                 if lot_size is None:
                     lot_size = current_lotsize
@@ -129,6 +133,9 @@ def get_gex_data(
             # Process PE
             if pe and pe.get("symbol"):
                 pe_ltp = priced_ltp(pe)
+                # open interest with no current price has an exposure nobody can work out, not zero
+                if pe_oi and not pe_ltp > 0:
+                    pe_oi_unpriced = True
                 current_lotsize = pe.get("lotsize", 1) or 1
                 if lot_size is None:
                     lot_size = current_lotsize
@@ -155,8 +162,8 @@ def get_gex_data(
                         logger.warning(f"Failed to calculate greeks for PE {pe.get('symbol')}: {e}")
 
             # Exposure with unknown open interest is unknown, and so is a net missing a side.
-            ce_gex = None if ce_oi is None else round(ce_gex, 2)
-            pe_gex = None if pe_oi is None else round(pe_gex, 2)
+            ce_gex = None if ce_oi is None or ce_oi_unpriced else round(ce_gex, 2)
+            pe_gex = None if pe_oi is None or pe_oi_unpriced else round(pe_gex, 2)
             net_gex = None if ce_gex is None or pe_gex is None else round(ce_gex - pe_gex, 2)
 
             gex_chain.append(

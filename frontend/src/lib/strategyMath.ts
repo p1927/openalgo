@@ -1210,3 +1210,12 @@ export function bsGreeks(
   }
   return { delta, gamma, theta: theta / 365, vega }
 }
+
+/** What a plan's max profit and loss were worked out for: change any of it and they no longer apply. */
+export function legsShape(legs: StrategyLeg[]): string {
+  return legs
+    .filter((l) => l.active && !isLegClosed(l))
+    .map((l) => `${l.side}|${l.lots}x${l.lotSize}|${l.expiry}|${l.strike}|${l.optionType}`)
+    .sort()
+    .join(',')
+}

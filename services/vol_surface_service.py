@@ -11,7 +11,7 @@ is each expiry's own, found from that expiry's reference price.
 from typing import Any
 
 from database.token_db_enhanced import fno_search_symbols
-from services.option_chain_service import _checked_forward_from_chain
+from services.option_chain_service import _checked_forward_from_chain, priced_ltp
 from services.option_greeks_service import (
     calculate_greeks,
     get_expiry_datetime,
@@ -256,7 +256,7 @@ def get_vol_surface_data(
                     sym = result.get("symbol")
                     if sym:
                         data = result.get("data", result)
-                        quotes_map[sym] = data.get("ltp", 0)
+                        quotes_map[sym] = priced_ltp(data)  # 0 for an old (stale) quote
 
             forward_price, forward_source = _checked_forward_from_chain(
                 [

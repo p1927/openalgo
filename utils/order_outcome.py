@@ -21,7 +21,7 @@ from enum import StrEnum
 from typing import Any
 
 from utils.broker_backpressure import BrokerBusyError, BusyResponse
-from utils.httpx_client import BrokerAnswer, watch_for_answers
+from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, BrokerAnswer, watch_for_answers
 from utils.position_read import EMPTY_BOOK_MESSAGE_FIELDS, says_no_positions
 
 
@@ -175,6 +175,15 @@ def all_filled(order_ids: Sequence[Any], read_status: Callable[[str], Any]) -> b
                 still.append(order_id)
         pending = still
     return not pending
+
+
+def may_be_sent(detail: Any) -> bool:
+    """Fork (Trade D949): whether a failed order's message says it may have reached the broker."""
+    text = str(detail)
+    return any(
+        said in text
+        for said in (UNANSWERED_ORDER_MESSAGE, "only partly sent", "only partly placed")
+    )
 
 
 def leg_accepted(row: dict[str, Any]) -> bool:
