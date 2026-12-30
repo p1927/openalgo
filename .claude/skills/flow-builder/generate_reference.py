@@ -84,7 +84,11 @@ def executor_keys() -> dict[str, list[str]]:
     """Which `data` keys each node's executor actually reads."""
     src = EXECUTOR.read_text(encoding="utf-8")
     dispatch = dict(
-        re.findall(r'node_type == "([a-zA-Z]+)":\s*\n\s*result = executor\.(\w+)\(', src)
+        re.findall(
+            # an order node's call sits inside `with stop_guard(...)`
+            r'node_type == "([a-zA-Z]+)":\s*\n(?:\s*with [^\n]*\n)?\s*result = executor\.(\w+)\(',
+            src,
+        )
     )
     lines = src.split("\n")
     starts = [

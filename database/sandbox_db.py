@@ -226,6 +226,10 @@ class SandboxHoldings(Base):
     # The replay pass that made this row (sandbox/replay_pass.py); NULL = live market time.
     replay_run_id = Column(String(50), nullable=True)
 
+    # Quantity and average include every split/bonus with an ex-date up to this day
+    # (sandbox/corporate_actions.py). NULL: a row from before this column.
+    split_adjusted_through = Column(Date, nullable=True)
+
     # Timestamps
     created_at = Column(DateTime, nullable=False, default=func.now())
     updated_at = Column(DateTime, nullable=False, default=func.now(), onupdate=func.now())
@@ -529,6 +533,7 @@ def init_db():
     _migrate_add_charge_columns()
     migrate_add_replay_run_id()
     migrate_add_broker_timestamp()
+    migrate_add_split_adjusted_through()
 
     # Initialize default configuration
     init_default_config()
@@ -669,6 +674,26 @@ def migrate_add_broker_timestamp() -> bool:
         return True
     except Exception as e:
         logger.exception(f"Could not add broker_timestamp: {e}")
+        return False
+
+
+def migrate_add_split_adjusted_through() -> bool:
+    """Add sandbox_holdings.split_adjusted_through to databases created without it. Existing rows
+    stay NULL: their purchase history cannot be rebuilt, so no past action is applied to them.
+    Run at startup and by upgrade/migrate_split_adjusted_through.py."""
+    from sqlalchemy import text
+
+    try:
+        with engine.connect() as conn:
+            existing = _column_names(conn, "sandbox_holdings")
+            if existing and "split_adjusted_through" not in existing:
+                sql = "ALTER TABLE sandbox_holdings ADD COLUMN split_adjusted_through DATE"
+                conn.execute(text(sql))
+                conn.commit()
+                logger.info("Added sandbox_holdings.split_adjusted_through")
+        return True
+    except Exception as e:
+        logger.exception(f"Could not add split_adjusted_through: {e}")
         return False
 
 

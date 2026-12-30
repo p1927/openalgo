@@ -36,7 +36,7 @@ from services.flow_node_contracts import (
     select_expiry,
 )
 from services.flow_openalgo_client import FlowOpenAlgoClient, get_flow_client
-from services.flow_protective_stops import no_resend, note_entry, run_later_stops
+from services.flow_protective_stops import note_entry, run_later_stops, stop_guard
 from utils import real_threading as _real_threading
 from utils.constants import (
     CRYPTO_EXCHANGES,
@@ -436,6 +436,9 @@ class WorkflowContext:
         self.condition_results: dict[str, bool] = {}
         self.sent_stops: dict[str, set[tuple]] = {}  # Fork (Trade D816): node id -> legs stopped
         self.entry_orders: list[str] = []  # Fork (Trade D816): ids of accepted entries
+        # Fork (Trade D828): node id -> legs the proof placed, and legs it refused
+        self.proved_stops: dict[str, set[tuple]] = {}
+        self.refused_stops: dict[str, set[tuple]] = {}
         # Which workflow this run belongs to, so a subscription it opens can be
         # released when that workflow is deactivated or deleted.
         self.workflow_id = workflow_id
@@ -4447,16 +4450,19 @@ def execute_node_chain(
     elif node_type == "start":
         executor.log("Workflow started")
     elif node_type == "placeOrder":
-        with no_resend(executor, context.sent_stops.get(node_id)):  # Fork (Trade D816)
+        with stop_guard(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
             result = executor.execute_place_order(node_data)
     elif node_type == "smartOrder":
-        result = executor.execute_smart_order(node_data)
+        with stop_guard(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
+            result = executor.execute_smart_order(node_data)
     elif node_type == "optionsOrder":
-        result = executor.execute_options_order(node_data)
+        with stop_guard(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
+            result = executor.execute_options_order(node_data)
     elif node_type == "modifyOrder":
         result = executor.execute_modify_order(node_data)
     elif node_type == "optionsMultiOrder":
-        result = executor.execute_options_multi_order(node_data)
+        with stop_guard(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
+            result = executor.execute_options_multi_order(node_data)
     elif node_type == "cancelOrder":
         result = executor.execute_cancel_order(node_data)
     elif node_type == "cancelAllOrders":
@@ -4464,10 +4470,10 @@ def execute_node_chain(
     elif node_type == "closePositions":
         result = executor.execute_close_positions(node_data)
     elif node_type == "basketOrder":
-        with no_resend(executor, context.sent_stops.get(node_id)):  # Fork (Trade D816)
+        with stop_guard(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
             result = executor.execute_basket_order(node_data)
     elif node_type == "splitOrder":
-        with no_resend(executor, context.sent_stops.get(node_id)):  # Fork (Trade D816)
+        with stop_guard(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
             result = executor.execute_split_order(node_data)
     elif node_type == "getQuote":
         result = executor.execute_get_quote(node_data)
