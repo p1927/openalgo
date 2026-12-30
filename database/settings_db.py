@@ -3,6 +3,7 @@
 import base64
 import functools
 import os
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -10,7 +11,18 @@ from contextvars import ContextVar
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-from sqlalchemy import Boolean, Column, Integer, String, Text, create_engine
+from sqlalchemy import (
+    Boolean,
+    Column,
+    Float,
+    Integer,
+    String,
+    Text,
+    create_engine,
+    inspect,
+    select,
+    text,
+)
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import scoped_session, sessionmaker
 from sqlalchemy.pool import NullPool
@@ -53,6 +65,8 @@ class Settings(Base):
     __tablename__ = "settings"
     id = Column(Integer, primary_key=True)
     analyze_mode = Column(Boolean, default=True)  # Default to Analyze (paper) Mode
+    # Fork (Trade): when the switch was last written (epoch seconds). NULL: never.
+    analyze_mode_changed_at = Column(Float, nullable=True)
 
     # SMTP Configuration
     smtp_server = Column(String(255), nullable=True)
@@ -77,6 +91,8 @@ def init_db():
     from database.db_init_helper import init_db_with_logging
 
     init_db_with_logging(Base, engine, "Settings DB", logger)
+    # create_all adds no column to a table an earlier build made
+    ensure_mode_switch_column()
 
     # Create default settings only if no settings exist (with race condition protection)
     try:
@@ -88,6 +104,24 @@ def init_db():
     except Exception as e:
         db_session.rollback()
         logger.debug(f"Settings DB: Default config may already exist (race condition): {e}")
+
+
+def ensure_mode_switch_column() -> bool:
+    """Add ``analyze_mode_changed_at`` to an existing settings table. True if it was added."""
+    if "analyze_mode_changed_at" in {c["name"] for c in inspect(engine).get_columns("settings")}:
+        return False
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE settings ADD COLUMN analyze_mode_changed_at FLOAT"))
+    return True
+
+
+def mode_switched_at() -> float:
+    """When the Sandbox/Live mode was last written, epoch seconds; 0.0 if never. Uncached.
+
+    Raises when the store cannot be read, so the caller can refuse.
+    """
+    with engine.connect() as conn:
+        return conn.execute(select(Settings.analyze_mode_changed_at)).scalar() or 0.0
 
 
 _paper: ContextVar[bool] = ContextVar("paper_trading", default=False)
@@ -242,6 +276,7 @@ def set_analyze_mode(mode: bool):
         db_session.add(settings)
     else:
         settings.analyze_mode = mode
+    settings.analyze_mode_changed_at = time.time()  # the same commit as the mode
     db_session.commit()
 
     # Invalidate cache after update. After the commit, never before, and an
