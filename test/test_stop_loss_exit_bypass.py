@@ -81,6 +81,9 @@ def venue(monkeypatch):
     )
     monkeypatch.setattr(router, "emit_from_any_thread", lambda *a, **k: None)
     monkeypatch.setattr(router, "get_analyze_mode", lambda: state.analyze)
+    # The stored switch too: mode_change_refusal (require_live) reads it through settings_db, and an analyze pin
+    # still wins over it, as in the app.
+    monkeypatch.setattr(settings_db, "_settings_cache", SimpleNamespace(get=lambda *a: state.analyze))
     monkeypatch.setattr(basket, "get_auth_token_broker", lambda key: ("token", "zerodha"))
     # settings_db too: require_live reads the switch there, not through an imported name
     for module in (settings_db, reduce_only, router, execution):
