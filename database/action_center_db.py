@@ -412,7 +412,7 @@ def delete_pending_order(order_id, user_id):
         return False
 
 
-def update_broker_status(pending_order_id, broker_order_id, broker_status):
+def update_broker_status(pending_order_id, broker_order_id, broker_status, not_placed=None):
     """
     Update the broker order ID and status after execution
 
@@ -420,6 +420,8 @@ def update_broker_status(pending_order_id, broker_order_id, broker_status):
         pending_order_id: Pending order ID
         broker_order_id: Broker's order ID
         broker_status: Broker status ('complete', 'open', 'rejected', 'cancelled')
+        not_placed: What of an approved batch was not placed, in words. Kept in
+            ``rejected_reason`` so the row still says it after the toast is gone.
 
     Returns:
         bool: True if successful, False otherwise
@@ -430,6 +432,8 @@ def update_broker_status(pending_order_id, broker_order_id, broker_status):
         if pending_order:
             pending_order.broker_order_id = broker_order_id
             pending_order.broker_status = broker_status
+            if not_placed:
+                pending_order.rejected_reason = not_placed
             db_session.commit()
 
             logger.info(
