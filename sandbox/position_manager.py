@@ -31,10 +31,10 @@ from database.sandbox_db import (
     get_config,
 )
 from database.token_db import get_symbol_info
+from sandbox.book_day import of_another_day, replay_day, roll_position_day, stamped_on
 from sandbox.fund_manager import FundManager
 from sandbox.holdings_manager import HoldingsManager
 from sandbox.position_locks import holds_position_lock, position_lock  # noqa: F401 (re-exported)
-from sandbox.book_day import of_another_day, replay_day, roll_position_day
 from sandbox.session_boundary import (
     IST,
     day_order_lapsed,
@@ -1319,8 +1319,7 @@ class PositionManager:
             if day is None:
                 today = SandboxTrades.trade_timestamp >= session_start
             else:  # every fill of the replayed day, whenever it was replayed
-                stamp = func.coalesce(SandboxTrades.broker_timestamp, SandboxTrades.trade_timestamp)
-                today = func.date(stamp) == day.isoformat()
+                today = stamped_on(SandboxTrades.broker_timestamp, SandboxTrades.trade_timestamp, day)
             trades = (
                 SandboxTrades.query.filter(SandboxTrades.user_id == self.user_id, today)
                 .order_by(SandboxTrades.trade_timestamp.desc())

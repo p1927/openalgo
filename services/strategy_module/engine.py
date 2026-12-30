@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from database import strategy_module_db as store
+from sandbox.book_day import replay_day
 from services.strategy_module import (
     broker_binding,
     order_dispatch,
@@ -2489,8 +2490,15 @@ def _session_banked_pnl(strategy: dict[str, Any], run_id: int) -> float | None:
     """
     if _daily_loss_limit(strategy) is None:
         return None
+    try:
+        replayed = replay_day()
+        if run_id:
+            store.note_run_book(run_id)
+    except Exception:  # the rest of the tick's risk checks must still run
+        logger.exception("Could not read the replay clock; the day limit counts live runs")
+        replayed = None
     return store.realized_pnl_since(
-        strategy["id"], session.session_started_at(), exclude_run_id=run_id
+        strategy["id"], session.session_started_at(), exclude_run_id=run_id, replayed=replayed
     )
 
 

@@ -28,6 +28,7 @@ from database.sandbox_db import SandboxOrders, SandboxPositions, SandboxTrades, 
 from database.symbol import SymToken
 from database.token_db import get_symbol_info
 from sandbox import price_bands
+from sandbox.book_day import replay_day, stamped_on
 from sandbox.fund_manager import FundManager
 from sandbox.position_locks import holds_position_lock
 from sandbox.position_manager import expired_contract_refusal
@@ -1305,7 +1306,7 @@ class OrderManager:
             logger.debug(f"Failed to publish OrderUpdateEvent for {order.orderid}: {pub_err}")
 
     def get_orderbook(self):
-        """Get all orders for the user for current session only"""
+        """Get all orders for the user for the current session, or the replayed day"""
         try:
             import os
             from datetime import datetime
@@ -1324,14 +1325,17 @@ class OrderManager:
             # converting it to UTC first (that used to skew this comparison by 5.5h).
             session_start = last_session_expiry_local(session_expiry_str, datetime.now(IST))
 
+            day = replay_day()
+            today = (
+                SandboxOrders.order_timestamp >= session_start
+                if day is None
+                else stamped_on(SandboxOrders.broker_timestamp, SandboxOrders.order_timestamp, day)
+            )
             orders = (
                 SandboxOrders.query.filter(
                     SandboxOrders.user_id == self.user_id,
                     # An order still resting can still fill, so it is listed however old it is
-                    or_(
-                        SandboxOrders.order_timestamp >= session_start,
-                        SandboxOrders.order_status.in_(["open", "trigger pending"]),
-                    ),
+                    or_(today, SandboxOrders.order_status.in_(["open", "trigger pending"])),
                 )
                 .order_by(SandboxOrders.order_timestamp.desc())
                 .all()
