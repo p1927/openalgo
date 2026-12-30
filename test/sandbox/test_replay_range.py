@@ -12,6 +12,7 @@ from database.sandbox_db import (
     SandboxGTTLeg,
     SandboxOrders,
     SandboxPositions,
+    SandboxReplayMark,
     SandboxTrades,
     db_session,
 )
@@ -31,6 +32,7 @@ PLACED = 1000.0
 def _wipe():
     replay_range._since.clear()
     replay_range._swept_minute = None
+    SandboxReplayMark.query.delete()
     ids = [g.gtt_id for g in SandboxGTT.query.filter_by(user_id=USER)]
     SandboxGTTLeg.query.filter(SandboxGTTLeg.gtt_id.in_(ids)).delete()
     for model in (SandboxGTT, SandboxOrders, SandboxTrades, SandboxFunds, SandboxPositions):
@@ -130,6 +132,31 @@ def test_a_bar_that_started_before_the_order_does_not_fill_it(market):
     market.look()
 
     assert _order(orderid).order_status == "trigger pending"
+
+
+def _restart():
+    """What a new process starts with: nothing in memory, the stored marks."""
+    replay_range._since.clear()
+    replay_range._restored = False
+    replay_range._swept_minute = None
+
+
+@pytest.mark.parametrize("modified", [False, True])
+def test_a_level_crossed_while_the_app_was_down_fills_after_a_restart(market, modified):
+    orderid = market.place("SELL", "SL-M", trigger_price=90)
+    market.look()  # resting and swept
+    if modified:  # stored again under its new terms
+        ok, response, _ = OrderManager(USER).modify_order(orderid, {"trigger_price": 85})
+        assert ok, response
+        market.look()
+    _restart()
+    market.bars = [market.bar(market.now + 60, low=80)]
+
+    market.look()
+
+    assert _order(orderid).order_status == "complete"
+    market.look()
+    assert SandboxReplayMark.query.count() == 0  # none left behind
 
 
 def test_a_modified_order_is_not_filled_by_bars_from_before_the_change(market):
@@ -252,6 +279,17 @@ def test_a_gtt_crossed_inside_a_bar_fires_at_the_touched_price(market):
     [(order, _level)] = _fired(gtt_id)
     assert order.order_status == "complete"
     assert order.average_price <= Decimal("95")
+
+
+def test_a_gtt_crossed_while_the_app_was_down_fires_after_a_restart(market):
+    gtt_id = _gtt(market, triggerprice_sl=90, price=95)
+    _restart()
+    market.bars = [market.bar(market.now + 60, low=80)]
+
+    market.look()
+
+    [(order, _level)] = _fired(gtt_id)
+    assert order.order_status == "complete"
 
 
 def test_a_fired_gtt_limit_is_filled_by_a_later_bar(market):
