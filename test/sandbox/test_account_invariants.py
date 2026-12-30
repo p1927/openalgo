@@ -112,6 +112,19 @@ def test_delivery_bought_away_from_the_margin_price_settles_at_its_cost(om, spre
     assert funds.available_balance == CAPITAL - 100 * (200 + Decimal(spread))
 
 
+def test_settling_takes_the_settled_rows_open_pnl_out_of_funds(om):
+    _trade(om, "BUY", 100, 200)
+    SandboxPositions.query.filter_by(user_id=USER).one().pnl = Decimal("500")
+    FundManager(USER).stage_unrealized_pnl()
+    db_session.commit()
+    assert _funds().unrealized_pnl == 500
+
+    _next_day()
+
+    funds = _funds()
+    assert (funds.unrealized_pnl, funds.total_pnl) == (0, funds.realized_pnl)
+
+
 def test_selling_a_holding_books_its_profit(om):
     _trade(om, "BUY", 100, 200)
     _next_day()
