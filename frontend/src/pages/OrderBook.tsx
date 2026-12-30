@@ -813,6 +813,13 @@ export default function OrderBook() {
                       </TableCell>
                       <TableCell className="text-right font-mono tabular-nums max-md:order-[3] max-md:ml-auto max-md:font-medium">
                         {priceOrMissing(order.price)}
+                        {/* The order's price is not the fill's: a MARKET order keeps the last
+                            price seen when it was placed, an SL-M none at all. */}
+                        {Number(order.average_price) > 0 ? (
+                          <span className="text-text-3 block text-xs">
+                            filled {formatCurrency(Number(order.average_price))}
+                          </span>
+                        ) : null}
                       </TableCell>
                       <TableCell className="text-right font-mono tabular-nums max-md:order-[9] max-md:ml-auto max-md:text-xs">
                         <PhoneLabel>Trigger</PhoneLabel>

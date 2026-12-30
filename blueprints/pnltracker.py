@@ -100,6 +100,17 @@ def parse_trade_timestamp(timestamp_str, fallback_date=None):
     return None
 
 
+def trade_time_field(trade):
+    """When a trade filled, on the market's clock. The sandbox's "timestamp" is this machine's;
+    under a replay only "broker_timestamp" names the day whose history prices the curve."""
+    return (
+        trade.get("broker_timestamp")
+        or trade.get("timestamp")
+        or trade.get("fill_timestamp")
+        or trade.get("fill_time")
+    )
+
+
 # Rate limiter for historical data API calls
 class RateLimiter:
     """Thread-safe rate limiter for API calls"""
@@ -325,9 +336,7 @@ def get_pnl_data():
 
         # Find the earliest trade time
         for trade in trades:
-            trade_timestamp = (
-                trade.get("timestamp") or trade.get("fill_timestamp") or trade.get("fill_time")
-            )
+            trade_timestamp = trade_time_field(trade)
             if trade_timestamp:
                 trade_time = parse_trade_timestamp(trade_timestamp)
                 if trade_time:
@@ -383,9 +392,7 @@ def get_pnl_data():
                     symbol_trades[symbol_key] = []
 
                 # Parse trade time using universal parser
-                trade_timestamp = (
-                    trade.get("timestamp") or trade.get("fill_timestamp") or trade.get("fill_time")
-                )
+                trade_timestamp = trade_time_field(trade)
                 trade_time = parse_trade_timestamp(trade_timestamp) if trade_timestamp else None
                 if trade_timestamp and trade_time is None:
                     logger.warning(

@@ -2,6 +2,7 @@ import { AlertTriangle } from 'lucide-react'
 import type { ReactNode, Ref } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { useFeedWord } from '@/hooks/useFeedWord'
 import { cn } from '@/lib/utils'
 import { MICRO, MISSING, RULE } from './bookStyles'
 
@@ -59,6 +60,7 @@ export function BookBand({
 
 /** The feed state beside the description: Paused while the tab is hidden, Live while prices stream. */
 export function FeedTag({ isLive, isPaused }: { isLive: boolean; isPaused: boolean }) {
+  const feedWord = useFeedWord()
   if (!isPaused && !isLive) return null
   return (
     <Badge
@@ -72,7 +74,7 @@ export function FeedTag({ isLive, isPaused }: { isLive: boolean; isPaused: boole
           isPaused ? 'bg-warning' : 'bg-profit motion-safe:animate-pulse'
         )}
       />
-      {isPaused ? 'Paused' : 'Live'}
+      {isPaused ? 'Paused' : feedWord}
     </Badge>
   )
 }
