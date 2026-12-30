@@ -293,6 +293,15 @@ def test_a_figure_the_brokers_books_contradict_is_refused(
     assert _exit_row(stuck)["status"] == "open" and _leg(stuck)["qty"] == 75
 
 
+def test_a_fill_of_unknown_size_is_never_settled_as_nothing_filled(stuck, monkeypatch):
+    part = {"orderid": "BRK-9", "quantity": None}
+    _books(monkeypatch, net=-75, trades=[part])
+    refused = _resolve(stuck, outcome="cancelled", filled_qty=0)
+    assert "part of this order traded" in refused["error"]
+    _books(monkeypatch, net=-50, trades=[part])
+    assert _resolve(stuck, outcome="cancelled", filled_qty=25, average_price=90.0)["ok"]
+
+
 def test_a_filled_quantity_the_broker_states_wins(stuck, monkeypatch):
     stated = _entry(status="cancelled", action="BUY", filled_quantity=50, average_price=90.0)
     _books(monkeypatch, net=-25, orders=[stated])

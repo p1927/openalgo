@@ -1174,7 +1174,7 @@ def rebase_starting_capital(new_capital) -> int:
 
 
 def reserved_margin(user_id):
-    """Everything that holds used_margin: open positions, resting orders and active GTTs.
+    """Everything that holds used_margin: open positions, resting orders and GTTs.
 
     Leave one out and reconcile_margin(auto_fix=True) credits its margin back after any fill.
     """
@@ -1191,8 +1191,11 @@ def reserved_margin(user_id):
         .populate_existing()
         .all()
     )
+    # Whatever its status: a trigger being fired is "triggered" while it still holds its margin
     held += (
-        SandboxGTT.query.filter_by(user_id=user_id, gtt_status="active").populate_existing().all()
+        SandboxGTT.query.filter(SandboxGTT.user_id == user_id, SandboxGTT.margin_blocked > 0)
+        .populate_existing()
+        .all()
     )
     return sum((Decimal(str(row.margin_blocked or 0)) for row in held), Decimal("0"))
 

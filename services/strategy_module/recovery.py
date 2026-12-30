@@ -64,6 +64,7 @@ from database import strategy_module_db as store
 from services.strategy_module import state
 from utils.db_sessions import remove_all_scoped_sessions
 from utils.logging import get_logger
+from utils.order_status import lifecycle_status
 
 logger = get_logger(__name__)
 
@@ -86,7 +87,7 @@ __all__ = [
 # one counts "submitted", "trigger_pending" and "modified" as live orders, the
 # other treats them as unknown and therefore dead. A leg could be read as
 # holding nothing by one and as holding a position by the other, on the same
-# row. There is one table here, and every predicate below is derived from it.
+# row. There is one table, utils/order_status.py, and every predicate below is derived from it.
 #
 # The classification that matters is three-way: filled, still working, or dead.
 # An unrecognised string is treated as WORKING, which is the conservative
@@ -94,50 +95,6 @@ __all__ = [
 # against a position that is already on its way out, and a second exit does not
 # close a position twice - it opens the opposite one.
 # ---------------------------------------------------------------------------
-
-_FILLED_STATUSES = frozenset(
-    {
-        "complete",
-        "completed",
-        "filled",
-        "fill",
-        "executed",
-        "traded",
-        "trade",
-        "success",
-        "successful",
-    }
-)
-
-_CANCELLED_STATUSES = frozenset({"cancelled", "canceled", "cancel", "expired", "lapsed"})
-
-_REJECTED_STATUSES = frozenset({"rejected", "reject", "failed", "failure", "error", "invalid"})
-
-_WORKING_STATUSES = frozenset(
-    {
-        "pending",
-        "open",
-        "submitted",
-        "trigger_pending",
-        "trigger_pending_amo",
-        "modified",
-        "modify",
-        "modify_pending",
-        "queued",
-        "placed",
-        "received",
-        "transit",
-        "validation_pending",
-        "open_pending",
-        "put_order_req_received",
-        "after_market_order_req_received",
-        "amo_req_received",
-    }
-)
-
-#: Statuses that still count as pending rather than as a live order at the
-#: exchange. Cosmetic only: both are "working".
-_PENDING_STATUSES = frozenset({"pending", "queued", "validation_pending", "transit"})
 
 
 def normalise_order_status(raw: Any) -> str:
@@ -153,21 +110,13 @@ def normalise_order_status(raw: Any) -> str:
     Returns:
         One of ``pending``, ``open``, ``complete``, ``cancelled``, ``rejected``.
     """
-    text = str(raw or "").strip().lower().replace("-", "_").replace(" ", "_")
-    if text in _FILLED_STATUSES:
-        return "complete"
-    if text in _CANCELLED_STATUSES:
-        return "cancelled"
-    if text in _REJECTED_STATUSES:
-        return "rejected"
-    if text in _PENDING_STATUSES:
-        return "pending"
-    if text in _WORKING_STATUSES:
+    status = lifecycle_status(raw)
+    if status is None:
+        # Conservative: an unrecognised status is an order that may yet fill, not
+        # one that can be written off. See the note above.
+        logger.warning("Unrecognised order status %r during recovery; treating it as working", raw)
         return "open"
-    # Conservative: an unrecognised status is an order that may yet fill, not
-    # one that can be written off. See the note above the table.
-    logger.warning("Unrecognised order status %r during recovery; treating it as working", raw)
-    return "open"
+    return status
 
 
 def order_is_filled(raw: Any) -> bool:

@@ -2790,6 +2790,8 @@ Once paired, any other message goes to your bot.
                 quantity = int(trade.get("quantity", 0))
             except Exception:
                 quantity = trade.get("quantity", 0)
+            if quantity is None:
+                quantity = "unknown qty"
             try:
                 avg_price = float(trade.get("average_price", 0))
                 avg_price_str = f"{cs}{avg_price:,.2f}"
