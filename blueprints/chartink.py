@@ -565,7 +565,7 @@ def _close_own(strategy_id, asked, alert=None, symbols=None):
     """Close what the strategy itself opened and the account still holds, never more.
 
     The one exit of a Chartink strategy: the square-off (every mapped symbol) and the SELL
-    and COVER alerts (``alert``, on their ``symbols``; Trade D939). A target of no position would close whatever is held on a mapped symbol, the strategy's
+    and COVER alerts (``alert``, on their ``symbols``; Trade D941). A target of no position would close whatever is held on a mapped symbol, the strategy's
     or not. The strategy book says what is the strategy's. Where it does not know, nothing
     is sent, and the trader is told what was left open.
     """
@@ -1323,7 +1323,7 @@ def webhook(webhook_id):
                 logger.warning(f"No mapping found for symbol {symbol} in strategy {strategy.id}")
                 continue
 
-            # SELL and COVER close only what the strategy itself opened (Trade D939)
+            # SELL and COVER close only what the strategy itself opened (Trade D941)
             if use_smart_order:
                 exits.append(mapping.chartink_symbol)
                 processed_symbols.append(symbol)
