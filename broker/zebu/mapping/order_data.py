@@ -3,6 +3,7 @@ import json
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
 from utils.position_read import says_no_positions
+from utils.trade_time import noren_trade_time
 
 logger = get_logger(__name__)
 
@@ -252,7 +253,7 @@ def transform_tradebook_data(tradebook_data):
     transformed_data = []
     for trade in tradebook_data:
         # Parse the timestamp from Zebu format "HH:MM:SS DD-MM-YYYY" to just "HH:MM:SS"
-        timestamp = trade.get("norentm", "")
+        timestamp, order_time = noren_trade_time(trade)
         if timestamp and " " in timestamp:
             # Extract just the time part (HH:MM:SS) from "HH:MM:SS DD-MM-YYYY"
             timestamp = timestamp.split(" ")[0]
@@ -267,6 +268,7 @@ def transform_tradebook_data(tradebook_data):
             "trade_value": float(trade.get("avgprc", 0)) * int(trade.get("qty", 0)),
             "orderid": trade.get("norenordno", ""),
             "timestamp": timestamp,  # Now just "HH:MM:SS"
+            **({"order_time": True} if order_time else {}),
         }
         transformed_data.append(transformed_trade)
     return transformed_data

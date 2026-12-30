@@ -203,6 +203,20 @@ def _crossed(level, rising: bool, bar) -> Decimal | None:
     return min(level, open_) if low <= level else None
 
 
+def _rank(at_open: bool, is_stop: bool) -> tuple[bool, bool]:
+    """Which of the levels one bar holds goes first. The path inside a bar is unknown: a level the bar opened
+    past traded first, then a stop goes before a target, so the worse exit is the one taken."""
+    return not at_open, not is_stop
+
+
+def _order_rank(order, bar) -> tuple[bool, bool]:
+    buy, open_ = order.action == "BUY", Decimal(str(bar["open"]))
+    is_stop = order.order_status == "trigger pending" or order.price_type == "SL-M"
+    level = order.trigger_price if is_stop else order.price
+    # a stop waits for the price to come to it from the other side than a limit does
+    return _rank(open_ >= level if buy == is_stop else open_ <= level, is_stop)
+
+
 def _book(price: Decimal) -> tuple[float, float]:
     """(bid, ask) around a touched price, by the replay quote's one rule."""
     from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
@@ -271,7 +285,7 @@ def _sweep(engine) -> None:
     cuts = SquareOffManager().square_off_times
     marked = [since for _terms_, since in _since.values() if since <= now]
     since_day = datetime.fromtimestamp(min(marked), IST).date() if marked else None
-    queue: list[tuple[float, int, SandboxOrders, dict]] = []
+    queue: list[tuple[float, tuple, int, SandboxOrders, dict]] = []  # bar time, _rank, table order
 
     def queue_next(turn: int, order, since: float) -> None:
         """Queue the first bar after `since` whose range reaches the order."""
@@ -288,7 +302,7 @@ def _sweep(engine) -> None:
                     continue
                 return  # squared off by then: the square-off job cancels the order
             if _touch(order, bar) is not None:
-                heapq.heappush(queue, (start, turn, order, bar))
+                heapq.heappush(queue, (start, _order_rank(order, bar), turn, order, bar))
                 return
 
     for turn, order in enumerate(orders):
@@ -310,11 +324,11 @@ def _sweep(engine) -> None:
     for turn, rows in enumerate(gtts.values(), start=len(orders)):
         touch = _first_gtt_touch(rows, now, bars_by_symbol, since_day)
         if touch is not None:
-            start, leg_id, price = touch
-            heapq.heappush(queue, (start, turn, None, (leg_id, price)))
+            start, rank, leg_id, price = touch
+            heapq.heappush(queue, (start, rank, turn, None, (leg_id, price)))
 
     while queue:  # by bar time: two levels met between looks fill in the order they traded
-        start, turn, order, bar = heapq.heappop(queue)
+        start, _, turn, order, bar = heapq.heappop(queue)
         if order is None:  # a GTT leg: fire it, then its child waits like any order
             with booking_at(_earlier_day(start, now)):
                 child = _fire_leg(*bar, start)
@@ -345,11 +359,10 @@ def _earlier_day(start: float, now: float) -> datetime | None:
 
 
 def _first_gtt_touch(rows: list, now: float, bars_by_symbol: dict, since_day: date | None) -> tuple | None:
-    """(bar time, leg id, price) of the leg of one GTT whose trigger a replayed bar reached first.
+    """(bar time, rank, leg id, price) of the leg of one GTT whose trigger a replayed bar reached first.
 
     Bar by bar, so an OCO's stop and target take the one that traded earlier. When one bar holds
-    both, a leg the bar opened past goes first, then the one that fills worse (a SELL's lower
-    trigger, a BUY's upper one).
+    both, ``_rank`` picks (a SELL's stop is its lower trigger, a BUY's its upper one).
     """
     resting = []
     for leg, gtt in rows:
@@ -375,10 +388,10 @@ def _first_gtt_touch(rows: list, now: float, bars_by_symbol: dict, since_day: da
             if price is not None:
                 gapped = price != leg.trigger_price
                 is_stop = rising == (leg.action == "BUY")
-                touched.append((not gapped, not is_stop, leg.id, price))
+                touched.append((_rank(gapped, is_stop), leg.id, price))
         if touched:
-            _gap, _target, leg_id, price = min(touched)
-            return bar["timestamp"], leg_id, price
+            rank, leg_id, price = min(touched)
+            return bar["timestamp"], rank, leg_id, price
     return None
 
 

@@ -247,6 +247,16 @@ class SandboxDayFigures(Base):
     __table_args__ = (UniqueConstraint("user_id", "day", name="unique_day_figures"),)
 
 
+class SandboxFundsDay(Base):
+    """Fork (Trade): the session day a funds row's two today_* figures are of. Another day's read as
+    zero, so a missed SESSION_EXPIRY_TIME reset shows nothing stale. No row = not booked to yet."""
+
+    __tablename__ = "sandbox_funds_day"
+
+    user_id = Column(String(50), primary_key=True)
+    day = Column(Date, nullable=False)
+
+
 class SandboxFunds(Base):
     """Sandbox funds table - simulated capital and margin tracking"""
 
@@ -279,7 +289,6 @@ class SandboxFunds(Base):
     today_charges = Column(
         DECIMAL(15, 2), default=Decimal("0.00"), server_default="0.00"
     )  # Today only (resets daily with today_realized_pnl)
-
     # Reset tracking
     last_reset_date = Column(DateTime, nullable=False, default=func.now())
     reset_count = Column(Integer, default=0)  # Number of times reset has occurred

@@ -135,6 +135,7 @@ jobs:
             test/test_market_calendar_validation.py \
             test/test_market_timings_ist.py \
             test/test_admin_client_error_url.py \
+            test/test_admin_freeze_upload.py \
             test/test_core_credential_logging.py \
             test/test_multi_option_greeks_regression.py \
             test/test_history_format.py \
@@ -434,9 +435,11 @@ jobs:
         run: |
           uv run pytest \
             test/test_multileg_hedge_guard.py \
+            test/test_flow_partial_legs.py \
             test/test_multileg_hedge_adversarial.py \
             test/test_signal_and_account_hedge_holds.py \
             test/test_tradebook_order_time.py \
+            test/test_replay_mis_booking_instant.py \
             test/sandbox/test_expiry_reference_cache.py \
             test/sandbox/test_carried_expiry_day_margin.py \
             test/test_eval_gate_fork_fixes.py \
@@ -480,6 +483,7 @@ jobs:
             test/test_review_r4_sidecars.py \
             test/test_samco_carried_positions.py \
             test/test_sandbox_exchange_rules.py \
+            test/test_sandbox_threads_end_with_their_test.py \
             test/test_simulator_control_status_codes.py \
             test/test_stock_simulator_recorded_depth.py \
             test/test_upstox_gtt_book_direction.py \
@@ -488,6 +492,7 @@ jobs:
             test/sandbox/test_stale_book_flag.py \
             test/sandbox/test_fill_margin.py \
             test/sandbox/test_margin_open_loss.py \
+            test/sandbox/test_account_invariants.py \
             test/sandbox/test_fill_price_realism.py \
             test/sandbox/test_depth_part_fill.py \
             test/sandbox/test_engine_thread_sessions.py \

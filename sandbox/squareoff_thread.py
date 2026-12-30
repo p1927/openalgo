@@ -224,12 +224,11 @@ def _schedule_square_off_jobs(scheduler):
                     )
                     holdings_unrealized = sum(Decimal(str(h.pnl or 0)) for h in holdings)
 
-                    # Get today's realized P&L
-                    realized_pnl = Decimal(str(funds.today_realized_pnl or 0))
-
-                    # Brokerage and statutory charges paid today. The P&L
+                    # Today's realized P&L and the charges paid today. The P&L
                     # figures stay gross; the day's net is total_mtm - charges.
-                    charges = Decimal(str(funds.today_charges or 0))
+                    from sandbox.book_day import live_today_figures
+
+                    realized_pnl, charges = live_today_figures(funds)
 
                     # Total MTM = Realized + Unrealized (positions + holdings)
                     total_unrealized = positions_unrealized + holdings_unrealized

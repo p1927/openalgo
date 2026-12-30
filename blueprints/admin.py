@@ -1,5 +1,6 @@
 import json
 import os
+import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -283,16 +284,12 @@ def api_freeze_upload():
         if not file.filename.endswith(".csv"):
             return jsonify({"status": "error", "message": "Please upload a CSV file"}), 400
 
-        # Save temporarily and load
-        temp_path = "/tmp/qtyfreeze_upload.csv"
-        file.save(temp_path)
-
         exchange = request.form.get("exchange", "NFO").strip().upper()
-        result = load_freeze_qty_from_csv(temp_path, exchange)
-
-        # Clean up
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
+        # A private directory per upload: no shared name to collide on or pre-create
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = os.path.join(temp_dir, "qtyfreeze.csv")
+            file.save(temp_path)
+            result = load_freeze_qty_from_csv(temp_path, exchange)
 
         if result:
             count = QtyFreeze.query.filter_by(exchange=exchange).count()
