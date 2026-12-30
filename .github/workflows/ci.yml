@@ -487,6 +487,7 @@ jobs:
             test/test_python_strategy_exchange_aware.py \
             test/test_ema_example_one_entry_per_bar.py \
             test/test_python_examples_no_second_entry.py \
+            test/test_python_examples_unread_fill.py \
             test/test_noren_trade_book_fill.py \
             test/test_order_book_status_and_fill.py \
             test/test_order_update_unstated_fill.py \
@@ -520,6 +521,7 @@ jobs:
             test/test_broker_session_expired_reads.py \
             test/test_broker_failed_reads_not_empty.py \
             test/test_partial_segment_book_is_an_error.py \
+            test/test_short_books_and_figures.py \
             test/test_indmoney_book_reads.py \
             test/test_indmoney_broker_fixes.py \
             test/test_indmoney_funds_failed_read.py \

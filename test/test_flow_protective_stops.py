@@ -787,3 +787,55 @@ def test_stale_legs_do_not_make_a_generated_strategy_a_stop():
     context = flow.WorkflowContext()
     note_entry(node, {"status": "success", "results": [{"orderid": "7"}]}, context)
     assert context.entry_orders == ["7"]
+
+
+def _alerts(monkeypatch):
+    from services import flow_protective_stops as stops
+
+    sent = []
+    monkeypatch.setattr(stops.bus, "publish", sent.append)
+    monkeypatch.setattr(stops, "verify_api_key", lambda key: "trader")
+    monkeypatch.setattr(stops, "_owner_told", set())
+    return sent
+
+
+def test_a_refused_stop_is_told_to_the_trader(monkeypatch):
+    from services import flow_protective_stops as stops
+
+    sent = _alerts(monkeypatch)
+    errors = [{"node": "c", "message": f"BUY stop on {CE} not sent: unread", "unprotected": True}]
+    for _ in range(2):  # the same failure is said once a day
+        stops.tell_owner_unprotected(FlowOpenAlgoClient("k"), 7, "Strangle", errors)
+    (event,) = sent
+    assert event.username == "trader" and event.bot == "Strangle" and event.kind == "failed"
+    assert CE in event.text
+
+
+def test_another_failure_rings_nobody(monkeypatch):
+    from services import flow_protective_stops as stops
+
+    sent = _alerts(monkeypatch)
+    stops.tell_owner_unprotected(None, 7, "Strangle", [{"node": "a", "message": "entry refused"}])
+    assert sent == []
+
+
+@pytest.mark.parametrize("kind", ["stop", "close", "entry_with_stop"])
+def test_a_failed_stop_or_close_node_is_marked_for_the_alert(monkeypatch, kind):
+    _book(monkeypatch, lambda action, symbol: action == "BUY", _short(CE))
+    monkeypatch.setattr(
+        FlowOpenAlgoClient,
+        "close_all_positions",
+        lambda self: {"status": "error", "message": "positions unread"},
+    )
+    nodes, wires = {
+        "stop": ([_stop("c", CE)], [("s", "c")]),
+        "close": ([{"id": "c", "type": "closePositions", "data": {}}], [("s", "c")]),
+        "entry_with_stop": ([_entry("a", CE), _stop("c", CE)], [("s", "a"), ("a", "c")]),
+    }[kind]
+    edge_map: dict[str, list[dict]] = {}
+    for source, target in wires:
+        edge_map.setdefault(source, []).append({"source": source, "target": target})
+    executor = flow.NodeExecutor(FlowOpenAlgoClient("k"), flow.WorkflowContext(), [])
+    nodes = [{"id": "s", "type": "start", "data": {}}, *nodes]
+    flow.execute_node_chain("s", nodes, edge_map, {}, executor, executor.context, {})
+    assert any(e.get("unprotected") for e in executor.errors), executor.errors
