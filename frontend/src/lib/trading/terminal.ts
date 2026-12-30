@@ -437,6 +437,8 @@ export interface SymbolView {
    * refuses it by name rather than trusting that alias to hold.
    */
   synthetic?: boolean
+  /** The contracts an expression chart is priced from. */
+  legs?: Array<{ symbol: string; exchange: string }>
   productOptions: string[]
   product: string
 }
@@ -2279,7 +2281,9 @@ export class TradingTerminal {
       volumeHidden: !this.volumeOn,
       openInterest: this.chart?.statusLineOptions().openInterest,
       hasOpenInterest: this.chart?.hasOpenInterest,
-      stale: this.priceStale && bar?.time === this.shownBars.at(-1)?.time,
+      // Today's flag says nothing about a replayed bar.
+      stale:
+        this.priceStale && !this.replayOwnsDisplay() && bar?.time === this.shownBars.at(-1)?.time,
     })
     if (isProfileKind(this.ctype)) {
       runs.splice(2, 0, { text: CHART_TYPES[this.ctype].label, tone: 'meta' })
@@ -7290,6 +7294,7 @@ export class TradingTerminal {
       freezeQty: 1,
       quoteOnly: true,
       synthetic: true,
+      legs: expr.symbols.map((leg) => resolveLeg(leg, this.exprLegExchange)),
       hasOpenInterest: false,
       productOptions: [],
       product: '',
@@ -7300,6 +7305,8 @@ export class TradingTerminal {
     this.noMoreHistory = false // the feed pages every leg
     this.expr = expr
     this.unreported(opts, () => this.buildChart())
+    // Or the pane keeps naming, and flagging, the instrument it showed before.
+    this.cb.onSymbolLoaded(this.sym)
     this.connectExpressionLive(expr)
     return true
   }
