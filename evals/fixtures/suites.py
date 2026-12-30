@@ -31,7 +31,9 @@ ADDRESS_VARIABLES: tuple[str, ...] = (
     "WEBSOCKET_URL",
     *CLEARED,
 )
-_HEARD_WITHIN_S = 5.0
+#: Generous: the wait ends at the first message heard, and on a loaded machine the
+#: first publish alone can outlast a few seconds, leaving no second one to hear.
+_HEARD_WITHIN_S = 30.0
 #: A secret a suite registers mid-run: its quotes, slash and backslash differ in each encoding.
 CANARY = 'cnry-Zx81+/kQ="mv"\\9w'
 _PRINT_ADDRESSES = (

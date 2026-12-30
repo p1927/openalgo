@@ -25,7 +25,7 @@ from evals.cache.accounts import (
     semi_auto,
     signed_in,
 )
-from evals.cache.proxy_standin import StandIn
+from evals.cache.proxy_standin import StandIn, polls
 from evals.cache.runner import Verdict
 from evals.common.context import SuiteContext
 
@@ -267,12 +267,11 @@ def _stored_password_is(account: Account, password: str) -> bool:
 
 def _settle(read: Callable[[], Any], expected: Any, within_s: float) -> Any:
     """The read's answer once it equals ``expected``, or its last answer when ``within_s`` ran out."""
-    deadline = time.monotonic() + within_s
-    while True:
+    for _ in polls(within_s, 0.05):
         seen = read()
-        if seen == expected or time.monotonic() >= deadline:
-            return seen
-        time.sleep(0.05)
+        if seen == expected:
+            break
+    return seen
 
 
 def _tidy() -> None:

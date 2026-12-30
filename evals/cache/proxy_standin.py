@@ -13,6 +13,7 @@ JSON command per line on stdin and answers one JSON line on stdout.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import queue
@@ -20,12 +21,15 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 REPO = Path(__file__).resolve().parents[2]
 READY_WITHIN_S = 60.0
+#: The fewest polls a window makes; an idle machine makes twice as many in a second.
+MIN_POLLS = 10
 
 
 class _Proxy:
@@ -118,6 +122,20 @@ def _say(payload: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
+def polls(within_s: float, interval_s: float) -> Iterator[None]:
+    """One step per poll of the stand-in, until ``within_s`` has passed and ``MIN_POLLS`` were made.
+
+    On a loaded machine the stand-in may not run for most of a window; the
+    count keeps a delivery it has not had the CPU to see from being called lost.
+    """
+    deadline = time.monotonic() + within_s
+    for made in itertools.count(1):
+        yield
+        if made >= MIN_POLLS and time.monotonic() >= deadline:
+            return
+        time.sleep(interval_s)
+
+
 class StandIn:
     """The parent's handle on a running stand-in: ask it to read, ask what it heard, stop or restart it."""
 
@@ -173,12 +191,11 @@ class StandIn:
     def heard_within(self, within_s: float, wanted: int = 1) -> list[str]:
         """The topics the stand-in heard, waiting up to ``within_s`` for ``wanted`` of them."""
         topics: list[str] = []
-        deadline = time.monotonic() + within_s
-        while True:
+        for _ in polls(within_s, 0.02):
             topics.extend(self.ask("heard"))
-            if len(topics) >= wanted or time.monotonic() >= deadline:
-                return topics
-            time.sleep(0.02)
+            if len(topics) >= wanted:
+                break
+        return topics
 
     def stop(self) -> None:
         if self._process is None:

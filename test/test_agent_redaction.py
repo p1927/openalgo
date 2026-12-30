@@ -8,6 +8,7 @@ whole key-shaped literal sits in the source.
 from __future__ import annotations
 
 import base64
+import sys
 import time
 from collections.abc import Callable
 from typing import Any
@@ -172,12 +173,18 @@ def noise(size: int) -> str:
     return base64.urlsafe_b64encode(bytes(range(256)) * (size // 192 + 1)).decode()[:size]
 
 
+# Windows counts a thread's CPU time in 15.6 ms steps, longer than the short text takes.
+CLOCK = time.perf_counter if sys.platform == "win32" else time.thread_time
+
+
 def fastest_seconds(text: str, runs: int = 3) -> float:
+    """This thread's CPU time. Wall time also counts the waits for a CPU on a loaded
+    machine, which the long text meets and the short one mostly escapes."""
     best = float("inf")
     for _ in range(runs):
-        started = time.perf_counter()
+        started = CLOCK()
         redact_secrets(text)
-        best = min(best, time.perf_counter() - started)
+        best = min(best, CLOCK() - started)
     return best
 
 

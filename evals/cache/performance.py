@@ -34,14 +34,35 @@ def repeats(ctx: SuiteContext, case: Mapping[str, Any]) -> int:
     return int(case["repeats"][ctx.profile])
 
 
+try:
+    import resource
+
+    _THIS_THREAD: int | None = resource.RUSAGE_THREAD
+except (ImportError, AttributeError):  # Windows, macOS
+    _THIS_THREAD = None
+
+
+def preemptions() -> int:
+    """How often the scheduler has taken the CPU from this thread; 0 where it is not counted."""
+    return resource.getrusage(_THIS_THREAD).ru_nivcsw if _THIS_THREAD is not None else 0
+
+
 def per_op_us(operation: Callable[[int], object], count: int, batch: int) -> list[float]:
-    """Microseconds per operation, one sample per batch of ``batch`` calls."""
+    """Microseconds per operation, one sample per batch of ``batch`` calls.
+
+    A sample is elapsed time, waits included. A batch the scheduler interrupted
+    counts its CPU time instead: the rest was spent running other processes.
+    """
     samples = []
     for start in range(0, count, batch):
-        began = time.perf_counter()
+        interrupted = preemptions()
+        began, cpu = time.perf_counter(), time.thread_time()
         for index in range(start, start + batch):
             operation(index)
-        samples.append((time.perf_counter() - began) * 1_000_000 / batch)
+        seconds, cpu = time.perf_counter() - began, time.thread_time() - cpu
+        if preemptions() != interrupted:
+            seconds = min(seconds, cpu)
+        samples.append(seconds * 1_000_000 / batch)
     return samples
 
 

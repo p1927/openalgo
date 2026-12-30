@@ -58,8 +58,21 @@ discovery.SYSTEM_FOLDERS = ()
 TICK = 0.02
 
 
+os_time = eventlet.patcher.original("time")
+os_threading = eventlet.patcher.original("threading")
+# A real thread's ticks: they stop when the machine does not run this process.
+control_ticks = []
+
+
+def control_loop():
+    while True:
+        control_ticks.append(time.monotonic())
+        os_time.sleep(TICK)
+
+
 def hub_ticker():
     ticks = []
+    os_threading.Thread(target=control_loop, daemon=True).start()
 
     def loop():
         while True:
@@ -69,9 +82,19 @@ def hub_ticker():
     return eventlet.spawn(loop), ticks
 
 
-def longest_gap(ticks, start, end):
+def steps(ticks, start, end):
     inside = [start] + [t for t in ticks if start <= t <= end] + [end]
-    return max(b - a for a, b in zip(inside, inside[1:]))
+    return list(zip(inside, inside[1:]))
+
+
+def longest_gap(ticks, start, end):
+    # The longest the hub did not tick, less what the control thread lost over the
+    # same stretch: that part is a loaded machine, not something holding the hub.
+    assert control_ticks, "the control thread never ticked"
+    return max(
+        b - a - sum(max(0.0, y - x - 2 * TICK) for x, y in steps(control_ticks, a, b))
+        for a, b in steps(ticks, start, end)
+    )
 """
 
 
@@ -121,11 +144,13 @@ def test_probing_on_the_greenlet_freezes_the_hub(engines):
 
         assert state.version == "2.1.300", state
         assert end - start >= 2, end - start
-        gap = longest_gap(ticks, start, end)
+        gap = max(b - a for a, b in steps(ticks, start, end))
         assert gap >= 1.9, (
             f"expected the inline probe to freeze the hub, longest gap {gap:.2f}s; "
             "eventlet may no longer patch time.sleep, which makes this file moot"
         )
+        # The control thread ran through the freeze, so the other cases would see it.
+        assert longest_gap(ticks, start, end) >= 0.5, longest_gap(ticks, start, end)
         print("OK")
         """,
     )
