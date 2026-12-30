@@ -299,6 +299,7 @@ jobs:
             test/test_analyze_switch_warning.py \
             test/test_market_socket_disconnect.py \
             test/test_flow_close_unresolved_symbol.py \
+            test/test_flow_unread_condition_values.py \
             test/test_sandbox_book_day.py \
             test/test_agent_vault.py \
             test/test_agent_compaction.py \
