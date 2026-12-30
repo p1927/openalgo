@@ -810,6 +810,16 @@ def reconcile_pending_stops() -> dict[str, int]:
         except Exception:
             logger.exception("Could not check for missed square-offs")
 
+        try:
+            from services.strategy_module import engine
+
+            # Not at the frame itself: a later, higher fill fact for the same order still has a
+            # few seconds to reach a live run.
+            for run_id in [run.id for run in store.list_open_runs()]:
+                engine.finish_rejected_run(run_id)
+        except Exception:
+            logger.exception("Could not close the runs with every entry rejected")
+
         pending_runs = [
             run.id
             for run in store.list_open_runs()

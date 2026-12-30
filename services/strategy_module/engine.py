@@ -2501,6 +2501,28 @@ def close_leg(run_id: int, leg_id: Any, user_id: str) -> dict[str, Any]:
     return {"ok": True, "exits": exits, "run_stopped": False}
 
 
+def finish_rejected_run(run_id: int) -> None:
+    """Close a batch run whose every entry was rejected: it holds nothing and nothing will fill."""
+    run = store.get_run(run_id)
+    if run is None or run.stopped_at is not None or run.stop_requested_reason is not None:
+        return
+    strategy = store.get_strategy_unscoped(run.strategy_id)
+    if strategy is None or (strategy.strategy_kind or "batch") != "batch":
+        return  # a signal run stays open for its session
+    snapshot = state.get_run_state(run_id)
+    if snapshot is None or _run_requires_management(snapshot):
+        return
+    if not all(leg.get("status") == "rejected" for leg in snapshot["legs"].values()):
+        return
+    _finalise(
+        run_id,
+        int(run.strategy_id),
+        str(strategy.user_id),
+        "error",
+        "Every entry order was rejected",
+    )
+
+
 def _finalise(run_id: int, strategy_id: int, user_id: str, reason: str, message: str) -> bool:
     """Close the run row, release the strategy, and drop the live state.
 

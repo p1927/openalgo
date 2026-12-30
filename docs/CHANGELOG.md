@@ -8,6 +8,13 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: an order rejected after the broker accepted it
+
+- **A rejected or cancelled exit or entry now raises a critical event with the
+  broker's reason**, not only when a stop is pending.
+- **A run whose every entry was rejected ends as an error** instead of staying
+  running with nothing held.
+
 ### Strategies: a square-off missed across a restart
 
 - **An intraday run still open after its square-off time is squared off** when
