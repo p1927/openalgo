@@ -87,9 +87,9 @@ export function ChargeControls({ value, onChange, exchange, onExchange, classNam
                 type="button"
                 onClick={() => {
                   onExchange(ex)
-                  // The transaction fee differs by venue; move it with the choice
-                  // rather than leaving a stale NSE rate against BSE.
-                  set('exchangeTxn', ex === 'BSE' ? 0.00375 : 0.00307)
+                  // The transaction fee differs by venue: drop a typed rate
+                  // rather than leaving the other venue's against this one.
+                  set('exchangeTxn', null)
                 }}
                 className={cn(segment(exchange === ex), 'font-mono')}
               >
@@ -171,8 +171,17 @@ export function ChargeControls({ value, onChange, exchange, onExchange, classNam
                 type="number"
                 step={step as number}
                 className={num}
-                value={value[key as keyof ChargeState] as number}
-                onChange={(e) => set(key as keyof ChargeState, Number(e.target.value) as never)}
+                value={(value[key as keyof ChargeState] as number | null) ?? ''}
+                placeholder={key === 'exchangeTxn' ? 'today' : undefined}
+                onChange={(e) =>
+                  set(
+                    key as keyof ChargeState,
+                    // An emptied exchange rate goes back to the venue's own.
+                    (key === 'exchangeTxn' && e.target.value === ''
+                      ? null
+                      : Number(e.target.value)) as never
+                  )
+                }
               />
             </div>
           ))}

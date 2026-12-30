@@ -1173,7 +1173,8 @@ def _end_squared_off_legs(
     api_key: str,
     binding: order_dispatch.BrokerBinding | None,
 ) -> None:
-    """End, with no order, each overdue MIS leg the position book shows nothing of."""
+    """End, with no order, each overdue MIS leg the position book shows nothing of. A live book can
+    lag a fill, so a leg entered today also needs the trade book to show it closed."""
     for leg_id in leg_ids:
         leg = ((state.get_run_state(run_id) or {}).get("legs") or {}).get(str(leg_id))
         if not leg or leg.get("status") != "open" or leg.get("entry_status") != "complete":
@@ -1181,6 +1182,8 @@ def _end_squared_off_legs(
         if leg.get("exit_kind") or not _squared_off_mis(run_id, leg):
             continue
         if _held_at_broker(leg, mode, api_key, binding) != 0:
+            continue
+        if not _closed_outside_in_trades(run_id, leg, mode, api_key, binding):
             continue
         replay_end.close_without_order(
             run_id,
