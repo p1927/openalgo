@@ -52,7 +52,9 @@ def _notes_a_send(send):
     @functools.wraps(send)
     def noted(self, *args, **kwargs):
         # Fork (Trade D851): what was asked, for the legs queued behind it
-        self.last_order = dict(signature.bind(self, *args, **kwargs).arguments)
+        asked = dict(signature.bind(self, *args, **kwargs).arguments)
+        del asked["self"]
+        self.last_send = (send.__name__, asked)
         try:
             result = send(self, *args, **kwargs)
         except Exception:

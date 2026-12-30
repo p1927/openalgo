@@ -37,7 +37,12 @@ from services.flow_node_contracts import (
 )
 from services.flow_openalgo_client import FlowOpenAlgoClient, get_flow_client
 from services.flow_protective_stops import _is_stop, note_entry, run_later_stops, stop_guard
-from services.flow_queued_legs import is_queued, queue_later_entries
+from services.flow_queued_legs import (
+    ShortHold,
+    is_queued,
+    queue_held_shorts,
+    queue_later_entries,
+)
 from utils import real_threading as _real_threading
 from utils.constants import (
     CRYPTO_EXCHANGES,
@@ -442,7 +447,14 @@ class WorkflowContext:
         self.refused_stops: dict[str, set[tuple]] = {}
         # Fork (Trade D828): (symbol or None, action, size, unclear) of the stops sent
         self.unanswered_stops: list[tuple] = []
-        self.queued_legs: set[tuple] = set()  # Fork (Trade D851): (contract, side) held
+        # Fork (Trade D851): a Semi-Auto run's (contract, side) queued, its order nodes
+        # dealt with, the sells held back to the end of the run, and the node sending.
+        self.queued_legs: set[tuple] = set()
+        self.settled_nodes: set[str] = set()
+        self.held_shorts: list[tuple] = []
+        self.unsure_nodes: set[str] = set()  # a leg left out that may have been a hedge
+        self.exit_sold: dict[tuple, float] = {}
+        self.current_node: str | None = None
         # Which workflow this run belongs to, so a subscription it opens can be
         # released when that workflow is deactivated or deleted.
         self.workflow_id = workflow_id
@@ -4407,9 +4419,12 @@ def _refuse_queued(result: dict) -> bool:
             status="error",
             code=409,
             message=(
-                f"Order #{', #'.join(queued)} waits for your approval in the Action Center: it is "
-                "NOT placed, so nothing wired after this node ran (later entry orders are only "
-                "queued)."
+                "A sell is held back until its hedges are queued: it is NOT placed, so nothing "
+                "wired after this node ran (later entry orders are only queued)."
+                if queued == ["held"]
+                else f"Order #{', #'.join(queued)} waits for your approval in the Action Center: "
+                "it is NOT placed, so nothing wired after this node ran (later entry orders are "
+                "only queued)."
             ),
         )
     return bool(queued)
@@ -4442,6 +4457,7 @@ def execute_node_chain(
     node_type = node.get("type")
     node_data = node.get("data", {})
     result = None
+    context.current_node = node_id
 
     # A condition reachable by more than one path evaluated once per path, and
     # each evaluation followed its branch again: a diamond where two upstream
@@ -5110,6 +5126,7 @@ def _execute_workflow_locked(
 
         client = get_flow_client(api_key)
         executor = NodeExecutor(client, context, logs, default_strategy=workflow.name)
+        executor.client = ShortHold(client, context)  # Fork (Trade D851)
         logger.info(f"Starting workflow: {workflow.name}")
         executor.log(f"Starting workflow: {workflow.name}")
 
@@ -5147,6 +5164,9 @@ def _execute_workflow_locked(
             visited_count,
             depth=0,
         )
+        # Fork (Trade D851): the sells go to the queue only now, with every hedge or not at all.
+        graph = (nodes, edge_map, BRANCHING_NODE_TYPES)
+        queue_held_shorts(executor, context, *graph, start_node["id"])
 
         if executor.errors:
             summary = "; ".join(f"{e['type']}: {e['message']}" for e in executor.errors)
@@ -5179,11 +5199,14 @@ def _execute_workflow_locked(
                 "level": "error",
             }
         )
-        update_execution_status(execution.id, "failed", error=str(e), logs=logs)
+        message = str(e)
+        if context.held_shorts:
+            message += " (sell orders held back for their hedges were NOT queued)"
+        update_execution_status(execution.id, "failed", error=message, logs=logs)
         return {
             "orders_sent": getattr(client, "sent_orders", False),
             "status": "error",
-            "message": str(e),
+            "message": message,
             "execution_id": execution.id,
             "logs": logs,
         }

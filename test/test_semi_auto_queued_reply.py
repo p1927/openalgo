@@ -203,12 +203,16 @@ def semi_auto(monkeypatch):
     monkeypatch.setattr(flow, "update_execution_status", lambda *a, **k: None)
     monkeypatch.setattr(validator, "validate_workflow", lambda *a, **k: [])
 
-    def run(*nodes):
+    def run(*nodes, edges=None):
         ids = ["s", *[n["id"] for n in nodes]]
+        edges = edges or list(zip(ids, ids[1:], strict=False))
         workflow = SimpleNamespace(
             name="wf",
             nodes=[{"id": "s", "type": "start", "data": {}}, *nodes],
-            edges=[{"source": a, "target": b} for a, b in zip(ids, ids[1:], strict=False)],
+            edges=[
+                {"source": a, "target": b, "sourceHandle": h[0] if h else None}
+                for a, b, *h in edges
+            ],
         )
         monkeypatch.setattr(flow, "get_workflow", lambda _id: workflow)
         return flow._execute_workflow_locked(1, api_key="k")
@@ -264,8 +268,8 @@ def test_a_hedge_behind_a_queued_short_is_queued_too(semi_auto):
     wait = {"id": "d", "type": "delay", "data": {"delayValue": 600, "delayUnit": "seconds"}}
     result = semi_auto.run(_leg("a", SHORT, "SELL"), wait, alert, _leg("b", HEDGE, "BUY"))
     assert [(o["symbol"], o["action"]) for o in _queued(semi_auto)] == [
-        (SHORT, "SELL"),
         (HEDGE, "BUY"),
+        (SHORT, "SELL"),
     ]
     assert result["status"] == "error"
     assert "not placed" in result["message"].lower()
@@ -285,11 +289,12 @@ def test_stops_and_exits_of_a_queued_entry_are_not_queued(semi_auto):
     ]
 
 
-def test_a_leg_behind_a_condition_is_named_not_queued(semi_auto):
+def test_a_hedge_behind_a_condition_leaves_no_short_to_approve(semi_auto):
     check = {"id": "g", "type": "timeWindow", "data": {}}
     result = semi_auto.run(_leg("a", SHORT, "SELL"), check, _leg("b", HEDGE, "BUY"))
-    assert semi_auto.waiting() == 1
+    assert semi_auto.waiting() == 0
     assert "b" in result["message"] and "NOT queued" in result["message"]
+    assert result["orders_sent"] is False
 
 
 def test_no_later_leg_is_sent_once_the_account_leaves_semi_auto(semi_auto, monkeypatch):
@@ -311,5 +316,90 @@ def test_a_later_basket_queues_its_entry_legs_only(semi_auto):
     ]
     basket = {"id": "b", "type": "basketOrder", "data": {"orders": legs, "product": "NRML"}}
     semi_auto.run(_leg("a", SHORT, "SELL"), basket)
-    later = _queued(semi_auto)[1]
+    later = _queued(semi_auto)[0]
     assert [(o["symbol"], o["action"]) for o in later["orders"]] == [(HEDGE, "BUY")]
+
+
+# --- no short is approvable without its hedge ------------------------------------------------
+
+GATE = {"id": "g", "type": "timeWindow", "data": {}}
+
+
+def test_a_hedge_in_a_sibling_branch_behind_a_condition_holds_the_short(semi_auto):
+    nodes = (_leg("a", SHORT, "SELL"), GATE, _leg("b", HEDGE, "BUY"))
+    # The window is open, so its "no" side never runs.
+    semi_auto.run(*nodes, edges=[("s", "a"), ("s", "g"), ("g", "b", "no")])
+    assert semi_auto.waiting() == 0
+
+
+def test_a_buy_on_the_other_side_of_the_condition_is_not_the_shorts_hedge(semi_auto):
+    nodes = (GATE, _leg("a", SHORT, "SELL"), _leg("b", HEDGE, "BUY"))
+    semi_auto.run(*nodes, edges=[("s", "g"), ("g", "a", "yes"), ("g", "b", "no")])
+    assert [o["symbol"] for o in _queued(semi_auto)] == [SHORT]
+
+
+def test_a_hedge_that_cannot_be_queued_holds_the_short(semi_auto):
+    hedge = _leg("b", "{{nothing.symbol}}", "BUY")
+    result = semi_auto.run(_leg("a", SHORT, "SELL"), hedge)
+    assert semi_auto.waiting() == 0
+    assert "NOT queued" in result["message"]
+
+
+def test_buying_the_short_back_later_is_not_a_hedge(semi_auto):
+    semi_auto.run(_leg("a", SHORT, "SELL"), GATE, _leg("b", SHORT, "BUY"))
+    assert [o["action"] for o in _queued(semi_auto)] == ["SELL"]
+
+
+def test_selling_a_held_long_is_queued_whatever_follows(semi_auto, monkeypatch):
+    import database.auth_db as auth_db
+    import services.reduce_only_service as reduce_only
+
+    held = [{"symbol": HEDGE, "exchange": "NFO", "product": "NRML", "quantity": 1}]
+    monkeypatch.setattr(auth_db, "get_auth_token_broker", lambda *a, **k: ("t", "fake"))
+    monkeypatch.setattr(reduce_only, "_positions", lambda *a: held)
+    semi_auto.run(_leg("a", HEDGE, "SELL"), GATE, _leg("b", SHORT, "BUY"))
+    assert [o["action"] for o in _queued(semi_auto)] == ["SELL"]
+
+
+def test_an_exit_by_the_literal_symbol_of_a_queued_option_is_not_queued(semi_auto, monkeypatch):
+    import services.flow_executor_service as flow
+    import services.flow_openalgo_client as client
+
+    found = {"status": "success", "symbol": HEDGE, "exchange": "NFO"}
+    monkeypatch.setattr(flow.NodeExecutor, "_resolve_lot_size", lambda *a: 75)
+    monkeypatch.setattr(client.FlowOpenAlgoClient, "optionsymbol", lambda *a, **k: found)
+    option = {
+        "id": "a",
+        "type": "optionsOrder",
+        "data": {"underlying": "NIFTY", "expiryDate": "28JAN27", "offset": "ATM", "action": "BUY"},
+    }
+    semi_auto.run(option, _leg("b", HEDGE, "SELL", priceType="LIMIT", price=90))
+    assert semi_auto.waiting() == 1
+
+
+def test_a_hedge_dropped_for_want_of_a_contract_holds_the_short(semi_auto, monkeypatch):
+    """An option whose symbol cannot be told: a later buy may be its exit, or its hedge."""
+    import services.flow_executor_service as flow
+    import services.flow_openalgo_client as client
+
+    lost = {"status": "error", "message": "no quote"}
+    monkeypatch.setattr(flow.NodeExecutor, "_resolve_lot_size", lambda *a: 75)
+    monkeypatch.setattr(client.FlowOpenAlgoClient, "optionsymbol", lambda *a, **k: lost)
+    option = {
+        "id": "a",
+        "type": "optionsOrder",
+        "data": {"underlying": "NIFTY", "expiryDate": "28JAN27", "offset": "ATM", "action": "SELL"},
+    }
+    semi_auto.run(option, _leg("b", HEDGE, "BUY"))
+    assert semi_auto.waiting() == 0
+
+
+def test_two_sells_cannot_both_be_the_exit_of_one_long(semi_auto, monkeypatch):
+    import database.auth_db as auth_db
+    import services.reduce_only_service as reduce_only
+
+    held = [{"symbol": HEDGE, "exchange": "NFO", "product": "NRML", "quantity": 1}]
+    monkeypatch.setattr(auth_db, "get_auth_token_broker", lambda *a, **k: ("t", "fake"))
+    monkeypatch.setattr(reduce_only, "_positions", lambda *a: held)
+    semi_auto.run(_leg("a", HEDGE, "SELL"), _leg("b", HEDGE, "SELL"), GATE, _leg("c", SHORT, "BUY"))
+    assert semi_auto.waiting() == 1
