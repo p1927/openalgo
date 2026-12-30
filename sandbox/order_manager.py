@@ -639,11 +639,11 @@ class OrderManager:
         from sandbox.session_boundary import day_order_lapsed
         from sandbox.squareoff_manager import SquareOffManager
 
-        square_off_time = SquareOffManager().square_off_times.get(exchange)
-        if not square_off_time:
-            return None
         # The replay clock under stock_simulator, else the wall clock.
         now = booking_instant() or expiry_reference_now()
+        square_off_time = SquareOffManager().cutoff(exchange, now.date())
+        if not square_off_time:
+            return None
         if dt_time(9, 0) <= now.time() < square_off_time:  # the market's open to the square-off
             return None
 

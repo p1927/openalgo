@@ -496,6 +496,7 @@ jobs:
             test/sandbox/test_margin_open_loss.py \
             test/sandbox/test_account_invariants.py \
             test/sandbox/test_account_random.py \
+            test/sandbox/test_account_day_edges.py \
             test/sandbox/test_fill_price_realism.py \
             test/sandbox/test_depth_part_fill.py \
             test/sandbox/test_engine_thread_sessions.py \

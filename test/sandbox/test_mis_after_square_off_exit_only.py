@@ -19,7 +19,7 @@ def test_an_order_bigger_than_the_position_is_not_an_exit(monkeypatch, quantity,
     monkeypatch.setattr(expiry_reference, "expiry_reference_now", lambda *a: datetime(2026, 3, 2, 15, 20))
     monkeypatch.setattr(
         squareoff_manager, "SquareOffManager",
-        lambda: SimpleNamespace(square_off_times={"NFO": datetime(2026, 3, 2, 15, 15).time()}),
+        lambda: SimpleNamespace(cutoff=lambda exchange, day: datetime(2026, 3, 2, 15, 15).time()),
     )
     held = SimpleNamespace(quantity=75)
     query = SimpleNamespace(filter=lambda *a: SimpleNamespace(first=lambda: held))
