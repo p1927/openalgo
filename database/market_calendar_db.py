@@ -84,6 +84,18 @@ SHIPPED_FO_CLOSES = (55800000, 56400000)
 
 FO_CLOSE_EXCHANGES = ("NFO", "BFO")
 
+#: The first day of the Closing Auction Session (15:40 F&O close) and of FO_CLOSE.
+CAS_FIRST_DAY = date(2026, 8, 3)
+FO_CLOSE_FIRST_DAY = date(2026, 12, 7)
+
+
+def dated_end_offset(exchange: str, end_offset: int, on_date: date) -> int:
+    """``end_offset`` as it stood on ``on_date``: a day before FO_CLOSE took effect (a replay, a past
+    date) keeps the NFO and BFO close of its own time. A close an admin set is answered as stored."""
+    if exchange not in FO_CLOSE_EXCHANGES or end_offset != FO_CLOSE or on_date >= FO_CLOSE_FIRST_DAY:
+        return end_offset
+    return SHIPPED_FO_CLOSES[1] if on_date >= CAS_FIRST_DAY else SHIPPED_FO_CLOSES[0]
+
 
 def ist_midnight_ms(day: date) -> int:
     """Epoch milliseconds of 00:00 IST on ``day``, whatever the server's own zone."""
@@ -830,7 +842,7 @@ def get_holidays_by_year(year: int) -> list[dict[str, Any]]:
 
 
 def _usual_sessions(
-    exchanges: list[str], offsets: dict[str, dict[str, int]], midnight_ms: int
+    exchanges: list[str], offsets: dict[str, dict[str, int]], midnight_ms: int, on_date: date
 ) -> list[dict[str, Any]]:
     """The regular hours of ``exchanges`` on the day that starts at ``midnight_ms``."""
     sessions = []
@@ -841,7 +853,7 @@ def _usual_sessions(
                 {
                     "exchange": exchange,
                     "start_time": midnight_ms + timings["start_offset"],
-                    "end_time": midnight_ms + timings["end_offset"],
+                    "end_time": midnight_ms + dated_end_offset(exchange, timings["end_offset"], on_date),
                 }
             )
     return sessions
@@ -927,7 +939,7 @@ def get_market_timings_for_date(query_date: date) -> list[dict[str, Any]]:
 
             # For SETTLEMENT_HOLIDAY, trading is open with normal hours
             if holiday.holiday_type == "SETTLEMENT_HOLIDAY":
-                result = _usual_sessions(SUPPORTED_EXCHANGES, timing_offsets, midnight_epoch)
+                result = _usual_sessions(SUPPORTED_EXCHANGES, timing_offsets, midnight_epoch, query_date)
                 _timings_cache.fill(cache_key, result, generation)
                 return result
 
@@ -937,7 +949,7 @@ def get_market_timings_for_date(query_date: date) -> list[dict[str, Any]]:
             if "NSE" not in closed_exchanges and query_date.weekday() < 5:
                 named = closed_exchanges | set(open_with_timings)
                 unnamed = [exchange for exchange in SUPPORTED_EXCHANGES if exchange not in named]
-                result += _usual_sessions(unnamed, timing_offsets, midnight_epoch)
+                result += _usual_sessions(unnamed, timing_offsets, midnight_epoch, query_date)
             _timings_cache.fill(cache_key, result, generation)
             return result
 
@@ -945,12 +957,12 @@ def get_market_timings_for_date(query_date: date) -> list[dict[str, Any]]:
         # Weekend check is done AFTER holiday check so special sessions
         # on weekends (e.g., Sunday Muhurat) are honored above.
         if query_date.weekday() >= 5:
-            crypto_only = _usual_sessions(list(CRYPTO_EXCHANGES), timing_offsets, midnight_epoch)
+            crypto_only = _usual_sessions(list(CRYPTO_EXCHANGES), timing_offsets, midnight_epoch, query_date)
             _timings_cache.fill(cache_key, crypto_only, generation)
             return crypto_only
 
         # Normal trading day - return timings for all exchanges from DB
-        result = _usual_sessions(SUPPORTED_EXCHANGES, timing_offsets, midnight_epoch)
+        result = _usual_sessions(SUPPORTED_EXCHANGES, timing_offsets, midnight_epoch, query_date)
         _timings_cache.fill(cache_key, result, generation)
         return result
 
@@ -1171,7 +1183,7 @@ def _session_window_from_db(
         return None
     return {
         "start_ms": midnight_ms + timings["start_offset"],
-        "end_ms": midnight_ms + timings["end_offset"],
+        "end_ms": midnight_ms + dated_end_offset(exch, timings["end_offset"], query_date),
         "is_special": False,
     }
 
