@@ -118,6 +118,7 @@ jobs:
             test/test_conftest_exported_broker.py \
             test/test_history_service_source_validation.py \
             test/test_historify_custom_timeframes.py \
+            test/test_historify_unknown_volume.py \
             test/test_gthread_historify_writes.py \
             test/test_gthread_hosts_historify_jobs.py \
             test/test_rate_limits_simple.py \
@@ -339,6 +340,7 @@ jobs:
             test/test_alerts_formatting.py \
             test/test_alerts_routing.py \
             test/test_alerts_webhooks.py \
+            test/test_webhook_alert_dedupe.py \
             test/test_migrate_agent.py \
             test/test_migrate_agent_usage_source.py \
             test/test_agent_turn_context.py \
@@ -957,6 +959,7 @@ jobs:
           test/test_alerts_formatting.py
           test/test_alerts_routing.py
           test/test_alerts_webhooks.py
+          test/test_webhook_alert_dedupe.py
           test/test_migrate_agent.py
           test/test_migrate_agent_usage_source.py
           test/test_agent_turn_context.py
