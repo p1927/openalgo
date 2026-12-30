@@ -161,7 +161,7 @@ def _stage_square_off_fill(position, quantity, price, when):
     )
     if charges.total > 0:
         ok, reason = FundManager(position.user_id).stage_charges(
-            charges.total, f"Catch-up MIS square-off: {position.symbol}", count_today=False
+            charges.total, f"Catch-up MIS square-off: {position.symbol}"
         )
         if not ok:
             raise RuntimeError(f"charges not debited: {reason}")
@@ -199,11 +199,12 @@ def catch_up_mis_squareoff(only_priced=False):
     MIS positions are intraday and should NEVER carry overnight
     Called after master contract download completes
 
-    IMPORTANT: Since these positions are from previous days, their P&L should NOT
-    be added to today_realized_pnl - only to accumulated/all-time realized_pnl
+    The close's P&L and charges are booked to the day the square-off was due (book_day.booking_at),
+    never to today's figures.
     """
     try:
         from database.sandbox_db import SandboxPositions, db_session
+        from sandbox.book_day import booking_at, live_session_day, session_day
         from sandbox.fund_manager import FundManager
         from sandbox.position_manager import (
             PositionManager,
@@ -357,17 +358,16 @@ def catch_up_mis_squareoff(only_priced=False):
                     f"qty={quantity}, pnl={realized_pnl}, margin={margin_blocked}"
                 )
 
-                # A previous day's P&L: all-time realized only, not today's.
-                # Staged through the one release writer, so it never releases
-                # more than is reserved, and committed with the position below.
-                FundManager(user_id).stage_release_margin(
-                    margin_blocked,
-                    realized_pnl,
-                    f"Catch-up MIS square-off: {symbol}",
-                    count_today=False,
-                )
-
-                _stage_square_off_fill(position, quantity, settlement_price, when)
+                # Booked to the day it was due, as a holding sale is to the day sold (D794): in that
+                # day's history, not today's figures. Staged through the one release and charge
+                # writers, and committed with the position below.
+                with booking_at(when if session_day(when) != live_session_day() else None):
+                    FundManager(user_id).stage_release_margin(
+                        margin_blocked,
+                        realized_pnl,
+                        f"Catch-up MIS square-off: {symbol}",
+                    )
+                    _stage_square_off_fill(position, quantity, settlement_price, when)
 
                 # Update position to closed state
                 position.ltp = settlement_price

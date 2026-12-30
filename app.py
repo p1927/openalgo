@@ -235,6 +235,11 @@ def create_app():
     # Initialize SocketIO
     socketio.init_app(app)  # Link SocketIO to the Flask app
 
+    # DNS rebinding: outside Socket.IO's middleware, so its handshake is gated too.
+    from utils.host_gate import host_gate_wsgi
+
+    app.wsgi_app = host_gate_wsgi(app.wsgi_app)
+
     # Initialize EventBus subscribers
     from subscribers import register_all as register_event_subscribers
 
