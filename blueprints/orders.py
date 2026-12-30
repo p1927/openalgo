@@ -1539,7 +1539,7 @@ def approve_all_pending_orders():
             failed_executions.append({"order_id": order.id, "error": _LEFT_PENDING_MESSAGE})
             continue
 
-        # Fork (Trade D848): a script that sends its order again while the first one waits
+        # Fork (Trade D849): a script that sends its order again while the first one waits
         # must not have both sent by one click. The later one stays pending.
         twin = find_earlier_twin(order)
         if twin is not None:
