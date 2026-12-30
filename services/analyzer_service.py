@@ -276,6 +276,16 @@ def was_analyze_mode() -> bool | None:
         return None
 
 
+def tell_screens(analyze: bool) -> None:
+    """Trade: have every open screen read the mode again, whoever switched it (web, REST, chat)."""
+    try:
+        from extensions import emit_from_any_thread
+
+        emit_from_any_thread("app_mode_changed", {"analyze_mode": analyze})
+    except Exception:
+        logger.exception("Could not tell the open screens about the mode")
+
+
 def apply_analyze_mode(
     new_mode: bool | None = None,
     *,
@@ -316,6 +326,7 @@ def apply_analyze_mode(
         finally:
             persisted = bool(get_analyze_mode())
             _reconcile_sandbox(persisted, with_scheduler=with_scheduler, catchup=catchup)
+            tell_screens(persisted)  # also after a failed write: they show what is stored
     # Outside the lock: a slow broker must not hold up the next switch.
     if warning := warn_left_behind(was_analyze, persisted):
         if warnings is not None:

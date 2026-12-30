@@ -14,6 +14,13 @@ A consumer can tell how old a price is from the exchange's own time, never from 
 carries none has no `observed_at`. Zerodha sends a time only in its full packet (Quote and Depth subscriptions, and the
 price copy made from them), not in LTP mode.
 
+### Fixed: a replayed day gives the same Sandbox books however fast it is played
+
+Under a simulator replay, what a fill, a square-off or an expiry books now comes from the replay
+time it happened at, not from when the engine noticed it. Fill times move back to the bar that
+reached the price; an MIS square-off reached by a step or a jump is priced at the square-off time;
+an MIS order still resting at that time no longer fills; an expired contract is booked to its expiry day.
+
 ### Fixed: an agent's repeated order cannot be approved after its twin was sent
 
 - In Semi-Auto, when two identical orders of an autonomous agent waited together and one was sent, approving the

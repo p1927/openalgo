@@ -1,4 +1,6 @@
+import contextlib
 import csv
+import functools
 import io
 import json
 import os
@@ -309,8 +311,10 @@ def _mode_named(name: object) -> BookMode | None:
     return _BOOK_MODES.get(name) if isinstance(name, str) else None
 
 
-def _refuse_other_mode(data: object, in_sandbox: bool) -> tuple[Response, int] | None:
-    """The refusal of a close asked for in one mode while OpenAlgo is in the other.
+def _refuse_other_mode(
+    data: object, in_sandbox: bool, nothing: str = "Nothing was closed."
+) -> tuple[Response, int] | None:
+    """The refusal of an action asked for in one mode while OpenAlgo is in the other.
 
     A request that names no ``mode`` is for whichever mode OpenAlgo is in.
     """
@@ -323,7 +327,7 @@ def _refuse_other_mode(data: object, in_sandbox: bool) -> tuple[Response, int] |
     if asked == current:
         return None
     label = "Sandbox" if in_sandbox else "Live"
-    message = f"OpenAlgo is now in {label} mode. Nothing was closed."
+    message = f"OpenAlgo is now in {label} mode. {nothing}"
     refusal = {
         "status": "error",
         "code": "mode_changed",
@@ -331,6 +335,31 @@ def _refuse_other_mode(data: object, in_sandbox: bool) -> tuple[Response, int] |
         "message": message,
     }
     return jsonify(refusal), 409
+
+
+def in_the_screens_mode(*, pin: bool = True):
+    """Refuse (409) an action whose screen showed the other mode than OpenAlgo is in.
+
+    Trade: a tab still saying Analyze must not cancel, change or arm anything at the broker.
+    ``pin`` holds the checked mode for the whole request (D729); a view that must see a switch
+    happen under it (Scalping's closes) passes False. Goes under ``@idempotent``.
+    """
+
+    def guard(view):
+        @functools.wraps(view)
+        def held(*args, **kwargs):
+            in_sandbox = bool(get_analyze_mode())
+            refusal = _refuse_other_mode(
+                request.get_json(silent=True), in_sandbox, "Nothing was changed."
+            )
+            if refusal is not None:
+                return refusal
+            with analyze_mode_pinned(in_sandbox) if pin else contextlib.nullcontext():
+                return view(*args, **kwargs)
+
+        return held
+
+    return guard
 
 
 @orders_bp.route("/positions/strategies")
@@ -870,6 +899,7 @@ def close_all_positions():
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
 @idempotent("ui_cancel_all_orders", owner=session_owner)
+@in_the_screens_mode()
 def cancel_all_orders_ui():
     """Cancel all open orders using the broker API from UI"""
     try:
@@ -927,6 +957,7 @@ def cancel_all_orders_ui():
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
 @idempotent("ui_cancel_order", owner=session_owner)
+@in_the_screens_mode()
 def cancel_order_ui():
     """Cancel a single order using the broker API from UI"""
     try:
@@ -971,6 +1002,7 @@ def cancel_order_ui():
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
 @idempotent("ui_modify_gtt_order", owner=session_owner)
+@in_the_screens_mode()
 def modify_gtt_order_ui():
     """Modify an active GTT trigger from the UI (session-auth).
 
@@ -1037,6 +1069,7 @@ def modify_gtt_order_ui():
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
 @idempotent("ui_cancel_gtt_order", owner=session_owner)
+@in_the_screens_mode()
 def cancel_gtt_order_ui():
     """Cancel a GTT trigger using the broker API from UI (session-auth)."""
     try:
@@ -1075,6 +1108,7 @@ def cancel_gtt_order_ui():
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
 @idempotent("ui_modify_order", owner=session_owner)
+@in_the_screens_mode()
 def modify_order_ui():
     """Modify an order using the broker API from UI"""
     try:

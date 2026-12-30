@@ -7,7 +7,6 @@ avoiding asyncio entirely. This prevents greenlet/eventlet conflicts
 under Gunicorn + eventlet deployments.
 """
 
-import json
 import re
 import threading
 import time
@@ -28,12 +27,10 @@ from database.telegram_db import (
 )
 from services.alerts.formatting import (
     BOT_REPORT,
-    NOTICE_TYPES,
+    SEPARATOR,
     STOP_EXIT_NOTICE,
     AlertMessage,
     build_message,
-    order_title,
-    split_outcome,
 )
 from utils.logging import get_logger, redact_outbound
 
@@ -52,10 +49,36 @@ def _escape_markdown(text: str) -> str:
     return _MARKDOWN.sub(r"\\\1", text)
 
 
-def render_report(message: AlertMessage) -> str:
-    """A bot report or a release notice in Telegram's Markdown, every line escaped."""
-    lines = (_escape_markdown(line) for line in message.lines)
-    return "\n".join([f"*{_escape_markdown(message.title)}*", *lines])
+#: Body lines whose value Telegram shows as code, so it can be tapped to copy.
+_CODE_LINE = re.compile(r"^(Symbol|Underlying|Order ID): (.+)$")
+#: The symbol of a basket or options leg line.
+_LEG_LINE = re.compile(r"^(\[(?:OK|X)\]) ([^ :]+)(.*)$")
+
+
+def _code(value: str) -> str:
+    return f"`{value.replace('`', '')}`"
+
+
+def _render_line(line: str) -> str:
+    if match := _CODE_LINE.match(line):
+        return f"{match[1]}: {_code(match[2])}"
+    if match := _LEG_LINE.match(line):
+        return f"{match[1].replace('[', _escape_markdown('['))} {_code(match[2])}{_escape_markdown(match[3])}"
+    return _escape_markdown(line)
+
+
+def render_message(message: AlertMessage) -> str:
+    """The shared alert in Telegram's Markdown: every value escaped, symbols and order ids as code."""
+    lines = [f"*{_escape_markdown(message.title)}*"]
+    if message.banner is None:  # a notice, or an event that could not be read
+        lines.extend(_escape_markdown(line) for line in message.lines)
+        return "\n".join(lines)
+    if message.strategy:  # nothing can be escaped inside bold: drop what would end it
+        lines.append(f"Strategy: *{str(message.strategy).replace('*', '')}*")
+    lines.extend(
+        [f"*{message.banner}*", SEPARATOR, *(_render_line(line) for line in message.lines)]
+    )
+    return "\n".join(lines)
 
 
 TELEGRAM_API_BASE = "https://api.telegram.org"
@@ -74,220 +97,6 @@ class TelegramAlertService:
 
     def __init__(self):
         self.enabled = True
-
-    def format_order_details(
-        self, order_type: str, order_data: dict[str, Any], response: dict[str, Any]
-    ) -> str:
-        """Format order details for Telegram message"""
-        try:
-            details = []
-            timestamp = datetime.now().strftime("%H:%M:%S")
-
-            # Add mode indicator at the top
-            mode = response.get("mode", "live")
-            if mode == "analyze":
-                details.append("*ANALYZE MODE - No Real Order*")
-                details.append("─────────────────────")
-            else:
-                details.append("*LIVE MODE - Real Order*")
-                details.append("─────────────────────")
-
-            if order_type == "placeorder":
-                details.extend(
-                    [
-                        f"Symbol: `{order_data.get('symbol', 'N/A')}`",
-                        f"Action: {order_data.get('action', 'N/A')}",
-                        f"Quantity: {order_data.get('quantity', 'N/A')}",
-                        f"Price Type: {order_data.get('pricetype', 'N/A')}",
-                        f"Exchange: {order_data.get('exchange', 'N/A')}",
-                        f"Product: {order_data.get('product', 'N/A')}",
-                    ]
-                )
-                if response.get("status") == "success":
-                    details.append(f"Order ID: `{response.get('orderid', 'N/A')}`")
-                else:
-                    details.append(f"Error: {response.get('message', 'Failed')}")
-
-            elif order_type == "placesmartorder":
-                details.extend(
-                    [
-                        f"Symbol: `{order_data.get('symbol', 'N/A')}`",
-                        f"Action: {order_data.get('action', 'N/A')}",
-                        f"Quantity: {order_data.get('quantity', 'N/A')}",
-                        f"Position Size: {order_data.get('position_size', 'N/A')}",
-                        f"Exchange: {order_data.get('exchange', 'N/A')}",
-                    ]
-                )
-                if response.get("orderid"):
-                    details.append(f"Order ID: `{response.get('orderid')}`")
-                elif response.get("message"):
-                    details.append(str(response["message"]))
-
-            elif order_type == "basketorder":
-                if response.get("status") == "success":
-                    results = response.get("results", [])
-                    success_count = len([r for r in results if r.get("status") == "success"])
-                    failed_count = len([r for r in results if r.get("status") != "success"])
-                    details.extend(
-                        [
-                            f"Total Orders: {len(results)}",
-                            f"Successful: {success_count}",
-                            f"Failed: {failed_count}",
-                        ]
-                    )
-                    # Add first few order details
-                    for result in results[:3]:  # Show first 3 orders
-                        status_emoji = "[OK]" if result.get("status") == "success" else "[FAILED]"
-                        details.append(
-                            f"{status_emoji} {result.get('symbol', 'N/A')}: {result.get('orderid', result.get('message', 'N/A'))}"
-                        )
-                    if len(results) > 3:
-                        details.append(f"... and {len(results) - 3} more")
-
-            elif order_type == "splitorder":
-                details.append(f"Symbol: `{order_data.get('symbol', 'N/A')}`")
-                results = response.get("results", [])
-                success_count = len([r for r in results if r.get("status") == "success"])
-                failed_count = len([r for r in results if r.get("status") != "success"])
-                details.extend(
-                    [
-                        f"Total Quantity: {response.get('total_quantity', 'N/A')}",
-                        f"Split Size: {response.get('split_size', 'N/A')}",
-                        f"Total Orders: {len(results)}",
-                        f"Successful: {success_count}",
-                        f"Failed: {failed_count}",
-                    ]
-                )
-                details.extend(split_outcome(results))
-
-            elif order_type == "modifyorder":
-                details.extend(
-                    [
-                        f"Order ID: `{order_data.get('orderid', 'N/A')}`",
-                        f"Symbol: `{order_data.get('symbol', 'N/A')}`",
-                        f"New Quantity: {order_data.get('quantity', 'N/A')}",
-                        f"New Price: {order_data.get('price', 'N/A')}",
-                    ]
-                )
-                if response.get("status") == "success":
-                    details.append("Modification Successful")
-                else:
-                    details.append(f"Error: {response.get('message', 'Failed')}")
-
-            elif order_type == "cancelorder":
-                details.extend([f"Order ID: `{order_data.get('orderid', 'N/A')}`"])
-                if response.get("status") == "success":
-                    details.append("Cancellation Successful")
-                else:
-                    details.append(f"Error: {response.get('message', 'Failed')}")
-
-            elif order_type == "cancelallorder":
-                if response.get("status") == "success":
-                    canceled = response.get("canceled_orders", [])
-                    failed = response.get("failed_cancellations", [])
-                    details.extend(
-                        [
-                            f"Cancelled: {len(canceled)} orders",
-                            f"Failed: {len(failed)} orders",
-                        ]
-                    )
-                    if canceled and len(canceled) <= 5:
-                        details.append(f"Order IDs: {', '.join(canceled[:5])}")
-
-            elif order_type == "closeposition":
-                if response.get("status") == "success":
-                    # Individual position close includes symbol details
-                    if order_data.get("symbol"):
-                        details.extend(
-                            [
-                                f"Symbol: `{order_data.get('symbol', 'N/A')}`",
-                                f"Exchange: {order_data.get('exchange', 'N/A')}",
-                                f"Product: {order_data.get('product', 'N/A')}",
-                                f"Order ID: `{response.get('orderid', 'N/A')}`",
-                            ]
-                        )
-                    else:
-                        closed = response.get("closed_positions", 0)
-                        failed = response.get("failed_closures", 0)
-                        if closed or failed:
-                            details.extend(
-                                [
-                                    f"Closed: {closed} positions",
-                                    f"Failed: {failed} positions",
-                                ]
-                            )
-                        else:
-                            details.append("Close orders sent for all positions")
-                else:
-                    details.append(f"Error: {response.get('message', 'Failed')}")
-
-            elif order_type == "optionsorder":
-                details.append(f"Underlying: `{order_data.get('underlying', 'N/A')}`")
-                if response.get("status") == "success":
-                    results = response.get("results", [])
-                    success_count = len([r for r in results if r.get("status") == "success"])
-                    failed_count = len([r for r in results if r.get("status") != "success"])
-                    if results:
-                        details.extend(
-                            [
-                                f"Total Orders: {len(results)}",
-                                f"Successful: {success_count}",
-                                f"Failed: {failed_count}",
-                            ]
-                        )
-                        for result in results[:5]:
-                            status_emoji = "[OK]" if result.get("status") == "success" else "[FAILED]"
-                            details.append(
-                                f"{status_emoji} `{result.get('symbol', 'N/A')}` {result.get('action', '')} → {result.get('orderid', result.get('message', 'N/A'))}"
-                            )
-                    else:
-                        # Single order (non-split)
-                        details.extend(
-                            [
-                                f"Symbol: `{response.get('symbol', order_data.get('symbol', 'N/A'))}`",
-                                f"Action: {order_data.get('action', 'N/A')}",
-                                f"Quantity: {order_data.get('quantity', 'N/A')}",
-                                f"Order ID: `{response.get('orderid', 'N/A')}`",
-                            ]
-                        )
-                else:
-                    details.append(f"Error: {response.get('message', 'Failed')}")
-
-            elif order_type == "optionsmultiorder":
-                details.append(f"Underlying: `{order_data.get('underlying', 'N/A')}`")
-                if response.get("status") == "success":
-                    results = response.get("results", [])
-                    success_count = len([r for r in results if r.get("status") == "success"])
-                    failed_count = len([r for r in results if r.get("status") != "success"])
-                    details.extend(
-                        [
-                            f"Total Legs: {len(results)}",
-                            f"Successful: {success_count}",
-                            f"Failed: {failed_count}",
-                        ]
-                    )
-                    for result in results:
-                        status_emoji = "[OK]" if result.get("status") == "success" else "[FAILED]"
-                        symbol = result.get("symbol", "N/A")
-                        action = result.get("action", "")
-                        oid = result.get("orderid", result.get("message", "N/A"))
-                        details.append(f"{status_emoji} `{symbol}` {action} → {oid}")
-                    if response.get("underlying_ltp"):
-                        details.append(f"Underlying LTP: {response.get('underlying_ltp')}")
-                else:
-                    details.append(f"Error: {response.get('message', 'Failed')}")
-
-            details.append(f"Time: {timestamp}")
-
-            # Add strategy if available
-            if order_data.get("strategy"):
-                details.insert(0, f"Strategy: *{order_data.get('strategy')}*")
-
-            return "\n".join(details)
-
-        except Exception as e:
-            logger.exception(f"Error formatting order details: {e}")
-            return f"Order Type: {order_type}\nStatus: {response.get('status', 'unknown')}"
 
     def _get_bot_token(self) -> str | None:
         """Get bot token from database config."""
@@ -341,9 +150,7 @@ class TelegramAlertService:
                 self._send_queued(telegram_id, bot_token)
                 return True
 
-            logger.error(
-                f"Telegram API error {resp.status_code}: {resp.text}"
-            )
+            logger.error(f"Telegram API error {resp.status_code}: {resp.text}")
             self._queue_failed(telegram_id, message)
             return False
 
@@ -418,17 +225,23 @@ class TelegramAlertService:
                     if queued["telegram_id"] != telegram_id:
                         continue
                     must = queued.get("priority", 0) >= _MUST_PRIORITY
-                    if datetime.utcnow() - queued["created_at"] > timedelta(hours=24 if must else 1):
+                    if datetime.utcnow() - queued["created_at"] > timedelta(
+                        hours=24 if must else 1
+                    ):
                         if must:
-                            logger.error(f"Telegram alert {queued['id']} never delivered, dropped after a day")
+                            logger.error(
+                                f"Telegram alert {queued['id']} never delivered, dropped after a day"
+                            )
                         mark_notification_sent(queued["id"], False, "expired")
                         continue
                     payload = {"chat_id": telegram_id, "text": queued["message"]}
-                    if must:
-                        payload["parse_mode"] = "Markdown"
+                    # As the first try did; markup Telegram refuses goes out plain.
+                    payload["parse_mode"] = "Markdown"
                     resp = self._post_message(token, payload)
                     if resp.status_code != 200:
                         logger.error(f"Telegram API error {resp.status_code}: {resp.text}")
+                        if resp.status_code == 400:  # this message is refused: it waits, the rest go
+                            continue
                         return
                     mark_notification_sent(queued["id"], True)
             except Exception:
@@ -512,11 +325,9 @@ class TelegramAlertService:
             )
 
             # Format message
-            if order_type in NOTICE_TYPES:
-                message = render_report(build_message(order_type, order_data, response))
-            else:
-                details = self.format_order_details(order_type, order_data, response)
-                message = f"*{order_title(order_type, response)}*\n{details}"
+            message = render_message(
+                build_message(order_type, order_data, response, every_leg=True)
+            )
 
             # Send alert in thread pool (non-blocking)
             telegram_id = telegram_user["telegram_id"]
