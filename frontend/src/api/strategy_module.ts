@@ -254,6 +254,7 @@ export async function resolveLostOrder(
     broker_order_id?: string
     average_price?: number
     confirm_earlier_day?: boolean
+    confirm_extra_position?: boolean
   }
 ): Promise<string> {
   const response = await webClient.post<{ order_status: string }>(

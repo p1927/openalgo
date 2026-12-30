@@ -43,12 +43,17 @@ describe('ResolveLostOrder for a working order with a broker id', () => {
     expect(settle).toBeDisabled()
     await user.clear(filled)
     await user.type(filled, '0')
+    await user.click(screen.getByLabelText('I also hold this contract outside my strategies'))
     await user.click(settle)
 
     expect(resolveLostOrder).toHaveBeenCalledWith(
       1,
       5,
-      expect.objectContaining({ outcome: 'cancelled', filled_qty: 0 })
+      expect.objectContaining({
+        outcome: 'cancelled',
+        filled_qty: 0,
+        confirm_extra_position: true,
+      })
     )
   })
 

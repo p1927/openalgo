@@ -63,6 +63,7 @@ def resolve(
     average_price: float | None = None,
     confirm_earlier_day: bool = False,
     filled_qty: Any = None,
+    confirm_extra_position: bool = False,
 ) -> dict[str, Any]:
     """Settle one lost-reply row as at the broker ("filled") or never sent.
 
@@ -75,7 +76,10 @@ def resolve(
 
     ``cancelled`` is for a row that has a broker order id: the owner states how
     much of it filled (``filled_qty``, 0 to the order quantity). A figure the
-    broker does state always wins over the owner's.
+    broker does state always wins over the owner's. The position book must
+    then show what the strategies would hold: less is refused, and more is
+    refused unless ``confirm_extra_position`` states the owner holds it outside
+    them, since a too-high fill would otherwise leave it with no stop.
     """
     if outcome not in OUTCOMES:
         return _refuse(f"outcome must be one of: {', '.join(OUTCOMES)}")
@@ -123,6 +127,7 @@ def resolve(
                 filled_qty=filled_qty,
                 average_price=average_price,
                 earlier_confirmed=earlier and confirm_earlier_day,
+                confirm_extra=confirm_extra_position,
             )
             if result["ok"]:
                 _record(strategy_id, user_id, run_id, leg_id, result.pop("what"))
@@ -210,6 +215,7 @@ def _settle_cancelled(
     filled_qty: Any,
     average_price: Any,
     earlier_confirmed: bool,
+    confirm_extra: bool,
 ) -> dict[str, Any]:
     """Fold a cancelled order whose filled quantity the broker does not state."""
     order_id = str(row.broker_order_id)
@@ -267,20 +273,27 @@ def _settle_cancelled(
     if filled < traded:
         return _refuse(f"The broker's trade book shows {int(traded)} of this order traded")
 
-    # Whatever stays managed after this gets exits of its size, so the broker must hold it.
-    if (filled > 0) if is_entry else (filled < qty):
-        held = order_events.position_and_ledger(row, exchange, product, mode, api_key, binding)
-        if held is None:
-            return _refuse("Could not check the broker's position book. Try again")
-        net, ledger = held
-        ledger_after = ledger + (filled - recorded) * (1 if action == "BUY" else -1)
-        side = 1 if (action == "BUY") == is_entry else -1
-        if side * net < side * ledger_after:
-            return _refuse(
-                f"With {filled} filled, the strategies would hold {ledger_after} of {row.symbol}, "
-                f"but the broker's position book shows {int(net)}. Check the filled quantity and "
-                "your positions (negative is short)"
-            )
+    # Whatever stays managed after this gets exits of its size, so the broker must hold it; and
+    # what the broker holds beyond that would be left with no stop.
+    held = order_events.position_and_ledger(row, exchange, product, mode, api_key, binding)
+    if held is None:
+        return _refuse("Could not check the broker's position book. Try again")
+    net, ledger = held
+    ledger_after = ledger + (filled - recorded) * (1 if action == "BUY" else -1)
+    side = 1 if (action == "BUY") == is_entry else -1
+    managed = (filled > 0) if is_entry else (filled < qty)
+    short = managed and side * net < side * ledger_after
+    if short or (side * net > side * ledger_after and not confirm_extra):
+        extra = (
+            ""
+            if short
+            else " If the difference is a position you hold outside these strategies, tick that box."
+        )
+        return _refuse(
+            f"With {filled} filled, the strategies would hold {ledger_after} of {row.symbol}, "
+            f"but the broker's position book shows {int(net)}. Check the filled quantity and "
+            f"your positions (negative is short).{extra}"
+        )
 
     order_events.apply_order_snapshot(
         order_id,

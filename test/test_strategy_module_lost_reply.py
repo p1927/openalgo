@@ -245,7 +245,8 @@ def _exit_row(stuck):
 def test_a_cancel_with_nothing_filled_frees_the_leg_for_a_new_exit(stuck, monkeypatch):
     _books(monkeypatch, net=-150)  # a hand-held position: the app cannot prove the fill
 
-    result = _resolve(stuck, outcome="cancelled", filled_qty=0)
+    assert "outside these strategies" in _resolve(stuck, outcome="cancelled", filled_qty=0)["error"]
+    result = _resolve(stuck, outcome="cancelled", filled_qty=0, confirm_extra_position=True)
 
     assert result == {"ok": True, "status": "cancelled"}
     assert _leg(stuck)["status"] == "open" and _leg(stuck)["qty"] == 75
@@ -253,7 +254,7 @@ def test_a_cancel_with_nothing_filled_frees_the_leg_for_a_new_exit(stuck, monkey
 
 
 def test_a_part_filled_cancel_leaves_only_the_rest_to_exit(stuck, monkeypatch):
-    _books(monkeypatch, net=-125)
+    _books(monkeypatch, net=-50)
 
     result = _resolve(stuck, outcome="cancelled", filled_qty=25, average_price=90.0)
 
@@ -313,3 +314,46 @@ def test_an_entry_cannot_claim_more_than_the_broker_holds(lost, monkeypatch):
     assert not _resolve(lost, outcome="cancelled", filled_qty=75, average_price=100.0)["ok"]
     assert _resolve(lost, outcome="cancelled", filled_qty=0) == {"ok": True, "status": "cancelled"}
     assert _leg(lost)["status"] == "rejected"
+
+
+@pytest.mark.parametrize(("net", "filled"), [(-75, 75), (-75, 25)])
+def test_an_overstated_fill_cannot_drop_the_stop_of_a_held_position(
+    stuck, monkeypatch, net, filled
+):
+    # The broker is still short the whole 75: nothing traded, whatever was typed.
+    _books(monkeypatch, net=net)
+
+    result = _resolve(stuck, outcome="cancelled", filled_qty=filled, average_price=90.0)
+
+    assert not result["ok"] and "position book shows -75" in result["error"]
+    assert _exit_row(stuck)["status"] == "open" and _leg(stuck)["qty"] == 75
+
+
+def test_an_entry_the_broker_holds_cannot_be_settled_as_nothing_filled(lost, monkeypatch):
+    store.update_order(lost.order_id, status="open", broker_order_id="BRK-9")
+    store.get_order(lost.order_id).product = "NRML"
+    store.db_session.commit()
+    unstated = _entry(status="cancelled")
+    del unstated["filled_quantity"]
+    _books(monkeypatch, net=-75, orders=[unstated])
+
+    assert not _resolve(lost, outcome="cancelled", filled_qty=0)["ok"]
+    assert _leg(lost)["entry_status"] != "cancelled"
+
+
+def test_a_flips_outgoing_side_counts_as_held(stuck, monkeypatch):
+    # Short 75 still being bought back while the new long 75 fills: the broker nets to 0.
+    with state.run_state(stuck.run_id) as live:
+        leg = live["legs"]["1"]
+        leg["superseded"] = {
+            "position": "S",
+            "qty": 75,
+            "position_ref": leg.get("position_ref"),
+            "exit_order_id": stuck.order_id,
+        }
+        leg.update(position="B", exit_order_id=None, position_ref="new-side")
+    _books(monkeypatch, net=0)
+
+    assert not _resolve(stuck, outcome="cancelled", filled_qty=75, average_price=90.0)["ok"]
+    assert _resolve(stuck, outcome="cancelled", filled_qty=0) == {"ok": True, "status": "cancelled"}
+    assert _leg(stuck)["superseded"]["qty"] == 75
