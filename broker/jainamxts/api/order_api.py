@@ -393,7 +393,7 @@ def cancel_order(orderid, auth):
     data = json.loads(response.text)
 
     # Check if the request was successful
-    if data.get("status"):
+    if data.get("type") == "success":
         # Return a success response
         return {"status": "success", "orderid": orderid}, 200
     else:
@@ -401,12 +401,13 @@ def cancel_order(orderid, auth):
         return {
             "status": "error",
             "message": data.get("message", "Failed to cancel order"),
-        }, response.status
+        }, response.status if response.status != 200 else 400
 
 
 def modify_order(data, auth):
     # Assuming you have a function to get the authentication token
     AUTH_TOKEN = auth
+    order_id = data.get("orderid")
 
     # Get the shared httpx client with connection pooling
     client = get_httpx_client()
@@ -432,13 +433,27 @@ def modify_order(data, auth):
     logger.debug(f"Response of modify order :{response.status}")
     data = json.loads(response.text)
 
-    if data.get("status") == "true" or data.get("message") == "SUCCESS":
-        return {"status": "success", "orderid": data["data"]["orderid"]}, 200
+    if data.get("type") == "success":
+        result = data.get("result") if isinstance(data.get("result"), dict) else {}
+        orderid = result.get("AppOrderID") or order_id
+        return {"status": "success", "orderid": str(orderid)}, 200
     else:
         return {
             "status": "error",
             "message": data.get("message", "Failed to modify order"),
-        }, response.status
+        }, response.status if response.status != 200 else 400
+
+
+# XTS order statuses still working at the exchange (Order Status enum, XTS v2 docs).
+_CANCELLABLE_STATUSES = {
+    "New",
+    "Open",
+    "Replaced",
+    "PartiallyFilled",
+    "PendingNew",
+    "PendingReplace",
+    "Trigger Pending",
+}
 
 
 def cancel_all_orders_api(data, auth):
@@ -449,14 +464,14 @@ def cancel_all_orders_api(data, auth):
     order_book_response = get_order_book(AUTH_TOKEN)
     logger.debug(f"Order book response: {order_book_response}")
     if order_book_response.get("type") != "success":
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+        raise RuntimeError("Order book not read, no order cancelled")
 
     orders = order_book_response.get("result", [])
 
     # Filter orders that are in 'open' or 'trigger_pending' state
     # logger.debug(f"Orders: {orders}")
     orders_to_cancel = [
-        order for order in orders if order["OrderStatus"] in ["New", "Trigger Pending"]
+        order for order in orders if order["OrderStatus"] in _CANCELLABLE_STATUSES
     ]
     logger.debug(f"Orders to cancel: {orders_to_cancel}")
     canceled_orders = []

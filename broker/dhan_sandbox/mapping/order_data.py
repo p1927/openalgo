@@ -44,7 +44,8 @@ def map_order_data(order_data):
     # Handle error responses from the API (e.g., after-hours errors, auth errors)
     if isinstance(order_data, dict) and (order_data.get("errorType") or order_data.get("status") in ("error", "failed")):
         logger.info(f"API returned error, no order data to map: {order_data.get('errorType', order_data.get('status', 'unknown'))}")
-        return []
+        reason = order_data.get("errorMessage") or order_data.get("status") or order_data.get("errorType")
+        raise ValueError(f"Dhan did not return the book: {reason}")
 
     # Check if 'data' is None
     if order_data is None:

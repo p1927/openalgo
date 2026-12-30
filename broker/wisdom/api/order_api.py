@@ -19,7 +19,12 @@ from database.token_db import get_br_symbol, get_symbol, get_token
 from utils.freeze_slices import place_exit, place_xts_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import (
+    read_position_book,
+    refuse_close_all_on_read_failure,
+    refuse_smart_order_on_read_failure,
+    says_no_positions,
+)
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 from utils.xts_order_data import position_rows
@@ -384,7 +389,7 @@ def cancel_order(orderid, auth):
     data = json.loads(response.text)
 
     # Check if the request was successful
-    if data.get("status"):
+    if data.get("type") == "success":
         # Return a success response
         return {"status": "success", "orderid": orderid}, 200
     else:
@@ -392,7 +397,7 @@ def cancel_order(orderid, auth):
         return {
             "status": "error",
             "message": data.get("message", "Failed to cancel order"),
-        }, response.status
+        }, response.status if response.status != 200 else 400
 
 
 def modify_order(data, auth):
@@ -413,6 +418,7 @@ def modify_order(data, auth):
         "authorization": AUTH_TOKEN,
         "Content-Type": "application/json",
     }
+    orderid = data.get("orderid")
     payload = json.dumps(transformed_data)
 
     # Make the request using the shared client
@@ -423,13 +429,27 @@ def modify_order(data, auth):
     logger.debug(f"Response of modify order :{response.status}")
     data = json.loads(response.text)
 
-    if data.get("status") == "true" or data.get("message") == "SUCCESS":
-        return {"status": "success", "orderid": data["data"]["orderid"]}, 200
+    if data.get("type") == "success" or data.get("status") == "true" or data.get("message") == "SUCCESS":
+        row = data.get("result") or data.get("data") or {}
+        modified = row.get("AppOrderID") or row.get("orderid") or orderid
+        return {"status": "success", "orderid": modified}, 200
     else:
         return {
             "status": "error",
             "message": data.get("message", "Failed to modify order"),
-        }, response.status
+        }, response.status if response.status != 200 else 400
+
+
+# XTS states still working at the exchange (as the XTS order stream reads them).
+_WORKING_STATUSES = (
+    "New",
+    "PendingNew",
+    "Open",
+    "PartiallyFilled",
+    "Replaced",
+    "PendingReplace",
+    "Trigger Pending",
+)
 
 
 def cancel_all_orders_api(data, auth):
@@ -440,14 +460,18 @@ def cancel_all_orders_api(data, auth):
     order_book_response = get_order_book(AUTH_TOKEN)
     logger.debug(f"Order book response: {order_book_response}")
     if order_book_response.get("type") != "success":
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+        if says_no_positions(order_book_response, ("description", "message")):
+            return [], []
+        raise RuntimeError(
+            f"Wisdom did not return the order book: {order_book_response.get('description')}"
+        )
 
     orders = order_book_response.get("result", [])
 
     # Filter orders that are in 'open' or 'trigger_pending' state
     # logger.debug(f"Orders: {orders}")
     orders_to_cancel = [
-        order for order in orders if order["OrderStatus"] in ["New", "Trigger Pending"]
+        order for order in orders if order["OrderStatus"] in _WORKING_STATUSES
     ]
     logger.debug(f"Orders to cancel: {orders_to_cancel}")
     canceled_orders = []

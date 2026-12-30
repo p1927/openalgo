@@ -21,6 +21,15 @@ def _to_int(value, default=0):
     return int(_to_float(value, default))
 
 
+def _require_book(response):
+    """Raise for a refused read, so it never shows as an empty book."""
+    if isinstance(response, dict) and (
+        response.get("status") in (False, "false") or response.get("success") is False
+    ):
+        reason = response.get("message") or "no reason given"
+        raise ValueError(f"Angel One did not return the book: {reason}")
+
+
 def map_order_data(order_data):
     """
     Processes and modifies a list of order dictionaries based on specific conditions.
@@ -31,6 +40,7 @@ def map_order_data(order_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol' and 'product' fields.
     """
+    _require_book(order_data)
     # Check if order_data is empty or doesn't have 'data' key
     if not order_data or "data" not in order_data or order_data["data"] is None:
         # Handle the case where there is no data
@@ -167,6 +177,7 @@ def map_trade_data(trade_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol' and 'product' fields.
     """
+    _require_book(trade_data)
     # Check if 'data' is None
     if trade_data["data"] is None:
         # Handle the case where there is no data

@@ -77,6 +77,16 @@ def traded_average_price(position, net_quantity):
     return 0.0
 
 
+def require_success(data, broker, book):
+    """Raise for any answer XTS does not mark a success: it is not an empty book."""
+    if isinstance(data, dict) and data.get("type") == "success":
+        return
+    reason = data.get("description") if isinstance(data, dict) else None
+    raise ValueError(
+        f"{broker_display_name(broker)} did not return your {book}: {reason or 'no reason given'}"
+    )
+
+
 def position_rows(position_data, broker):
     """The position container a plugin's transform_positions_data reads.
 
