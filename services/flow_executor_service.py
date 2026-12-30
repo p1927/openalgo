@@ -36,7 +36,8 @@ from services.flow_node_contracts import (
     select_expiry,
 )
 from services.flow_openalgo_client import FlowOpenAlgoClient, get_flow_client
-from services.flow_protective_stops import note_entry, run_later_stops, stop_guard
+from services.flow_protective_stops import _is_stop, note_entry, run_later_stops, stop_guard
+from services.flow_queued_legs import is_queued, queue_later_entries
 from utils import real_threading as _real_threading
 from utils.constants import (
     CRYPTO_EXCHANGES,
@@ -441,6 +442,7 @@ class WorkflowContext:
         self.refused_stops: dict[str, set[tuple]] = {}
         # Fork (Trade D828): (symbol or None, action, size, unclear) of the stops sent
         self.unanswered_stops: list[tuple] = []
+        self.queued_legs: set[tuple] = set()  # Fork (Trade D851): (contract, side) held
         # Which workflow this run belongs to, so a subscription it opens can be
         # released when that workflow is deactivated or deleted.
         self.workflow_id = workflow_id
@@ -4396,20 +4398,21 @@ class NodeExecutor:
         return {"status": "success", "condition": condition_met}
 
 
-def _refuse_queued(result: dict) -> None:
+def _refuse_queued(result: dict) -> bool:
     """Fork (Trade D842): an order queued for approval is not placed, so its node did not do its
     work. Changed in place: the node's output variable is this same answer."""
-    rows = [result, *(result.get("results") or [])]
-    queued = [str(row.get("pending_order_id", "?")) for row in rows if row.get("mode") == "semi_auto"]
+    queued = is_queued(result)
     if queued:
         result.update(
             status="error",
             code=409,
             message=(
                 f"Order #{', #'.join(queued)} waits for your approval in the Action Center: it is "
-                "NOT placed, so nothing wired after this node ran."
+                "NOT placed, so nothing wired after this node ran (later entry orders are only "
+                "queued)."
             ),
         )
+    return bool(queued)
 
 
 def execute_node_chain(
@@ -4645,8 +4648,9 @@ def execute_node_chain(
     else:
         executor.log(f"Unknown node type: {node_type}", "warning")
 
-    if node_type in ORDER_NODE_TYPES and isinstance(result, dict):
-        _refuse_queued(result)
+    queued = (
+        node_type in ORDER_NODE_TYPES and isinstance(result, dict) and _refuse_queued(result)
+    )
 
     # A node that reported failure must not silently feed its children. Without
     # this, a rejected entry order still let the hedge leg place and the "trade
@@ -4673,6 +4677,9 @@ def execute_node_chain(
             try:
                 graph = (nodes, edge_map, (*BRANCHING_NODE_TYPES, *GATE_NODE_TYPES))
                 report = run_later_stops(node, result, graph, executor, context)
+                if queued and not _is_stop(node, context):
+                    later = queue_later_entries(node, graph, executor, context, _refuse_queued)
+                    report = f"{report} {later}".strip()
             except Exception as exc:
                 logger.exception("Later stops could not be run")
                 report = f"The stops wired after this node were NOT placed ({exc}); check the position."
