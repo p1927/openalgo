@@ -12,6 +12,8 @@ fix, live in [docs/releases](releases/).
 
 - When a stop order's reply is lost, or it waits for approval, a later stop of the same run goes out only for
   what the entries hold beyond it. The run log says to check the order book.
+- A multi-leg or options stop keeps its split size, so a stop above the exchange freeze quantity is not
+  refused for going out as one order.
 
 ### Fixed: an order update that states no filled quantity no longer says 0
 

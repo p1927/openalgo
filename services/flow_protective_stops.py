@@ -526,6 +526,13 @@ class _StopGuard:
     def place_order(self, **order: Any) -> dict:
         return self._send("place_order", order)
 
+    def _sliced(self, order: dict, split_size: Any) -> dict:
+        """A node's ``splitSize`` holds for its stops too: one order above the exchange's freeze
+        quantity would be refused, leaving the position without a stop."""
+        if split_size:
+            return self._send("split_order", {**order, "split_size": split_size})
+        return self._send("place_order", order)
+
     def split_order(self, **order: Any) -> dict:
         return self._send("split_order", order)
 
@@ -557,7 +564,8 @@ class _StopGuard:
         keys = ("action", "quantity", "price_type", "price", "trigger_price", "strategy")
         leg = {k: order[k] for k in keys}
         leg.update(symbol=found["symbol"], exchange=found["exchange"])
-        return self._send("place_order", {**leg, "product_type": order["product"]})
+        leg["product_type"] = order["product"]
+        return self._sliced(leg, order.get("splitsize"))
 
     def options_multi_order(self, **order: Any) -> dict:
         from services.options_multiorder_service import resolve_leg_symbol
@@ -588,6 +596,7 @@ class _StopGuard:
                     "pricetype": leg["pricetype"],
                     "price": leg["price"],
                     "triggerprice": leg["trigger_price"],
+                    "splitsize": leg.get("splitsize"),
                 }
             )
         others = [leg for leg in order["legs"] if leg not in stops]
@@ -619,19 +628,25 @@ class _StopGuard:
                 answers.append(o)
                 results.append(o)
                 continue
-            answer = self.place_order(
-                symbol=o["symbol"],
-                exchange=o["exchange"],
-                action=o["action"],
-                quantity=o["quantity"],
-                price_type=o["pricetype"],
-                product_type=o["product"],
-                price=o["price"],
-                trigger_price=o["triggerprice"],
-                strategy=strategy,
+            answer = self._sliced(
+                {
+                    "symbol": o["symbol"],
+                    "exchange": o["exchange"],
+                    "action": o["action"],
+                    "quantity": o["quantity"],
+                    "price_type": o["pricetype"],
+                    "product_type": o["product"],
+                    "price": o["price"],
+                    "trigger_price": o["triggerprice"],
+                    "strategy": strategy,
+                },
+                o.get("splitsize"),
             )
             answers.append(answer)
-            results.append(answer)
+            rows = answer.get("results")  # a split: one leg, its slices' order ids under it
+            results.append(
+                {"symbol": o["symbol"], **answer, "split_results": rows} if rows else answer
+            )
         why = "; ".join(
             str(a.get("error") or a.get("message")) for a in answers if a.get("status") != "success"
         )
