@@ -14,7 +14,7 @@ api = Api(
 )
 # Fork (Trade D763): a right key with no broker session is told to log in.
 api_v1_bp.after_request(explain_apikey_response)
-# Fork (Trade D987): a script's refused or unanswered exit reaches the trader.
+# Fork (Trade D981, scripts): a script's refused or unanswered exit reaches the trader.
 api_v1_bp.after_request(alert_unprotected_reply)
 
 # Import namespaces
