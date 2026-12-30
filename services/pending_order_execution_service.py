@@ -16,6 +16,7 @@ from database.auth_db import get_api_key_for_tradingview, get_auth_token
 from database.settings_db import analyze_mode_pinned, get_analyze_mode
 from services.pending_order_expiry import refuse_if_barred
 from utils.broker_backpressure import BrokerBusyError, RefusalRecorder
+from utils.broker_session_refused import check_token
 from utils.logging import get_logger
 from utils.order_outcome import leg_accepted, missed_legs
 from utils.position_read import session_ended_message
@@ -284,6 +285,14 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
             )
             update_broker_status(pending_order_id, None, "rejected")
             return False, {"status": "error", "message": "Authentication failed"}, 403
+
+        # Fork (Trade D935): a stored token the broker refuses is found before the send, whatever
+        # the order type. Only here is "not sent" certain: a failed send is never offered back.
+        # A check that could not tell ("unknown") sends as before. Sandbox asks no broker.
+        if analyze is False and check_token(broker, auth_token)[0] == "refused":
+            offered_back = _back_to_pending(pending_order_id)
+            if offered_back is not None:
+                return offered_back
 
         # Route to appropriate service based on api_type
         success = False

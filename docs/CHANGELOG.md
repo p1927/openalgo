@@ -8,6 +8,13 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: approving while your broker session has expired keeps the order pending
+
+- Before sending an approved Live order, OpenAlgo asks your broker whether the stored session still works. If the
+  broker refuses it, nothing is sent, the order stays pending, and you approve it again after logging in.
+- A send that failed or got no answer is never put back in the pending list.
+- Approve All no longer counts an order it put back as approved.
+
 ### Fixed: a replayed day gives the same Sandbox books however fast it is played
 
 Under a simulator replay, what a fill, a square-off or an expiry books now comes from the replay
