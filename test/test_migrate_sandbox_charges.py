@@ -406,7 +406,8 @@ def test_the_script_the_startup_hook_and_the_models_name_the_same_columns():
         old[table] = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
     conn.close()
     for table, model in models.items():
-        new_in_model = set(model.__table__.columns.keys()) - old[table]
+        # broker_timestamp has its own migration (upgrade/migrate_broker_timestamp.py).
+        new_in_model = set(model.__table__.columns.keys()) - old[table] - {"broker_timestamp"}
         assert new_in_model == set(script[table]), table
 
 
@@ -454,6 +455,7 @@ def test_the_startup_hook_upgrades_a_database_the_script_never_saw(old_db, app_o
     app_on(old_db)
     sandbox_db._migrate_add_charge_columns()
     sandbox_db._migrate_add_charge_columns()  # a second start changes nothing
+    sandbox_db.migrate_add_broker_timestamp()  # the rest of startup, which the queries below need
 
     for table, columns in sandbox_db.CHARGE_COLUMNS_BY_TABLE.items():
         present = _columns(old_db, table)
@@ -495,6 +497,9 @@ def test_an_upgraded_database_charges_its_next_fill(old_db, app_on):
 
     assert _run(_url(old_db)).returncode == 0
     app_on(old_db)
+    # What startup also does for this database before any order.
+    sandbox_db.migrate_add_broker_timestamp()
+    sandbox_db.SandboxDayFigures.__table__.create(sandbox_db.engine, checkfirst=True)
 
     snapshot = read_funds_snapshot("trader")
     assert snapshot.values["total_charges"] == 0

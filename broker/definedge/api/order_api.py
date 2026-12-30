@@ -202,7 +202,17 @@ def get_open_position(tradingsymbol, exchange, product, auth):
             if positions_list:
                 logger.debug(f"Using {len(positions_list)} positions despite missing status")
 
+    # The position book shows a NORMAL row on a cash exchange as CNC (see
+    # map_position_data), so a CNC close must find it. An exact row wins.
+    wanted = [product]
+    if product == "CNC" and exchange in ("NSE", "BSE"):
+        wanted.append("NORMAL")
+
     if positions_list:
+        positions_list = sorted(
+            positions_list,
+            key=lambda row: (row.get("product") or row.get("product_type")) != product,
+        )
         for position in positions_list:
             # Log each position for debugging
             pos_symbol = position.get("tradingsymbol")
@@ -223,7 +233,7 @@ def get_open_position(tradingsymbol, exchange, product, auth):
             if (
                 pos_symbol == tradingsymbol
                 and pos_exchange == exchange
-                and position_product == product
+                and position_product in wanted
             ):
                 net_qty = pos_netqty
                 logger.debug(f"MATCH FOUND! Net Quantity: {net_qty}")

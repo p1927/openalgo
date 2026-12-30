@@ -163,8 +163,8 @@ export function useLiveQuote(
   const wsData = marketData.get(`${exchange}:${symbol}`)?.data
   const wsLastUpdate = marketData.get(`${exchange}:${symbol}`)?.lastUpdate
 
-  // Check if market is open for this exchange
-  const marketOpen = isMarketOpen(exchange)
+  // A replay tick is current even when the real market is closed
+  const marketOpen = wsData?.simulated || isMarketOpen(exchange)
 
   // Check if WebSocket data is fresh
   const hasWsData = !!(

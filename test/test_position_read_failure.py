@@ -220,7 +220,7 @@ SPECS = {
         error={"status": "error", "message": "Invalid session"},
     ),
     "compositedge": Spec(
-        path="/portfolio/positions", book=_xts_book, error=XTS_ERROR, reads_flat=True
+        path="/portfolio/positions", book=_xts_book, error=XTS_ERROR
     ),
     "definedge": Spec(
         path="/positions",
@@ -391,7 +391,7 @@ SPECS = {
         error={"error": "invalid credentials"},
     ),
     "ibulls": Spec(path="/portfolio/positions", book=_xts_book, error=XTS_ERROR),
-    "iifl": Spec(path="/portfolio/positions", book=_xts_book, error=XTS_ERROR, reads_flat=True),
+    "iifl": Spec(path="/portfolio/positions", book=_xts_book, error=XTS_ERROR),
     "iiflcapital": Spec(
         path="/positions",
         br_symbol="SBIN-EQ",
@@ -659,7 +659,7 @@ SPECS = {
         },
         patches={"apply_rate_limit": _no_rate_limit},
     ),
-    "wisdom": Spec(path="/portfolio/positions", book=_xts_book, error=XTS_ERROR, reads_flat=True),
+    "wisdom": Spec(path="/portfolio/positions", book=_xts_book, error=XTS_ERROR),
     "zebu": Spec(path="PositionBook", br_symbol="SBIN-EQ", book=_noren_book, error=NOREN_ERROR),
     "zerodha": Spec(
         path="/portfolio/positions",

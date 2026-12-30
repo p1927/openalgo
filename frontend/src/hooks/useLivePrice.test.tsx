@@ -35,7 +35,7 @@ vi.mock('./useMarketData', () => ({
 vi.mock('./useMarketStatus', () => ({
   useMarketStatus: () => ({
     isMarketOpen: () => market.open,
-    isAnyMarketOpen: () => true,
+    isAnyMarketOpen: () => market.open,
   }),
 }))
 
@@ -89,6 +89,10 @@ describe('useLivePrice closed-position gate', () => {
     marketData.set('NSE:RELIANCE', { data: { ltp: 1350, simulated: true }, lastUpdate: Date.now() })
     const replay = renderHook(() => useLivePrice(position, { useMultiQuotesFallback: false }))
     expect(replay.result.current.data[0].ltp).toBe(1350)
+    expect(replay.result.current.isLive).toBe(true)
+    marketData.set('NSE:RELIANCE', { data: { ltp: 1350 }, lastUpdate: Date.now() })
+    replay.rerender()
+    expect(replay.result.current.isLive).toBe(false)
   })
 
   it('takes live prices for an open position', async () => {

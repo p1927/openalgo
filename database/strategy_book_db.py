@@ -82,6 +82,7 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import scoped_session, sessionmaker
 
 from database.engine_factory import create_db_engine
+from sandbox.book_day import replay_day
 from utils.constants import CRYPTO_EXCHANGES
 from utils.env_config import env_int
 from utils.logging import get_logger
@@ -206,6 +207,8 @@ class StrategyPosition(Base):
     traded_on = Column(String(10), nullable=True)
     #: Held before the first fill of that day. NULL when that is not known.
     session_start_quantity = Column(Float, nullable=True)
+    #: Realized P&L by trading day, what a replay reads as today's (sandbox/book_day.py).
+    day_realized = Column(JSON(none_as_null=True), nullable=True)
     updated_at = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)
 
 
@@ -223,6 +226,8 @@ from database.strategy_risk_book_db import (  # noqa: E402
     record_closed_trade,
     set_strategy_risk_profile,
 )
+
+
 class StrategyCarriedLeg(Base):
     """What an undecided leg has come to in one mode, with that mode's fills since.
 
@@ -249,6 +254,8 @@ class StrategyCarriedLeg(Base):
     traded_on = Column(String(10), nullable=True)
     #: Held before the first fill of that day. NULL when that is not known.
     session_start_quantity = Column(Float, nullable=True)
+    #: Realized P&L by trading day, what a replay reads as today's (sandbox/book_day.py).
+    day_realized = Column(JSON(none_as_null=True), nullable=True)
     updated_at = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)
 
 
@@ -426,6 +433,16 @@ _ADDED_COLUMNS = (
         "strategy_carried_legs",
         "session_start_quantity",
         text("ALTER TABLE strategy_carried_legs ADD COLUMN session_start_quantity FLOAT"),
+    ),
+    (
+        "strategy_positions",
+        "day_realized",
+        text("ALTER TABLE strategy_positions ADD COLUMN day_realized JSON"),
+    ),
+    (
+        "strategy_carried_legs",
+        "day_realized",
+        text("ALTER TABLE strategy_carried_legs ADD COLUMN day_realized JSON"),
     ),
 )
 
@@ -875,6 +892,7 @@ def copy_figures(source: Any, target: Any) -> None:
         "trade_date",
         "traded_on",
         "session_start_quantity",
+        "day_realized",
     ):
         setattr(target, name, getattr(source, name))
 
@@ -900,6 +918,12 @@ def _book(
     figures.quantity, figures.average_price, realized = net_fill(quantity, average, signed, price)
     figures.realized_pnl = float(figures.realized_pnl or 0) + realized * known
     figures.today_realized_pnl = float(figures.today_realized_pnl or 0) + realized * known
+    # reassigned, not mutated: the ORM sees a JSON change only so
+    replayed = replay_day()
+    day = replayed.isoformat() if replayed else today
+    by_day = dict(figures.day_realized or {})
+    by_day[day] = by_day.get(day, 0.0) + realized * known
+    figures.day_realized = by_day
     closing = min(abs(signed), abs(quantity))
     if not (price or priced) or quantity * signed >= 0 or not closing * known:
         return None
@@ -1159,7 +1183,8 @@ def get_counted_legs(
     with _reading():
         counted = counted_rows(mode, _only_user(user_id), strategy)
         today = _session_date()
-        legs = [_as_leg(leg, figures, today) for leg, figures in counted]
+        day = _replayed(mode)
+        legs = [_as_leg(leg, figures, today, day) for leg, figures in counted]
         return legs, sum(leg.mode == UNDECIDED for leg, _ in counted)
 
 
@@ -1240,10 +1265,17 @@ def _read_legs(
             db_session.query(StrategyPosition).filter_by(mode=mode), owners, strategy
         ).order_by(StrategyPosition.id)
         today = _session_date()
-        return [_as_leg(row, row, today) for row in rows]
+        day = _replayed(mode)
+        return [_as_leg(row, row, today, day) for row in rows]
 
 
-def _as_leg(leg: Any, figures: Any, today: str) -> StrategyLeg:
+def _replayed(mode: str) -> str | None:
+    """The replay day whose figures are "today" in this mode's book, or None."""
+    day = None if mode == LIVE else replay_day()
+    return day.isoformat() if day else None
+
+
+def _as_leg(leg: Any, figures: Any, today: str, replayed: str | None) -> StrategyLeg:
     quantity, average = _held(leg, figures)
     return {
         "strategy": leg.strategy,
@@ -1258,8 +1290,10 @@ def _as_leg(leg: Any, figures: Any, today: str) -> StrategyLeg:
         # otherwise report yesterday's figure. `today` is the boundary the write
         # path stamps, so a leg booked at 02:00 IST is not read back as another
         # day's.
-        "today_realized_pnl": (
-            float(figures.today_realized_pnl or 0) if figures.trade_date == today else 0.0
+        "today_realized_pnl": float(
+            (figures.day_realized or {}).get(replayed, 0.0)
+            if replayed
+            else (figures.today_realized_pnl or 0) if figures.trade_date == today else 0.0
         ),
         "traded_today": figures.trade_date == today,
         "flat_overnight": (
@@ -1269,9 +1303,9 @@ def _as_leg(leg: Any, figures: Any, today: str) -> StrategyLeg:
     }
 
 
-def _position_part(leg: Any, today: str) -> StrategyLeg | None:
+def _position_part(leg: Any, today: str, replayed: str | None) -> StrategyLeg | None:
     """A leg as the position book has it, or None when that is not known."""
-    whole = _as_leg(leg, leg, today)
+    whole = _as_leg(leg, leg, today, replayed)
     part = _in_position(leg, leg)
     if part is None:
         return None
@@ -1327,7 +1361,8 @@ def get_open_book(user_id: str, mode: BookMode) -> OpenBook:
             if row.mode == mode and (row.trade_date == today or _in_position(row, row) != 0)
         ]
         listed = {row.id for row in shown}
-        parts = [(row, _position_part(row, today)) for row in shown]
+        day = _replayed(mode)
+        parts = [(row, _position_part(row, today, day)) for row in shown]
         tags: list[Any] = (
             db_session.query(StrategyOrderTag)
             .filter_by(mode=mode)
@@ -1360,14 +1395,14 @@ def get_open_book(user_id: str, mode: BookMode) -> OpenBook:
         return {
             "legs": [part for _, part in parts if part],
             "closed_legs": [
-                _as_leg(row, row, today)
+                _as_leg(row, row, today, day)
                 for row in rows
                 if row.mode == mode and row.id not in listed and is_carried(row)
             ],
-            "unknown_legs": [_as_leg(row, row, today) for row, part in parts if part is None],
+            "unknown_legs": [_as_leg(row, row, today, day) for row, part in parts if part is None],
             "unfilled_orders": unfilled,
             "undecided_legs": [
-                _as_leg(row, row, today) for row in rows if row.mode != mode and _held(row, row)[0]
+                _as_leg(row, row, today, day) for row in rows if row.mode != mode and _held(row, row)[0]
             ],
         }
 

@@ -765,6 +765,11 @@
    ]
   },
   {
+   "id": "database/strategy_module_db.py:_noted_run_books",
+   "role": "throttle",
+   "why": "(run, book) already recorded on the run row, so a tick reads the row at most once a minute (Trade D747)."
+  },
+  {
    "id": "database/strategy_module_db.py:_owner_told",
    "role": "throttle",
    "why": "The day each stop alert was last sent, so a retried stop is said once a day."
@@ -1859,6 +1864,16 @@
    "id": "services/chart_sync_service.py:_unavailable_log",
    "role": "throttle",
    "why": "A log-once gate."
+  },
+  {
+   "id": "services/close_position_service.py:_closing_all",
+   "role": "locks",
+   "why": "One Close All in flight per broker account (Trade D743); one lock per broker plugin."
+  },
+  {
+   "id": "services/close_position_service.py:_scalping_closes",
+   "role": "state",
+   "why": "Scalping Close Alls under way per broker, sharing the one claim (Trade D746); counted up and down under a lock."
   },
   {
    "id": "services/device_auth_service.py:_touched",
