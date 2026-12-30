@@ -118,7 +118,10 @@ function ComboCard({
       </div>
       <div className="mt-1 text-muted-foreground">{combo.rationale}</div>
       <div className="mt-1 flex flex-wrap gap-x-3 text-muted-foreground">
-        <span>PoP {fmtPct(m.pop)}</span>
+        <span>
+          PoP {fmtPct(m.pop)}
+          {m.iv_assumed ? ' (IV assumed 18%)' : ''}
+        </span>
         <span>Max profit {money(m.max_profit)}</span>
         <span>Max loss {money(m.max_loss)}</span>
         <span>Net {money(m.net_debit_credit)}</span>

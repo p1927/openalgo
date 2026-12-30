@@ -148,17 +148,19 @@ def clean_scoped_sessions():
     object whose in-memory state no longer matches the row. That is why these
     tests passed alone and failed in a full run.
     """
-    from database.sandbox_db import db_session, set_configs
+    from database.sandbox_db import db_session, get_configs, set_configs
     from sandbox.charges import CHARGES_ENABLED_KEY
 
     db_session.remove()
     # Charges off unless a test turns them on. These tests assert margin and
-    # P&L to the paisa, and the test database is a file that keeps whatever
-    # the last run left in it.
+    # P&L to the paisa. Put back afterwards: tests outside this directory
+    # share the database and expect the plan as they found it.
+    was = get_configs([CHARGES_ENABLED_KEY]).get(CHARGES_ENABLED_KEY, "true")
     set_configs({CHARGES_ENABLED_KEY: "false"})
     db_session.remove()
     yield
     try:
         db_session.rollback()
+        set_configs({CHARGES_ENABLED_KEY: was})
     finally:
         db_session.remove()

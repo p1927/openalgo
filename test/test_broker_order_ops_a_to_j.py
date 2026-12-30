@@ -86,14 +86,14 @@ OPEN = [
 
 
 @pytest.mark.parametrize("name,status,key,working,book", OPEN, ids=[o[0] for o in OPEN])
-def test_cancel_all_reaches_every_working_status(monkeypatch, name, status, key, working, book):
+def test_cancel_all_reaches_every_working_status(monkeypatch, module_sleep, name, status, key, working, book):
     m = api(name)
     rows = [{key: str(i), status: s} for i, s in enumerate(working)]
     rows.append({key: "99", status: "Cancelled"})
     monkeypatch.setattr(m, "get_order_book", lambda auth: book(rows))
     monkeypatch.setattr(m, "cancel_order", lambda orderid, auth: ({}, 200))
     if hasattr(m, "time"):
-        monkeypatch.setattr(m.time, "sleep", lambda s: None)
+        module_sleep(m, lambda s: None)
     cancelled, failed = m.cancel_all_orders_api({}, "t")
     assert [str(o) for o in cancelled] == [str(i) for i in range(len(working))] and not failed
 
