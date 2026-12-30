@@ -423,11 +423,12 @@ def _pause_sandbox_engines():
 
 
 def _resume_sandbox_engines(paused):
-    """Start again what :func:`_pause_sandbox_engines` stopped, if analyze mode is still on."""
+    """Start again what :func:`_pause_sandbox_engines` stopped, if paper still needs it."""
     try:
         from database.settings_db import get_analyze_mode
+        from services.analyzer_service import paper_still_trades
 
-        if not get_analyze_mode():
+        if not get_analyze_mode() and not paper_still_trades():
             logger.info("Analyze mode was switched off during the reset; engines stay stopped")
             return
         if paused.get("engine"):

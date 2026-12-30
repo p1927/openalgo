@@ -2022,7 +2022,7 @@ def commit(monkeypatch):
     return emitted
 
 
-def _commit(broker, token="new-token", path="/", **session_values):
+def _commit(broker, token="new-token", path="/", account=None, **session_values):
     """Run the real commit of a login to `broker` from a fresh browser."""
     from utils.auth_utils import handle_auth_success
 
@@ -2032,7 +2032,7 @@ def _commit(broker, token="new-token", path="/", **session_values):
         session["user"] = USER
         session["auth_at"] = datetime.now(UTC).isoformat()
         session.update(session_values)
-        answer = handle_auth_success(token, USER, broker)
+        answer = handle_auth_success(token, USER, broker, user_id=account)
         return answer, dict(session)
 
 
@@ -4241,3 +4241,24 @@ def test_the_default_broker_is_saved_to_env_and_listed(stores, environment, monk
     assert client.put("/api/broker/default/fyers").status_code == 200
     assert "DEFAULT_BROKER = 'fyers'" in env_file.read_text()
     assert client.get("/api/broker/list").get_json()["data"]["default_broker"] == "fyers"
+
+
+@pytest.mark.parametrize("signed_out", [False, True])
+def test_another_account_of_the_broker_is_refused_while_automation_runs(
+    stores, environment, commit, monkeypatch, signed_out
+):
+    """A stop would read the new account's book, find nothing and drop itself."""
+    environment.write(ENV_ZERODHA)
+    _logged_in("zerodha")
+    auth_db.Auth.query.filter_by(name=USER).one().user_id = "AB1234"
+    auth_db.db_session.commit()
+    if signed_out:
+        auth_db.upsert_auth(USER, "", "", revoke=True)
+    monkeypatch.setattr(broker_switch, "_blockers", lambda username: (0, 0, 0, 1))
+
+    assert broker_switch.refusal_for_login("zerodha", USER, "AB1234") is None
+    refusal = broker_switch.refusal_for_login("zerodha", USER, "CD5678")
+    assert "not moved to another account" in refusal
+
+    _commit("zerodha", "other-token", account="CD5678")
+    assert auth_db.Auth.query.filter_by(name=USER).one().user_id == "AB1234"
