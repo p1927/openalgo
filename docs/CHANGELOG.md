@@ -8,6 +8,13 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: fills no longer depend on a pushed order update
+
+- **A running strategy now reads its working orders from the broker** every 15
+  seconds, so a fill or rejection that was never pushed (no update stream, a
+  dropped frame, a restart) still arms or releases the stop. An order whose
+  status cannot be read is reported as unconfirmed.
+
 ### Strategies: a cancel with no filled quantity
 
 - **A cancelled order whose broker states no filled quantity is no longer read as

@@ -1446,3 +1446,37 @@ def test_a_cancel_stating_no_filled_quantity_is_not_read_as_unfilled(
     assert sent == (["75", resent] if resent else ["75"])
     events = [e for e in store.list_events(sid) if "states no filled quantity" in e["message"]]
     assert len(events) == (0 if resent else 1)
+
+
+def test_a_fill_and_a_rejection_that_were_never_pushed_are_read_from_the_broker(
+    api_key, monkeypatch
+):
+    # Trade 2026-12-30: with no order update the stop was never watched.
+    from services.strategy_module import ack_reconciliation
+
+    monkeypatch.setattr(ack_reconciliation, "ORDER_POLL_GRACE_S", 0)
+    monkeypatch.setattr(ack_reconciliation, "ORDER_POLL_EVERY_S", 0)
+    sid = _make()
+    run_id = _start(sid).run_id
+    book = {"SB-1": None}
+
+    def status(**kw):
+        order = book[kw["broker_order_id"]]
+        return SimpleNamespace(ok=order is not None, order=order, error="not found")
+
+    def sweep():
+        with (
+            patch.object(ack_reconciliation, "_next_open_run_ids", return_value=[run_id]),
+            patch.object(ack_reconciliation, "_api_key_for", return_value="test-api-key"),
+            patch.object(engine.order_dispatch, "fetch_order_status", side_effect=status),
+        ):
+            ack_reconciliation.reconcile_open_runs()
+
+    sweep()
+    sweep()
+    assert sum("is unconfirmed" in e["message"] for e in store.list_events(sid)) == 1
+
+    book["SB-1"] = {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    sweep()
+    leg = state.get_run_state(run_id)["legs"]["1"]
+    assert (leg["status"], leg["entry_avg"]) == ("open", 100.0)
