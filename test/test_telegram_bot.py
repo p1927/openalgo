@@ -20,7 +20,7 @@ logging.basicConfig(
 )
 
 
-async def test_bot():
+async def check_bot():  # not test_*: needs a live bot, run by hand
     """Test the bot initialization and start"""
     bot_service = TelegramBotService()
 
@@ -67,4 +67,4 @@ async def test_bot():
 
 
 if __name__ == "__main__":
-    asyncio.run(test_bot())
+    asyncio.run(check_bot())

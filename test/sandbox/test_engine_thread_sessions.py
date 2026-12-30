@@ -3,7 +3,6 @@
 A sandbox reset frees row ids from another thread. A session kept across passes can still hold the
 old row under such an id, and the next flush then fails ('NoneType' object has no '__dict__')."""
 
-import time
 
 from database.sandbox_db import SandboxOrders, db_session
 from sandbox import execution_engine, execution_thread

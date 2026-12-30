@@ -600,6 +600,15 @@ def _queued_reports_dropped():
         module.forget_waiting()
 
 
+@pytest.fixture(autouse=True)
+def _charges_switch_put_back():
+    """The sandbox suites switch charges off (test_gthread_sandbox_support); no later test inherits that."""
+    yield
+    support = sys.modules.get("test_gthread_sandbox_support")
+    if support is not None:
+        support.restore_charges()
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "market_clock: paper fills obey the real exchange session")
 

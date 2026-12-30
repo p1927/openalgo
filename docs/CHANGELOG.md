@@ -8,6 +8,40 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: a refused Analyze-mode order or cancel now says why, and a failed Action Center load no longer reads as empty
+
+- On Scalping and the chart dock, an order, modify, cancel or close refused before it reaches the sandbox (a bad
+  value, a lapsed login, a server fault) shows the reason instead of nothing.
+- Action Center shows the failure, with no counts and no Approve All, when the orders cannot be read, and Refresh no
+  longer reports success.
+
+### Strategies: a run ended by a leg's stop or target says so
+
+- The run's stop reason is `leg_sl`, `leg_target`, `leg_trail` or `expiry` instead of `manual`.
+
+### Fixed: an expired broker session no longer reads as a price of zero or a sent order
+
+- Quotes, depth and history answered with nothing but zeros after the broker refused the token now say "log in again".
+- A Noren (Flattrade, Shoonya, Zebu, TradeSmart) order on a dead session is refused instead of reported as sent.
+- The book pages, Telegram, the reduce-only refusal, Flow price alerts and the PnL tracker show the failure and why.
+
+### Strategies: no exit is sent for a position closed by hand
+
+- A leg's stop, target, Close or Stop run checks the position book first. If the account no longer holds the
+  quantity, nothing is sent, so the exit cannot open a new position. Stop run or Close ends a leg the book lists at
+  zero with no order.
+
+### Added: remove credentials from error records stored earlier
+
+- `uv run upgrade/scrub_stored_credentials.py` counts stored error rows that still hold a token or API key, and
+  `--apply` masks them. It is not part of `migrate_all.py`; stop OpenAlgo and run it yourself.
+
+### Fixed: logging in to another account of the same broker no longer leaves stops silently dropped
+
+- While Live strategies, OpenScript runs, Python strategies or scalping protection run, a login to a different account
+  of the same broker is now refused, as a login to another broker already is. Stop them first, then switch.
+- Applies where the broker reports the account at login. Signing out keeps the last account for this check.
+
 ### Fixed: a cancel or modify reply that cannot be read is no longer reported as done
 
 - Arrow, Alpaca, Sahi, Dhan, Dhan sandbox, Nubra and Angel count a cancel only when the reply confirms it. A gateway

@@ -126,7 +126,7 @@ def broker(monkeypatch, module_sleep):
     purge()
 
 
-def _make():
+def _make(name="Signal spread"):
     legs = [
         {"id": i, "symbol": symbol, "exchange": "NFO", "side": side, "qty": 65, "segment": "options",
          "trail": {"x": 0, "y": 0}}
@@ -135,7 +135,7 @@ def _make():
     created, error = store.create_strategy(
         USER,
         {
-            "name": "Signal spread",
+            "name": name,
             "underlying": "MULTI",
             "underlying_exchange": "NSE",
             "universe_tab": "stocks_fno",
@@ -319,3 +319,47 @@ def test_a_whole_run_stop_is_not_held_by_the_account_and_buys_back_first(broker,
     engine.stop_run(run_id, USER, reason=reason)
 
     assert broker.sent == [("BUY", SHORT), ("SELL", LONG)]
+
+
+@pytest.mark.parametrize("side", ["long", "short"])
+def test_an_exit_after_a_hand_close_sends_nothing(broker, side):
+    """Trade D771: the Positions page closed it, so the exit would open the opposite position."""
+    broker.fill_at_once = True
+    sid = _make()
+    leg_id, symbol = (1, LONG) if side == "long" else (2, SHORT)
+    assert _signal(sid, f"{side}_entry", leg_id).ok
+    broker.push()
+    broker.sent.clear()
+    run_id = _run_id(sid)
+    strategy = store.strategy_to_dict(store.get_strategy(sid, USER))
+    broker.others = [_other(symbol, -65 if side == "long" else 65)]  # the hand close
+
+    [out] = engine._exit_legs(run_id, strategy, [leg_id], "exit_sl", "sandbox", "k", USER)
+
+    assert out["held_back"]
+    assert broker.sent == []
+    assert state.get_run_state(run_id)["legs"][str(leg_id)]["status"] == "open"
+
+    engine.stop_run(run_id, USER)  # a stop someone asked for ends the leg with no order
+
+    assert broker.sent == []
+    assert store.get_run(run_id).stopped_at is not None
+
+
+def test_two_runs_shorts_with_one_bought_back_by_hand_exit_only_one(broker):
+    broker.fill_at_once = True
+    runs = []
+    for name in ("first", "second"):
+        sid = _make(name)
+        assert _signal(sid, "short_entry", 2).ok
+        broker.push()
+        runs.append((sid, _run_id(sid)))
+    broker.sent.clear()
+    broker.others = [_other(SHORT, 65)]  # one of the two, bought back by hand
+
+    for sid, run_id in runs:
+        strategy = store.strategy_to_dict(store.get_strategy(sid, USER))
+        engine._exit_legs(run_id, strategy, [2], "exit_sl", "sandbox", "k", USER)
+        broker.push()
+
+    assert broker.sent == [("BUY", SHORT)]

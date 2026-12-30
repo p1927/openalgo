@@ -10,8 +10,9 @@
  * sandbox, in live mode to the broker, and nothing here decides which.
  *
  * Toasts follow the scalping terminal's split. In analyzer mode the
- * analyzer_update event toasts every outcome globally, so these only speak
- * when that handler will not: live mode, or a transport error.
+ * analyzer_update event toasts what the sandbox answered, so these only speak
+ * when that handler will not: live mode, a transport error, or a refusal that
+ * never reached the sandbox.
  */
 
 import { tradingApi } from '@/api/trading'
@@ -40,9 +41,16 @@ export function apiErrorMessage(e: unknown): string {
   return failedChange(e, err.response?.data?.message, err.message || 'Request failed')
 }
 
-/** Whether the analyzer_update handler already toasts this failure. */
-function handledGlobally(ctx: OrderActionContext, e: unknown): boolean {
-  return ctx.appMode === 'analyzer' && !!(e as { response?: unknown }).response
+/**
+ * Whether the analyzer_update handler already toasts this failure: only one the
+ * sandbox answered, which says so in its body. A refusal before it (validation,
+ * login, rate limit, server fault) publishes no event and must be said here.
+ */
+export function shownBySandbox(failure: unknown): boolean {
+  const body = ((failure as { response?: { data?: unknown } })?.response?.data ?? failure) as
+    | { mode?: unknown; status?: unknown }
+    | undefined
+  return body?.mode === 'analyze' && body?.status === 'error'
 }
 
 /** Cancel one working order. True when the server accepted the cancel. */
@@ -55,11 +63,11 @@ export async function cancelDockOrder(order: DockOrder, ctx: OrderActionContext)
     if (ok) {
       // cancel_order_event only plays the sound in live mode.
       if (ctx.appMode === 'live') showToast.success(`Order cancelled: ${order.orderid}`, 'orders')
-    } else if (ctx.appMode === 'live') {
+    } else if (!shownBySandbox(res)) {
       showToast.error(res.message || 'Cancel failed', 'orders')
     }
   } catch (e) {
-    if (!handledGlobally(ctx, e)) showToast.error(apiErrorMessage(e), 'orders')
+    if (!shownBySandbox(e)) showToast.error(apiErrorMessage(e), 'orders')
   }
   ctx.refresh()
   return ok
@@ -79,12 +87,12 @@ export async function closeDockPosition(
   try {
     const res = await tradingApi.closePosition(p.symbol, p.exchange, p.product)
     ok = res.status === 'success'
-    if (!ok && ctx.appMode === 'live') {
+    if (!ok && !shownBySandbox(res)) {
       showToast.error(res.message || 'Close failed', 'orders')
     }
     if (ok) showToast.leftover(res.warning)
   } catch (e) {
-    if (!handledGlobally(ctx, e)) showToast.error(apiErrorMessage(e), 'orders')
+    if (!shownBySandbox(e)) showToast.error(apiErrorMessage(e), 'orders')
   }
   ctx.refresh()
   return ok
@@ -94,11 +102,11 @@ export async function cancelAllDockOrders(ctx: OrderActionContext): Promise<void
   if (ctx.refuse()) return
   try {
     const res = await tradingApi.cancelAllOrders()
-    if (res.status !== 'success' && ctx.appMode === 'live') {
+    if (res.status !== 'success' && !shownBySandbox(res)) {
       showToast.error(res.message || 'Cancel all failed', 'orders')
     }
   } catch (e) {
-    if (!handledGlobally(ctx, e)) showToast.error(apiErrorMessage(e), 'orders')
+    if (!shownBySandbox(e)) showToast.error(apiErrorMessage(e), 'orders')
   }
   ctx.refresh()
 }
@@ -108,11 +116,11 @@ export async function closeAllDockPositions(ctx: OrderActionContext): Promise<vo
   try {
     const res = await tradingApi.closeAllPositions()
     showToast.leftover(res.warning)
-    if (res.status !== 'success' && ctx.appMode === 'live') {
+    if (res.status !== 'success' && !shownBySandbox(res)) {
       showToast.error(res.message || 'Close all failed', 'orders')
     }
   } catch (e) {
-    if (!handledGlobally(ctx, e)) showToast.error(apiErrorMessage(e), 'orders')
+    if (!shownBySandbox(e)) showToast.error(apiErrorMessage(e), 'orders')
   }
   ctx.refresh()
 }

@@ -12,7 +12,8 @@ from sqlalchemy.orm import scoped_session, sessionmaker
 from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import func
 
-from utils.logging import get_logger
+from database.apilog_db import _without_api_key
+from utils.logging import get_logger, redact_stored
 
 logger = get_logger(__name__)
 
@@ -93,8 +94,8 @@ def async_log_analyzer(request_data, response_data, api_type="placeorder"):
     """Asynchronously log analyzer request"""
     try:
         # Serialize JSON data for storage
-        request_json = json.dumps(request_data)
-        response_json = json.dumps(response_data)
+        request_json = json.dumps(redact_stored(_without_api_key(request_data)))
+        response_json = json.dumps(redact_stored(response_data))
 
         # Get current time in IST
         ist = pytz.timezone("Asia/Kolkata")

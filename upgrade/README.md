@@ -21,8 +21,22 @@ migration output, correct the failure, and run the same command again.
 
 ## Recovery and Diagnostics
 
-These two are not migrations and are not run by `migrate_all.py`. Reach for them
-when an install is misbehaving.
+These are not migrations and are not run by `migrate_all.py`.
+
+### Credentials in old stored error records
+
+Error text is masked as it is stored. Rows written before that can still hold an
+access token or API key. Stop OpenAlgo, then:
+
+```bash
+uv run upgrade/scrub_stored_credentials.py            # counts only, writes nothing
+uv run upgrade/scrub_stored_credentials.py --apply    # rewrites those rows, no backup
+```
+
+It never prints a value and is safe to run again. The Historify DuckDB file and
+old backups can still hold the old text, so change any credential that was exposed.
+
+The two below are for when an install is misbehaving.
 
 ### Cannot log in, or something looks wrong with the database
 

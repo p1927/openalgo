@@ -108,6 +108,7 @@ from database import agent_vault
 from database.agent_vault import SecretUnreadable, VaultUnavailable
 from database.auth_db import decrypt_token
 from database.engine_factory import create_db_engine
+from database.redacted_columns import RedactedText
 from utils import real_threading
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
@@ -309,7 +310,7 @@ class AgProviderModel(Base):
     last_test_ok = Column(Boolean, nullable=True)
     # The provider's own message, verbatim. "invalid API key" and "model not
     # found" need different fixes, and a generic failure message helps nobody.
-    last_test_error = Column(Text, nullable=True)
+    last_test_error = Column(RedactedText, nullable=True)
 
     created_at = Column(
         DateTime, nullable=False, default=lambda: datetime.now(UTC).replace(tzinfo=None)
@@ -924,7 +925,7 @@ class AgCheckBack(Base):
     due_at = Column(DateTime, nullable=False)
     retry_at = Column(DateTime, nullable=True)
     status = Column(String(12), nullable=False, default="pending")
-    outcome = Column(String(300), nullable=True)
+    outcome = Column(RedactedText(300), nullable=True)
     options = Column(JSON, nullable=True)
     watch_id = Column(Integer, nullable=True)
     sent = Column(JSON, nullable=True)
@@ -1162,7 +1163,7 @@ class AgRoutine(Base):
     failed_at = Column(DateTime, nullable=True)
     undo = Column(JSON, nullable=True)
     due_from = Column(DateTime, nullable=True)
-    delivery_error = Column(String(300), nullable=True)
+    delivery_error = Column(RedactedText(300), nullable=True)
     delivery_failed_at = Column(DateTime, nullable=True)
     created_at = Column(
         DateTime, nullable=False, default=lambda: datetime.now(UTC).replace(tzinfo=None)
@@ -1219,8 +1220,8 @@ class AgRoutineRun(Base):
     first_for = Column(DateTime, nullable=True)
     started_at = Column(DateTime, nullable=True)
     ai = Column(Boolean, nullable=False, default=True, server_default=true())
-    output = Column(Text, nullable=True)
-    errors = Column(Text, nullable=True)
+    output = Column(RedactedText, nullable=True)
+    errors = Column(RedactedText, nullable=True)
     duration_ms = Column(Integer, nullable=True)
     orders = Column(JSON, nullable=True)
     report = Column(String(8), nullable=True)
@@ -7447,13 +7448,21 @@ def _find_or_make_chat(
     return None if made is None else int(made["id"])
 
 
-def mark_run_chat(conversation_id: int, routine_id: int) -> None:
-    """Mark a chat as a routine run's own, which the sidebar leaves out."""
+def mark_run_chat(conversation_id: int, routine_id: int, run_id: int | None = None) -> None:
+    """Mark a chat as a routine run's own, which the sidebar leaves out.
+
+    ``run_id`` links that run to it now, before its turn starts: a turn that ends
+    first must still find its run to report (:func:`run_of_chat`).
+    """
     try:
         db_session.query(AgConversation).filter(AgConversation.id == conversation_id).update(
             {AgConversation.kind: "run", AgConversation.routine_id: routine_id},
             synchronize_session=False,
         )
+        if run_id is not None:
+            db_session.query(AgRoutineRun).filter(AgRoutineRun.id == run_id).update(
+                {AgRoutineRun.conversation_id: conversation_id}, synchronize_session=False
+            )
         db_session.commit()
     except Exception:
         db_session.rollback()
@@ -8050,7 +8059,10 @@ def return_waiting_run(run_id: int) -> None:
     try:
         db_session.query(AgRoutineRun).filter(
             AgRoutineRun.id == run_id, AgRoutineRun.status == "starting"
-        ).update({AgRoutineRun.status: "waiting"}, synchronize_session=False)
+        ).update(
+            {AgRoutineRun.status: "waiting", AgRoutineRun.conversation_id: None},
+            synchronize_session=False,
+        )
         db_session.commit()
     except Exception:
         db_session.rollback()
