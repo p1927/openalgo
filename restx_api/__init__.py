@@ -1,6 +1,7 @@
 from flask import Blueprint
 from flask_restx import Api
 
+from services.unprotected_alert import alert_unprotected_reply
 from utils.broker_session_refused import explain_apikey_response
 
 api_v1_bp = Blueprint("api_v1", __name__, url_prefix="/api/v1")
@@ -13,6 +14,8 @@ api = Api(
 )
 # Fork (Trade D763): a right key with no broker session is told to log in.
 api_v1_bp.after_request(explain_apikey_response)
+# Fork (Trade D981, scripts): a script's refused or unanswered exit reaches the trader.
+api_v1_bp.after_request(alert_unprotected_reply)
 
 # Import namespaces
 from .analyzer import api as analyzer_ns
