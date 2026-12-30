@@ -8,6 +8,14 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: an entry or GTT whose broker reply was lost says it may have been placed
+
+- A GTT sent but never answered now says to check before placing it again, instead of "Failed to place GTT".
+- On Scalping such an entry is included in Positions and Close All, and if a stop or target was preset a notice says
+  that none was set.
+- A Sandbox GTT that triggers and has its order refused now reaches the "Needs you" channels, once a day, instead of
+  only the log.
+
 ### Fixed: a refused Analyze-mode order or cancel now says why, and a failed Action Center load no longer reads as empty
 
 - On Scalping and the chart dock, an order, modify, cancel or close refused before it reaches the sandbox (a bad

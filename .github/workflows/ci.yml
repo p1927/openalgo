@@ -545,6 +545,7 @@ jobs:
             test/test_sandbox_freeze_quantity.py \
             test/test_sandbox_routing_and_book_user.py \
             test/test_sandbox_reserved_strategy_name.py \
+            test/test_entry_lost_reply.py \
             test/test_scalping_order_require_analyze.py \
             test/test_scheduler_registry_restx.py \
             test/test_scheduler_registry_service.py \
