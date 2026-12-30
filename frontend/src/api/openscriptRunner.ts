@@ -13,6 +13,7 @@
  */
 
 import { failedRequest } from '@/lib/basketExecution'
+import { refuseWhileServerLost } from '@/stores/serverStore'
 import { webClient } from './client'
 
 const BASE = '/openscript/runner'
@@ -169,6 +170,7 @@ function changeProblem(error: unknown, fallback: string): RunnerError {
  */
 export async function startStrategy(file: string): Promise<RunningStrategy> {
   try {
+    refuseWhileServerLost()
     const res = await webClient.post<{ status: string; run: RunningStrategy }>(
       `${BASE}/start/${encodeURIComponent(file)}`
     )
@@ -258,6 +260,7 @@ export async function clearSettings(file: string): Promise<void> {
 
 export async function saveSchedule(schedule: Schedule): Promise<void> {
   try {
+    refuseWhileServerLost()
     // The deployment, because a schedule starts a run and a run is of a
     // deployment. The file is the fallback for a script deployed once.
     const at = schedule.deployment || schedule.file
