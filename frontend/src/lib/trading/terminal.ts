@@ -228,6 +228,7 @@ export interface DrawStats {
 
 import type { AgentChartCommand } from '@/lib/agent/stream'
 import { intentOf, sayIfReplayed, sendKeyed } from '@/lib/orderIdempotency'
+import { refuseWhileServerLost } from '@/stores/serverStore'
 import { type AppMode, type ThemeMode, useThemeStore } from '@/stores/themeStore'
 import {
   type AlertChart,
@@ -383,6 +384,8 @@ export function orderFeedFetch(isPaper: () => boolean, closes = false): typeof f
     }
     let res: Response
     if (newOrder) {
+      if (!closes) refuseWhileServerLost()
+      if (!closes) refuseWhileServerLost()
       const order = { ...JSON.parse(String(init?.body)), ...extra }
       res = await sendKeyed(
         intentOf('/api/v1/placeorder', order),
@@ -427,6 +430,10 @@ export function orderFeedFetch(isPaper: () => boolean, closes = false): typeof f
  * feed's other throws refused before or at the server.
  */
 function outcomeUnknown(e: unknown): boolean {
+  // Refused before it was sent.
+  if ((e as { outcomeUnknown?: boolean })?.outcomeUnknown === false) return false
+  // Refused before it was sent.
+  if ((e as { outcomeUnknown?: boolean })?.outcomeUnknown === false) return false
   const raw = String((e as Error)?.message ?? e)
   return (
     !raw.startsWith('openalgo-charts:') ||

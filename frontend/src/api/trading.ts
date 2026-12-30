@@ -1,4 +1,5 @@
 import { intentOf, postKeyed, sayIfReplayed, sendKeyed, unclearReply } from '@/lib/orderIdempotency'
+import { refuseWhileServerLost } from '@/stores/serverStore'
 import { useThemeStore } from '@/stores/themeStore'
 import type {
   ApiResponse,
@@ -113,8 +114,11 @@ const KEYED_PATHS = new Set([
 export async function sendConfirmedOrder<T>(
   path: string,
   body: object,
-  client: typeof apiClient = apiClient
+  client: typeof apiClient = apiClient,
+  /** The order closes what is held, so it is tried even while the server is not answering. */
+  closes = false
 ): Promise<T> {
+  if (!closes) refuseWhileServerLost()
   const paper = useThemeStore.getState().appMode === 'analyzer'
   const order = paper ? { ...body, require_analyze: true } : body
   try {
@@ -272,11 +276,15 @@ export const tradingApi = {
    */
   // placeorder answers with the orderid at the top level, not under `data`.
   placeOrder: async (
-    order: PlaceOrderRequest
+    order: PlaceOrderRequest,
+    closes = false
   ): Promise<ApiResponse<{ orderid: string }> & { orderid?: string }> =>
-    sendConfirmedOrder<ApiResponse<{ orderid: string }> & { orderid?: string }>('/placeorder', {
-      ...order,
-    }),
+    sendConfirmedOrder<ApiResponse<{ orderid: string }> & { orderid?: string }>(
+      '/placeorder',
+      { ...order },
+      apiClient,
+      closes
+    ),
 
   /**
    * Place a basket of orders in one call. Each item is independent — the

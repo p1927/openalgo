@@ -554,6 +554,7 @@ export default function Holdings() {
         product="CNC"
         priceType="MARKET"
         strategy="Holdings"
+        closes={orderIntent?.action === 'SELL'}
         onSuccess={(orderId) => {
           showToast.success(`Order ${orderId} placed`, 'orders')
           setOrderIntent(null)

@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { SymbolData } from '@/lib/MarketDataManager'
-import { chainGreeks, forwardFromParity, pricedLtp, priceForGreeks, yearsToExpiry } from '@/lib/optionGreeks'
+import {
+  chainGreeks,
+  forwardFromParity,
+  pricedLtp,
+  priceForGreeks,
+  yearsToExpiry,
+} from '@/lib/optionGreeks'
 import type { ForwardSource, OptionChainResponse, OptionStrike } from '@/types/option-chain'
 import { useMarketData } from './useMarketData'
 import { useOptionChainPolling } from './useOptionChainPolling'
@@ -139,8 +145,7 @@ export function mergeOptionChainMarketData(
       const merged = {
         ...contract,
         ltp: roundToTickSize(tick.ltp, contract.tick_size) ?? contract.ltp,
-        bid:
-          roundToTickSize(depthBuy?.price ?? tick.bid_price, contract.tick_size) ?? contract.bid,
+        bid: roundToTickSize(depthBuy?.price ?? tick.bid_price, contract.tick_size) ?? contract.bid,
         ask:
           roundToTickSize(depthSell?.price ?? tick.ask_price, contract.tick_size) ?? contract.ask,
         bid_qty: depthBuy?.quantity ?? tick.bid_size ?? contract.bid_qty ?? 0,
@@ -160,13 +165,7 @@ export function mergeOptionChainMarketData(
 
   const underlyingTick = marketData.get(underlyingKey)
   const underlyingLtp = underlyingTick?.data?.ltp ?? fallbackUnderlyingLtp
-  const repriced = withGreeks(
-    mergedChain,
-    polledData,
-    underlyingLtp,
-    clockOffsetMs,
-    interestRate
-  )
+  const repriced = withGreeks(mergedChain, polledData, underlyingLtp, clockOffsetMs, interestRate)
 
   return {
     ...polledData,
@@ -181,19 +180,26 @@ export function mergeOptionChainMarketData(
   }
 }
 
+/** How far behind a poll a tick may be and still be drawn over it. */
+export const TICK_BEHIND_POLL_MS = 10_000
+
 /** Exclude REST fallback values and cache entries from another WS session. */
 export function currentWebSocketMarketData(
   marketData: Map<string, SymbolData>,
   isAuthenticated: boolean,
   connectionEpoch: number,
-  relevantKeys?: ReadonlySet<string>
+  relevantKeys?: ReadonlySet<string>,
+  /** When the last poll was read: a tick from well before it must not overwrite what it read. */
+  polledAt?: number
 ): Map<string, SymbolData> {
   if (!isAuthenticated) return new Map()
   return new Map(
     Array.from(marketData).filter(
       ([key, symbolData]) =>
         (relevantKeys === undefined || relevantKeys.has(key.toUpperCase())) &&
-        symbolData.updateSource === 'websocket' && symbolData.connectionEpoch === connectionEpoch
+        symbolData.updateSource === 'websocket' &&
+        symbolData.connectionEpoch === connectionEpoch &&
+        (polledAt === undefined || (symbolData.lastUpdate ?? 0) >= polledAt - TICK_BEHIND_POLL_MS)
     )
   )
 }
@@ -312,9 +318,10 @@ export function useOptionChainLive(
       wsData,
       isWsAuthenticated && enabled,
       wsConnectionEpoch,
-      relevantKeys
+      relevantKeys,
+      lastPollUpdate?.getTime()
     )
-  }, [wsData, isWsAuthenticated, wsConnectionEpoch, wsSymbols, enabled])
+  }, [wsData, isWsAuthenticated, wsConnectionEpoch, wsSymbols, enabled, lastPollUpdate])
 
   // Track last LTP update time using ref to avoid triggering effect loops
   const lastLtpUpdateRef = useRef<number>(0)
@@ -394,12 +401,7 @@ export function useOptionChainLive(
         interestRate
       )
     )
-  }, [
-    polledData,
-    currentWsData,
-    optionExchange,
-    interestRate,
-  ])
+  }, [polledData, currentWsData, optionExchange, interestRate])
 
   // Determine streaming status
   const isStreaming = enabled && isWsConnected && isWsAuthenticated && wsSymbols.length > 0
