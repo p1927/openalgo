@@ -173,8 +173,6 @@ def get_api_response(endpoint, auth, method="POST", payload="", retry_count=0):
     if not client_id:
         raise Exception("Could not extract client ID from BROKER_API_KEY")
 
-    logger.debug(f"Using client_id: {client_id} for Dhan API request")
-
     # Get the shared httpx client with connection pooling
     client = get_httpx_client()
 

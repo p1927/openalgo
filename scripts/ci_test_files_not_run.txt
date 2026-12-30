@@ -278,7 +278,6 @@ test/test_put_call_ratio.py                          # unreviewed
 test/test_python_editor.py                           # manual
 test/test_python_strategy_crypto_24x7.py             # unreviewed
 test/test_python_strategy_edge_cases.py              # unreviewed
-test/test_python_strategy_exchange_aware.py          # unreviewed
 test/test_python_strategy_stop_lock.py               # unreviewed
 test/test_rate_limits_mock.py                        # manual
 test/test_react_app_device_routes.py                 # unreviewed
