@@ -7,6 +7,7 @@ from marshmallow import ValidationError
 from database.settings_db import get_analyze_mode
 from events import GTTCancelFailedEvent
 from limiter import limiter
+from restx_api.idempotency_key import idempotent
 from restx_api.schemas import CancelGTTOrderSchema
 from services.cancel_gtt_order_service import cancel_gtt_order, emit_analyzer_error
 from utils.event_bus import bus
@@ -22,6 +23,7 @@ cancel_gtt_schema = CancelGTTOrderSchema()
 @api.route("/", strict_slashes=False)
 class CancelGTTOrder(Resource):
     @limiter.limit(ORDER_RATE_LIMIT)
+    @idempotent("cancelgttorder")
     def post(self):
         """Cancel an active GTT trigger."""
         try:

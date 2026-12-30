@@ -8,6 +8,7 @@ from database.settings_db import get_analyze_mode
 from events import OrderFailedEvent
 from utils.event_bus import bus
 from limiter import limiter
+from restx_api.idempotency_key import idempotent
 from restx_api.schemas import CancelAllOrderSchema
 from services.cancel_all_order_service import cancel_all_orders, emit_analyzer_error
 from utils.logging import get_logger
@@ -25,6 +26,7 @@ cancel_all_order_schema = CancelAllOrderSchema()
 @api.route("/", strict_slashes=False)
 class CancelAllOrder(Resource):
     @limiter.limit(API_RATE_LIMIT)
+    @idempotent("cancelallorder")
     def post(self):
         """Cancel all open orders"""
         try:

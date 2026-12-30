@@ -18,8 +18,10 @@ from database.settings_db import analyze_mode_pinned, get_analyze_mode, paper_tr
 from database.strategy_book_db import LIVE, SANDBOX, BookMode, StrategyBookUnavailable
 from database.strategy_book_undecided import settle_undecided
 from limiter import limiter
+from restx_api.idempotency_key import idempotent, session_owner
 from restx_api.schemas import ModifyGTTOrderSchema
 from services.basket_order_service import _DERIVATIVE_EXCHANGES, hedge_filled
+from services.close_position_service import EXIT_UNDER_WAY, exit_claim
 from services.holdings_service import get_holdings
 from services.orderbook_service import get_orderbook
 from services.pending_order_expiry import expire_if_due
@@ -29,7 +31,8 @@ from services.position_strategies_service import strategy_positions
 from services.positionbook_service import get_positionbook
 from services.tradebook_service import get_tradebook
 from utils import runtime
-from utils.freeze_slices import partly_sent
+from utils.freeze_slices import partly_sent, unanswered_message
+from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.latency_monitor import track_latency
 from utils.logging import get_logger
 from utils.order_outcome import leg_accepted
@@ -592,6 +595,7 @@ def _key_after_send(username: str) -> str | None:
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
 @track_latency("CLOSE")
+@idempotent("ui_close_position", owner=session_owner)
 def close_position():
     """Close a specific position - uses broker API in live mode, placesmartorder service in analyze mode"""
     try:
@@ -713,11 +717,23 @@ def close_position():
             ))
 
         # Call the broker API directly
+        unanswered: list[str] = []
         try:
-            res, response, orderid = place_smartorder_api(order_data, auth_token)
+            with exit_claim(broker_name, symbol, exchange, product) as is_ours:
+                if not is_ours:
+                    response_data = {"status": "error", "message": EXIT_UNDER_WAY.format(symbol=symbol)}
+                    log_failed_exit(response_data["message"], response_data)
+                    return jsonify(response_data), 409
+                with watch_for_unanswered_writes() as unanswered:
+                    res, response, orderid = place_smartorder_api(order_data, auth_token)
         except Exception as e:
             log_failed_exit(str(e), {"status": "error", "message": str(e)})
-            raise
+            if not unanswered:
+                raise
+            logger.exception(f"Exit of {symbol} got no answer from the broker")
+            return jsonify(
+                {"status": "error", "message": UNANSWERED_ORDER_MESSAGE, "outcome_unknown": True}
+            ), 502
 
         # Format the response based on presence of orderid and broker's response
         if orderid:
@@ -778,6 +794,10 @@ def close_position():
                 status_code = res.status  # Use broker's HTTP error code if available
             else:
                 status_code = 400  # Default to Bad Request
+            if unanswered:  # it may be at the broker: not a refusal, and never sent again by itself
+                response_data["message"] = unanswered_message(response)
+                response_data["outcome_unknown"] = True
+                status_code = 502
             # "success" without an order id is "nothing to close", not a failure.
             if not (response and response.get("status") == "success"):
                 log_failed_exit(response_data["message"], response_data)
@@ -793,6 +813,7 @@ def close_position():
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
 @track_latency("CLOSE")
+@idempotent("ui_close_all_positions", owner=session_owner)
 def close_all_positions():
     """Close all open positions using the broker API"""
     try:
@@ -845,6 +866,7 @@ def close_all_positions():
 @orders_bp.route("/cancel_all_orders", methods=["POST"])
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
+@idempotent("ui_cancel_all_orders", owner=session_owner)
 def cancel_all_orders_ui():
     """Cancel all open orders using the broker API from UI"""
     try:
@@ -901,6 +923,7 @@ def cancel_all_orders_ui():
 @orders_bp.route("/cancel_order", methods=["POST"])
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
+@idempotent("ui_cancel_order", owner=session_owner)
 def cancel_order_ui():
     """Cancel a single order using the broker API from UI"""
     try:
@@ -944,6 +967,7 @@ def cancel_order_ui():
 @orders_bp.route("/modify_gtt_order", methods=["POST"])
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
+@idempotent("ui_modify_gtt_order", owner=session_owner)
 def modify_gtt_order_ui():
     """Modify an active GTT trigger from the UI (session-auth).
 
@@ -1009,6 +1033,7 @@ def modify_gtt_order_ui():
 @orders_bp.route("/cancel_gtt_order", methods=["POST"])
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
+@idempotent("ui_cancel_gtt_order", owner=session_owner)
 def cancel_gtt_order_ui():
     """Cancel a GTT trigger using the broker API from UI (session-auth)."""
     try:
@@ -1046,6 +1071,7 @@ def cancel_gtt_order_ui():
 @orders_bp.route("/modify_order", methods=["POST"])
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
+@idempotent("ui_modify_order", owner=session_owner)
 def modify_order_ui():
     """Modify an order using the broker API from UI"""
     try:

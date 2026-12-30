@@ -8,6 +8,7 @@ from database.settings_db import get_analyze_mode
 from events import OrderFailedEvent
 from utils.event_bus import bus
 from limiter import limiter
+from restx_api.idempotency_key import idempotent
 from restx_api.schemas import CancelOrderSchema
 from services.cancel_order_service import cancel_order, emit_analyzer_error
 from utils.logging import get_logger
@@ -25,6 +26,7 @@ cancel_order_schema = CancelOrderSchema()
 @api.route("/", strict_slashes=False)
 class CancelOrder(Resource):
     @limiter.limit(ORDER_RATE_LIMIT)
+    @idempotent("cancelorder")
     def post(self):
         """Cancel an existing order"""
         try:

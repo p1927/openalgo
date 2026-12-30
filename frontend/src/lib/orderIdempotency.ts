@@ -5,6 +5,7 @@
  *
  * ponytail: the unanswered keys live in this tab's memory, so a reload after a lost reply forgets them.
  */
+import { webClient } from '@/api/client'
 import { showToast } from '@/utils/toast'
 
 /** How long after a send with no clear answer an identical one counts as its retry. */
@@ -64,4 +65,39 @@ export async function sendKeyed<T>(
   }
   if (await replyUnclear(reply)) keep()
   return reply
+}
+
+/**
+ * Whether an exit, cancel or change got no answer to read. One the server wrote, a stored one sent
+ * back included, was read: the next press is a new request, so a failed exit can be sent again.
+ */
+function unansweredExit(err: unknown): boolean {
+  const reply = (
+    err as {
+      response?: {
+        status: number
+        data?: { status?: string; replayed?: boolean; outcome_unknown?: boolean }
+      }
+    } | null
+  )?.response
+  if (!reply || reply.status === 408) return true
+  if (reply.data?.replayed) return false
+  return !!reply.data?.outcome_unknown || (reply.status >= 500 && !reply.data?.status)
+}
+
+/** The one send of an exit, a cancel or a change from the web screens, under its intent's key. */
+export async function postKeyed<T>(path: string, body: object): Promise<T> {
+  try {
+    const response = await sendKeyed(
+      intentOf(path, body),
+      (key) => webClient.post<T>(path, { ...body, idempotency_key: key }),
+      () => false,
+      unansweredExit
+    )
+    sayIfReplayed(response.data)
+    return response.data
+  } catch (err) {
+    sayIfReplayed((err as { response?: { data?: unknown } } | null)?.response?.data)
+    throw err
+  }
 }

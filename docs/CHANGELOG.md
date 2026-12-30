@@ -8,6 +8,13 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: exits, cancels and GTT changes are not repeated by a resend
+
+- The cancel, cancel all, modify, close and GTT APIs take `idempotency_key` too, and the web screens send it on
+  Exit, Close All, cancel, modify, GTT and Scalping's closes.
+- A second exit of a position while the first is still being sent is refused.
+- A Positions Exit whose broker reply was lost says the outcome is unknown, not that it was refused.
+
 ### Added: an order or a Flow run sent twice after a lost reply is placed once
 
 - The order API takes an optional `idempotency_key`; a repeat is answered with the first reply and places

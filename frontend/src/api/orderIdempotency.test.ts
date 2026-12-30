@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { executeWorkflow } from '@/api/flow'
-import { sendConfirmedOrder } from '@/api/trading'
+import { scalpingApi } from '@/api/scalping'
+import { sendConfirmedOrder, tradingApi } from '@/api/trading'
 import { orderFeedFetch } from '@/lib/trading/terminal'
 import { showToast } from '@/utils/toast'
 import { apiClient, webClient } from './client'
@@ -76,9 +77,18 @@ describe('idempotency key per order intent', () => {
     expect(sent[1]).toBe(sent[0])
   })
 
+  it('places a GTT again under the same key after no reply', async () => {
+    post.mockRejectedValueOnce(lost()).mockResolvedValue(ok())
+    const gtt = () => sendConfirmedOrder('/placegttorder', order())
+    await expect(gtt()).rejects.toThrow()
+    await gtt()
+    expect(keys()[0]).toBeTruthy()
+    expect(keys()[1]).toBe(keys()[0])
+  })
+
   it('adds no key to a route whose server takes none', async () => {
     post.mockResolvedValue(ok())
-    await sendConfirmedOrder('/placegttorder', order())
+    await sendConfirmedOrder('/margin', order())
     await send()
     expect(keys()[0]).toBeUndefined()
     expect(keys()[1]).toBeTruthy()
@@ -122,5 +132,47 @@ describe('the chart trade feed', () => {
     expect(sent[0]).toBeTruthy()
     expect(sent[1]).toBe(sent[0])
     vi.unstubAllGlobals()
+  })
+})
+
+describe('idempotency key on exits, cancels and changes', () => {
+  const web = vi.mocked(webClient.post)
+  const webKeys = () =>
+    web.mock.calls.map((call) => (call[1] as { idempotency_key: string }).idempotency_key)
+  const exits: [string, () => Promise<unknown>][] = [
+    ['close position', () => tradingApi.closePosition('SBIN', 'NSE', 'MIS')],
+    ['close all', () => tradingApi.closeAllPositions()],
+    ['cancel', () => tradingApi.cancelOrder('1')],
+    ['cancel all', () => tradingApi.cancelAllOrders()],
+    ['modify', () => tradingApi.modifyOrder('1', {} as never)],
+    ['cancel GTT', () => tradingApi.cancelGttOrder('1')],
+    ['modify GTT', () => tradingApi.modifyGttOrder('1', {} as never)],
+    ['scalping close', () => scalpingApi.closeLeg({ symbol: 'SBIN' } as never)],
+    ['scalping close all', () => scalpingApi.closeAll()],
+    ['scalping cancel all', () => scalpingApi.cancelAll()],
+  ]
+
+  beforeEach(() => web.mockReset())
+
+  it.each(exits)('%s goes again under the same key when no reply came', async (_name, exit) => {
+    web.mockRejectedValueOnce(lost()).mockResolvedValue(ok({ replayed: true }))
+    await expect(exit()).rejects.toThrow()
+    await exit()
+    await exit()
+    expect(webKeys()[0]).toBeTruthy()
+    expect(webKeys()[1]).toBe(webKeys()[0])
+    expect(webKeys()[2]).not.toBe(webKeys()[0])
+  })
+
+  it.each([
+    ['a refusal', status(400, { status: 'error' })],
+    ['a failure the server answered', status(500, { status: 'error' })],
+    ['a stored answer sent back', status(502, { replayed: true, outcome_unknown: true })],
+  ])('lets a failed exit be sent again after %s', async (_name, error) => {
+    web.mockRejectedValueOnce(error).mockResolvedValue(ok())
+    await expect(tradingApi.closePosition('INFY', 'NSE', 'MIS')).rejects.toThrow()
+    await tradingApi.closePosition('INFY', 'NSE', 'MIS')
+    expect(webKeys()[0]).toBeTruthy()
+    expect(webKeys()[1]).not.toBe(webKeys()[0])
   })
 })
