@@ -29,6 +29,7 @@ from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import func
 
 from database.auth_db import PEPPER
+from database.redacted_columns import RedactedText
 from utils.logging import get_logger
 from utils.thread_safe_cache import MISSING, LockedTTLCache
 
@@ -162,7 +163,7 @@ class NotificationQueue(Base):
     status = Column(String(20), default="pending", index=True)
     created_at = Column(DateTime, default=func.now())
     sent_at = Column(DateTime)
-    error_message = Column(Text)
+    error_message = Column(RedactedText)
 
     # Relationship
     user = relationship("TelegramUser", back_populates="notifications")
