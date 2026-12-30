@@ -412,10 +412,17 @@ def test_the_bot_thread_never_calls_the_strategy_host_directly():
         assert "_in_app_world" in body, name
 
 
-def test_the_mode_toggle_emits_through_the_any_thread_helper():
-    body = _function_source("button_callback")
-    assert "socketio.emit(" not in body
-    assert "emit_from_any_thread(" in body
+def test_the_mode_toggle_emits_through_the_any_thread_helper(monkeypatch):
+    import extensions
+    from services import analyzer_service
+
+    assert "socketio.emit(" not in _function_source("button_callback")
+    # The buttons switch through apply_analyze_mode or this; both end in tell_screens.
+    assert "tell_screens(" in inspect.getsource(tg._write_analyze_mode_only)
+    sent = []
+    monkeypatch.setattr(extensions, "emit_from_any_thread", lambda *args: sent.append(args))
+    analyzer_service.tell_screens(True)
+    assert sent == [("app_mode_changed", {"analyze_mode": True})]
 
 
 def test_the_bot_thread_and_its_lock_are_real_threading():
