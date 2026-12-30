@@ -1,5 +1,5 @@
 import { ChevronRight, Download, Receipt } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { API_BASE_URL } from '@/api/basePath'
 import { type Figure, FigureLine, StatStrip } from '@/components/sandbox/PnLSummary'
@@ -66,12 +66,11 @@ export default function SandboxPnL() {
     }
   }
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: one-time data
-  // load on mount; fetchData closure captures only stable setters — re-running
-  // it on every render would refetch and re-render in a loop.
+  const loadOnMount = useEffectEvent(fetchData)
+
   // react-doctor-disable-next-line react-doctor/no-fetch-in-effect -- a read-only GET that only sets state, so running it again is harmless
   useEffect(() => {
-    fetchData()
+    loadOnMount()
   }, [])
 
   useOrderEventRefresh(fetchData, {

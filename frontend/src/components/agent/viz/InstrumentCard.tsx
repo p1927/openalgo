@@ -58,6 +58,7 @@
 import type { Bar } from 'openalgo-charts'
 import { useCallback, useMemo } from 'react'
 import { Button } from '@/components/ui/button'
+import { StaleMark } from '@/components/ui/stale-mark'
 import { useLiveQuote } from '@/hooks/useLiveQuote'
 import { useMarketStatus } from '@/hooks/useMarketStatus'
 import { prefillComposer, useComposerPrefill } from '@/lib/agent/composer'
@@ -685,6 +686,7 @@ export function InstrumentCard({ spec, title, source, className }: InstrumentCar
         <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
           <span className="font-mono text-2xl leading-none font-semibold tabular-nums text-foreground">
             {price(ltp)}
+            <StaleMark stale={live.data.stale} />
           </span>
           {change !== undefined && (
             <span className={cn('font-mono text-[13px] font-medium tabular-nums', TONE[tone])}>

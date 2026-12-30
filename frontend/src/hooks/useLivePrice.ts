@@ -12,6 +12,8 @@ export interface PriceableItem {
   symbol: string
   exchange: string
   ltp?: number
+  /** Replay only: `ltp` is an old price; P&L is still marked on it (D671). */
+  stale?: boolean
   pnl?: number
   pnlpercent?: number
   quantity?: number
@@ -234,9 +236,12 @@ export function useLivePrice<T extends PriceableItem>(
       // Determine the best available LTP source
       let currentLtp: number | undefined
       let dataSource: 'websocket' | 'multiquotes' | 'rest' = 'rest'
+      // The position book carries no flag: its price is as old as the quote says
+      let stale = mqData?.stale
 
       if (hasWsData && wsData?.data?.ltp) {
         currentLtp = wsData.data.ltp
+        stale = wsData.data.stale
         dataSource = 'websocket'
       } else if (hasMqData && mqData?.ltp) {
         currentLtp = mqData.ltp
@@ -258,6 +263,7 @@ export function useLivePrice<T extends PriceableItem>(
           ...item,
           // Keep item.ltp from REST API - don't update with live data
           // This prevents P&L% from recalculating with changing LTP
+          stale: mqData?.stale,
           _dataSource: 'rest',
         } as T & { _dataSource: string }
       }
@@ -297,6 +303,7 @@ export function useLivePrice<T extends PriceableItem>(
       return {
         ...item,
         ltp: currentLtp,
+        stale,
         pnl: calculatedPnl,
         pnlpercent: calculatedPnlPercent,
         _dataSource: dataSource,

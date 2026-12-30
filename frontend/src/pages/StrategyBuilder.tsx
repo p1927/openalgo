@@ -1486,24 +1486,30 @@ export default function StrategyBuilder() {
   // Chain-derived fallback prices (used until the first WS tick arrives).
   // PnLTab itself handles real-time streaming internally to scope tick-
   // driven re-renders (so ticks don't cascade into PayoffChart/Greeks/etc).
-  const fallbackPricesByLeg = useMemo(() => {
+  const { fallbackPricesByLeg, fallbackStaleLegs } = useMemo(() => {
     const map: Record<string, number> = {}
-    if (!activeChain) return map
+    const old = new Set<string>()
+    const out = { fallbackPricesByLeg: map, fallbackStaleLegs: old }
+    if (!activeChain) return out
+    const staleContracts = new Set<string>()
     const priceByContract = new Map<string, number>()
     for (const row of activeChain.chain) {
       if (row.ce) {
         priceByContract.set(contractPriceKey(activeChain.exchange, row.ce.symbol), row.ce.ltp)
+        if (row.ce.stale) staleContracts.add(contractPriceKey(activeChain.exchange, row.ce.symbol))
       }
       if (row.pe) {
         priceByContract.set(contractPriceKey(activeChain.exchange, row.pe.symbol), row.pe.ltp)
+        if (row.pe.stale) staleContracts.add(contractPriceKey(activeChain.exchange, row.pe.symbol))
       }
     }
     for (const leg of legs) {
       if (!leg.exchange || !leg.symbol) continue
       const price = priceByContract.get(contractPriceKey(leg.exchange, leg.symbol))
       if (price !== undefined) map[leg.id] = price
+      if (staleContracts.has(contractPriceKey(leg.exchange, leg.symbol))) old.add(leg.id)
     }
-    return map
+    return out
   }, [activeChain, legs])
 
   // Add legs from a template
@@ -2401,6 +2407,7 @@ export default function StrategyBuilder() {
                 legs={legs}
                 fnoExchange={fnoExchange}
                 fallbackPrices={fallbackPricesByLeg}
+                fallbackStale={fallbackStaleLegs}
                 formatCurrency={formatCurrency}
                 planCharges={planCharges}
                 perLegChargesMap={perLegCharges}

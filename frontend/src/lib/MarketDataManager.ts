@@ -44,7 +44,7 @@ export interface MarketData {
   }
   /** The tick comes from a replay, not the market: it is current whatever the wall clock says. */
   simulated?: boolean
-  /** Replay only: `ltp` is an earlier session's close, shown but not a price to compute from. */
+  /** Replay only: `ltp` is an old price (no recent trade), shown but not a price to compute from. */
   stale?: boolean
 }
 
