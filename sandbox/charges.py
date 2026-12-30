@@ -125,6 +125,8 @@ class Segment:
         ipft: The part of exchange_txn that is the Investor Protection Fund
             Trust levy, by exchange code. It is not charged again: it is
             listed so a breakdown can show the levy on its own line.
+        rounded_apart: The part of exchange_txn a contract note rounds to the
+            paisa on its own before adding it to the rest, by exchange code.
         market: MARKET_INDIAN or MARKET_CRYPTO. Which rate card the segment
             is part of, and so which brokers are shown it.
     """
@@ -144,6 +146,7 @@ class Segment:
     gst: Decimal = Decimal("18")
     exchange_txn: dict[str, Decimal] = field(default_factory=dict)
     ipft: dict[str, Decimal] = field(default_factory=dict)
+    rounded_apart: dict[str, Decimal] = field(default_factory=dict)
     market: str = MARKET_INDIAN
 
 
@@ -153,6 +156,12 @@ def _d(value: str) -> Decimal:
 
 #: Rs 10 per crore of turnover.
 _SEBI = _d("0.0001")
+
+#: NSE's Investor Protection Fund Trust levy on cash and equity F&O: Rs 0.01 per crore since
+#: 2026-03-01 (NSE/FA/73061, which moved the rest of the old levy into the transaction charge
+#: without changing the total; read from broker and press summaries of the circular). The
+#: published calculator still rounds those segments at the old levy level (rounded_apart).
+_NSE_IPFT = _d("0.0000001")
 
 SEGMENTS: tuple[Segment, ...] = (
     Segment(
@@ -168,7 +177,8 @@ SEGMENTS: tuple[Segment, ...] = (
         stamp_buy=_d("0.015"),
         sebi=_SEBI,
         exchange_txn={"NSE": _d("0.00307"), "BSE": _d("0.00375")},
-        ipft={"NSE": _d("0.0001")},
+        ipft={"NSE": _NSE_IPFT},
+        rounded_apart={"NSE": _d("0.0001")},
     ),
     Segment(
         key="equity_intraday",
@@ -182,7 +192,8 @@ SEGMENTS: tuple[Segment, ...] = (
         stamp_buy=_d("0.003"),
         sebi=_SEBI,
         exchange_txn={"NSE": _d("0.00307"), "BSE": _d("0.00375")},
-        ipft={"NSE": _d("0.0001")},
+        ipft={"NSE": _NSE_IPFT},
+        rounded_apart={"NSE": _d("0.0001")},
     ),
     Segment(
         key="fno_futures",
@@ -196,7 +207,8 @@ SEGMENTS: tuple[Segment, ...] = (
         stamp_buy=_d("0.002"),
         sebi=_SEBI,
         exchange_txn={"NFO": _d("0.00183"), "BFO": _d("0")},
-        ipft={"NFO": _d("0.0001")},
+        ipft={"NFO": _NSE_IPFT},
+        rounded_apart={"NFO": _d("0.0001")},
     ),
     Segment(
         key="fno_options",
@@ -211,7 +223,8 @@ SEGMENTS: tuple[Segment, ...] = (
         stamp_buy=_d("0.003"),
         sebi=_SEBI,
         exchange_txn={"NFO": _d("0.03553"), "BFO": _d("0.0325")},
-        ipft={"NFO": _d("0.0005")},
+        ipft={"NFO": _NSE_IPFT},
+        rounded_apart={"NFO": _d("0.0005")},
     ),
     Segment(
         key="currency_futures",
@@ -225,6 +238,7 @@ SEGMENTS: tuple[Segment, ...] = (
         # CDS: 0.00035 plus the 0.00005 Investor Protection Fund Trust levy.
         exchange_txn={"CDS": _d("0.0004"), "BCD": _d("0.00045")},
         ipft={"CDS": _d("0.00005")},
+        rounded_apart={"CDS": _d("0.00005")},
     ),
     Segment(
         key="currency_options",
@@ -238,6 +252,7 @@ SEGMENTS: tuple[Segment, ...] = (
         # CDS: 0.0311 plus the 0.002 Investor Protection Fund Trust levy.
         exchange_txn={"CDS": _d("0.0331"), "BCD": _d("0.001")},
         ipft={"CDS": _d("0.002")},
+        rounded_apart={"CDS": _d("0.002")},
     ),
     Segment(
         key="commodity_futures",
@@ -533,14 +548,13 @@ def _contract_note(
     def of(value: Decimal, rate: Decimal) -> Decimal:
         return value * rate / _HUNDRED
 
-    # The exchange's own charge and its Investor Protection Fund Trust levy are
-    # two amounts on a contract note, each rounded on its own, and the line a
-    # trader sees is their sum. Rounding the combined rate once is a paisa out
-    # about one time in five (6,670 of NSE equity turnover is 0.20 plus 0.01,
-    # and 0.20 if the two rates are added first).
+    # The exchange's charge is two amounts on a contract note, each rounded on
+    # its own, and the line a trader sees is their sum. Rounding the combined
+    # rate once is a paisa out about one time in five (6,670 of NSE equity
+    # turnover is 0.20 plus 0.01, and 0.20 if the two rates are added first).
     rate = segment.exchange_txn.get(exchange, ZERO)
-    levy_rate = segment.ipft.get(exchange, ZERO)
-    exchange_charges = paisa(of(turnover, rate - levy_rate)) + paisa(of(turnover, levy_rate))
+    apart = segment.rounded_apart.get(exchange, ZERO)
+    exchange_charges = paisa(of(turnover, rate - apart)) + paisa(of(turnover, apart))
     sebi_charges = paisa(of(turnover, segment.sebi))
     # STT goes to the nearest rupee. CTT, the same tax on commodities, is kept
     # to the paisa: that is how a published brokerage calculator shows the two,
