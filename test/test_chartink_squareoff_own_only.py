@@ -17,6 +17,7 @@ from sqlalchemy.pool import NullPool
 
 import blueprints.chartink as chartink
 import database.action_center_db as action_center
+import database.chartink_db as chartink_db
 import database.strategy_book_db as book
 import restx_api  # noqa: F401 - imported first, as the app does, to settle its import cycle
 import services.orderbook_service as orderbook
@@ -56,6 +57,9 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(book, "db_session", session)
     monkeypatch.setattr(book, "_initialized", False)
     book.init_strategy_book_db()
+    own = scoped_session(sessionmaker(autocommit=False, autoflush=False, bind=engine))
+    monkeypatch.setattr(chartink_db, "db_session", own)
+    chartink_db.ChartinkUnconfirmedExit.__table__.create(engine)
 
     world = SimpleNamespace(sent=[], alerts=[], account={"SBIN": 0}, rows=[], readable=True)
     world.book_readable, world.unsent, world.answer = True, [], (True, "")
@@ -69,7 +73,7 @@ def world(tmp_path, monkeypatch):
 
     def place(endpoint, payload, asked=None):
         world.sent.append((endpoint, payload))
-        if isinstance(world.answer, Exception):
+        if isinstance(world.answer, BaseException):
             raise world.answer
         return world.answer
 
@@ -95,10 +99,10 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "get_orderbook", orders_of_day)
     monkeypatch.setattr(orderbook, "get_orderbook", orders_of_day)
     monkeypatch.setattr(action_center, "get_unsent_orders", lambda _u: world.unsent)
-    monkeypatch.setattr(chartink, "_unconfirmed_exits", {}, raising=False)
     monkeypatch.setattr(service, "get_order_update_status", lambda: {"u": {"connected": True}})
     monkeypatch.setattr(bus, "publish", world.alerts.append)
     yield world
+    own.remove()
     session.remove()
     engine.dispose()
 
@@ -349,3 +353,102 @@ def test_a_closing_order_that_raises_does_not_stop_the_next_symbol(world, monkey
     square_off()
     assert orders(world) == [("INFY", "SELL", "10")]
     assert "SBIN 10: the closing order may already be at the broker (no reply)" in told(world)
+
+
+# Trade D953: the cases D949 did not cover.
+
+
+def restarted(monkeypatch):
+    """What a new process knows: the database, and nothing held in memory."""
+    chartink_db.db_session.remove()
+    getattr(chartink, "_unconfirmed_exits", {}).clear()
+    monkeypatch.setattr(chartink, "smart_order_queue", OwnQueue())
+    monkeypatch.setattr(chartink, "_squareoffs_restored", False)
+    empty = SimpleNamespace(all=lambda: [])
+    monkeypatch.setattr(chartink.ChartinkStrategy, "query", empty)
+
+
+@pytest.mark.parametrize("how", ["no answer", "died mid-send"])
+def test_an_exit_with_no_answer_is_not_sent_again_after_a_restart(world, monkeypatch, how):
+    placed(world, "1", "BUY", 10)
+    world.account["SBIN"] = 10
+    if how == "died mid-send":
+        world.answer = SystemExit()  # nothing after the send runs
+        with pytest.raises(SystemExit):
+            square_off()
+    else:
+        world.answer = TimeoutError("no answer")
+        square_off()
+    restarted(monkeypatch)
+    world.alerts.clear()
+    chartink.restore_squareoff_jobs(any_runtime=True)
+    assert "SBIN" in told(world) and "may be at the broker" in told(world)
+    world.answer = (True, "")
+    world.alerts.clear()
+    square_off()
+    assert len(world.sent) == 1
+    assert "may already be at the broker" in told(world)
+
+
+def test_an_answered_exit_leaves_no_record_to_report(world, monkeypatch):
+    placed(world, "1", "BUY", 10)
+    world.account["SBIN"] = 10
+    square_off()
+    restarted(monkeypatch)
+    chartink.restore_squareoff_jobs(any_runtime=True)
+    assert world.alerts == []
+
+
+def test_yesterdays_unanswered_exit_does_not_block_today(world, monkeypatch):
+    placed(world, "1", "BUY", 10)
+    world.account["SBIN"] = 10
+    world.answer = TimeoutError("no answer")
+    monkeypatch.setattr(chartink, "get_exchange_date", lambda: "2026-12-29")
+    square_off()
+    world.answer = (True, "")
+    monkeypatch.setattr(chartink, "get_exchange_date", lambda: "2026-12-30")
+    square_off()
+    assert len(world.sent) == 2
+
+
+@pytest.mark.parametrize("broken", ["remember_exit", "exit_is_unconfirmed"])
+def test_nothing_is_sent_when_it_cannot_be_recorded_or_checked(world, monkeypatch, broken):
+    def fail(*_args):
+        raise RuntimeError("database is locked")
+
+    placed(world, "1", "BUY", 10)
+    world.account["SBIN"] = 10
+    monkeypatch.setattr(chartink_db, broken, fail)
+    square_off()
+    assert orders(world) == []
+    assert "SBIN" in told(world) and "database is locked" in told(world)
+
+
+LEG = {**SBIN, "action": "SELL", "quantity": "10"}
+
+
+@pytest.mark.parametrize(
+    "queued, says",
+    [
+        ({"orders": [LEG]}, "still waiting"),
+        ({**LEG, "quantity": "0", "position_size": "0"}, "smart order"),
+        ({**LEG, "splitsize": "5"}, "still waiting"),
+        ({**LEG, "unconfirmed": True}, "may already be at the broker"),
+    ],
+    ids=["basket", "smart", "split", "no answer"],
+)
+def test_every_kind_of_action_center_order_counts(world, queued, says):
+    placed(world, "1", "BUY", 10)
+    world.account["SBIN"] = 10
+    world.unsent = [{"strategy": NAME, **queued}]
+    square_off()
+    assert orders(world) == []
+    assert says in told(world)
+
+
+def test_the_square_off_names_the_resting_stop_it_did_not_cancel(world):
+    resting(world, pricetype="SL-M")
+    world.rows[-1]["order_status"] = "trigger pending"
+    square_off()
+    assert orders(world) == []
+    assert "2 SL-M" in told(world) and "did not cancel" in told(world)

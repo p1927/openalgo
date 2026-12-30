@@ -50,6 +50,17 @@ def _state(order_id: int):
     return row.status, row.broker_status
 
 
+@pytest.mark.parametrize("age_days, listed", [(0, True), (3, False)])
+def test_todays_send_with_no_clear_answer_still_counts(age_days, listed):
+    order_id = _approved(claim=True, age_days=age_days)
+    db.update_broker_status(order_id, None, "rejected", not_placed=f"{db.UNCONFIRMED}: lost")
+    refused = _approved(claim=True)
+    db.update_broker_status(refused, None, "rejected")
+
+    expected = [{"symbol": "X", "action": "SELL", "unconfirmed": True}] if listed else []
+    assert db.get_unsent_orders("u") == expected
+
+
 def test_an_approval_that_never_reached_the_send_is_pending_again():
     order_id = _approved()
 
