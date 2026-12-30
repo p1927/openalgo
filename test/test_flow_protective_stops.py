@@ -459,6 +459,83 @@ def test_a_shared_stop_that_places_every_leg_in_the_end_records_no_failure(monke
     assert message == ""
 
 
+_OPT = {
+    "priceType": "SL-M",
+    "triggerPrice": 150,
+    "underlying": "NIFTY",
+    "expiryDate": "30DEC30",
+    "offset": "ATM",
+    "optionType": "CE",
+    "action": "BUY",
+}
+
+
+def _option_stops(symbol):
+    """The smart and option node shapes of one stop on ``symbol`` (options resolve to it)."""
+    return {
+        "smart": {"type": "smartOrder", "data": {**LEG, **SL, "symbol": symbol, "action": "BUY"}},
+        "options": {"type": "optionsOrder", "data": {**_OPT, "quantity": 2}},
+        "multi": {
+            "type": "optionsMultiOrder",
+            "data": {
+                "strategy": "custom",
+                "underlying": "NIFTY",
+                "expiryDate": "30DEC30",
+                "legs": [{**_OPT, "quantity": 2}],
+            },
+        },
+    }
+
+
+def _resolves_to(monkeypatch, symbol):
+    monkeypatch.setattr(flow.NodeExecutor, "_resolve_lot_size", lambda *a: 65)
+    for module in ("option_symbol_service", "options_multiorder_service"):
+        monkeypatch.setattr(
+            f"services.{module}.get_option_symbol",
+            lambda **k: (True, {"status": "success", "symbol": symbol, "exchange": "NFO"}, 200),
+        )
+
+
+@pytest.mark.parametrize("shape", ["smart", "options", "multi"])
+def test_a_smart_or_option_stop_behind_a_failed_node_runs_for_the_fill(monkeypatch, shape):
+    _resolves_to(monkeypatch, CE)
+    stops, message = _run(monkeypatch, 130, [{"id": "c", **_option_stops(CE)[shape]}])
+    assert stops == [("BUY", CE, 130, "SL-M")]
+    assert f"BUY stop placed for 130 {CE}" in message
+    assert "not run" not in message
+
+
+@pytest.mark.parametrize("shape", ["smart", "options", "multi"])
+@pytest.mark.parametrize(
+    "symbol, held", [(PE, None), (CE, [])], ids=["refused leg", "nothing open"]
+)
+def test_a_smart_or_option_stop_never_opens_a_position(monkeypatch, shape, symbol, held):
+    _resolves_to(monkeypatch, symbol)
+    later = [{"id": "c", **_option_stops(symbol)[shape]}]
+    stops, message = _run(monkeypatch, 130, later, positions=held)
+    assert stops == []
+    assert f"stop on {symbol} not sent" in message
+
+
+def test_an_option_stop_with_an_unknown_contract_is_not_sent(monkeypatch):
+    _resolves_to(monkeypatch, CE)
+    monkeypatch.setattr(
+        "services.option_symbol_service.get_option_symbol",
+        lambda **k: (False, {"status": "error", "message": "no quote"}, 500),
+    )
+    stops, message = _run(monkeypatch, 130, [{"id": "c", **_option_stops(CE)["options"]}])
+    assert stops == []
+    assert "contract is unknown (no quote)" in message
+
+
+def test_a_smart_stop_with_no_quantity_is_named_and_not_sent(monkeypatch):
+    node = {"id": "c", **_option_stops(CE)["smart"]}
+    node["data"] = {**node["data"], "quantity": 0, "positionSize": 130}
+    stops, message = _run(monkeypatch, 130, [node])
+    assert stops == []
+    assert f"BUY stop on {CE} not sent: it asks for no quantity" in message
+
+
 def _two_entries(monkeypatch, held, fail_first_stop=False):
     """Entries a [CE] and o [CE] share a stop for CE; the broker may refuse the first stop."""
     stops: list = []
@@ -645,6 +722,60 @@ def test_a_guarded_stop_keeps_its_split_size(monkeypatch, kind):
         [("s", "a"), ("a", "o"), ("o", "b")],
     )
     assert stops == [(CE, 65), (CE, 65)]
+
+
+def test_no_second_stop_later_in_a_chain_with_no_entry(monkeypatch):
+    """The stops run after a refused one must not repeat an unanswered one of the run."""
+    sent = _book(monkeypatch, lambda action, symbol: False, _short(CE))
+    _lose_first_stop(monkeypatch, sent)
+    _flow(
+        [_stop("c", CE), _stop("b", CE), _stop("p", CE)],
+        [("s", "c"), ("s", "b"), ("b", "p")],
+    )
+    assert sent.count(("BUY", CE)) == 1
+
+
+def test_stops_after_an_unanswered_one_never_add_up_past_the_entry(monkeypatch):
+    _book(monkeypatch, lambda action, symbol: False, _short(CE))
+    resting: list = []
+    monkeypatch.setattr(reduce_only, "_orders", lambda *a: resting)
+    fake = place.import_broker_module("zerodha")
+    accept, stops = fake.place_order_api, []
+
+    def rests(data, auth):
+        response = accept(data, auth)
+        if data["action"] != "BUY":
+            return response
+        stops.append(int(data["quantity"]))
+        if len(stops) == 1:  # at the broker, in no book, its answer lost
+            raise TimeoutError("timeout")
+        resting.append({**LEG, **data, "orderid": response[2], "order_status": "open"})
+        return response
+
+    fake.place_order_api = rests
+    _flow(
+        [_entry("a", CE), *(_stop(n, CE, quantity=65) for n in ("c", "d", "p"))],
+        [("s", "a"), ("a", "c"), ("a", "d"), ("a", "p")],
+    )
+    assert stops == [65, 65]
+
+
+def test_an_unanswered_multi_stop_blocks_only_its_own_side(monkeypatch):
+    far_long = [{**LEG, "symbol": FAR, "quantity": 130}]
+    sent = _book(monkeypatch, lambda action, symbol: False, far_long)
+    monkeypatch.setattr(
+        FlowOpenAlgoClient,
+        "options_multi_order",
+        lambda self, **order: {"status": "error", "error": "timeout", "code": 500},
+    )
+    leg = {**SL, "offset": "ATM", "optionType": "CE", "action": "BUY", "quantity": 2}
+    data = {"underlying": "NIFTY", "expiryDate": "30DEC30", "strategy": "custom", "legs": [leg]}
+    monkeypatch.setattr(flow.NodeExecutor, "_resolve_lot_size", lambda *a: 65)
+    _flow(
+        [{"id": "m", "type": "optionsMultiOrder", "data": data}, _stop("p", FAR, action="SELL")],
+        [("s", "m"), ("s", "p")],
+    )
+    assert sent.count(("SELL", FAR)) == 1
 
 
 def test_stale_legs_do_not_make_a_generated_strategy_a_stop():

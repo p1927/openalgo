@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { apiClient } from '@/api/client'
 import { tradingApi } from '@/api/trading'
 import type { StrategyLeg } from '@/lib/strategyMath'
 import { useThemeStore } from '@/stores/themeStore'
@@ -223,5 +224,36 @@ describe('ExecutePlanWizard reopened', () => {
     view.rerender(wizard(true))
     expect(screen.queryByRole('checkbox')).toBeNull()
     expect(screen.getByRole('button', { name: /Next/ })).toBeInTheDocument()
+  })
+})
+
+describe('ExecutePlanWizard margin step', () => {
+  async function toMargin(data: Record<string, unknown>) {
+    vi.mocked(apiClient.post).mockResolvedValue({ data: { data } })
+    render(
+      <ExecutePlanWizard
+        open
+        onOpenChange={vi.fn()}
+        legs={[leg()]}
+        exchange="NFO"
+        planName="long_call"
+        implementationSteps={[]}
+        apiKey="k"
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Next/ })).toBeEnabled())
+  }
+
+  it('never shows a zero margin for a new basket', async () => {
+    await toMargin({ total_margin_required: 0 })
+    expect(screen.getByText(/Unavailable/)).toBeInTheDocument()
+    expect(screen.queryByText('₹0')).not.toBeInTheDocument()
+  })
+
+  it('says when the figure is the paper simulator estimate', async () => {
+    await toMargin({ total_margin_required: 1000, estimate: true })
+    expect(screen.getByText('Margin (paper simulator estimate)')).toBeInTheDocument()
+    expect(screen.getByText('₹1,000')).toBeInTheDocument()
   })
 })

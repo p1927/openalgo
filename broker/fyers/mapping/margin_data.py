@@ -164,7 +164,7 @@ def parse_margin_response(response_data):
         # Extract values from Fyers response
         margin_avail = data.get("margin_avail", 0)
         margin_total = data.get("margin_total", 0)
-        margin_new_order = data.get("margin_new_order", 0)
+        margin_new_order = data.get("margin_new_order")
 
         logger.info("=" * 80)
         logger.info("FYERS MARGIN API - DETAILED BREAKDOWN")
@@ -189,8 +189,8 @@ def parse_margin_response(response_data):
             "status": "success",
             "data": {
                 "total_margin_required": margin_new_order,
-                "span_margin": 0,  # Fyers doesn't provide SPAN margin breakdown
-                "exposure_margin": 0,  # Fyers doesn't provide Exposure margin breakdown
+                "span_margin": None,  # Fyers gives no SPAN breakdown: unknown, not 0
+                "exposure_margin": None,
             },
         }
 
