@@ -4,7 +4,7 @@ import re
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
 from utils.position_read import PositionBookUnreadable
-from utils.trade_time import noren_trade_time
+from utils.trade_time import noren_fill, noren_trade_time
 
 logger = get_logger(__name__)
 
@@ -344,13 +344,10 @@ def transform_tradebook_data(tradebook_data):
     """
     transformed_data = []
     for trade in tradebook_data:
-        fill_qty = trade.get("flqty")
-        fill_price = trade.get("flprc")
-        quantity = _int_or_zero(trade.get("qty") if fill_qty is None else fill_qty)
+        fill_qty, fill_price = noren_fill(trade)
+        quantity = _int_or_zero(fill_qty)
         # Format numeric values to 2 decimal places for tradebook only
-        avg_price = round(
-            _float_or_zero(trade.get("avgprc") if fill_price is None else fill_price), 2
-        )
+        avg_price = round(_float_or_zero(fill_price), 2)
         trade_value = round(avg_price * quantity, 2)
 
         timestamp, order_time = noren_trade_time(trade)
