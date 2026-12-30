@@ -11,6 +11,8 @@ import json
 from collections.abc import Callable
 from typing import Any
 
+from cachetools import TTLCache
+
 from utils.httpx_client import watch_for_refused_token, watch_for_unreadable_replies
 from utils.position_read import broker_display_name, says_no_positions, session_ended_message
 
@@ -168,6 +170,45 @@ def explain_apikey_refusal(message: Any, api_key: Any) -> Any:
     return SESSION_ENDED_FOR_APIKEY if verify_api_key(api_key) else message
 
 
+#: The /api/v1 calls that change something at the broker.
+_ORDER_ENDPOINTS = frozenset(
+    """placeorder placesmartorder basketorder splitorder optionsorder optionsmultiorder
+    closeposition modifyorder cancelorder cancelallorder placegttorder modifygttorder
+    cancelgttorder""".split()
+)
+#: One ping a quarter hour: a strategy resends, the trader needs telling once.
+_ALERTED: TTLCache = TTLCache(maxsize=256, ttl=900)
+
+
+def alert_unsent_order(message: Any, api_key: Any, order: Any) -> None:
+    """Ping the trader when an order was dropped because the broker session had ended.
+
+    The sender is often a webhook nobody reads (TradingView), or one already
+    answered "queued" (Chartink), so the 403 alone tells no one.
+    """
+    if message != _INVALID_APIKEY or not isinstance(api_key, str) or not api_key:
+        return
+    from database.auth_db import verify_api_key
+    from events.agent_events import NeedsYouEvent
+    from utils.event_bus import bus
+
+    user = verify_api_key(api_key)
+    if not user or user in _ALERTED:
+        return
+    _ALERTED[user] = True
+    said = order if isinstance(order, dict) else {}
+    what = " ".join(str(said.get(key) or "") for key in ("action", "quantity", "symbol")).split()
+    bus.publish(
+        NeedsYouEvent(
+            username=user,
+            bot=str(said.get("strategy") or "An API order"),
+            kind="sign_in",
+            subject="Broker login ended: an order was not sent",
+            text=f"{' '.join(what) or 'An order'} was not sent. {SESSION_ENDED_FOR_APIKEY}",
+        )
+    )
+
+
 def explain_apikey_response(response):
     """``after_request`` hook for /api/v1: the same, on the way out. The status stays 403."""
     from flask import request
@@ -183,6 +224,8 @@ def explain_apikey_response(response):
         or request.args.get("apikey")
         or request.headers.get("X-API-KEY")
     )
+    if request.path.rstrip("/").rsplit("/", 1)[-1] in _ORDER_ENDPOINTS:
+        alert_unsent_order(body.get("message"), api_key, sent)
     explained = explain_apikey_refusal(body.get("message"), api_key)
     if explained != body.get("message"):
         response.set_data(json.dumps({**body, "message": explained}))
