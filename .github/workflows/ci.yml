@@ -119,6 +119,7 @@ jobs:
             test/test_history_service_source_validation.py \
             test/test_historify_custom_timeframes.py \
             test/test_historify_unknown_volume.py \
+            test/test_candle_volume_unknown_totals.py \
             test/test_gthread_historify_writes.py \
             test/test_gthread_hosts_historify_jobs.py \
             test/test_rate_limits_simple.py \
