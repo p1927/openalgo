@@ -296,7 +296,7 @@ def _run_market_hours_enforcer():
 
 
 def _scan_strategy_logs():
-    """Trade D989: today's newest log of each strategy, running or just ended."""
+    """Trade D995: today's newest log of each strategy, running or just ended."""
     today = get_ist_time().strftime("%Y%m%d")
     for strategy_id, config in snapshot_strategy_configs():
         logs = sorted(LOGS_DIR.glob(f"{strategy_id}_{today}_*.log"))

@@ -1759,7 +1759,7 @@ class NodeExecutor:
         return result
 
     def _tell_failed_cancel(self, path: str, result: dict, **asked) -> None:
-        """Trade D989: a cancel that failed may leave an order resting; the log is not enough."""
+        """Trade D995: a cancel that failed may leave an order resting; the log is not enough."""
         body = {
             "apikey": getattr(self.client, "api_key", None),
             "strategy": "A Flow workflow",

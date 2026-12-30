@@ -762,7 +762,7 @@ def wall_clock_ms() -> int:
 
 
 def _say_unsent(answered, symbol: str) -> None:
-    """Trade D989: the parent reads this line and tells the trader an exit got no answer."""
+    """Trade D995: the parent reads this line and tells the trader an exit got no answer."""
     if not isinstance(answered, dict):
         return
     # No error_type and no code is our own report of a call that raised.

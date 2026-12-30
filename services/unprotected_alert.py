@@ -6,7 +6,7 @@ the order API, so the reply is judged there (``alert_unprotected_reply``) and no
 change. Flow calls the services directly and marks its own failures, then uses ``tell_once``.
 A queued order already pings "waits for your approval" (order_router_service).
 
-Trade D989: the same alert for what the reply cannot show. An accepted order is read back from the
+Trade D995: the same alert for what the reply cannot show. An accepted order is read back from the
 order book (``watch_reply``/``sweep``) until it ends, a failed cancel is checked for an order still
 resting (``judge_cancel``), and a script's own log says when a request never reached this server
 (``scan_log``).

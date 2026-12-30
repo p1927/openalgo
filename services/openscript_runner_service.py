@@ -521,7 +521,7 @@ def _forget_finished_locked() -> list[str]:
         if over:
             del RUNNING_RUNS[run_id]
             finished.append(run_id)
-            # Fork (Trade D989): its last lines may say an exit never reached the server.
+            # Fork (Trade D995): its last lines may say an exit never reached the server.
             scan_log(
                 held.get("user_id"), str(held.get("script") or run_id), held.get("log_file") or ""
             )
@@ -1012,7 +1012,7 @@ def stop_run(script_or_run_id: str, forget: bool = True, close: bool = False) ->
         try:
             held = RUNNING_RUNS.get(run_id) or {}
             stopped, why = _stop_run_claimed(run_id, forget, close)
-            # Fork (Trade D989): the page shows why, and may not be open.
+            # Fork (Trade D995): the page shows why, and may not be open.
             if not stopped and held and why not in _NOT_A_FAILED_CLOSE:
                 close_failed(
                     held.get("user_id"),
@@ -1276,7 +1276,7 @@ def running_runs() -> list[dict]:
 
 
 def scan_run_logs() -> None:
-    """Read the running runs' logs for a request that never reached the server (Trade D989)."""
+    """Read the running runs' logs for a request that never reached the server (Trade D995)."""
     for run_id, held in list(RUNNING_RUNS.items()):
         scan_log(held.get("user_id"), str(held.get("script") or run_id), held.get("log_file") or "")
 

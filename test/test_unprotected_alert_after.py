@@ -1,4 +1,4 @@
-"""Trade D989: the script exits D988 could not see. Accepted then rejected or left unfilled, a
+"""Trade D995: the script exits D988 could not see. Accepted then rejected or left unfilled, a
 failed cancel, a request that never reached the server, and a failed OpenScript Stop close.
 Fakes only; nothing is sent to a broker."""
 
