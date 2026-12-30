@@ -177,6 +177,7 @@ jobs:
             test/test_scheduled_paths.py \
             test/test_latency_groups.py \
             test/test_traffic_log_purge.py \
+            test/test_latency_health_purge.py \
             test/sandbox/test_charges.py \
             test/test_migrate_sandbox_charges.py \
             test/test_migrate_strategy_book_modes.py \
