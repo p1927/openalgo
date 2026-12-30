@@ -255,7 +255,8 @@ def chart_history():
                     "high": float(r.get("high", 0)),
                     "low": float(r.get("low", 0)),
                     "close": float(r.get("close", 0)),
-                    "volume": float(r.get("volume", 0) or 0),
+                    # unknown stays null, never 0: the chart then shows no volume readout
+                    "volume": None if r.get("volume") is None else float(r["volume"]),
                 }
             )
         except (TypeError, ValueError):

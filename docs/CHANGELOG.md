@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: the weekly security scan can now fail
+
+- A high-severity bandit finding, a pip-audit advisory or an npm advisory fails the weekly run; all three still upload
+  their reports.
+- Bandit no longer scans `.venv`, `test`, `frontend` or `node_modules`: the old exclusions matched nothing.
+
 ### Fixed: an entry or GTT whose broker reply was lost says it may have been placed
 
 - A GTT sent but never answered now says to check before placing it again, instead of "Failed to place GTT".
