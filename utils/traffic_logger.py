@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from flask import g, has_request_context, request
 
-from database.traffic_db import TrafficLog, logs_session
+from database.traffic_db import TrafficLog, logs_session, purge_old_traffic_logs
 from utils.ip_helper import get_real_ip
 from utils.logging import get_logger
 from utils.url_redaction import redact_url_credentials
@@ -16,9 +16,17 @@ logger = get_logger(__name__)
 # single long-lived thread.
 _traffic_log_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="traffic-log")
 
+# A process that stays up for weeks would never reach the startup purge again.
+_PURGE_EVERY_SECONDS = 86400
+_next_purge = time.monotonic() + _PURGE_EVERY_SECONDS
+
 
 def _write_traffic_log(payload):
     """Persist one traffic log entry. Runs on the executor thread."""
+    global _next_purge
+    if time.monotonic() >= _next_purge:  # one worker thread, so no lock
+        _next_purge = time.monotonic() + _PURGE_EVERY_SECONDS
+        purge_old_traffic_logs()
     try:
         TrafficLog.log_request(**payload)
     except Exception as e:
@@ -95,7 +103,7 @@ class TrafficLoggerMiddleware:
 def init_traffic_logging(app):
     """Initialize traffic logging middleware"""
     # Initialize the logs database
-    from database.traffic_db import init_logs_db, purge_old_traffic_logs
+    from database.traffic_db import init_logs_db
 
     init_logs_db()
 
