@@ -509,6 +509,7 @@ class PollingOrderUpdateAdapter:
                     product=order.get("product", ""),
                     order_status=raw_status,
                     filled_quantity=int(order.get("filled_quantity") or 0),
+                    filled_unstated=order.get("filled_quantity") is None,
                     pending_quantity=int(order.get("pending_quantity") or 0),
                     average_price=float(order.get("average_price") or 0),
                     rejection_reason=order.get("rejection_reason", "")

@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: a cancel with no filled quantity
+
+- **A cancelled order whose broker states no filled quantity is no longer read as
+  unfilled.** The trade book and the position book must show what traded; until
+  they do, nothing is re-sent and a critical event says so.
+
 ### Strategies: no new entry after Stop
 
 - **A stop or kill switch during a start now stops the remaining entries.** Legs
