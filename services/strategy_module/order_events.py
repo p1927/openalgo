@@ -264,6 +264,7 @@ def apply_order_snapshot(broker_order_id: str, order: dict[str, Any]) -> None:
         filled_quantity=int(
             value("filled_quantity", "filledqty", "filled_qty", default=0) or 0
         ),
+        filled_unstated=value("filled_quantity", "filledqty", "filled_qty") is None,
         pending_quantity=int(
             value("pending_quantity", "pendingqty", "pending_qty", default=0) or 0
         ),
@@ -482,6 +483,91 @@ def _exit_owner_still_held(
         return False
 
 
+def _proven_fill(row: Any) -> int | None:
+    """What a cancelled order with no stated filled quantity traded, or None when unproven.
+
+    The order's trades in the trade book; with none, zero only when the position book still shows
+    everything this run holds apart from this order (Trade D690).
+    """
+    from services.strategy_module import engine, state
+
+    try:
+        run = store.get_run(row.run_id)
+        order = store.get_order_by_broker_id(row.broker_order_id)
+        strategy = store.get_strategy_unscoped(run.strategy_id)
+        run_id, mode, user_id = int(run.id), str(run.mode), str(strategy.user_id)
+        exchange, product = str(order.exchange), str(order.product)
+        api_key = engine._api_key_for(user_id)
+        if not api_key:
+            return None
+        binding = engine._binding_for(run_id, mode, api_key, user_id)
+
+        ok, trades = engine.order_dispatch.fetch_tradebook(mode, api_key, binding)
+        if not ok:
+            return None
+        traded = sum(
+            float(t["quantity"])
+            for t in trades["data"]
+            if str(t.get("orderid")) == str(row.broker_order_id)
+        )
+        if traded > 0:
+            return min(int(traded), int(row.qty))
+
+        ok, positions = engine.order_dispatch.fetch_positions(mode, api_key, binding)
+        if not ok:
+            return None
+        net = sum(
+            float(p["quantity"])
+            for p in positions["data"]
+            if (p.get("symbol"), p.get("exchange"), p.get("product"))
+            == (row.symbol, exchange, product)
+        )
+        ledger = 0
+        for leg in ((state.get_run_state(run_id) or {}).get("legs") or {}).values():
+            for held in (leg, leg.get("superseded") or {}):
+                if (held.get("symbol"), held.get("exchange")) != (row.symbol, exchange):
+                    continue
+                filled = held.get("entry_status") == "complete" or held.get("entry_filled_qty")
+                if held.get("status") != "open" or not filled:
+                    continue
+                quantity = int(held.get("qty") or 0)
+                ledger += quantity if held.get("position") == "B" else -quantity
+        direction = 1 if row.action.upper() == "BUY" else -1
+        return 0 if direction * net <= direction * ledger else None
+    except Exception:
+        logger.exception("Could not prove what order %s traded", row.broker_order_id)
+        return None
+
+
+#: (broker order id) of cancellations already reported as unproven: the read repeats every retry.
+_unknown_fills: set[str] = set()
+
+
+def _report_unknown_fill(
+    run_id: int, leg_id: Any, order_id: str, action: str, qty: int, symbol: str
+) -> None:
+    if order_id in _unknown_fills:
+        return
+    run = store.get_run(run_id)
+    strategy = store.get_strategy_unscoped(run.strategy_id) if run is not None else None
+    if strategy is None:
+        return
+    store.record_event(
+        run.strategy_id,
+        strategy.user_id,
+        "run_stop_failed" if run.stop_requested_reason is not None else "leg_exit_rejected",
+        (
+            f"Order {order_id} ({action} {qty} {symbol}) was cancelled, but the broker states no "
+            "filled quantity and the trade and position books do not show what traded. It is kept "
+            "as working and nothing is re-sent. Check it in the broker's app."
+        ),
+        run_id=run_id,
+        leg_id=leg_id,
+        severity="critical",
+    )
+    _unknown_fills.add(order_id)
+
+
 def _incremental_fill_price(fold: store.OrderFactFold) -> float | None:
     """Derive the price of only the newly reported cumulative fill delta."""
     if fold.fill_delta <= 0:
@@ -653,6 +739,16 @@ def _apply_frame(order_id: str, row: Any, event: Any) -> None:
         order_action = str(row.action)
         order_qty = int(row.qty)
         order_symbol = str(row.symbol)
+
+        if canonical_status == "cancelled" and getattr(event, "filled_unstated", False):
+            proven = _proven_fill(row)
+            if proven is None:
+                # Trade 2026-12-30: a missing figure is not zero. Folding it as zero re-sends a
+                # part-filled exit at full size, or drops a held entry. The row stays working
+                # and is asked again.
+                _report_unknown_fill(run_id, leg_id, order_id, order_action, order_qty, order_symbol)
+                return
+            incoming_qty = proven
 
         fold = store.fold_order_broker_frame(
             row_id,

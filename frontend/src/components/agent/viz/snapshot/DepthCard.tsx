@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { StaleMark } from '@/components/ui/stale-mark'
 import { cn } from '@/lib/utils'
 import { Stat, TONE, TONE_FILL, TONE_FLASH, whole } from '../cards'
 import { Unreadable } from '../live'
@@ -172,6 +173,7 @@ export function DepthCard({ snapshot, title, source, className, onGoLive }: Snap
         <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1 px-3 pb-2.5">
           <span className="font-mono text-[15px] leading-none font-semibold tabular-nums text-foreground">
             {price(ltp)}
+            <StaleMark stale={quote.stale} />
           </span>
           <ChangeChip change={change} changePercent={changePercent} format={price} />
         </div>

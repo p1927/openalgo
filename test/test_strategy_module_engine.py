@@ -1399,3 +1399,50 @@ def test_no_entry_is_sent_once_a_stop_is_requested_during_the_start(api_key):
     assert sent == ["BUY"]
     assert [leg["ok"] for leg in result.legs] == [True, False, False]
     assert all("stop was requested" in leg["error"] for leg in result.legs[1:])
+
+
+@pytest.mark.parametrize(
+    "traded, held, resent",
+    [(25, 50, "50"), (0, 75, "75"), (0, 50, None)],
+    ids=["trade-book", "position-shows-nothing-filled", "unproven"],
+)
+def test_a_cancel_stating_no_filled_quantity_is_not_read_as_unfilled(
+    api_key, traded, held, resent
+):
+    # Trade 2026-12-30: 25 of a 75 exit had traded and the whole 75 was sent again.
+    sid = _make(_config(legs=[dict(_config()["legs"][0], position="B")]))
+    run_id = _start(sid).run_id
+    symbol = _resolved().symbol
+    order_events.apply_order_snapshot(
+        "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    )
+    sent = []
+
+    def place(**kw):
+        sent.append(kw["order"]["quantity"])
+        return DispatchResult(ok=True, broker_order_id=f"EXIT-{len(sent)}", response={})
+
+    def status(**kw):
+        state_ = "cancelled" if kw["broker_order_id"] == "EXIT-1" and cancelled else "open"
+        return SimpleNamespace(ok=True, order={"order_status": state_}, error=None)
+
+    trades = [{"orderid": "EXIT-1", "quantity": traded}] if traded else []
+    row = {"symbol": symbol, "exchange": "NFO", "product": "NRML", "quantity": held}
+    cancelled = False
+    with (
+        patch.object(engine.order_dispatch, "dispatch_order", side_effect=place),
+        patch.object(engine.order_dispatch, "fetch_order_status", side_effect=status),
+        patch.object(
+            engine.order_dispatch, "fetch_tradebook", return_value=(True, {"data": trades})
+        ),
+        patch.object(
+            engine.order_dispatch, "fetch_positions", return_value=(True, {"data": [row]})
+        ),
+    ):
+        engine.stop_run(run_id, USER)
+        cancelled = True
+        engine.stop_run(run_id, USER)
+
+    assert sent == (["75", resent] if resent else ["75"])
+    events = [e for e in store.list_events(sid) if "states no filled quantity" in e["message"]]
+    assert len(events) == (0 if resent else 1)
