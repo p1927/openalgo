@@ -8,6 +8,15 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: a square-off missed across a restart
+
+- **An intraday run still open after its square-off time is squared off** when
+  OpenAlgo is back, with a critical event.
+- **An intraday (MIS) position past its square-off is checked against the
+  position book before any exit.** If the broker already closed it, no order is
+  sent and the leg ends; if the book cannot be read or shows less, the exit is
+  held.
+
 ### Strategies: fills no longer depend on a pushed order update
 
 - **A running strategy now reads its working orders from the broker** every 15

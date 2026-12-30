@@ -50,6 +50,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from datetime import time as dt_time
 from typing import Any
 
@@ -374,6 +375,60 @@ def _planned_jobs(row: store.SmStrategy) -> list[dict[str, Any]]:
         )
 
     return planned
+
+
+def _now_ist() -> datetime:
+    return datetime.now(IST)
+
+
+def squareoff_due(row: store.SmStrategy, since: datetime) -> datetime | None:
+    """The first weekday square-off after ``since`` (naive UTC, as stored), or None if it has none."""
+    job = next((j for j in _planned_jobs(row) if j["func"] is run_scheduled_stop), None)
+    if job is None:
+        return None
+    start = since.replace(tzinfo=UTC).astimezone(IST)
+    at = dt_time(job["hour"], job["minute"])
+    day = start.date()
+    while True:
+        due = IST.localize(datetime.combine(day, at))
+        if due > start and due.weekday() < 5:
+            return due
+        day += timedelta(days=1)
+
+
+def square_off_missed_runs() -> None:
+    """Square off an intraday run still open after its square-off time (PRD FR6.2).
+
+    The cron job lives in memory, so a restart across the exit time, or a job dropped as
+    misfired, leaves nothing to fire until the next day's.
+    """
+    late = timedelta(seconds=JOB_DEFAULTS["misfire_grace_time"])
+    # Ids and times first: run_scheduled_stop releases the session the rows are bound to.
+    runs = [
+        (run.id, run.strategy_id, run.started_at)
+        for run in store.list_open_runs()
+        if run.stop_requested_reason is None
+    ]
+    for run_id, strategy_id, started_at in runs:
+        try:
+            row = store.get_strategy_unscoped(strategy_id)
+            if row is None or row.strategy_type != "intraday" or row.current_run_id != run_id:
+                continue
+            due = squareoff_due(row, started_at)
+            if due is None or _now_ist() < due + late:
+                continue
+            store.record_event(
+                strategy_id,
+                row.user_id,
+                "run_stop_failed",
+                f"The {due:%d %b %H:%M} IST square-off did not run (OpenAlgo was down or busy). "
+                "Squaring off now.",
+                run_id=run_id,
+                severity="critical",
+            )
+            run_scheduled_stop(strategy_id)
+        except Exception:
+            logger.exception("Could not square off the overdue run %s", run_id)
 
 
 # ---------------------------------------------------------------------------
@@ -749,6 +804,11 @@ def reconcile_pending_stops() -> dict[str, int]:
             reping_waiting_stops()
         except Exception:
             logger.exception("Could not re-ping the stop orders waiting for approval")
+
+        try:
+            square_off_missed_runs()
+        except Exception:
+            logger.exception("Could not check for missed square-offs")
 
         pending_runs = [
             run.id
