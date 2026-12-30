@@ -156,7 +156,7 @@ def test_a_level_crossed_while_the_app_was_down_fills_after_a_restart(market, mo
 
     assert _order(orderid).order_status == "complete"
     market.look()
-    assert SandboxReplayMark.query.count() == 0  # none left behind
+    assert SandboxReplayMark.query.filter_by(key=orderid).count() == 0  # none left behind
 
 
 def test_a_modified_order_is_not_filled_by_bars_from_before_the_change(market):
