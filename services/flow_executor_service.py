@@ -4930,7 +4930,7 @@ def start_workflow_in_background(
         nodes: The workflow's nodes. One whose Wait Until still has time to
             wait goes to the Wait Until pool; any other, and one whose nodes
             are not given, to the Delay pool.
-        on_done: Called with whether the run succeeded, once an accepted run ends.
+        on_done: Called with :func:`alert_is_spent` of the run, once an accepted run ends.
 
     Returns:
         ``{"status": "accepted", "accepted": True, ...}`` once started;
@@ -4974,6 +4974,17 @@ def start_workflow_in_background(
     }
 
 
+def alert_is_spent(result: Any) -> bool:
+    """Fork (Trade D781): whether a resend of the alert behind this run must not run.
+
+    True once the run succeeded, and also for a failed one that sent orders: running it
+    again would send them again.
+    """
+    return isinstance(result, dict) and bool(
+        result.get("status") == "success" or result.get("orders_sent")
+    )
+
+
 def _run_waiting_workflow(
     lock: threading.Lock,
     slots: threading.BoundedSemaphore,
@@ -4983,17 +4994,17 @@ def _run_waiting_workflow(
     on_done=None,
 ) -> None:
     """Run one accepted workflow on the pool, then give back its lock and slot."""
-    succeeded = False
+    spent = False
     try:
         result = _execute_workflow_locked(workflow_id, webhook_data, api_key)
-        succeeded = isinstance(result, dict) and result.get("status") == "success"
+        spent = alert_is_spent(result)
         if isinstance(result, dict) and result.get("status") != "success":
             logger.warning(f"Background workflow {workflow_id} ended: {result.get('message')}")
     except Exception:
         logger.exception(f"Background workflow {workflow_id} failed")
     finally:
         if on_done:
-            on_done(succeeded)
+            on_done(spent)
         lock.release()
         slots.release()
         # A pool thread has no Flask teardown to release its sessions.
@@ -5051,6 +5062,7 @@ def _execute_workflow_locked(
         context.set_variable("webhook", webhook_data)
         logger.info(f"Webhook data injected: {webhook_data}")
 
+    client = None
     try:
         if not api_key:
             raise Exception("API key required for workflow execution")
@@ -5105,6 +5117,7 @@ def _execute_workflow_locked(
                 ),
                 "execution_id": execution.id,
                 "errors": executor.errors,
+                "orders_sent": getattr(client, "sent_orders", False),
                 "logs": logs,
             }
 
@@ -5127,6 +5140,7 @@ def _execute_workflow_locked(
         )
         update_execution_status(execution.id, "failed", error=str(e), logs=logs)
         return {
+            "orders_sent": getattr(client, "sent_orders", False),
             "status": "error",
             "message": str(e),
             "execution_id": execution.id,

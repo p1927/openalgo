@@ -212,3 +212,14 @@ def test_an_unreadable_store_never_drops_an_alert(world, monkeypatch, tmp_path):
     world.client.post(FLOW, json=alert(dedupe_id="a1"))
 
     assert len(world.runs) == 2
+
+
+def test_a_failed_run_that_sent_an_order_is_not_run_again(world):
+    """A resend would send the accepted orders a second time."""
+    world.result = {"status": "error", "errors": [{"message": "leg 2"}], "orders_sent": True}
+    first = world.client.post(FLOW, json=alert(dedupe_id="a1"))
+    again = world.client.post(FLOW, json=alert(dedupe_id="a1"))
+
+    assert first.status_code == 502
+    assert again.get_json()["duplicate"] is True
+    assert len(world.runs) == 1
