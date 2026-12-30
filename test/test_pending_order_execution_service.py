@@ -47,7 +47,7 @@ def _configure_execution(monkeypatch, api_type, order_data, broker):
     monkeypatch.setattr(
         execution_service,
         "update_broker_status",
-        lambda pending_order_id, broker_order_id, broker_status: updates.append(
+        lambda pending_order_id, broker_order_id, broker_status, not_placed=None: updates.append(
             (pending_order_id, broker_order_id, broker_status)
         ),
     )
@@ -400,6 +400,12 @@ def test_approving_a_part_placed_basket_says_what_was_not_placed(monkeypatch):
     ]
     order_data = {"strategy": "s", "apikey": "test-api-key", "orders": legs}
     _configure_execution(monkeypatch, "basketorder", order_data, "zerodha")
+    kept = []
+    monkeypatch.setattr(
+        execution_service,
+        "update_broker_status",
+        lambda *args, **kwargs: kept.append(kwargs.get("not_placed")),
+    )
 
     def place(order, auth):
         if order["symbol"] == "BUY2":
@@ -435,3 +441,24 @@ def test_approving_a_part_placed_basket_says_what_was_not_placed(monkeypatch):
         assert body["status"] == "warning", body
         assert "BUY2: not placed (RMS: margin)" in body["message"]
         assert "SHORT: not sent (Not sent" in body["message"]
+    assert "BUY2: not placed (RMS: margin)" in kept[0]
+
+
+def test_a_direct_part_placed_basket_toast_names_the_leg_and_reason(monkeypatch):
+    from subscribers import socketio_subscriber
+
+    sent = []
+    monkeypatch.setattr(socketio_subscriber.socketio, "emit", lambda *args: sent.append(args))
+
+    socketio_subscriber.on_basket_completed(
+        SimpleNamespace(
+            mode="live",
+            strategy="s",
+            results=[{"symbol": "SHORT", "status": "error", "message": "RMS: margin"}],
+            successful=0,
+            total=1,
+        )
+    )
+
+    assert sent[0][1]["not_placed"] == "SHORT: not placed (RMS: margin)"
+    assert (sent[0][1]["successful"], sent[0][1]["total"]) == (0, 1)
