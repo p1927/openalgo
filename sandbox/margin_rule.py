@@ -15,7 +15,7 @@ Paper-trading approximation, NOT SPAN. Per product class:
 The sandbox Leverage page can only raise an NFO/BFO margin above the floor, never lower it.
 
 Exchange floor = NSE Clearing's published minimum SPAN price scan range plus the extreme loss margin
-(D839 has the sources): index 9.3% + 2%, index option over 9 months to expiry 17.7% + 5%, stock
+(D840 has the sources): index 9.3% + 2%, index option over 9 months to expiry 17.7% + 5%, stock
 14.2% + 3.5%.
 ponytail: these are the minimums. Real SPAN widens with volatility and adds a volatility scan, and no
 hedge between legs is offset (a spread blocks as two naked shorts); MCX/CDS have no floor here.
@@ -31,7 +31,7 @@ from decimal import Decimal, InvalidOperation
 
 from utils.constants import INDEX_DERIVATIVE_UNDERLYINGS
 
-#: (price scan range floor, extreme loss margin) as shares of the underlying, D839.
+#: (price scan range floor, extreme loss margin) as shares of the underlying, D840.
 INDEX_FLOOR = Decimal("0.093") + Decimal("0.02")
 LONG_DATED_INDEX_OPTION_FLOOR = Decimal("0.177") + Decimal("0.05")
 STOCK_FLOOR = Decimal("0.142") + Decimal("0.035")
