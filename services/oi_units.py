@@ -1,6 +1,8 @@
 """Open interest in the units an option's price is quoted in, however the exchange counts it."""
 
 import functools
+import math
+from collections.abc import Iterable
 from datetime import date, datetime
 from typing import Literal
 
@@ -17,6 +19,32 @@ OpenInterestUnit = Literal["units", "lots"]
 # asked for by its cash exchange has its options on NFO or BFO.
 _EXCHANGES_COUNTING_UNITS = frozenset({"NFO", "BFO", "NSE", "NSE_INDEX", "BSE", "BSE_INDEX"})
 _EXCHANGES_COUNTING_LOTS = frozenset({"MCX"})
+
+
+def known_oi(value: object) -> int | float | None:
+    """
+    Open interest as reported, or None when there is none to report: absent,
+    text that is no number, NaN, infinite or negative. Unknown is never 0; a
+    reported 0 stays 0.
+    """
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number < 0:
+        return None
+    return int(number) if number.is_integer() else number
+
+
+def side_oi(legs: Iterable[dict | None]) -> int | float | None:
+    """
+    Open interest of one side (CE or PE) of a chain: the sum over the contracts
+    it lists, 0 when it lists none. One listed contract with no figure makes the
+    side unknown (None): a partial sum is not the open interest (D410, as for
+    volume), and neither is a ratio or a max pain worked from it.
+    """
+    known = [known_oi(leg.get("oi")) for leg in legs if leg]
+    return None if None in known else sum(known)
 
 
 def oi_unit(exchange: str) -> OpenInterestUnit | None:

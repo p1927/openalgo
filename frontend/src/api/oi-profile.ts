@@ -13,10 +13,10 @@ export interface CandleData {
 
 export interface OIProfileChainItem {
   strike: number
-  ce_oi: number
-  pe_oi: number
-  ce_oi_change: number
-  pe_oi_change: number
+  ce_oi: number | null
+  pe_oi: number | null
+  ce_oi_change: number | null
+  pe_oi_change: number | null
 }
 
 export interface OIProfileDataResponse {

@@ -175,9 +175,9 @@ def get_history_with_auth(
         if not isinstance(df, pd.DataFrame):
             raise ValueError("Invalid data format returned from broker")
 
-        # Ensure all responses include 'oi' field, set to 0 if not present
+        # Every row carries 'oi'; a source with none reports it unknown (null), never 0
         if "oi" not in df.columns:
-            df["oi"] = 0
+            df["oi"] = None
 
         # What the broker said about these rows (candles over unrecorded minutes), beside them.
         said = {key: df.attrs[key] for key in ("warnings", "partial_candles") if key in df.attrs}
@@ -251,7 +251,7 @@ def get_history_from_db(
 
         # Ensure 'oi' column exists
         if "oi" not in df.columns:
-            df["oi"] = 0
+            df["oi"] = None
 
         # Reorder columns to match API response format
         columns = ["timestamp", "open", "high", "low", "close", "volume", "oi"]

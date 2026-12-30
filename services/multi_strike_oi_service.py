@@ -6,15 +6,16 @@ the Strategy Builder, plus the underlying close. Each leg is returned as a
 separate series (no aggregation) so the chart can overlay them with
 independent line colors and legend toggles.
 
-The history service (see services/history_service.py) normalizes `oi` to 0
-when the broker doesn't supply it — downstream callers should treat an
-all-zero leg series as "not available" in the UI.
+A bar with no open interest figure has no point in its leg's series. Many brokers
+send 0 for one they do not have, so an all-zero leg series is also "not available"
+in the UI (`has_oi`).
 """
 
 import pandas as pd
 import pytz
 
 from services.history_service import get_history
+from services.oi_units import known_oi
 from services.quotes_service import get_quotes
 from services.strategy_builder_reference_service import (
     missing_reference_message,
@@ -169,10 +170,9 @@ def get_multi_strike_oi_data(
                     df_l = _convert_timestamp_to_ist(df_l)
                     if df_l is not None:
                         for ts, row in df_l.iterrows():
-                            try:
-                                oi_val = float(row.get("oi", 0) or 0)
-                            except (TypeError, ValueError):
-                                oi_val = 0.0
+                            oi_val = known_oi(row.get("oi"))
+                            if oi_val is None:
+                                continue  # no figure for this bar: no point, not a 0
                             series.append({"time": int(ts.timestamp()), "value": round(oi_val, 2)})
             oi_lookup[(symbol, leg_exchange)] = series
 

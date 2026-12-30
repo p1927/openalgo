@@ -501,8 +501,8 @@ function ProfilePane({
                       const tip = [
                         `${formatStrike(strikes[i])} ${c.heading.dte} (${c.heading.date})`,
                         `Net ${label}: ${formatExposure(v, true)} Cr`,
-                        `Call ${label}: ${formatExposure(metric === 'gex' ? (cell?.ce_gex ?? 0) : (cell?.ce_dex ?? 0), true)} Cr, OI ${formatIndian(cell?.ce_oi ?? 0, 0)}`,
-                        `Put ${label}: ${formatExposure(metric === 'gex' ? (cell?.pe_gex ?? 0) : (cell?.pe_dex ?? 0), true)} Cr, OI ${formatIndian(cell?.pe_oi ?? 0, 0)}`,
+                        `Call ${label}: ${formatExposure(metric === 'gex' ? (cell?.ce_gex ?? 0) : (cell?.ce_dex ?? 0), true)} Cr, OI ${formatIndian(cell?.ce_oi, 0) || 'unknown'}`,
+                        `Put ${label}: ${formatExposure(metric === 'gex' ? (cell?.pe_gex ?? 0) : (cell?.pe_dex ?? 0), true)} Cr, OI ${formatIndian(cell?.pe_oi, 0) || 'unknown'}`,
                         cell?.unpriced ? 'Some open interest could not be priced' : '',
                       ]
                         .filter(Boolean)

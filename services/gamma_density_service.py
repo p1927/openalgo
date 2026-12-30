@@ -249,8 +249,9 @@ def calculate_gamma_density(
                 continue
             ce = item.get("ce") or {}
             pe = item.get("pe") or {}
-            ce_oi = ce.get("oi", 0) or 0
-            pe_oi = pe.get("oi", 0) or 0
+            # A listed contract with no figure is unknown (None); a side not listed holds none.
+            ce_oi = ce.get("oi") if ce else 0
+            pe_oi = pe.get("oi") if pe else 0
             ce_ltp = priced_ltp(ce)
             pe_ltp = priced_ltp(pe)
 
@@ -303,13 +304,18 @@ def calculate_gamma_density(
             ce_g_intra = _safe_gamma(black76, "c", F, K, t_intraday, r, ce_sigma)
             pe_g_intra = _safe_gamma(black76, "p", F, K, t_intraday, r, pe_sigma)
 
-            density_expiry = (ce_g_exp * s["ce_oi"] + pe_g_exp * s["pe_oi"]) * per_contract
-            density_intraday = (ce_g_intra * s["ce_oi"] + pe_g_intra * s["pe_oi"]) * per_contract
+            # Unknown open interest on either side leaves the strike's density unknown.
+            density_expiry = density_intraday = None
+            if s["ce_oi"] is not None and s["pe_oi"] is not None:
+                density_expiry = (ce_g_exp * s["ce_oi"] + pe_g_exp * s["pe_oi"]) * per_contract
+                density_intraday = (
+                    ce_g_intra * s["ce_oi"] + pe_g_intra * s["pe_oi"]
+                ) * per_contract
 
-            if density_expiry > max_expiry:
+            if density_expiry is not None and density_expiry > max_expiry:
                 max_expiry = density_expiry
                 peak_expiry_strike = K
-            if density_intraday > max_intraday:
+            if density_intraday is not None and density_intraday > max_intraday:
                 max_intraday = density_intraday
                 peak_intraday_strike = K
 
@@ -367,6 +373,9 @@ def calculate_gamma_density(
                 "intraday_band": intraday_band,
                 "expiry_band": expiry_band,
                 "chain": density_chain,
+                "missing_oi_legs": sum(
+                    row[key] is None for row in density_chain for key in ("ce_oi", "pe_oi")
+                ),
                 **chain_warnings(chain_response),
             },
             200,

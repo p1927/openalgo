@@ -50,6 +50,7 @@ import { useMarketStatus } from '@/hooks/useMarketStatus'
 import { useOptionChainLive } from '@/hooks/useOptionChainLive'
 import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { MICRO, RULE_LINE as RULE } from '@/lib/classes'
+import { sideOi } from '@/lib/openInterestLots'
 import { putCallRatio } from '@/lib/putCallRatio'
 import { formatRatio } from '@/lib/trading/format'
 import { ChromeIcon } from '@/lib/trading/glyphs'
@@ -391,9 +392,9 @@ export function OptionChainPanel({ apiKey, onPick, activeSymbol }: Props) {
   )
 
   const pcr = useMemo(() => {
-    const ce = rows.reduce((sum, r) => sum + (r.ce?.oi ?? 0), 0)
-    const pe = rows.reduce((sum, r) => sum + (r.pe?.oi ?? 0), 0)
-    return putCallRatio(pe, ce)
+    const ce = sideOi(rows.map((r) => r.ce))
+    const pe = sideOi(rows.map((r) => r.pe))
+    return ce === null || pe === null ? null : putCallRatio(pe, ce)
   }, [rows])
 
   const chartLeg = (leg: OptionData | null) => {

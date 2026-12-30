@@ -326,14 +326,25 @@ def test_a_later_basket_queues_its_entry_legs_only(semi_auto):
 
 # --- no short is approvable without its hedge ------------------------------------------------
 
-GATE = {"id": "g", "type": "timeWindow", "data": {}}
+# Always true: a clock-based gate would take the other side outside market hours.
+GATE = {
+    "id": "g",
+    "type": "varCondition",
+    "data": {"leftValue": "1", "operator": "==", "rightValue": "1"},
+}
 
 
-def test_a_hedge_in_a_sibling_branch_behind_a_condition_holds_the_short(semi_auto):
+@pytest.mark.parametrize(
+    "side, queued",
+    [
+        ("no", []),  # the hedge never runs, so the short is not queued
+        ("yes", [(HEDGE, "BUY"), (SHORT, "SELL")]),  # it runs: queued first, then the short
+    ],
+)
+def test_a_hedge_in_a_sibling_branch_behind_a_condition_holds_the_short(semi_auto, side, queued):
     nodes = (_leg("a", SHORT, "SELL"), GATE, _leg("b", HEDGE, "BUY"))
-    # The window is open, so its "no" side never runs.
-    semi_auto.run(*nodes, edges=[("s", "a"), ("s", "g"), ("g", "b", "no")])
-    assert semi_auto.waiting() == 0
+    semi_auto.run(*nodes, edges=[("s", "a"), ("s", "g"), ("g", "b", side)])
+    assert [(o["symbol"], o["action"]) for o in _queued(semi_auto)] == queued
 
 
 def test_a_buy_on_the_other_side_of_the_condition_is_not_the_shorts_hedge(semi_auto):
