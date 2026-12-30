@@ -8,6 +8,13 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: a refused Analyze-mode order or cancel now says why, and a failed Action Center load no longer reads as empty
+
+- On Scalping and the chart dock, an order, modify, cancel or close refused before it reaches the sandbox (a bad
+  value, a lapsed login, a server fault) shows the reason instead of nothing.
+- Action Center shows the failure, with no counts and no Approve All, when the orders cannot be read, and Refresh no
+  longer reports success.
+
 ### Strategies: a run ended by a leg's stop or target says so
 
 - The run's stop reason is `leg_sl`, `leg_target`, `leg_trail` or `expiry` instead of `manual`.
