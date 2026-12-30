@@ -272,6 +272,14 @@ def _stop_python_strategy(strategy_id: str) -> tuple[bool, str]:
     return stop_strategy_process(strategy_id)
 
 
+def _failed(what: str, response) -> str:
+    """Fork (Trade D763): the failure with the server's reason, so "log in again" is seen."""
+    said = str((response or {}).get("message") or "")
+    # Some replies go out as Markdown, which these characters would break.
+    said = said.translate(str.maketrans("", "", "*_`["))[:300]
+    return f"Failed to fetch {what}" + (f": {said}" if said else "")
+
+
 class TelegramBotService:
     """Service class for managing Telegram bot operations with OpenAlgo SDK integration"""
 
@@ -2007,7 +2015,7 @@ Once paired, any other message goes to your bot.
         response = await loop.run_in_executor(None, client.orderbook)
 
         if not response or response.get("status") != "success":
-            await update.message.reply_text("Failed to fetch orderbook")
+            await update.message.reply_text(_failed("orderbook", response))
             return
 
         orders = response.get("data", {}).get("orders", [])
@@ -2137,7 +2145,7 @@ Once paired, any other message goes to your bot.
         response = await loop.run_in_executor(None, client.tradebook)
 
         if not response or response.get("status") != "success":
-            await update.message.reply_text("Failed to fetch tradebook")
+            await update.message.reply_text(_failed("tradebook", response))
             return
 
         trades = response.get("data", [])
@@ -2225,7 +2233,7 @@ Once paired, any other message goes to your bot.
         response = await loop.run_in_executor(None, client.positionbook)
 
         if not response or response.get("status") != "success":
-            await update.message.reply_text("Failed to fetch positions")
+            await update.message.reply_text(_failed("positions", response))
             return
 
         positions = response.get("data", [])
@@ -2321,7 +2329,7 @@ Once paired, any other message goes to your bot.
         response = await loop.run_in_executor(None, client.holdings)
 
         if not response or response.get("status") != "success":
-            await update.message.reply_text("Failed to fetch holdings")
+            await update.message.reply_text(_failed("holdings", response))
             return
 
         holdings = response.get("data", {}).get("holdings", [])
@@ -2422,7 +2430,7 @@ Once paired, any other message goes to your bot.
         response = await loop.run_in_executor(None, client.funds)
 
         if not response or response.get("status") != "success":
-            await update.message.reply_text("Failed to fetch funds")
+            await update.message.reply_text(_failed("funds", response))
             return
 
         funds = response.get("data", {})
@@ -2482,7 +2490,7 @@ Once paired, any other message goes to your bot.
         response = await loop.run_in_executor(None, client.funds)
 
         if not response or response.get("status") != "success":
-            await update.message.reply_text("Failed to fetch P&L")
+            await update.message.reply_text(_failed("P&L", response))
             return
 
         message = self._format_pnl_funds(response, cs=cs)
@@ -2729,7 +2737,7 @@ Once paired, any other message goes to your bot.
     def _format_orderbook(self, response: dict, cs: str = "₹") -> str:
         """Format orderbook response into message"""
         if not response or response.get("status") != "success":
-            return "Failed to fetch orderbook"
+            return _failed("orderbook", response)
 
         orders = response.get("data", {}).get("orders", [])
         if not orders:
@@ -2769,7 +2777,7 @@ Once paired, any other message goes to your bot.
     def _format_tradebook(self, response: dict, cs: str = "₹") -> str:
         """Format tradebook response into message"""
         if not response or response.get("status") != "success":
-            return "Failed to fetch tradebook"
+            return _failed("tradebook", response)
 
         trades = response.get("data", [])
         if not trades:
@@ -2799,7 +2807,7 @@ Once paired, any other message goes to your bot.
     def _format_positions(self, response: dict, cs: str = "₹") -> str:
         """Format positions response into message"""
         if not response or response.get("status") != "success":
-            return "Failed to fetch positions"
+            return _failed("positions", response)
 
         positions = response.get("data", [])
         active_positions = [pos for pos in positions if pos.get("quantity", 0) != 0]
@@ -2826,7 +2834,7 @@ Once paired, any other message goes to your bot.
     def _format_holdings(self, response: dict, cs: str = "₹") -> str:
         """Format holdings response into message"""
         if not response or response.get("status") != "success":
-            return "Failed to fetch holdings"
+            return _failed("holdings", response)
 
         holdings = response.get("data", {}).get("holdings", [])
         if not holdings:
@@ -2849,7 +2857,7 @@ Once paired, any other message goes to your bot.
     def _format_funds(self, response: dict, cs: str = "₹") -> str:
         """Format funds response into message"""
         if not response or response.get("status") != "success":
-            return "Failed to fetch funds"
+            return _failed("funds", response)
 
         funds = response.get("data", {})
         try:
@@ -2875,7 +2883,7 @@ Once paired, any other message goes to your bot.
         button previously summed positionbook day-P&L, which disagreed with /pnl).
         """
         if not response or response.get("status") != "success":
-            return "Failed to fetch P&L"
+            return _failed("P&L", response)
 
         funds = response.get("data", {})
 

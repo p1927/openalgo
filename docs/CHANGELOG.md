@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: an expired broker session no longer reads as a price of zero or a sent order
+
+- Quotes, depth and history answered with nothing but zeros after the broker refused the token now say "log in again".
+- A Noren (Flattrade, Shoonya, Zebu, TradeSmart) order on a dead session is refused instead of reported as sent.
+- The book pages, Telegram, the reduce-only refusal, Flow price alerts and the PnL tracker show the failure and why.
+
 ### Strategies: an unexplained holding no longer proves a cancel filled nothing
 
 - **A cancel with no filled quantity and no trade is read as zero only when the

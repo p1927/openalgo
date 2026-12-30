@@ -5,6 +5,7 @@ from typing import Any
 from database.auth_db import get_auth_token_broker
 from database.token_db import get_token
 from services.broker_busy import BrokerBusyError, broker_busy_result
+from utils.broker_session_refused import guard_market_read
 from utils.constants import VALID_EXCHANGES
 from utils.logging import get_logger
 
@@ -109,6 +110,7 @@ def import_broker_module(broker_name: str) -> Any | None:
         return None
 
 
+@guard_market_read("quote")
 def get_quotes_with_auth(
     auth_token: str, feed_token: str | None, broker: str, symbol: str, exchange: str
 ) -> tuple[bool, dict[str, Any], int]:
@@ -224,6 +226,7 @@ def get_quotes(
         )
 
 
+@guard_market_read("quotes")
 def get_multiquotes_with_auth(
     auth_token: str, feed_token: str | None, broker: str, symbols: list
 ) -> tuple[bool, dict[str, Any], int]:
