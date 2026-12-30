@@ -5,7 +5,6 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytz
-
 from dotenv import load_dotenv
 from sqlalchemy import (
     DECIMAL,
@@ -508,7 +507,9 @@ class SandboxReplayMark(Base):
     __tablename__ = "sandbox_replay_marks"
 
     key = Column(String(64), primary_key=True)  # orderid, or "gtt:<leg id>"
-    terms = Column(String(200), nullable=False)  # the terms it rested with; a change marks it afresh
+    terms = Column(
+        String(200), nullable=False
+    )  # the terms it rested with; a change marks it afresh
     since = Column(Float, nullable=False)  # replay epoch
 
 
@@ -806,7 +807,7 @@ def init_default_config():
         {
             "config_key": "futures_leverage",
             "config_value": "10",
-            "description": "Leverage multiplier for all futures (NFO/BFO/CDS/BCD/MCX/NCDEX) - Range: 1-50x",
+            "description": "Leverage multiplier for all futures (NFO/BFO/CDS/BCD/MCX/NCDEX); NFO/BFO never below the exchange floor - Range: 1-50x",
         },
         {
             "config_key": "option_buy_leverage",
@@ -816,7 +817,7 @@ def init_default_config():
         {
             "config_key": "option_sell_notional_leverage",
             "config_value": "16",
-            "description": "Short-option margin = strike x quantity / this, floored at the premium (paper approximation, not SPAN: 16 = 6.25% of strike notional, about 1.1 lakh for one NIFTY lot) - Range: 1-50x",
+            "description": "Short-option margin = strike x quantity / this, never below the premium or, on NFO/BFO, premium + the exchange floor (paper approximation, not SPAN) - Range: 1-50x",
         },
         {
             "config_key": "order_rate_limit",
