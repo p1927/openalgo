@@ -152,6 +152,18 @@ def on_ltp_update(data):
         print(f"Error processing update: {e}")
 
 
+def refuse_if_held():
+    """/python starts a running script again after a server restart: never buy on top."""
+    held = held_quantity(client, STRATEGY, SYMBOL, EXCHANGE, PRODUCT)
+    if held != 0:
+        message = (
+            f"No entry: {SYMBOL} already shows a position, or it could not be read. "
+            "No stop loss is being watched by this script: check the position yourself."
+        )
+        print(message)
+        raise SystemExit(message)
+
+
 def main():
     global client, entry_price, stop_loss, target, position_active
 
@@ -162,6 +174,8 @@ def main():
     print("CRUDEOIL BUY - SL/Target Monitor")
     print(f"Stop Loss: {STOP_LOSS_POINTS} pts | Target: {TARGET_POINTS} pts")
     print("=" * 50)
+
+    refuse_if_held()
 
     # Step 1: Place entry order
     print("\nPlacing BUY order...")

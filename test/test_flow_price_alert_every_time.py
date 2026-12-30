@@ -34,3 +34,26 @@ def test_first_tick_after_a_restart_is_not_a_crossing(condition, beyond, back):
 
 def test_a_one_shot_alert_still_fires_on_its_first_tick_beyond_the_level():
     assert runs("crossing_up", [107], trigger="once") == [0]
+
+
+CHANNEL = {"price_lower": 90.0, "price_upper": 110.0}
+
+
+@pytest.mark.parametrize(
+    "condition,prices,levels,met",
+    [
+        ("crossing", [99, 100, 100, 100, 101, 100], {}, [1, 5]),
+        ("entering_channel", [80, 95, 96, 120, 100], CHANNEL, [1, 4]),
+        ("exiting_channel", [100, 120, 121, 100, 80], CHANNEL, [1, 4]),
+        ("entering_channel", [95, 96], CHANNEL, []),
+        ("exiting_channel", [120, 121], CHANNEL, []),
+        ("inside_channel", [95, 96], CHANNEL, [0, 1]),
+        ("outside_channel", [120, 121], CHANNEL, [0, 1]),
+    ],
+)
+def test_every_time_alerts_fire_on_the_change(condition, prices, levels, met):
+    assert runs(condition, prices, **levels) == met
+
+
+def test_a_one_shot_entering_alert_fires_when_already_inside():
+    assert runs("entering_channel", [95], trigger="once", **CHANNEL) == [0]

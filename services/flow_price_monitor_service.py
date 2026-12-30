@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from services.flow_openalgo_client import FlowOpenAlgoClient, get_flow_client
+from services.risk.models import is_price
 from utils.env_config import env_int
 from utils.logging import get_logger
 
@@ -309,11 +310,11 @@ class FlowPriceMonitor:
                 return
             alert.failure = ""
 
-            data = result.get("data", {})
-            current_price = float(data.get("ltp", 0) if data else 0)
-
-            if current_price <= 0:
+            data = result.get("data") or {}
+            # Fork (Trade): NaN passed a "<= 0" test and then read as outside every channel.
+            if not is_price(data.get("ltp")):
                 return
+            current_price = float(data["ltp"])
 
             condition_met = self._evaluate_condition(alert, current_price)
 
@@ -346,6 +347,14 @@ class FlowPriceMonitor:
         except Exception as e:
             logger.exception(f"Error checking price for {alert.symbol}: {e}")
 
+    @staticmethod
+    def _edge(alert: PriceAlert, met: bool, was: bool) -> bool:
+        """Fork (Trade): an every-time crossing, entering or exiting alert fires on the change,
+        not on every poll while the price sits there. A first tick is no change."""
+        if alert.trigger != "every_time":
+            return met
+        return met and not was and alert.last_price is not None
+
     def _evaluate_condition(self, alert: PriceAlert, current_price: float) -> bool:
         """Evaluate if the price condition is met"""
         condition = self.normalize_condition(alert.condition)
@@ -361,7 +370,9 @@ class FlowPriceMonitor:
             return current_price < target
 
         elif condition == "crossing":
-            return abs(current_price - target) <= tolerance
+            met = abs(current_price - target) <= tolerance
+            was = last_price is not None and abs(last_price - target) <= last_price * 0.001
+            return self._edge(alert, met, was)
 
         elif condition == "crossing_up":
             if last_price is None:
@@ -380,12 +391,20 @@ class FlowPriceMonitor:
         elif condition in ["entering_channel", "inside_channel"]:
             lower = alert.price_lower or target
             upper = alert.price_upper or target
-            return lower <= current_price <= upper
+            met = lower <= current_price <= upper
+            if condition == "inside_channel":
+                return met
+            was = last_price is not None and lower <= last_price <= upper
+            return self._edge(alert, met, was)
 
         elif condition in ["exiting_channel", "outside_channel"]:
             lower = alert.price_lower or target
             upper = alert.price_upper or target
-            return current_price < lower or current_price > upper
+            met = current_price < lower or current_price > upper
+            if condition == "outside_channel":
+                return met
+            was = last_price is not None and not lower <= last_price <= upper
+            return self._edge(alert, met, was)
 
         elif condition == "moving_up":
             if last_price is None:

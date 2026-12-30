@@ -43,6 +43,7 @@ from services.flow_queued_legs import (
     queue_held_shorts,
     queue_later_entries,
 )
+from services.risk.models import is_price
 from utils import real_threading as _real_threading
 from utils.constants import (
     CRYPTO_EXCHANGES,
@@ -869,6 +870,25 @@ class NodeExecutor:
             except (ValueError, TypeError):
                 return default
         return float(value)
+
+    def guard_number(self, node_data: dict, key: str, default: float | None = None) -> float | None:
+        """Fork (Trade): a condition node's level or limit. ``default`` when left
+        blank; None when it is set and does not come to a finite number. ``get_float``
+        would answer the default for that, and a guard would pass on a figure of 0."""
+        value = node_data.get(key)
+        if value is None or value == "":
+            return default
+        try:
+            number = float(self.context.interpolate(value) if isinstance(value, str) else value)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
+
+    def unread(self, label: str, what: str) -> dict:
+        """Fork (Trade): a value that was not read takes neither branch."""
+        message = f"{what} could not be read, so nothing was decided"
+        self.log(f"{label} aborted: {message}", "error")
+        return {"status": "error", "condition": False, "message": message}
 
     def runtime_order_error(self, label: str, error: ValueError) -> dict:
         """Return one consistent fail-closed result for an unusable order value."""
@@ -3327,7 +3347,7 @@ class NodeExecutor:
         exchange = self.get_str(node_data, "exchange", "NSE")
         product = self.get_str(node_data, "product", default_product_for_exchange(exchange))
         condition = self.get_str(node_data, "condition", "exists")
-        threshold = self.get_float(node_data, "threshold", 0.0)
+        threshold = self.guard_number(node_data, "threshold", 0.0)
 
         if not symbol:
             # Fail closed. An empty symbol reads back a zero-quantity position,
@@ -3351,8 +3371,20 @@ class NodeExecutor:
             message = result.get("error") or result.get("message") or "the position lookup failed"
             self.log(f"Position check aborted: {message}", "error")
             return {"status": "error", "condition": False, "message": message}
-        quantity = int(result.get("quantity", 0) or 0)
-        pnl = float(result.get("pnl", 0) or 0)
+        figures = {}
+        for field in ("quantity", "pnl"):
+            try:
+                figures[field] = float(result.get(field))
+            except (TypeError, ValueError):
+                figures[field] = math.nan
+        if not math.isfinite(figures["quantity"]):
+            return self.unread("Position check", f"the {symbol} position quantity")
+        if condition.startswith("pnl_") and not math.isfinite(figures["pnl"]):
+            return self.unread("Position check", f"the {symbol} position P&L")
+        if threshold is None and condition not in ("exists", "not_exists"):
+            return self.unread("Position check", f"the threshold {node_data.get('threshold')!r}")
+        quantity = int(figures["quantity"])
+        pnl = figures["pnl"] if math.isfinite(figures["pnl"]) else 0.0
 
         if condition == "exists":
             condition_met = quantity != 0
@@ -3402,7 +3434,7 @@ class NodeExecutor:
         # treat those as a minimum of zero, so the guard would pass on any
         # balance - the exact bypass this field was added to prevent.
         if "minAvailable" in node_data:
-            min_available = self.get_float(node_data, "minAvailable", 0.0)
+            min_available = self.guard_number(node_data, "minAvailable", 0.0)
         elif "threshold" in node_data:
             # This node only expresses "at least". A legacy less-than means the
             # opposite, so treating its threshold as a minimum would invert the
@@ -3416,7 +3448,7 @@ class NodeExecutor:
                 )
                 self.log(message, "error")
                 return {"status": "error", "message": message}
-            min_available = self.get_float(node_data, "threshold", 0.0)
+            min_available = self.guard_number(node_data, "threshold", 0.0)
             self.log(
                 f"Fund Check is using its legacy threshold of {min_available}. "
                 "Re-save the node to store it as Minimum Available.",
@@ -3433,6 +3465,9 @@ class NodeExecutor:
             self.log(message, "error")
             return {"status": "error", "condition": False, "message": message}
 
+        if min_available is None:
+            return self.unread("Fund check", "the minimum set on the node")
+
         self.log("Checking funds")
         result = self.client.funds()
         # A failed read is not an answer. The client returns its failure under
@@ -3444,8 +3479,14 @@ class NodeExecutor:
             message = result.get("error") or result.get("message") or "the funds lookup failed"
             self.log(f"Fund check aborted: {message}", "error")
             return {"status": "error", "condition": False, "message": message}
-        data = result.get("data", {}) or {}
-        available = float(data.get("availablecash", 0) or 0)
+        data = result.get("data") or {}
+        try:
+            available = float(data.get("availablecash"))
+        except (TypeError, ValueError):
+            available = math.nan
+        # Several brokers answer a failed funds read as success with no figures.
+        if not math.isfinite(available):
+            return self.unread("Fund check", "the available cash")
         condition_met = available >= min_available
         self.log(f"Fund check: available={available} >= {min_available} = {condition_met}")
         return {"status": "success", "condition": condition_met, "available": available}
@@ -3484,11 +3525,11 @@ class NodeExecutor:
             return {"status": "error", "condition": False, "message": message}
 
         # Accept both `value` (current UI) and `threshold` (legacy) for back-compat.
-        value = node_data.get("value", node_data.get("threshold", 0))
+        value = node_data.get("value", node_data.get("threshold"))
         try:
-            threshold = float(
-                self.context.interpolate(str(value)) if value not in (None, "") else 0.0
-            )
+            threshold = float(self.context.interpolate(str(value)))
+            if not math.isfinite(threshold):
+                raise ValueError
         except (TypeError, ValueError):
             message = f"value did not resolve to a number: {value!r}"
             self.log(f"Price check aborted: {message}", "error")
@@ -3507,19 +3548,22 @@ class NodeExecutor:
             return {"status": "error", "condition": False, "message": message}
         data = result.get("data", {}) or {}
 
+        needed = ("ltp", "prev_close") if field == "change_percent" else (field,)
+        for name in needed:
+            if not is_price(data.get(name)):
+                return self.unread("Price check", f"the {name} of {symbol}")
         if field == "change_percent":
-            ltp = float(data.get("ltp", 0) or 0)
-            prev_close = float(data.get("prev_close", 0) or 0)
-            field_value = ((ltp - prev_close) / prev_close * 100.0) if prev_close else 0.0
+            prev_close = float(data["prev_close"])
+            field_value = (float(data["ltp"]) - prev_close) / prev_close * 100.0
         else:
-            field_value = float(data.get(field, 0) or 0)
+            field_value = float(data[field])
 
         condition_met = self._compare(field_value, operator, threshold)
         self.log(f"Price check: {field}={field_value} {operator} {threshold} = {condition_met}")
         return {
             "status": "success",
             "condition": condition_met,
-            "ltp": float(data.get("ltp", 0) or 0),
+            "ltp": float(data["ltp"]) if is_price(data.get("ltp")) else 0.0,
             "field": field,
             "field_value": field_value,
         }
@@ -3756,8 +3800,19 @@ class NodeExecutor:
         if result.get("status") != "success":
             return {"status": "error", "condition": False}
 
-        data = result.get("data", {})
-        ltp = float(data.get("ltp", 0) if data else 0)
+        data = result.get("data") or {}
+        if not is_price(data.get("ltp")):
+            return self.unread("Price alert", f"the price of {symbol}")
+        ltp = float(data["ltp"])
+        if condition_type.endswith("_channel"):
+            levels = ("priceLower", "priceUpper")
+        elif condition_type.startswith("moving_"):
+            levels = ()
+        else:
+            levels = ("price",)
+        for key in levels:
+            if not is_price(self.guard_number(node_data, key)):
+                return self.unread("Price alert", f"the level {key} set on the node")
 
         if condition_type in ("greater_than", "crossing_up"):
             # A crossing needs the previous tick, which a single graph walk does
@@ -3938,15 +3993,16 @@ class NodeExecutor:
         # Try WebSocket first
         ws_data = self._get_websocket_data(symbol, exchange, "LTP", timeout=5.0)
 
+        ltp = None
         if ws_data:
             # LTP may be nested under 'data' or at top level
             nested_data = ws_data.get("data", {}) if isinstance(ws_data.get("data"), dict) else {}
             ltp = (
-                nested_data.get("ltp")
-                if nested_data.get("ltp") is not None
-                else ws_data.get("ltp", 0)
+                nested_data.get("ltp") if nested_data.get("ltp") is not None else ws_data.get("ltp")
             )
 
+        # Fork (Trade): a price of 0 is none; a later condition would compare it.
+        if is_price(ltp):
             streaming_result = {
                 "status": "success",
                 "type": "ltp",
@@ -3969,8 +4025,12 @@ class NodeExecutor:
             result = self.client.get_quotes(symbol=symbol, exchange=exchange)
 
             if result.get("status") == "success":
-                data = result.get("data", {})
-                ltp = data.get("ltp", 0) if data else 0
+                data = result.get("data") or {}
+                ltp = data.get("ltp")
+                if not is_price(ltp):
+                    message = f"No price was read for {symbol}"
+                    self.log(message, "error")
+                    return {"status": "error", "message": message}
 
                 streaming_result = {
                     "status": "success",
