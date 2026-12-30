@@ -15,6 +15,7 @@ https://symphonyfintech.com/xts-market-data-front-end-api-v2/
 """
 
 import csv
+import importlib
 import logging
 
 import pytest
@@ -115,7 +116,11 @@ def test_open_position_reads_zero_from_an_error_answer(open_position):
 # -------------------------------------------------------------- trade book
 
 
-def test_trade_book_row_is_one_fill():
+@pytest.mark.parametrize(
+    "broker", ["compositedge", "fivepaisaxts", "ibulls", "iifl", "jainamxts", "rmoney", "wisdom"]
+)
+def test_trade_book_row_is_one_fill(broker):
+    mapping = importlib.import_module(f"broker.{broker}.mapping.order_data")
     fill = {
         "TradingSymbol": "SBIN",
         "ExchangeSegment": "NSECM",
@@ -130,12 +135,14 @@ def test_trade_book_row_is_one_fill():
         "OrderGeneratedDateTime": "17-11-2026 10:00:00",
     }
 
-    [row] = fp_mapping.transform_tradebook_data([fill])
+    [row] = mapping.transform_tradebook_data([fill])
 
     assert row["quantity"] == 40
     assert row["average_price"] == 800.5
     assert row["trade_value"] == pytest.approx(40 * 800.5)
-    assert row["timestamp"] == "17-11-2026 10:00:05"
+    # Only 5paisa dates a fill; the other six still date the row by its order (order_time).
+    if broker == "fivepaisaxts":
+        assert row["timestamp"] == "17-11-2026 10:00:05"
 
 
 def test_trade_book_row_without_fill_fields_keeps_order_fields():
