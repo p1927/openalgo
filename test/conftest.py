@@ -653,3 +653,16 @@ def switch(monkeypatch):
     )
     monkeypatch.setattr(session, "forces_sandbox_routing", lambda: False)
     return state
+
+
+def pytest_configure(config):
+    """Keep one directory's files together on the command line, in the order each was first named.
+
+    pytest 9 gives a directory's ``conftest.py`` fixtures only to the files named before another
+    directory's: ``sandbox/a.py test_b.py sandbox/c.py`` ran ``c`` without them.
+    """
+    first: dict[str, int] = {}
+    folder = {arg: os.path.dirname(os.path.abspath(arg.split("::")[0])) for arg in config.args}
+    for arg in config.args:
+        first.setdefault(folder[arg], len(first))
+    config.args.sort(key=lambda arg: first[folder[arg]])
