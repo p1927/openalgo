@@ -452,6 +452,11 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                     f"submitted={len(order_ids)}, status={broker_status}"
                 )
 
+            elif response_data.get("orderids"):  # freeze slices: every id, not the first alone
+                order_ids = [str(order_id) for order_id in response_data["orderids"]]
+                update_broker_status(pending_order_id, _summarize_order_ids(order_ids), "open")
+                response_data["broker_order_ids"] = order_ids
+
             elif "orderid" in response_data:
                 broker_order_id = response_data["orderid"]
 
