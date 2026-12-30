@@ -499,6 +499,16 @@ class SandboxReplayMark(Base):
     since = Column(Float, nullable=False)  # replay epoch
 
 
+class SandboxReplaySeen(Base):
+    """Fork (Trade): the last replay instant (IST) each explicit pass was seen at, to the minute. An ended
+    pass's close is booked there (sandbox/replay_pass.py), also after a restart."""
+
+    __tablename__ = "sandbox_replay_seen"
+
+    run_id = Column(String(120), primary_key=True)
+    seen = Column(DateTime, nullable=False)
+
+
 def init_db():
     """Initialize sandbox database and tables"""
     from database.db_init_helper import init_db_with_logging
