@@ -27,7 +27,6 @@ both; ``sum`` blocks both for users who prefer the conservative reading.
 
 import uuid
 from datetime import date, datetime, timedelta
-from zoneinfo import ZoneInfo
 from decimal import Decimal
 
 from sqlalchemy import select, update
@@ -1292,7 +1291,7 @@ _told_refused: dict[str, date] = {}
 
 def _tell_refused(gtt: SandboxGTT, leg: SandboxGTTLeg, reason: str) -> None:
     """A trigger fired and no order went in: tell the "Needs you" channels, once per GTT a day."""
-    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    today = datetime.now(IST).date()
     if _told_refused.get(gtt.gtt_id) == today:
         return
     _told_refused[gtt.gtt_id] = today
