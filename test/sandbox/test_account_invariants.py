@@ -181,3 +181,47 @@ def test_a_missed_snapshot_takes_that_days_figures_not_all_time(om):
     row = SandboxDailyPnL.query.filter_by(user_id=USER, date=yesterday).one()
     assert row.realized_pnl == 100
 
+
+
+def _snapshot(monkeypatch):
+    from sandbox import catch_up_processor as catch_up
+    from sandbox.squareoff_thread import capture_daily_pnl_snapshot
+
+    monkeypatch.setattr(catch_up, "is_pnl_snapshot_day", lambda day: True)
+    capture_daily_pnl_snapshot()
+    db_session.expire_all()
+    return SandboxDailyPnL.query.filter_by(user_id=USER, date=datetime.now().date()).one()
+
+
+def test_a_days_snapshot_books_the_holding_sale_and_values_the_holdings(om, monkeypatch):
+    _trade(om, "BUY", 100, 200)
+    _next_day()
+    _trade(om, "SELL", 40, 250)
+    row = _snapshot(monkeypatch)
+    assert row.realized_pnl == 40 * 50
+    assert row.portfolio_value == CAPITAL + 40 * 50  # cash, plus the holding's cost and the gain
+    _next_day()
+    assert _snapshot(monkeypatch).portfolio_value == CAPITAL + 40 * 50
+    assert _funds().realized_pnl == 40 * 50
+
+
+@pytest.mark.parametrize("set_before", [True, False])
+def test_a_scheduled_reset_missed_on_its_day_runs_later_unless_just_scheduled(om, set_before):
+    from database.sandbox_db import SandboxConfig, set_config
+
+    due = datetime.now(IST) - timedelta(days=2)
+    set_config("reset_day", due.strftime("%A"))
+    set_config("reset_time", "00:00")
+    changed = datetime.utcnow() - timedelta(days=9 if set_before else 0)
+    SandboxConfig.query.filter(SandboxConfig.config_key.in_(["reset_day", "reset_time"])).update(
+        {"updated_at": changed}, synchronize_session=False
+    )
+    funds = _funds()
+    funds.available_balance = Decimal("5")
+    funds.last_reset_date = datetime.now() - timedelta(days=8)
+    db_session.commit()
+    try:
+        cash = FundManager(USER).get_funds()["availablecash"]
+    finally:
+        set_config("reset_day", "Never")
+    assert cash == (float(CAPITAL) if set_before else 5.0)

@@ -510,12 +510,12 @@ def catch_up_daily_pnl_snapshot():
 
         from sqlalchemy import func
 
+        from sandbox.book_day import mark_account
+
         from database.sandbox_db import (
             SandboxDailyPnL,
             SandboxDayFigures,
             SandboxFunds,
-            SandboxHoldings,
-            SandboxPositions,
             SandboxTrades,
             db_session,
         )
@@ -590,7 +590,7 @@ def catch_up_daily_pnl_snapshot():
                     charges=yesterday_charges,
                     available_balance=funds.available_balance,
                     used_margin=funds.used_margin,
-                    portfolio_value=funds.available_balance + funds.used_margin,
+                    portfolio_value=mark_account(funds)[3],
                 )
                 db_session.add(snapshot)
                 logger.info(

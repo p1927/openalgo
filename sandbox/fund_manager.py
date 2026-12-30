@@ -31,6 +31,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sqlalchemy import Float, inspect, select, type_coerce, update
 
 from database.sandbox_db import (
+    SandboxConfig,
     SandboxDayFigures,
     SandboxFunds,
     SandboxHoldings,
@@ -48,6 +49,7 @@ from sandbox.book_day import (
     replay_day,
     today_figures,
 )
+from sandbox.session_boundary import as_db_utc
 from utils.logging import get_logger
 from sandbox.margin_rule import (
     MarginRuleError,
@@ -353,33 +355,37 @@ class FundManager:
             return None
 
     def _check_and_reset_funds(self, funds):
-        """Check if funds need to be reset (every Sunday at midnight IST)"""
+        """Run the last scheduled reset (reset_day at reset_time, IST) if it was missed.
+
+        Also after its day, when the app was down then. Not for a time that passed before the
+        schedule was saved: setting a reset day never wipes the account at once (Trade).
+        """
         try:
-            # Check if auto-reset is disabled
             reset_day = get_config("reset_day", "Never")
             if reset_day.lower() == "never":
                 return  # Skip reset check entirely
 
             ist = pytz.timezone("Asia/Kolkata")
             now = datetime.now(ist)
-            last_reset = funds.last_reset_date
+            days = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+            hour, minute = map(int, get_config("reset_time", "00:00").split(":"))
+            back = timedelta(days=(now.weekday() - days.index(reset_day.lower())) % 7)
+            due = now.replace(hour=hour, minute=minute, second=0, microsecond=0) - back
+            if due > now:
+                due -= timedelta(days=7)
 
+            last_reset = funds.last_reset_date
             # Make last_reset timezone aware if it isn't
             if last_reset.tzinfo is None:
                 last_reset = ist.localize(last_reset)
-
-            # Check if it's the configured reset day and we haven't reset today
-            reset_time_str = get_config("reset_time", "00:00")
-
-            if now.strftime("%A") == reset_day:
-                reset_hour, reset_minute = map(int, reset_time_str.split(":"))
-                reset_time_today = now.replace(
-                    hour=reset_hour, minute=reset_minute, second=0, microsecond=0
-                )
-
-                # If current time is past reset time and last reset was before today's reset time
-                if now >= reset_time_today and last_reset < reset_time_today:
-                    self._reset_funds(funds)
+            if last_reset >= due:
+                return
+            saved = db_session.query(SandboxConfig.updated_at).filter(
+                SandboxConfig.config_key.in_(["reset_day", "reset_time"])
+            )
+            if any(at > as_db_utc(due) for (at,) in saved):
+                return
+            self._reset_funds(funds)
 
         except Exception as e:
             logger.exception(f"Error checking fund reset for user {self.user_id}: {e}")

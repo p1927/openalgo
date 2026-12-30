@@ -21,6 +21,8 @@ from database.sandbox_db import (
     SandboxDayFigures,
     SandboxFunds,
     SandboxFundsDay,
+    SandboxHoldings,
+    SandboxPositions,
     SandboxTrades,
     db_session,
 )
@@ -62,6 +64,42 @@ def stamped_on(broker_stamp, wall_stamp, day: date):
     return func.date(func.coalesce(broker_stamp, wall_stamp)) == day.isoformat()
 
 
+def mark_account(funds) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """(positions unrealized, holdings unrealized, P&L of holding sales not yet settled, portfolio
+    value) for a funds row. Value = cash + margin + holdings at cost + all three P&L figures.
+
+    A holding sold today is a negative CNC row until T+1: its P&L is already fixed, so it is taken
+    out of both unrealized figures. The third figure counts only sales of this live session.
+    """
+    mine = {"user_id": funds.user_id}
+    positions = SandboxPositions.query.filter_by(**mine).filter(SandboxPositions.quantity != 0).all()
+    holdings = {
+        (h.symbol, h.exchange): h
+        for h in SandboxHoldings.query.filter_by(**mine).filter(SandboxHoldings.quantity != 0)
+    }
+    unrealized = sum((Decimal(str(p.pnl or 0)) for p in positions), ZERO)
+    held = sum((Decimal(str(h.pnl or 0)) for h in holdings.values()), ZERO)
+    cost = sum((h.quantity * h.average_price for h in holdings.values()), ZERO)
+    sold_today = sold_earlier = ZERO
+    for p in positions:
+        h = holdings.get((p.symbol, p.exchange))
+        if p.product != "CNC" or p.quantity >= 0 or h is None:
+            continue
+        sold = min(-p.quantity, h.quantity)
+        profit = ((p.average_price - h.average_price) * sold).quantize(ZERO)
+        unrealized -= Decimal(str(p.pnl or 0))
+        held -= (Decimal(str(h.pnl or 0)) * sold / h.quantity).quantize(ZERO)
+        last = _last_trade(p)
+        if last is None or session_day(last.trade_timestamp) == live_session_day():
+            sold_today += profit
+        else:
+            sold_earlier += profit
+    value = (
+        funds.available_balance + funds.used_margin + cost + unrealized + held + sold_today + sold_earlier
+    ).quantize(ZERO)
+    return unrealized, held, sold_today, value
+
+
 def daily_pnl_records(user_id: str, limit: int | None = None) -> list[SandboxDailyPnL]:
     """The dated P&L history, newest first: the live snapshots, or under a replay the replayed days
     up to the one on the clock. Those are unsaved rows built from the day figures: realized and
@@ -73,7 +111,7 @@ def daily_pnl_records(user_id: str, limit: int | None = None) -> list[SandboxDai
         )
         return query.limit(limit).all()
     funds = SandboxFunds.query.filter_by(user_id=user_id).first()
-    held = (funds.available_balance + funds.used_margin) if funds else ZERO
+    held = mark_account(funds)[3] if funds else ZERO
     query = SandboxDayFigures.query.filter(
         SandboxDayFigures.user_id == user_id, SandboxDayFigures.day <= day
     ).order_by(SandboxDayFigures.day.desc())
