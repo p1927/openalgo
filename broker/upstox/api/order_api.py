@@ -251,6 +251,7 @@ def get_open_position(tradingsymbol, exchange, product, auth):
     logger.debug(f"Getting open position for {tradingsymbol} on {exchange} with product {product}")
     try:
         br_symbol = get_br_symbol(tradingsymbol, exchange)
+        token = get_token(tradingsymbol, exchange)
         positions_data = _get_cached_positions(auth)
         net_qty = "0"
 
@@ -261,7 +262,12 @@ def get_open_position(tradingsymbol, exchange, product, auth):
         ):
             for position in positions_data["data"]:
                 if (
-                    position.get("tradingsymbol") == br_symbol
+                    # instrument_token is what the position book resolves a row
+                    # by; Upstox may spell the name differently from the master.
+                    (
+                        position.get("tradingsymbol") == br_symbol
+                        or (token and position.get("instrument_token") == token)
+                    )
                     and position.get("exchange") == exchange
                     and position.get("product") == product
                 ):
@@ -276,9 +282,9 @@ def get_open_position(tradingsymbol, exchange, product, auth):
         # A refused or failed read says nothing about the position. Reading it
         # as flat would send an order sized against a position that may be open.
         raise
-    except Exception:
+    except Exception as exc:
         logger.exception(f"Error getting open position for {tradingsymbol}")
-        return "0"
+        raise PositionReadError("upstox", f"{type(exc).__name__}: {exc}") from exc
 
 
 class _ErrorResponse:

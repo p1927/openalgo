@@ -8,6 +8,27 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Live Close All and stops: no double exits, no stripped hedge
+
+- **A second Close All no longer sends the same exits again** while positions
+  have not caught up: an exit sent, or possibly sent, in the last 30 seconds is
+  held back and named. A refused, rejected or cancelled one is sent again.
+- **Live Close All does not sell a long option until the buy-back of the short
+  it may cover is shown filled.** It says which, and to press again.
+- **A Scalping stop or target and the agent's close of one position no longer
+  sell a long that covers a held short.** The stop stays on and says so once a
+  day. If positions cannot be read, the Scalping stop still sells.
+- Not covered: brokers that close positions themselves or without the shared
+  exit path (Fyers, Alpaca, CoinDCX, Delta Exchange). A restart forgets what
+  Close All sent.
+
+### Sandbox strategies: a replay's end closes their legs too
+
+- **A Sandbox strategy run no longer keeps a leg its replay already closed.** Its
+  stop or square-off sent an exit for a position that was gone, opening a new one
+  the other way. The leg now ends at the price the replay closed it, shown as an
+  `exit_replay_end` order. Live runs are unchanged.
+
 ### Close All: one at a time, and no long sold over any short
 
 - **Scalping's Close All and Close All no longer run beside each other** in

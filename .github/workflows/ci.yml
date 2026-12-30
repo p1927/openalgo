@@ -254,6 +254,9 @@ jobs:
             test/test_migrate_agent_mcp_connectors.py \
             test/test_attribution_names.py \
             test/test_outbound_chat_redaction.py \
+            test/test_broker_close_matching_a_to_j.py \
+            test/test_close_one_matches_exactly.py \
+            test/test_replay_books_follow_day.py \
             test/test_redaction_review.py \
             test/test_analyze_switch_warning.py \
             test/test_flow_close_unresolved_symbol.py \
@@ -386,6 +389,7 @@ jobs:
             test/test_scalping_stop_changes.py \
             test/test_scalping_stop_alerts.py \
             test/test_scalping_stop_close.py \
+            test/test_scalping_stop_keeps_hedge.py \
             test/test_scalping_stop_press.py \
             test/test_scalping_stop_runs.py \
             -v --timeout=60
@@ -431,6 +435,7 @@ jobs:
             test/test_paper_and_scalping_buy_backs_first.py \
             test/test_close_one_and_close_all_once.py \
             test/test_close_all_guard_gaps.py \
+            test/test_close_all_repeat_and_hedge.py \
             test/test_close_event_carries_warning.py \
             test/test_fractional_order_size.py \
             test/test_hedge_refused_replies.py \
@@ -468,6 +473,7 @@ jobs:
             test/sandbox/test_order_races.py \
             test/sandbox/test_order_timestamp_session_boundary.py \
             test/sandbox/test_replay_range.py \
+            test/sandbox/test_replay_strategy_run_end.py \
             test/sandbox/test_session_expiry_timezone.py \
             test/sandbox/test_squareoff_replay_clock.py \
             test/sandbox/test_triggered_sl_limit.py \

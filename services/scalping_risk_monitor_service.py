@@ -409,6 +409,8 @@ class _ExitRun:
     took_off_at: float = 0.0
     said: str = ""
     told_open: int = 0
+    #: The position rows the exit last read.
+    book: list = field(default_factory=list)
 
     @property
     def exit_key(self) -> tuple[str, str]:
@@ -585,6 +587,8 @@ class ScalpingRiskMonitor:
         self._entries: dict[tuple[str, str], tuple[_Entry, ...]] = {}
         self._waits_until: dict[tuple[str, str], float] = {}
         self._named_unclear: dict[tuple[str, str], tuple[float, int]] = {}
+        #: The IST day each stop was last told it keeps a long that covers a short.
+        self._told_hedge: dict[tuple[str, str], date] = {}
         self._to_delete: set[tuple[str, str]] = set()
         self._modes_with_exits_loaded: set[str] = set()
         self._exits_loaded_at = 0.0
@@ -1287,6 +1291,8 @@ class ScalpingRiskMonitor:
         quantity = before.sendable(abs(net_qty))
         if quantity == 0:
             return None
+        if net_qty > 0 and self._keeps_hedge(run):
+            return None
         run.told_to_wait = before.told_to_wait
 
         def starting(sizes: Sequence[int], answered: Sequence[OrderOutcome]) -> bool:
@@ -1333,6 +1339,35 @@ class ScalpingRiskMonitor:
         self._emit_update(run.key, None, symbol=symbol, exchange=exchange, product=product)
         is_unclear = len(after.unknown) > len(before.unknown)
         return partial(self._look_again, run) if is_unclear or run.is_called_off else None
+
+    def _keeps_hedge(self, run: _ExitRun) -> bool:
+        """Whether this stop may not sell its long now, as it covers a held short (D712, D751).
+
+        Said once a day. The stop stays on and is tried again, so it sells once the short is
+        bought back. It goes by the positions the exit has just read, so it costs no read, and a
+        book that cannot be read holds nothing back.
+        """
+        from services.reduce_only_service import covers_a_short
+
+        held = covers_a_short(run.book, *run.leg)
+        today = datetime.now(IST).date()
+        with self._lock:
+            if not held:
+                self._told_hedge.pop(run.exit_key, None)
+                return False
+            is_told = self._told_hedge.get(run.exit_key) == today
+            self._told_hedge[run.exit_key] = today
+        if not is_told:
+            logger.error("Scalping stop of %s held back: it covers a short", run.leg.symbol)
+            self._notify(
+                run,
+                "error",
+                f"The stop on {run.leg.symbol} is reached but sold nothing: it covers a short "
+                f"{run.leg.symbol[-2:]} you still hold. Buy the short back first, and the stop "
+                "then sells while the price is beyond it. To sell it anyway, press Close.",
+                urgent=True,
+            )
+        return True
 
     def _so_far(self, run: _ExitRun, action: str, open_quantity: int) -> StopExit | None:
         """What was sent before ``run`` for a position a read has shown with ``open_quantity``.
@@ -2812,7 +2847,7 @@ class ScalpingRiskMonitor:
     # ------------------------------------------------------------------ helpers
     def _live_net_qty(self, run: _ExitRun, auth: Auth) -> int | None:
         """The leg's signed open quantity, or None when it could not be read. None is not flat."""
-        return read_open_quantity(run.leg, auth)
+        return read_open_quantity(run.leg, auth, run.book)
 
     def _mode(self) -> str | None:
         """Current trading mode ('analyze'/'live') for segregating SLs.

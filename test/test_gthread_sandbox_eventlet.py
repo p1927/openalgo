@@ -44,16 +44,14 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "test"))
 os.chdir(ROOT)
 
-import dotenv
-dotenv.load_dotenv = lambda *a, **k: False
-dotenv.main.load_dotenv = dotenv.load_dotenv
+# The suite's own isolation: no .env (the operator's broker decides the order
+# routing), no network. The databases are then moved to this test's own folder.
+import conftest  # noqa: F401
 os.environ["DATABASE_URL"] = "sqlite:///" + {db_dir!r} + "/openalgo.db"
 os.environ["SANDBOX_DATABASE_URL"] = "sqlite:///" + {db_dir!r} + "/sandbox.db"
 os.environ["LOGS_DATABASE_URL"] = "sqlite:///" + {db_dir!r} + "/logs.db"
 os.environ["LATENCY_DATABASE_URL"] = "sqlite:///" + {db_dir!r} + "/latency.db"
 os.environ["LOG_DIR"] = {db_dir!r}
-os.environ.setdefault("API_KEY_PEPPER", "0" * 64)
-os.environ.setdefault("APP_KEY", "test-only-app-key")
 
 import eventlet.patcher
 _orig_threading = eventlet.patcher.original("threading")

@@ -31,13 +31,16 @@ import time
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 from database.settings_db import analyze_mode_pinned, get_analyze_mode
+from utils.broker_backpressure import BrokerBusyError, BusyResponse
 from utils.constants import CRYPTO_EXCHANGES
 from utils.freeze_slices import exit_slices, partly_sent, send_exit_slices
+from utils.httpx_client import watch_for_answers
 from utils.logging import get_logger
-from utils.order_outcome import send_order
+from utils.order_outcome import Outcome, all_filled, judge, send_order
 from utils.sandbox_routing import has_own_paper_venue
 from utils.square_off import option_group
 
@@ -124,10 +127,14 @@ def _positions(api_key: str, auth_token: str, broker: str, analyze: bool) -> lis
         from services.sandbox_service import sandbox_get_positions
 
         ok, response, _ = sandbox_get_positions(api_key, {"apikey": api_key})
-    else:
+    elif auth_token:
         from services.positionbook_service import get_positionbook_with_auth
 
         ok, response, _ = get_positionbook_with_auth(auth_token, broker, None)
+    else:  # a caller that goes by the API key alone (a Scalping stop, the agent)
+        from services.positionbook_service import get_positionbook
+
+        ok, response, _ = get_positionbook(api_key=api_key)
     rows = response.get("data") if ok and isinstance(response, dict) else None
     if not isinstance(rows, list):
         raise _Unreadable("the position book could not be read")
@@ -139,10 +146,14 @@ def _orders(api_key: str, auth_token: str, broker: str, analyze: bool) -> list[d
         from services.sandbox_service import sandbox_get_orderbook
 
         ok, response, _ = sandbox_get_orderbook(api_key, {"apikey": api_key})
-    else:
+    elif auth_token:
         from services.orderbook_service import get_orderbook_with_auth
 
         ok, response, _ = get_orderbook_with_auth(auth_token, broker, None)
+    else:  # Scalping's Close All goes by the API key alone
+        from services.orderbook_service import get_orderbook
+
+        ok, response, _ = get_orderbook(api_key=api_key)
     data = response.get("data") if ok and isinstance(response, dict) else None
     rows = data.get("orders") if isinstance(data, dict) else None
     if not isinstance(rows, list):
@@ -514,8 +525,23 @@ def add_leftover_stops(
         response["warning"] = warning.strip()
 
 
+def covers_a_short(rows: list[dict[str, Any]], symbol: str, exchange: str, product: str) -> bool:
+    """Whether selling the long ``symbol`` under ``product``, going by ``rows``, would leave more short
+    options without a long (counted as D703 does). False when ``rows`` cannot be read."""
+    symbol, exchange, product = _text(symbol), _text(exchange), _text(product or "MIS")
+    if option_group(symbol, exchange) is None:
+        return False
+    try:
+        held = _held(rows, symbol, exchange, product)
+        return held > 0 and bool(_uncovers(rows, {(symbol, exchange, product, "SELL"): held}))
+    except _Unreadable:
+        logger.exception("Could not read the positions to check a hedge sale")
+        return False
+
+
 def hedge_uncovered_by(
-    symbol: str, exchange: str, product: str, api_key: str | None, auth_token: str, broker: str, analyze: bool
+    symbol: str, exchange: str, product: str, api_key: str | None, auth_token: str | None, broker: str | None,
+    analyze: bool,
 ) -> str | None:
     """Why closing this one position would sell a long that covers a held short, or None (Trade D743, counted
     over the account's position book as D703 counts it). An unreadable book holds. Never holds a buy-back."""
@@ -862,6 +888,182 @@ def send_freeze_safe(
             return answer
     logger.info(f"{order_data.get('symbol')}: above the freeze quantity, not sliced: {reason}")
     return send_order(broker_module, order_data, auth_token)
+
+
+def _may_have_gone(answers: list, res: Any, status: Any) -> bool:
+    """Whether an order that came back without an order id may still be at the broker."""
+    if isinstance(res, BusyResponse):
+        return False
+    if any(a.is_write and a.was_sent for a in answers):
+        return judge(answers)[0] is not Outcome.REFUSED
+    return not (isinstance(status, int) and 400 <= status < 500 and status != 408)
+
+
+class CloseAllGuard:
+    """What one live Close All may send (Trade D751), asked for each square-off order of the plugin.
+
+    An exit an earlier Close All sent, or may have sent, is not sent again until the books show what
+    became of it, for at most :data:`RECENT_SEND_SECONDS` (longer only while the order book shows it
+    resting). A long option is not sold until every buy-back of a short it may cover is shown filled.
+    """
+
+    def __init__(self, broker: str, api_key: str | None, auth_token: str | None, analyze: bool) -> None:
+        self._user = f"close_all:{broker}"
+        #: Where Scalping's Close All records what it sent (:func:`note_scalping_close_all`).
+        self._users = (self._user, f"scalping_close_all:{broker}")
+        self._books = (api_key, auth_token, broker, analyze)
+        self._analyze = analyze
+        #: Order ids of the option buy-backs per (underlying, exchange, CE|PE), "" when unknown.
+        self._buy_backs: dict[tuple[str, str, str], list[str]] = {}
+        self._filled: dict[tuple[str, str, str], bool] = {}
+        self.held_back = False
+        self.notes: list[str] = []  # held back without an error answer to report them
+
+    def claim(self, place: Callable, order: dict[str, Any]) -> tuple[tuple | None, dict, Callable]:
+        """``(answer, order, place)``: an ``answer`` stands in for the send, else ``order`` goes
+        through ``place``."""
+        symbol, key = str(order.get("symbol")), _leg_key(order)
+        quantity = float(order.get("quantity") or 0)
+        group = option_group(key[0], key[1])
+        if group and key[3] == "SELL" and not self._bought_back(group):
+            self.held_back = True
+            message = (
+                f"{symbol}: not sold, a short it covers is not yet shown bought back. Once the "
+                "Order Book shows the buy-back filled, press Close All again"
+            )
+            return (SimpleNamespace(status=409), {"status": "error", "message": message}, None), order, place
+        gone, ids = 0.0, []
+        for user in self._users:
+            sent, sent_ids = self.outstanding(key, quantity, user)
+            gone, ids = gone + sent, ids + sent_ids
+        if group and key[3] == "BUY" and gone:
+            self._buy_backs.setdefault(group, []).extend(ids)
+        if gone < quantity:
+            rest = quantity - gone
+            if gone:
+                order = {**order, "quantity": str(int(rest)) if rest == int(rest) else str(rest)}
+            return None, order, self._watched(place, key, group, quantity)
+        self.held_back = True
+        message = (
+            f"{symbol}: not sent again, its exit order went moments ago and positions do not show it "
+            f"yet. If it is still open in {RECENT_SEND_SECONDS:.0f} seconds, press Close All again"
+        )
+        if all(ids):  # accepted then: the plugin goes on as it did, and the answer names it
+            self.notes.append(message)
+            return (SimpleNamespace(status=200), {"status": "success", "orderid": ids[0]}, ids[0]), order, place
+        return (SimpleNamespace(status=409), {"status": "error", "message": message}, None), order, place
+
+    def outstanding(
+        self, key: tuple[str, str, str, str], quantity: float, user: str = ""
+    ) -> tuple[float, list[str]]:
+        """How much of this leg's ``quantity`` earlier Close Alls have on its way, and their order ids.
+
+        ``user`` names whose record is read, by default live Close All's own."""
+        user = user or self._user
+        mine = [s for s in _recent if s.user_id == user and s.key == key]
+        if not mine:
+            return 0.0, []
+        resting: set[str] = set()
+        failed: set[str] = set()
+        try:
+            book = _orders(*self._books)
+            _, sent, _ = _in_flight(
+                book, user, key, quantity, self._analyze, lambda: _orders(*self._books)
+            )
+            ours = {s.orderid for s in mine} - {""}
+            for row in book:
+                orderid, status = _order_id(row), _text(row.get("order_status")).lower()
+                if orderid not in ours:
+                    continue
+                if status not in _DONE:
+                    resting.add(orderid)
+                    sent += _pending(row)
+                elif status == "rejected":
+                    failed.add(orderid)
+        except Exception:
+            # Unreadable: what was sent in the window still counts, for that long and no longer.
+            logger.exception("Could not read the order book for an earlier Close All")
+            since = time.monotonic() - RECENT_SEND_SECONDS
+            sent = sum(s.quantity for s in mine if s.since >= since)
+        if sent <= 0:
+            return 0.0, []
+        since = time.monotonic() - RECENT_SEND_SECONDS
+        return sent, [
+            s.orderid
+            for s in mine
+            if (s.since >= since or s.orderid in resting) and s.orderid not in failed
+        ]
+
+    def _watched(
+        self,
+        place: Callable,
+        key: tuple[str, str, str, str],
+        group: tuple[str, str, str] | None,
+        held: float,
+    ) -> Callable:
+        """``place`` that remembers each order the broker has, or may have."""
+
+        def note(data: dict[str, Any], orderid: str) -> None:
+            order = {
+                "symbol": key[0], "exchange": key[1], "product": key[2], "action": key[3],
+                "quantity": data.get("quantity"),
+            }
+            results = [{**order, "status": "success", "orderid": orderid}] if orderid else []
+            with LOCK:
+                note_sent(self._user, [order], {"results": results}, {key: (held, frozenset())}, self._analyze)
+            if group and key[3] == "BUY":
+                self._buy_backs.setdefault(group, []).append(orderid)
+
+        def send(data: dict[str, Any], auth: str) -> tuple:
+            with watch_for_answers() as answers:
+                try:
+                    res, response, orderid = place(data, auth)
+                except BrokerBusyError:  # refused before it was sent
+                    raise
+                except Exception:
+                    if _may_have_gone(answers, None, None):
+                        note(data, "")
+                    raise
+            status = getattr(res, "status", None)
+            if status in (200, 201) and orderid:
+                note(data, str(orderid))
+            elif _may_have_gone(answers, res, status):
+                note(data, "")
+            return res, response, orderid
+
+        return send
+
+    def _bought_back(self, group: tuple[str, str, str]) -> bool:
+        """Whether every buy-back of ``group`` is shown filled (looked for up to 3.5 s, as D714)."""
+        ids = self._buy_backs.get(group)
+        if not ids:
+            return True
+        if group not in self._filled:
+
+            def status_of(order_id: str) -> str:
+                for row in _orders(*self._books):
+                    if _order_id(row) == order_id:
+                        status = _text(row.get("order_status")).lower()
+                        return "complete" if status in _DONE - _FAILED else status
+                return ""
+
+            self._filled[group] = all(ids) and all_filled(ids, status_of)
+        return self._filled[group]
+
+
+def note_scalping_close_all(
+    broker: str, leg: tuple[str, str, str], action: str, quantity: float, orderid: str, held: float
+) -> None:
+    """Remember what Scalping's Close All sent, or may have sent, so that a live Close All pressed
+    before the books show it does not send it again (D751)."""
+    order = {"symbol": leg[0], "exchange": leg[1], "product": leg[2], "action": action, "quantity": quantity}
+    results = [{**order, "status": "success", "orderid": orderid}] if orderid else []
+    key = _leg_key(order)
+    with LOCK:
+        note_sent(
+            f"scalping_close_all:{broker}", [order], {"results": results},
+            {key: (held, frozenset())}, False,
+        )
 
 
 def reset_recent() -> None:

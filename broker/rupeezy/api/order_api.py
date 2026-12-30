@@ -233,7 +233,15 @@ def get_open_position(tradingsymbol, exchange, product, auth):
     ticker, brexchange, lotsize = resolve_instrument(tradingsymbol, exchange)
     for position in _net_positions(_get_cached_positions(auth)):
         if position.get("ticker") == ticker and position.get("product") == product:
-            return str(from_vortex_quantity(position.get("quantity"), brexchange, lotsize))
+            quantity = position.get("quantity")
+            try:
+                float(0 if quantity is None else quantity)
+            except (TypeError, ValueError) as exc:
+                # from_vortex_quantity reads this as 0, and a held position is not flat.
+                raise PositionReadError(
+                    "rupeezy", f"quantity {quantity!r} of {exchange}:{tradingsymbol}"
+                ) from exc
+            return str(from_vortex_quantity(quantity, brexchange, lotsize))
     return "0"
 
 
