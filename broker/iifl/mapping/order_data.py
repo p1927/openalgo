@@ -6,6 +6,7 @@ from utils.xts_order_data import (
     exact_order_id,
     position_rows,
     require_success,
+    trade_fill,
     traded_average_price,
 )
 
@@ -242,9 +243,7 @@ def transform_tradebook_data(tradebook_data):
         exchange = trade.get("ExchangeSegment", "")
         mapped_exchange = exchange_mapping.get(exchange, exchange)
 
-        # Ensure quantity and average price are converted to the correct types
-        quantity = int(trade.get("OrderQuantity", 0))
-        average_price = float(trade.get("OrderAverageTradedPrice", 0.0))
+        quantity, average_price = trade_fill(trade)
 
         transformed_trade = {
             "symbol": trade.get("TradingSymbol", ""),
