@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Live strategies: order status with the analyzer on
+
+- **A Live strategy run reads its own orders at the broker while the analyzer is
+  on.** The read was refused with "API key required for sandbox mode", so fills
+  were not reconciled.
+
 ### Live Close All and stops: no double exits, no stripped hedge
 
 - **A second Close All no longer sends the same exits again** while positions
