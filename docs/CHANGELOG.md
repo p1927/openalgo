@@ -11,7 +11,10 @@ fix, live in [docs/releases](releases/).
 ### Fixed: in Semi-Auto a Flow chain queues its later entry legs too, so a short does not wait without its hedge
 
 - After a queued order node, the entry orders wired after it are also queued for approval. Alerts, stops, exits,
-  waits and anything behind a condition still do not run; a leg behind a condition is named as not queued.
+  waits and anything behind a condition still do not run.
+- A derivative sell entry is queued only at the end of the run, and only when every order node that could buy its
+  hedge was queued too (not behind a condition, not failed). Otherwise no sell is queued and the run says which
+  node was in the way. A sell the position book shows only reduces a long is queued at once.
 
 ### Added: an order or a Flow run sent twice after a lost reply is placed once
 
