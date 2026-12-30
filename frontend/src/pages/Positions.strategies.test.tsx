@@ -569,6 +569,8 @@ describe('Close on a shared position', () => {
     expect(question).toHaveTextContent(
       /could not be refreshed since \d\d:\d\d:\d\d.*closes whatever is open of it in Live/
     )
+    // The totals are kept, and say they are of the read before.
+    expect(screen.getByText(/These totals are from before it/)).toBeInTheDocument()
     await userEvent.click(within(question).getByRole('button', { name: 'Close whole position' }))
     expect(mocks.closePosition.mock.calls).toEqual([['SBIN', 'NSE', 'MIS', 'live']])
     expect(mocks.toastWarning).not.toHaveBeenCalled()

@@ -48,7 +48,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/co
 import { Table, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useOptionChainLive } from '@/hooks/useOptionChainLive'
 import { useOptionChainPreferences } from '@/hooks/useOptionChainPreferences'
-import { useReplayDayChanges, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
+import { formatSimNow, useReplayDayChanges, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { sideOi } from '@/lib/openInterestLots'
 import { putCallRatio } from '@/lib/putCallRatio'
@@ -202,6 +202,7 @@ export default function OptionChain() {
     data,
     isConnected,
     isStreaming,
+    isQuiet,
     isPaused,
     error,
     lastUpdate,
@@ -804,7 +805,7 @@ export default function OptionChain() {
                     variant={
                       isPaused
                         ? 'status-off'
-                        : isStreaming
+                        : isStreaming && !isQuiet
                           ? 'status-done'
                           : isConnected
                             ? 'status-working'
@@ -814,16 +815,19 @@ export default function OptionChain() {
                   >
                     {isPaused
                       ? 'Paused'
-                      : isStreaming
-                        ? `Streaming ${streamingSymbols} symbols`
-                        : isConnected
-                          ? 'Polling'
-                          : 'Disconnected'}
+                      : isQuiet
+                        ? 'No new prices'
+                        : isStreaming
+                          ? `Streaming ${streamingSymbols} symbols`
+                          : isConnected
+                            ? 'Polling'
+                            : 'Disconnected'}
                   </Badge>
                 </div>
                 {isSimulatorReplay && simClock?.sim_now ? (
                   <div className="text-warning font-mono">
-                    Simulator replay{simClock.stepped ? ' (stepped)' : ''} · SIM {simClock.sim_now}
+                    Simulator replay{simClock.stepped ? ' (stepped)' : ''} · SIM{' '}
+                    {formatSimNow(simClock.sim_now)}
                     {typeof simClock.speed === 'number' ? ` · ${simClock.speed}x` : ''}
                   </div>
                 ) : null}

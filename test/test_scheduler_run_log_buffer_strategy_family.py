@@ -269,6 +269,18 @@ def test_scheduled_stop_strategy_logs_failure():
     ]
 
 
+@pytest.fixture
+def _real_daily_job_held():
+    """Importing python_strategy starts its scheduler: hold it, so the real 00:01 IST check cannot log here."""
+    from blueprints import python_strategy as ps
+
+    ps.SCHEDULER.pause()
+    buf._BUFFERS.pop("daily_trading_day_check", None)
+    yield
+    ps.SCHEDULER.resume()
+
+
+@pytest.mark.usefixtures("_real_daily_job_held")
 def test_daily_trading_day_check_logs_stop_and_summary():
     from blueprints import python_strategy as ps
 
@@ -293,6 +305,7 @@ def test_daily_trading_day_check_logs_stop_and_summary():
     ]
 
 
+@pytest.mark.usefixtures("_real_daily_job_held")
 def test_daily_trading_day_check_logs_failure():
     from blueprints import python_strategy as ps
 

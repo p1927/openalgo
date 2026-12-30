@@ -14,7 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { useSimulatorStatus } from '@/hooks/useSimulatorStatus'
+import { formatSimNow, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
 import { showToast } from '@/utils/toast'
 
 /** NSE simulator (historical replay) controls on the Sandbox page. */
@@ -286,7 +286,8 @@ export function SimulatorReplayPanel() {
         {!simError && simStatus?.mode !== 'off' && simStatus?.clock ? (
           <Alert className="md:col-span-4">
             <AlertDescription>
-              SIM · {String(simClock.sim_now || '—')} · speed {String(simClock.speed ?? simSpeed)}x
+              SIM · {formatSimNow(simClock.sim_now as string | undefined)} · speed{' '}
+              {String(simClock.speed ?? simSpeed)}x
               {simIsStepped
                 ? ' · stepped (clock frozen until Step or watch tick)'
                 : ' · continuous'}

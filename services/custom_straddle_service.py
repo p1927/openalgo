@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 import pandas as pd
 import pytz
 
+from database.market_calendar_db import is_market_open
 from database.token_db_enhanced import fno_search_symbols
 from services.history_service import get_history
 from services.option_symbol_service import (
@@ -209,6 +210,9 @@ def get_custom_straddle_simulation(
         # today. Keeps cumulative P&L, trade log, and summary consistent
         # with the chart range.
         all_trading_days = sorted(daily_candles.keys())
+        # Today's latest candle is not a day's end while the market is still trading: no exit has happened.
+        today = datetime.now(pytz.timezone("Asia/Kolkata")).date()
+        open_day = today if is_market_open(options_exchange) else None
         trading_days = all_trading_days[-max(1, days):]
         for day in trading_days:
             candles = daily_candles[day]
@@ -329,7 +333,7 @@ def get_custom_straddle_simulation(
                 })
 
                 # ── EXIT at last candle ──
-                if is_last and entry_strike is not None:
+                if is_last and entry_strike is not None and day != open_day:
                     exit_ce = strike_data.get(entry_strike, {}).get("ce", {}).get(ts)
                     exit_pe = strike_data.get(entry_strike, {}).get("pe", {}).get(ts)
 

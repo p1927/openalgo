@@ -55,6 +55,20 @@ def stop_if_queued(response):
     raise SystemExit(message)
 
 
+def held_quantity(client, strategy, symbol, exchange, product):
+    """The account's signed position, or None when it cannot be read."""
+    try:
+        reply = client.openposition(
+            strategy=strategy, symbol=symbol, exchange=exchange, product=product
+        )
+        if reply.get("status") == "success":
+            return int(float(reply["quantity"]))
+        print(f"[ERROR] Position not read: {reply.get('message')}")
+    except Exception as e:
+        print(f"[ERROR] Position not read: {e}")
+    return None
+
+
 # Step 1: Place a buy order
 def place_entry_order():
     global order_id
@@ -116,6 +130,15 @@ def on_data_received(data):
 
 # Step 4: Exit order logic
 def send_exit_order():
+    global ltp_hit
+    # Never more than the account still holds (closed by hand, or squared off).
+    held = held_quantity(client, STRATEGY_NAME, SYMBOL, EXCHANGE, PRODUCT)
+    if held is None:
+        ltp_hit = False  # retried on the next tick
+        return
+    if held <= 0:
+        print(f"No long position in {SYMBOL} to close: nothing was sent.")
+        return
     response = client.placeorder(
         strategy=STRATEGY_NAME,
         symbol=SYMBOL,
@@ -123,7 +146,7 @@ def send_exit_order():
         action="SELL",
         price_type="MARKET",
         product=PRODUCT,
-        quantity=QUANTITY,
+        quantity=min(QUANTITY, held),
     )
     print("Exit Order Response:", response)
     stop_if_queued(response)

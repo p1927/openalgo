@@ -189,6 +189,7 @@ export default function IVSmile() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: must fire only on selectedExpiry change; including fetchIVSmileData would re-run with mixed exchange/underlying params during an exchange switch and fire a stale IV Smile request
   useEffect(() => {
     if (selectedExpiry) {
+      setIvData(null)
       fetchIVSmileData()
     }
     // react-doctor-disable-next-line react-doctor/exhaustive-deps -- fires only on an expiry change; following fetchIVSmileData would refetch mid exchange switch with a mixed exchange and underlying, and its replies are ordered by requestIdRef

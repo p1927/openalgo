@@ -78,7 +78,7 @@ WEBSOCKET_URL = os.getenv("WEBSOCKET_URL", "ws://127.0.0.1:8765")
 STRATEGY_NAME = "EMA Crossover"
 SYMBOL = "SBIN"
 EXCHANGE = "NSE"  # where orders go; also the /python calendar
-PRODUCT = "MIS"  # MIS intraday, CNC delivery, NRML F&O
+PRODUCT = "MIS"  # MIS intraday, NRML F&O carry-forward (CNC is refused)
 INTERVAL = "5m"  # 1m 3m 5m 10m 15m 30m 1h D
 QUANTITY = 10  # or LOTS = 1 for F&O, sized from the live lot size
 SIDES = "both"  # long, short, both
@@ -97,7 +97,7 @@ def signals(df):  # closed bars, oldest first
     )
 
 
-# ==== openalgo-strategy-kit 1.0.3 BEGIN ... (the engine, do not edit)
+# ==== openalgo-strategy-kit 1.0.4 BEGIN ... (the engine, do not edit)
 ```
 
 `signals(df)` returns any of `long_entry`, `long_exit`, `short_entry`,

@@ -14,7 +14,7 @@ import {
 import { type ReactNode, useCallback, useEffect, useInsertionEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { API_BASE_URL } from '@/api/basePath'
-import { BookBand, StatCell, StatStrip } from '@/components/books-a/BookParts'
+import { BookBand, OldTotals, StatCell, StatStrip } from '@/components/books-a/BookParts'
 import { MISSING, RULE } from '@/components/books-a/bookStyles'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -455,6 +455,8 @@ export default function Dashboard() {
 
       {/* Funds: one strip on hairlines. */}
       <StatStrip className="grid-cols-2 md:grid-cols-6 lg:grid-cols-5">{funds}</StatStrip>
+
+      {error && marginData && <OldTotals />}
 
       {/* Error Alert */}
       {error && (

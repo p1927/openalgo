@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type QuotesData, tradingApi } from '@/api/trading'
+import { useFeedQuiet } from '@/hooks/useFeedQuiet'
 import { useMarketData } from '@/hooks/useMarketData'
 import { useMarketStatus } from '@/hooks/useMarketStatus'
 import { usePageVisibility } from '@/hooks/usePageVisibility'
@@ -49,6 +50,8 @@ export interface UseLivePriceResult<T extends PriceableItem> {
   data: T[]
   /** Whether real-time data is available (WebSocket connected AND market open) */
   isLive: boolean
+  /** Connected in market hours with no price for `FEED_QUIET_MS` */
+  isQuiet: boolean
   /** Whether WebSocket is connected */
   isConnected: boolean
   /** Whether WebSocket is paused due to tab being hidden */
@@ -132,7 +135,11 @@ export function useLivePrice<T extends PriceableItem>(
   // Effective live status. Replay ticks are live whatever the wall clock says.
   const replaying = items.some((i) => marketData.get(`${i.exchange}:${i.symbol}`)?.data?.simulated)
   const serverLost = useServerLost()
-  const isLive = wsConnected && (anyMarketOpen || replaying) && !wsPaused && !serverLost
+  const marketOn = wsConnected && (anyMarketOpen || replaying) && !wsPaused && !serverLost
+  const silent = useFeedQuiet(marketData)
+  const isLive = marketOn && !silent
+  /** Open and in market hours, but no price lately: not the same as a market that is shut. */
+  const isQuiet = marketOn && silent && items.length > 0
 
   /**
    * Fetch MultiQuotes data from API
@@ -322,6 +329,7 @@ export function useLivePrice<T extends PriceableItem>(
   return {
     data: enhancedData,
     isLive,
+    isQuiet,
     isConnected: wsConnected,
     isPaused: wsPaused,
     isFallbackMode,

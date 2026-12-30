@@ -17,12 +17,17 @@ export const useServerLost = () => useServerStore((s) => s.lostSince != null)
 export const NOT_SENT = 'Not sent: OpenAlgo is not answering. Close and Cancel buttons still try.'
 
 /**
- * For the sends that open or add to a position, never for one that closes or cancels: sent to a hung
+ * For the sends that open or add to a position, or start or arm a strategy, never for one that closes,
+ * cancels or stops: sent to a hung
  * server it could run long after, at a price the screen never showed.
  */
 export function refuseWhileServerLost(): void {
-  if (useServerStore.getState().lostSince != null)
-    throw Object.assign(new Error(NOT_SENT), { outcomeUnknown: false })
+  if (useServerStore.getState().lostSince == null) return
+  // Shaped as a refusal, so every screen's own failure message says this sentence.
+  throw Object.assign(new Error(NOT_SENT), {
+    outcomeUnknown: false,
+    response: { data: { message: NOT_SENT } },
+  })
 }
 
 /** Run `reload` when the server answers again. */
