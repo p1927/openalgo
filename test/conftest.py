@@ -127,6 +127,10 @@ dotenv.main.load_dotenv = dotenv.load_dotenv
 # writes its key into the checkout's .env (trade_integrations sync_openalgo_api_key), and
 # nothing reads the operator's into this process or a child of it.
 os.environ["TRADE_NO_DOTENV"] = "1"
+# The same for a Trade stack that is running on this machine: its stock simulator is on
+# loopback, which the network refusal allows, so it would answer the tests with its own
+# token and replay. The discard port answers nothing, as on a runner with no stack.
+os.environ["STOCK_SIMULATOR_URL"] = "http://127.0.0.1:9"
 
 # One fresh directory per pytest process - concurrent runs never share a file.
 _TEST_DB_DIR = tempfile.mkdtemp(prefix="openalgo-test-db-")
