@@ -16,6 +16,7 @@ own polling thread.
 import atexit
 import logging
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -37,6 +38,12 @@ _WORKFLOW_POOL = ThreadPoolExecutor(
     thread_name_prefix="flow-order-update",
 )
 
+# Fork (Trade): an every_time watch that starts this many runs inside the window is stopped. An order
+# whose reply was lost has no id to leave out, so its fill could re-fire the workflow without end.
+_MAX_RUNS = env_int("FLOW_ORDER_UPDATE_MAX_RUNS", 10, minimum=1)
+_RUNS_WINDOW_SECONDS = 600
+
+
 @dataclass
 class OrderUpdateWatch:
     """One workflow's subscription to order-update events."""
@@ -54,6 +61,7 @@ class OrderUpdateWatch:
     user_id: str | None = None
     triggered: bool = False
     created_at: datetime = field(default_factory=datetime.now)
+    run_starts: list[float] = field(default_factory=list)
 
 
 class FlowOrderUpdateMonitor:
@@ -75,6 +83,9 @@ class FlowOrderUpdateMonitor:
         self._initialized = True
         self._watches: dict[int, OrderUpdateWatch] = {}
         self._watches_lock = threading.Lock()
+        # Fork (Trade): workflow id -> ids of the orders its own runs sent, for the life of
+        # the process. Their fills must never re-fire it.
+        self._sent: dict[int, set[str]] = {}
         # The critical lane: an order-update trigger is how a workflow reacts to
         # a fill (placing the stop leg, say), so it must not share the
         # best-effort lane's cap with alert senders, which sheds callbacks
@@ -160,6 +171,19 @@ class FlowOrderUpdateMonitor:
             logger.exception("Could not resolve owner for order-update watch")
             return None
 
+    def note_sent(self, workflow_id: int, result: dict) -> None:
+        """Remember every order id a run of this workflow was answered with (legs and slices too)."""
+        rows = [result]
+        for leg in result.get("results") or []:
+            rows += [leg, *(leg.get("split_results") or [])]
+        ids = {str(row["orderid"]) for row in rows if row.get("orderid")}
+        if ids:
+            with self._watches_lock:
+                self._sent.setdefault(workflow_id, set()).update(ids)
+
+    def _is_own(self, workflow_id: int, event) -> bool:
+        return str(event.orderid) in self._sent.get(workflow_id, ())
+
     def remove_watch(self, workflow_id: int) -> bool:
         with self._watches_lock:
             return self._watches.pop(workflow_id, None) is not None
@@ -194,15 +218,57 @@ class FlowOrderUpdateMonitor:
         otherwise both pass a `not w.triggered` check and fire a `once` watch
         twice (duplicate orders).
         """
-        claimed = []
+        claimed, runaway = [], []
+        now = time.monotonic()
         with self._watches_lock:
             for watch in self._watches.values():
                 if watch.triggered or not self._matches(watch, event):
                     continue
+                if self._is_own(watch.workflow_id, event):
+                    logger.info(
+                        f"Order-update for workflow {watch.workflow_id}: order {event.orderid} "
+                        "was sent by this workflow, so it does not run it again."
+                    )
+                    continue
+                if watch.trigger == "every_time":
+                    watch.run_starts = [
+                        t for t in watch.run_starts if now - t < _RUNS_WINDOW_SECONDS
+                    ]
+                    if len(watch.run_starts) >= _MAX_RUNS:
+                        runaway.append(watch)
+                        continue
+                    watch.run_starts.append(now)
                 watch.triggered = True  # atomic claim under the lock
                 claimed.append(watch)
+        for watch in runaway:
+            self._stop_runaway(watch)
         for watch in claimed:
             self._fire(watch, event)
+
+    def _stop_runaway(self, watch: OrderUpdateWatch) -> None:
+        """Drop a watch that keeps firing, deactivate its workflow and say why."""
+        self._retire_one_shot(watch)
+        text = (
+            f"Workflow {watch.workflow_id} was deactivated: its order trigger started "
+            f"{_MAX_RUNS} runs within {_RUNS_WINDOW_SECONDS // 60} minutes, which looks like it "
+            "is re-firing on its own orders. Check the order book, then activate it again."
+        )
+        logger.error(text)
+        try:
+            from events.agent_events import NeedsYouEvent
+
+            bus.publish(
+                NeedsYouEvent(
+                    username=watch.user_id,
+                    bot="OpenAlgo",
+                    kind="engine",
+                    origin="engine",
+                    subject="A Flow order trigger was stopped",
+                    text=text,
+                )
+            )
+        except Exception:
+            logger.exception("The alert channels were not told: %s", text)
 
     @staticmethod
     def _event_user_id(event) -> str | None:
@@ -258,6 +324,8 @@ class FlowOrderUpdateMonitor:
                         f"{watch.workflow_id}: the watch was removed or replaced "
                         "before this run claimed it."
                     )
+                    return
+                if self._is_own(watch.workflow_id, event):  # its id arrived after the claim
                     return
                 if not self._workflow_is_active(watch.workflow_id):
                     logger.info(
