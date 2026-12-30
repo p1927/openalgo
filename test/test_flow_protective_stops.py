@@ -1,4 +1,4 @@
-"""A part-placed Flow node: the stops wired after it run for what filled, and nothing else (D790)."""
+"""A part-placed Flow node: the stops wired after it run for what filled, and nothing else (D809)."""
 
 import pytest
 from test_flow_partial_legs import CE, PE, _fake_broker
