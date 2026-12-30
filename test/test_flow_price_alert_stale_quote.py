@@ -25,11 +25,11 @@ def test_a_stale_quote_fires_no_price_alert(monkeypatch):
     )
 
     monkeypatch.setattr(
-        monitor_mod, "get_flow_client", lambda key: _Client({"ltp": 120.0, "stale": True})
+        monitor_mod, "get_flow_client", lambda key, *_: _Client({"ltp": 120.0, "stale": True})
     )
     monitor._check_alert(alert)
     assert fired == [] and alert.last_price is None
 
-    monkeypatch.setattr(monitor_mod, "get_flow_client", lambda key: _Client({"ltp": 120.0}))
+    monkeypatch.setattr(monitor_mod, "get_flow_client", lambda key, *_: _Client({"ltp": 120.0}))
     monitor._check_alert(alert)
     assert fired == [120.0]
