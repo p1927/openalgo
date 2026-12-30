@@ -188,7 +188,7 @@ def _sent_ids(response: dict[str, Any]) -> frozenset[str]:
     """The order ids of the send that ``response`` answers."""
     rows = [response, *(response.get("results") or [])]
     ids = [r.get("orderid") for r in rows if isinstance(r, dict)]
-    ids += response.get("orderids") or []
+    ids += [i for r in rows if isinstance(r, dict) for i in r.get("orderids") or []]  # slices
     return frozenset(str(i).strip() for i in ids if i)
 
 
@@ -525,6 +525,18 @@ def add_leftover_stops(
         response["warning"] = warning.strip()
 
 
+def shown_open(
+    symbol: str, exchange: str, product: str, api_key: str | None, auth_token: str, broker: str, analyze: bool
+) -> bool:
+    """Whether the position book shows this position open. False when it cannot be read."""
+    try:
+        rows = _positions(api_key, auth_token, broker, analyze)
+        return bool(_held(rows, _text(symbol), _text(exchange), _text(product)))
+    except Exception:
+        logger.exception("Could not read the positions after a close that found nothing")
+        return False
+
+
 def covers_a_short(rows: list[dict[str, Any]], symbol: str, exchange: str, product: str) -> bool:
     """Whether selling the long ``symbol`` under ``product``, going by ``rows``, would leave more short
     options without a long (counted as D703 does). False when ``rows`` cannot be read."""
@@ -850,6 +862,10 @@ def send_freeze_safe(
     Above the freeze quantity, an order that only reduces the live position goes in whole-lot
     slices (utils/freeze_slices.py). Anything not proven reducing is sent unaltered, and the
     exchange's limit applies to it."""
+    # The order schema takes "buy" too, and some plugins send whatever is not "BUY" as a sell.
+    action = order_data.get("action")
+    if isinstance(action, str) and action != action.upper():
+        order_data = {**order_data, "action": action.upper()}
     sizes = _freeze_sizes(order_data)
     if len(sizes) == 1 or not broker:
         return send_order(broker_module, order_data, auth_token)

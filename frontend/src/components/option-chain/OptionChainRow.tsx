@@ -1,6 +1,7 @@
 import React from 'react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { StaleMark } from '@/components/ui/stale-mark'
 import { TableBody, TableCell, TableRow } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
 import type { BarDataSource, BarStyle, ColumnKey, OptionStrike } from '@/types/option-chain'
@@ -44,19 +45,11 @@ const CELL_PAD =
 const ORDER_PAIR =
   'absolute top-1/2 z-20 flex -translate-y-1/2 gap-0.5 opacity-0 transition-opacity group-hover/strike:opacity-100 group-focus-within/strike:opacity-100 max-md:hidden'
 
-// A replayed leg with no print today shows an earlier session's close: said so, never as a live price.
+// A stale replay price is marked and never flashes as a live one.
 const ltpCell = (leg: OptionStrike['ce'], flash: string) => (
-  <span
-    className={cn(NUM, 'rounded-xs font-semibold', leg?.stale ? 'text-text-3' : flash)}
-    title={leg?.stale ? "Earlier session's close: not traded on this day" : undefined}
-  >
+  <span className={cn(NUM, 'rounded-xs font-semibold', leg?.stale ? 'text-text-3' : flash)}>
     {chainValueText(leg, 'ltp')}
-    {leg?.stale && (
-      <>
-        <span aria-hidden="true">*</span>
-        <span className="sr-only"> earlier session's close</span>
-      </>
-    )}
+    <StaleMark stale={leg?.stale} />
   </span>
 )
 

@@ -344,6 +344,8 @@ def _add_squareoff_job(strategy_id, squareoff_time) -> bool:
             args=[strategy_id],
             id=job_id,
             timezone=pytz.timezone("Asia/Kolkata"),
+            # APScheduler's own grace is one second, under which a late wake skips the exit.
+            misfire_grace_time=SCHEDULER_JOB_DEFAULTS["misfire_grace_time"],
         )
         logger.info(f"Scheduled squareoff for strategy {strategy_id} at {hours}:{minutes}")
         return True
@@ -435,6 +437,7 @@ def restore_squareoff_jobs(any_runtime: bool = False) -> bool:
                 continue
             if _add_squareoff_job(strategy.id, strategy.squareoff_time):
                 restored += 1
+                _report_passed_squareoff(strategy)
             else:
                 all_registered = False
 
@@ -442,6 +445,20 @@ def restore_squareoff_jobs(any_runtime: bool = False) -> bool:
         if restored:
             logger.info(f"Put back the square-off time of {restored} Chartink strategies")
         return all_registered
+
+
+def _report_passed_squareoff(strategy) -> None:
+    """Say that today's square-off will not be made: the server started after its time.
+
+    Nothing is sent: it may have gone out before the restart.
+    """
+    now = datetime.now(pytz.timezone("Asia/Kolkata"))
+    if now.weekday() < 5 and now.strftime("%H:%M") >= strategy.squareoff_time.zfill(5):
+        logger.error(
+            f"The {strategy.squareoff_time} square-off of Chartink strategy {strategy.name} "
+            "has passed for today and will not be made by this server start. "
+            "Check its positions and close any that are still open."
+        )
 
 
 @releases_scoped_sessions

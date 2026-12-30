@@ -182,6 +182,7 @@ def catch_up_mis_squareoff():
             claim_position_for_settlement,
             tell_strategy_book,
         )
+        from sandbox.replay_pass import is_explicit
         from sandbox.session_boundary import last_session_expiry_utc
 
         session_expiry_str = os.getenv("SESSION_EXPIRY_TIME", "03:00")
@@ -215,6 +216,9 @@ def catch_up_mis_squareoff():
             )
             .all()
         )
+        # Fork (Trade): an explicit replay's row is squared off by its own clock (squareoff_manager) and
+        # ended with its pass; the machine's day says nothing about it.
+        stale_mis_positions = [p for p in stale_mis_positions if not is_explicit(p.replay_run_id)]
 
         if not stale_mis_positions:
             logger.debug("Catch-up: No stale MIS positions found")
@@ -395,9 +399,17 @@ def stage_daily_pnl_reset(before=None):
     The one reset, for the 03:00 job and its catch-up; the caller commits. A position's updated_at is
     its last fill, which a reset must not move. Returns (funds rows, position rows).
     """
+    from sqlalchemy import or_
+
     from database.sandbox_db import SandboxFunds, SandboxPositions
 
+    from sandbox.replay_pass import FALLBACK
+
     funds, positions = SandboxFunds.query, SandboxPositions.query
+    # Fork (Trade): an explicit replay's row keeps the figure of its replayed day
+    positions = positions.filter(
+        or_(SandboxPositions.replay_run_id.is_(None), SandboxPositions.replay_run_id == FALLBACK)
+    )
     if before is not None:
         funds = funds.filter(SandboxFunds.updated_at < before)
         positions = positions.filter(SandboxPositions.updated_at < before)

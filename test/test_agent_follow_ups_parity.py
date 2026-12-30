@@ -107,6 +107,7 @@ class Kind:
         seen = ""
         if self.name == "api":
             assert self.turn.tool_started.wait(WAIT)
+            assert wait_until(lambda: api_tests.run_known(chat, self.user), WAIT)
         else:
             marker = WORKING[self.name] if steers else "Working"
             while marker not in seen:

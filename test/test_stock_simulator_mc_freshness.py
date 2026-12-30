@@ -23,6 +23,7 @@ def _stats(replay_date="2026-10-08", window_end="2026-10-08", **over):
         "underlyings": ["NIFTY", "BANKNIFTY", "SENSEX"],
         "max_expiries": 12,
         "equities": ["INFY", "TCS"],
+        "futures": [],
         "stock_options": ["INFY"],
     }
     stats.update(over)
@@ -74,6 +75,7 @@ def test_fresh_cache_is_not_redownloaded_when_replay_date_env_is_unset(wired) ->
         ({"max_expiries": 6}, "max expiries changed"),
         ({"equities": ["INFY"]}, "recorded equities changed"),
         ({"stock_options": []}, "stock-option symbols changed"),
+        ({"futures": ["NIFTY28JUL26FUT"]}, "recorded futures changed"),
         ({"equities": None}, "recorded equities not cached"),
     ],
 )

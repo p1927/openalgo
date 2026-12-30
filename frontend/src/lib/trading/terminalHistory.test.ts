@@ -1602,3 +1602,35 @@ describe('symbol load lifecycle', () => {
     expect(state.chart).toBe(chart)
   })
 })
+
+describe('an expression chart reports itself to the pane', () => {
+  it('names the expression and the contracts it is priced from', async () => {
+    const { terminal, state } = mount()
+    const loaded = vi.fn()
+    Object.assign(terminal, {
+      cb: { onSymbolLoaded: loaded, onToast() {} },
+      rest: {},
+      data: {
+        load: async () => [{ time: 240, open: 300, high: 300, low: 300, close: 300 }],
+        destroy() {},
+      },
+      buildChart() {},
+      connectExpressionLive() {},
+    })
+    const { loadExpression, loadTicket } = state as unknown as {
+      loadExpression(source: string, ticket: number, opts: object): Promise<boolean>
+      loadTicket: number
+    }
+    await loadExpression.call(terminal, 'NIFTY-BANKNIFTY', loadTicket, {})
+    expect(loaded).toHaveBeenCalledWith(
+      expect.objectContaining({
+        symbol: 'NIFTY-BANKNIFTY',
+        synthetic: true,
+        legs: [
+          { symbol: 'NIFTY', exchange: 'NFO' },
+          { symbol: 'BANKNIFTY', exchange: 'NFO' },
+        ],
+      })
+    )
+  })
+})

@@ -9,6 +9,7 @@ import logging
 from typing import Any
 
 from database.settings_db import analyze_mode_pinned, mode_change_refusal, read_analyze_mode
+from utils.broker_session_refused import explain_apikey_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,9 @@ class FlowOpenAlgoClient:
         else:
             return {
                 "status": "error",
-                "error": response.get("message", "Unknown error"),
+                "error": explain_apikey_refusal(
+                    response.get("message", "Unknown error"), self.api_key
+                ),
                 "code": status_code,
             }
 

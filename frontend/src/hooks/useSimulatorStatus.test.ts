@@ -42,15 +42,15 @@ describe('useReplayRewinds', () => {
     const { result, rerender } = renderHook(({ clock }) => useReplayRewinds(clock), {
       initialProps: { clock: at('2026-07-01', '10:30:00') as SimulatorClock | null },
     })
-    const after = (day: string, time: string) => {
+    const moveTo = (day: string, time: string) => {
       rerender({ clock: at(day, time) })
       return result.current
     }
     expect(result.current).toBe(0)
-    expect(after('2026-07-01', '10:40:00')).toBe(0)
-    expect(after('2026-07-01', '10:39:50')).toBe(0)
-    expect(after('2026-07-01', '10:00:00')).toBe(1)
-    expect(after('2026-06-26', '11:00:00')).toBe(2)
+    expect(moveTo('2026-07-01', '10:40:00')).toBe(0)
+    expect(moveTo('2026-07-01', '10:39:50')).toBe(0)
+    expect(moveTo('2026-07-01', '10:00:00')).toBe(1)
+    expect(moveTo('2026-06-26', '11:00:00')).toBe(2)
     rerender({ clock: null })
     expect(result.current).toBe(2)
   })

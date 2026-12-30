@@ -440,7 +440,8 @@ def cancel_order(orderid, auth):
         else:
             error_msg = response_data.get("message", "Failed to cancel order")
             logger.warning(f"Failed to cancel order {orderid}: {error_msg}")
-            return {"status": "error", "message": error_msg}, response.status_code
+            code = response.status_code
+            return {"status": "error", "message": error_msg}, code if code != 200 else 400
 
     except httpx.HTTPError as e:
         logger.exception("HTTP error during order cancellation")
@@ -490,7 +491,8 @@ def modify_order(data, auth):
         else:
             error_msg = response_data.get("message", "Failed to modify order")
             logger.warning(f"Failed to modify order: {error_msg}")
-            return {"status": "error", "message": error_msg}, response.status_code
+            code = response.status_code
+            return {"status": "error", "message": error_msg}, code if code != 200 else 400
 
     except httpx.HTTPError as e:
         logger.exception("HTTP error during order modification")
@@ -524,7 +526,7 @@ def cancel_all_orders_api(data, auth):
     if order_book_response.get("s") != "ok":
         error_msg = order_book_response.get("message", "Failed to retrieve order book")
         logger.error(f"Could not fetch order book to cancel all orders: {error_msg}")
-        return [], []
+        raise RuntimeError(f"Order book not read, no order cancelled: {error_msg}")
 
     orders_to_cancel = [
         order

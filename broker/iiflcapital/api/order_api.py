@@ -639,6 +639,8 @@ def modify_order(data, auth):
 
 def cancel_all_orders_api(data, auth):
     order_book = get_order_book(auth)
+    if isinstance(order_book, dict) and order_book.get("status") == "error":
+        raise RuntimeError(f"Order book not read, no order cancelled: {order_book.get('message')}")
     rows = _extract_rows(order_book)
 
     orders_to_cancel = []

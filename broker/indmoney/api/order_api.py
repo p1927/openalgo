@@ -1095,7 +1095,7 @@ def cancel_order(orderid, auth):
         else:
             error_msg = data.get("message", "Failed to cancel order")
         # Return an error response
-        return {"status": "error", "message": error_msg}, res.status
+        return {"status": "error", "message": error_msg}, res.status if res.status != 200 else 400
 
 
 def modify_order(data, auth):
@@ -1168,7 +1168,7 @@ def modify_order(data, auth):
             error_msg = data.get("error", {}).get("msg", "Failed to modify order")
         else:
             error_msg = data.get("message", "Failed to modify order")
-        return {"status": "error", "message": error_msg}, res.status
+        return {"status": "error", "message": error_msg}, res.status if res.status != 200 else 400
 
 
 def cancel_all_orders_api(data, auth):

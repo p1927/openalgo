@@ -33,6 +33,7 @@
  */
 
 import { useMemo, useRef } from 'react'
+import { StaleMark } from '@/components/ui/stale-mark'
 import { fmtPrice, fmtShownPrice, quoteTick } from '@/lib/trading/format'
 import { cn } from '@/lib/utils'
 import { asOfLabel, Chip, FeedBadge, percent, plain, Stat, signed, TONE, toneOf } from './cards'
@@ -399,6 +400,7 @@ export function LiveComboCard({ spec, title, source, className }: LiveComboCardP
               <Tick value={value} className="px-1">
                 {points(value)}
               </Tick>
+              <StaleMark stale={priced.some((entry) => entry.values.stale)} />
             </span>
           )}
           {change !== undefined && (
@@ -461,7 +463,16 @@ export function LiveComboCard({ spec, title, source, className }: LiveComboCardP
         <div className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border px-3 py-2.5 @md:grid-cols-4">
           <Stat
             label={`Spot ${parsed.spot.symbol}`}
-            value={spot === undefined ? 'no price' : <Tick value={spot}>{spotPrice(spot)}</Tick>}
+            value={
+              spot === undefined ? (
+                'no price'
+              ) : (
+                <>
+                  <Tick value={spot}>{spotPrice(spot)}</Tick>
+                  <StaleMark stale={spotValues.stale} />
+                </>
+              )
+            }
           />
           {parsed.atm && <Stat label="Strike" value={plain(parsed.atm.strike)} />}
           {parsed.atm?.interval !== null && parsed.atm?.interval !== undefined && (
@@ -512,6 +523,7 @@ export function LiveComboCard({ spec, title, source, className }: LiveComboCardP
                     {price(entry.ltp)}
                   </Tick>
                 )}
+                <StaleMark stale={entry.values.stale} />
               </span>
               <Provenance
                 source={entry.source}
