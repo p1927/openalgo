@@ -42,6 +42,13 @@ Illustrative receiver payload:
 
 Keep the generated webhook URL private: its identifier selects the strategy. Unlike a direct `/api/v1/placeorder` request, the native receiver does not ask the sender to include the OpenAlgo API key in this payload.
 
+## Resent Alerts
+
+If the same alert arrives twice, two orders are placed. To stop that for entry alerts, add `?dedupe=triggered_at` to the webhook URL you give Chartink: `/chartink/webhook/<webhook_id>?dedupe=triggered_at`. An alert identical to one accepted in the last 300 seconds (same `triggered_at`, scan and stocks) is then answered `"duplicate": true` and places nothing. A sender that writes its own message can put a `dedupe_id` field in it instead.
+
+- SELL and COVER alerts are never held back.
+- "Accepted" means queued. An order that fails after queueing is not retried by a resend inside the window.
+
 ## Activation and Trading Window
 
 Activate the strategy after its mappings and alert are configured. An inactive strategy acknowledges that it is inactive and queues no orders. Unmapped symbols are skipped.

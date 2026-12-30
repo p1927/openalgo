@@ -422,6 +422,7 @@ def transform_tradebook_data(tradebook_data):
             "trade_value": trade_value,
             "orderid": trade.get("ORDER_NUMBER", ""),  # ORDER_NUMBER field from Type B API
             "timestamp": trade.get("ORDER_DATE_TIME", ""),  # ORDER_DATE_TIME field from Type B API
+            "order_time": True,  # the order's time, not the fill's
         }
         transformed_data.append(transformed_trade)
 

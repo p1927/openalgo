@@ -352,7 +352,8 @@ def summarise_candles(rows: list[Mapping[str, Any]], columns: Mapping[str, str])
         First open, last close, highest high, lowest low, total volume and the
         change across the range, plus the IST timestamps of the bars the high
         and the low were set on. A statistic no row supplied is omitted rather
-        than reported as zero.
+        than reported as zero, and there is no total volume when any row's
+        volume is unknown (D410: a partial sum is not the total).
 
         The two extreme timestamps are what turns a 52 week high into a date the
         operator can act on rather than a bare number, so they are computed here
@@ -370,7 +371,7 @@ def summarise_candles(rows: list[Mapping[str, Any]], columns: Mapping[str, str])
     highest_at: Any = None
     lowest_at: Any = None
     volume_total = 0.0
-    volume_seen = False
+    volume_unknown = False
 
     open_key = columns.get("open")
     high_key = columns.get("high")
@@ -398,9 +399,10 @@ def summarise_candles(rows: list[Mapping[str, Any]], columns: Mapping[str, str])
                 lowest_at = row.get(timestamp_key) if timestamp_key else None
         if volume_key:
             volume = as_number(row.get(volume_key))
-            if volume is not None:
+            if volume is None:
+                volume_unknown = True
+            else:
                 volume_total += volume
-                volume_seen = True
 
     if timestamp_key:
         summary["first_timestamp"] = _ist_timestamp(rows[0].get(timestamp_key))
@@ -417,7 +419,7 @@ def summarise_candles(rows: list[Mapping[str, Any]], columns: Mapping[str, str])
         summary["lowest_low"] = lowest
         if lowest_at is not None:
             summary["lowest_low_timestamp"] = _ist_timestamp(lowest_at)
-    if volume_seen:
+    if volume_key and not volume_unknown:
         summary["total_volume"] = round(volume_total, 4)
     if first_open is not None and last_close is not None:
         summary["change"] = round(last_close - first_open, 6)
@@ -1244,7 +1246,9 @@ def roll_up_candles(
         if "close" in columns:
             candle[columns["close"]] = last.get(columns["close"])
         if "volume" in columns:
-            candle[columns["volume"]] = sum(numbers(rows, "volume"))
+            volumes = numbers(rows, "volume")
+            # A partial sum is not the period's volume (D410).
+            candle[columns["volume"]] = sum(volumes) if len(volumes) == len(rows) else None
         if "oi" in columns:
             candle[columns["oi"]] = last.get(columns["oi"])
         rolled.append(candle)

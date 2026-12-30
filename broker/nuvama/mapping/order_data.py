@@ -180,6 +180,7 @@ def transform_tradebook_data(tradebook_data):
                 "trade_value": round(quantity * price, 2),
                 "orderid": trade.get("ordID", ""),
                 "timestamp": timestamp or trade.get("ordTim", ""),
+                **({} if timestamp else {"order_time": True}),
             }
         )
     return out

@@ -141,7 +141,7 @@ function readPrefs(): Prefs {
 }
 
 /** Lakhs and crores: OI in raw units does not fit a 64px column. */
-function compact(value: number | undefined): string {
+function compact(value: number | null | undefined): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value === 0) return '--'
   if (value >= 1e7) return `${(value / 1e7).toFixed(2)}Cr`
   if (value >= 1e5) return `${(value / 1e5).toFixed(2)}L`

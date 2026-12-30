@@ -26,7 +26,7 @@ both; ``sum`` blocks both for users who prefer the conservative reading.
 """
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select, update
@@ -1146,6 +1146,7 @@ def _fire_claimed_leg(leg, gtt, leg_id: int, execution_price, quote) -> bool:
             _compensate_failed_fire(
                 gtt, leg_id, released if released_ok else Decimal("0.00"), order_committed=False
             )
+            _tell_refused(gtt, leg, str(message))
             return False
 
         orderid = response.get("orderid") if isinstance(response, dict) else None
@@ -1191,6 +1192,8 @@ def _fire_claimed_leg(leg, gtt, leg_id: int, execution_price, quote) -> bool:
             released if locals().get("released_ok") else Decimal("0.00"),
             order_committed=bool(locals().get("orderid")),
         )
+        if not locals().get("orderid"):
+            _tell_refused(gtt, leg, "it could not be placed")
         return False
 
 
@@ -1280,6 +1283,37 @@ def _publish_triggered(gtt: SandboxGTT, orderid, order: dict) -> None:
         )
     except Exception as e:
         logger.exception(f"Error publishing GTTTriggeredEvent for {gtt.gtt_id}: {e}")
+
+
+#: GTTs already told of today: a refused trigger is tried again on every price.
+_told_refused: dict[str, date] = {}
+
+
+def _tell_refused(gtt: SandboxGTT, leg: SandboxGTTLeg, reason: str) -> None:
+    """A trigger fired and no order went in: tell the "Needs you" channels, once per GTT a day."""
+    today = datetime.now(IST).date()
+    if _told_refused.get(gtt.gtt_id) == today:
+        return
+    _told_refused[gtt.gtt_id] = today
+    try:
+        from events.agent_events import NeedsYouEvent
+        from utils.event_bus import bus
+
+        bus.publish(
+            NeedsYouEvent(
+                username=gtt.user_id,
+                bot=gtt.strategy or "GTT",
+                kind="failed",
+                origin="engine",
+                subject=f"Sandbox GTT {gtt.gtt_id} triggered but its order was refused",
+                text=(
+                    f"{leg.action} {leg.quantity} {gtt.symbol} was not placed: {reason}. "
+                    "Check the position, then place the order yourself or change the GTT."
+                ),
+            )
+        )
+    except Exception:
+        logger.exception(f"GTT {gtt.gtt_id}: the refused trigger was not announced")
 
 
 def _publish_expired(gtt: SandboxGTT) -> None:

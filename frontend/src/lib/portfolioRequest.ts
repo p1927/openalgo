@@ -13,7 +13,8 @@ export interface ChargeState {
   brokerageCap: number
   brokerageMode: BrokerageMode
   stt: number
-  exchangeTxn: number
+  /** Percentage; null charges the venue's rate of the day, which the server knows. */
+  exchangeTxn: number | null
   sebiPerCrore: number
   gst: number
   stampDuty: number
@@ -26,7 +27,7 @@ export const DEFAULT_CHARGES: ChargeState = {
   brokeragePct: 0.03,
   brokerageCap: 20,
   stt: 0.1,
-  exchangeTxn: 0.00307,
+  exchangeTxn: null,
   sebiPerCrore: 10,
   gst: 18,
   stampDuty: 0.015,
@@ -76,7 +77,9 @@ export function buildPortfolioRequest(form: PortfolioRequestForm): BacktestReque
               cap: charges.brokerageCap,
             },
       stt: { rate: charges.stt / 100 },
-      exchange_txn: { rate: charges.exchangeTxn / 100 },
+      ...(charges.exchangeTxn === null
+        ? {}
+        : { exchange_txn: { rate: charges.exchangeTxn / 100 } }),
       stamp_duty: { rate: charges.stampDuty / 100 },
       sebi: { rate: charges.sebiPerCrore / 1_00_00_000 },
     },

@@ -2317,12 +2317,15 @@ def transition_order_terminal(
         return False
 
 
-def get_order_by_broker_id(broker_order_id: str) -> SmStrategyOrder | None:
+def get_order_by_broker_id(
+    broker_order_id: str, *, raise_on_error: bool = False
+) -> SmStrategyOrder | None:
     """The strategy order carrying this broker reference, if any.
 
     Order updates arrive for every order the platform places, most of which
     belong to other surfaces. This is the cheap "is it ours" test, and the
-    column is indexed for it.
+    column is indexed for it. ``raise_on_error`` is for a caller to whom "not
+    ours" proves something, so a failed read must not look like it.
     """
     if not broker_order_id:
         return None
@@ -2334,6 +2337,8 @@ def get_order_by_broker_id(broker_order_id: str) -> SmStrategyOrder | None:
         )
     except Exception:
         logger.exception("Could not look up strategy order %s", broker_order_id)
+        if raise_on_error:
+            raise
         return None
 
 

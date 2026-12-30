@@ -12,6 +12,7 @@ from marshmallow import ValidationError
 from database.auth_db import get_auth_token_broker
 from limiter import limiter
 from services.broker_busy import BROKER_BUSY_STATUS, BrokerBusyError
+from services.history_service import _records
 from utils.logging import get_logger
 
 from .data_schemas import TickerSchema
@@ -230,8 +231,8 @@ class Ticker(Resource):
                     for _, row in df.iterrows():
                         # Convert timestamp based on interval
                         timestamp = convert_timestamp(row["timestamp"], interval)
-                        # Convert volume to integer by removing decimal point
-                        volume = int(row["volume"])
+                        # Convert volume to integer by removing decimal point; unknown stays empty
+                        volume = "" if pd.isna(row["volume"]) else int(row["volume"])
                         if interval.upper() == "D":
                             # Daily format: Ticker,Date_YMD,Open,High,Low,Close,Volume
                             text_output.append(
@@ -252,7 +253,7 @@ class Ticker(Resource):
                 else:
                     # Return JSON format
                     return make_response(
-                        jsonify({"status": "success", "data": df.to_dict(orient="records")}), 200
+                        jsonify({"status": "success", "data": _records(df)}), 200
                     )
 
             except BrokerBusyError as e:
