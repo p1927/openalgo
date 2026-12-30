@@ -8,6 +8,7 @@ from database.settings_db import get_analyze_mode
 from events import OrderFailedEvent
 from utils.event_bus import bus
 from limiter import limiter
+from restx_api.idempotency_key import idempotent
 from restx_api.schemas import SplitOrderSchema
 from services.split_order_service import emit_analyzer_error, split_order
 from utils.logging import get_logger
@@ -25,6 +26,7 @@ split_schema = SplitOrderSchema()
 @api.route("/", strict_slashes=False)
 class SplitOrder(Resource):
     @limiter.limit(API_RATE_LIMIT)
+    @idempotent("splitorder")
     def post(self):
         """Split a large order into multiple orders of specified size"""
         try:

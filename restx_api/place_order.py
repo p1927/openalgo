@@ -5,6 +5,7 @@ from flask_restx import Namespace, Resource, fields
 from marshmallow import ValidationError
 
 from limiter import limiter
+from restx_api.idempotency_key import idempotent
 from restx_api.schemas import OrderSchema
 from services.place_order_service import place_order
 from utils.logging import get_logger
@@ -22,6 +23,7 @@ order_schema = OrderSchema()
 @api.route("/", strict_slashes=False)
 class PlaceOrder(Resource):
     @limiter.limit(ORDER_RATE_LIMIT)
+    @idempotent("placeorder")
     def post(self):
         """Place an order with the broker"""
         try:

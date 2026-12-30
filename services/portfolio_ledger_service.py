@@ -157,6 +157,23 @@ def _round_trip_charges(trade: dict[str, Any], mode: str) -> float:
     return total
 
 
+def _win_rate_evidence(win_rate: float, closed_at: list[str | None]) -> dict[str, Any]:
+    """What stands behind a win rate: the days the trades closed on (one day's trades saw one market, so they are one
+    observation) and the 95% Wilson interval on that many. Unknown when a close has no time, never the trade count."""
+    if not closed_at or not all(closed_at):
+        return {"trading_days": None, "win_rate_ci_low": None, "win_rate_ci_high": None}
+    n = len({stamp[:10] for stamp in closed_at})
+    z = 1.96
+    centre = win_rate + z * z / (2 * n)
+    margin = z * (win_rate * (1 - win_rate) / n + z * z / (4 * n * n)) ** 0.5
+    scale = 1 + z * z / n
+    return {
+        "trading_days": n,
+        "win_rate_ci_low": round(max(0.0, (centre - margin) / scale), 4),
+        "win_rate_ci_high": round(min(1.0, (centre + margin) / scale), 4),
+    }
+
+
 def get_strategy_performance(
     user_id: str, strategy: str | None = None, mode: str = "sandbox"
 ) -> dict[str, Any]:
@@ -190,6 +207,10 @@ def get_strategy_performance(
             "loss_count": 0,
             "breakeven_count": 0,
             "win_rate": None,
+            "breakeven_win_rate": None,
+            "trading_days": None,
+            "win_rate_ci_low": None,
+            "win_rate_ci_high": None,
             "expectancy": None,
             "average_win": None,
             "average_loss": None,
@@ -217,6 +238,11 @@ def get_strategy_performance(
         "loss_count": len(losses),
         "breakeven_count": trade_count - len(wins) - len(losses),
         "win_rate": round(win_rate, 4),
+        # the rate these average wins and losses need to make nothing: unknown until there is one of each
+        "breakeven_win_rate": (
+            round(average_loss / (average_loss - average_win), 4) if wins and losses else None
+        ),
+        **_win_rate_evidence(win_rate, [t.get("closed_at") for t in trades]),
         "expectancy": round(expectancy, 2),
         "average_win": round(average_win, 2),
         "average_loss": round(average_loss, 2),

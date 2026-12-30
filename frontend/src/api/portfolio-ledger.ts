@@ -41,6 +41,12 @@ export interface StrategyPerformance {
   loss_count: number
   breakeven_count: number
   win_rate: number | null
+  /** The rate these average wins and losses need to make nothing; null until there is one of each. */
+  breakeven_win_rate?: number | null
+  /** Days the trades closed on, and the 95% interval of the win rate on that many. */
+  trading_days?: number | null
+  win_rate_ci_low?: number | null
+  win_rate_ci_high?: number | null
   expectancy: number | null
   average_win: number | null
   average_loss: number | null

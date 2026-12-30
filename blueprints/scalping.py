@@ -25,6 +25,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from database.auth_db import get_api_key_for_tradingview
 from database.settings_db import get_analyze_mode
+from restx_api.idempotency_key import idempotent, session_owner
 from services.expiry_service import get_expiry_dates
 from services.history_service import get_history
 from services.option_chain_service import get_option_chain
@@ -625,6 +626,7 @@ def _validate_quantity(symbol: str, exchange: str, quantity: int) -> str | None:
 @scalping_bp.route("/scalping/api/order", methods=["POST"])
 @check_session_validity
 @track_latency("PLACE")
+@idempotent("scalping", owner=session_owner)
 def order():
     """Place a single MARKET order for a scalping leg (BUY/SELL CE/PE)."""
     data = request.get_json(silent=True) or {}
@@ -838,6 +840,7 @@ def _reducing_exit(
 @scalping_bp.route("/scalping/api/close_leg", methods=["POST"])
 @check_session_validity
 @track_latency("CLOSE")
+@idempotent("scalping_close_leg", owner=session_owner)
 def close_leg():
     """Risk-reducing single-leg exit (used by the trailing-SL engine + per-row Close)."""
     data = request.get_json(silent=True) or {}
@@ -893,6 +896,7 @@ def close_leg():
 @scalping_bp.route("/scalping/api/close_all", methods=["POST"])
 @check_session_validity
 @track_latency("CLOSE")
+@idempotent("scalping_close_all", owner=session_owner)
 def close_all():
     """Close only the SCALPING strategy's open positions (F6), each freeze-safe.
 
@@ -1070,6 +1074,7 @@ def _close_tracked(auth_token, broker, api_key, mode, tracked):
 @scalping_bp.route("/scalping/api/cancel_all", methods=["POST"])
 @check_session_validity
 @track_latency("CANCEL_ALL")
+@idempotent("scalping_cancel_all", owner=session_owner)
 def cancel_all():
     """Cancel all open orders (F7)."""
     auth_token, broker, api_key, err, code = _resolve_session_auth()

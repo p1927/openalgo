@@ -19,6 +19,31 @@ NIFTY_LOT = 75
 LOTS = 1
 
 
+def stop_if_queued(response):
+    """An order queued for approval (Semi-Auto) is NOT placed, and one with no clear answer
+    may be: stop here either way, so nothing is built on it or sent twice."""
+    code = response.get("code") or 0
+    if response.get("status") != "success" and (
+        response.get("outcome_unknown")
+        or code >= 500
+        or response.get("error_type") in ("timeout_error", "json_error", "unknown_error")
+        or (response.get("error_type") == "http_error" and not code)
+    ):
+        message = (
+            "No clear answer: the order may have been sent. Check the order book and positions."
+        )
+        print(message)
+        raise SystemExit(message)
+    if response.get("mode") != "semi_auto":
+        return response
+    message = (
+        f"Order #{response.get('pending_order_id')} waits for approval in the Action Center. "
+        "It is not placed; this script stops. Watch and close what you approve yourself."
+    )
+    print(message)
+    raise SystemExit(message)
+
+
 # =====================================
 # STOPLOSS USING placeorder
 # =====================================
@@ -42,6 +67,7 @@ def place_stoploss_order(symbol, sl_trigger, quantity):
     )
 
     print("SL ORDER RESPONSE:", response)
+    stop_if_queued(response)
     return response
 
 
@@ -87,42 +113,60 @@ def place_nifty_straddle_with_sl():
     )
 
     print("ENTRY ORDER RESPONSE:", entry)
+    stop_if_queued(entry)
 
-    ce_leg = entry["results"][0]
-    pe_leg = entry["results"][1]
-
-    ce_orderid = ce_leg["orderid"]
-    pe_orderid = pe_leg["orderid"]
-
-    ce_symbol = ce_leg["symbol"]
-    pe_symbol = pe_leg["symbol"]
+    if entry.get("status") != "success":
+        print(f"Entry NOT placed: {entry.get('message')}")
+        return
 
     # STEP 3 — Wait for execution
     time.sleep(5)
 
-    # STEP 4 — Fetch average filled prices
-    ce_status = client.orderstatus(order_id=ce_orderid, strategy="NIFTY_09DEC25_STRADDLE")
-    pe_status = client.orderstatus(order_id=pe_orderid, strategy="NIFTY_09DEC25_STRADDLE")
+    # STEP 4 to 6 — Each leg on its own: a leg that failed, or whose fill cannot be read,
+    # must not leave the other one without its stop.
+    missing = {"CE", "PE"}
+    halted = None
+    for leg in entry.get("results") or []:
+        name = f"{leg.get('option_type')}"
+        missing.discard(name)
+        symbol, orderid = leg.get("symbol"), leg.get("orderid")
+        if not orderid:
+            print(
+                f"{name} has NO stop: no order id ({leg.get('message') or 'unconfirmed'}). "
+                "It may still have been sent. Check the order book and positions."
+            )
+            continue
 
-    print("CE ORDERSTATUS:", ce_status)
-    print("PE ORDERSTATUS:", pe_status)
+        status = client.orderstatus(order_id=orderid, strategy="NIFTY_09DEC25_STRADDLE")
+        print(f"{name} ORDERSTATUS:", status)
+        data = status.get("data") or {}
+        # A stop behind a leg that has not filled would open a position of its own.
+        if data.get("order_status") != "complete":
+            print(f"{symbol}: {name} has NO stop, not filled. Check the order book and positions.")
+            continue
+        try:
+            filled_at = float(data.get("average_price"))
+        except (TypeError, ValueError):
+            filled_at = 0.0
+        if not filled_at > 0:
+            print(f"{symbol}: {name} has NO stop, fill price unknown. Set it yourself now.")
+            continue
 
-    ce_entry = float(ce_status["data"]["average_price"])
-    pe_entry = float(pe_status["data"]["average_price"])
+        trigger = round(filled_at * 1.30, 2)  # 30% stoploss
+        print(f"{name} SL Trigger = {trigger}")
+        try:
+            response = place_stoploss_order(symbol=symbol, sl_trigger=trigger, quantity=qty)
+        except SystemExit as stop:  # queued or unclear: still try the other leg
+            print(f"{symbol}: check that {name} has its stop.")
+            halted = stop
+            continue
+        if response.get("status") != "success":
+            print(f"{symbol}: {name} has NO stop: {response.get('message')}")
 
-    # STEP 5 — Calculate 30% Stoploss
-    ce_sl_trigger = round(ce_entry * 1.30, 2)
-    pe_sl_trigger = round(pe_entry * 1.30, 2)
-
-    print(f"CE SL Trigger = {ce_sl_trigger}")
-    print(f"PE SL Trigger = {pe_sl_trigger}")
-
-    # STEP 6 — Place SL Orders using only placeorder
-    place_stoploss_order(symbol=ce_symbol, sl_trigger=ce_sl_trigger, quantity=qty)
-
-    place_stoploss_order(symbol=pe_symbol, sl_trigger=pe_sl_trigger, quantity=qty)
-
-    print("\n All Stoploss Orders Placed Successfully.")
+    for name in sorted(missing):
+        print(f"{name} has NO stop: the reply does not name it. Check the order book and positions.")
+    if halted:
+        raise halted
 
 
 # =====================================

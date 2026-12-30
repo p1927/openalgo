@@ -2190,7 +2190,7 @@ def _exit_legs(
             exit_claim_id = row_id
 
         result = order_dispatch.dispatch_order(
-            mode=mode, api_key=api_key, order=order, binding=binding
+            mode=mode, api_key=api_key, order=order, binding=binding, closes=True
         )
 
         if row_id is not None:

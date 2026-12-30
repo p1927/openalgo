@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Set the 2026 Diwali Muhurat session to the timings the exchanges published.
+"""Set the 2025 and 2026 Diwali Muhurat sessions to the timings the exchanges published.
+
+2025 (Tuesday 21 October): 13:45 to 14:45 on every segment; the calendar had
+shipped 18:00 to 19:15 (MCX to 00:15). Sources: database/market_calendar_db.py.
 
 Muhurat trading is held on Sunday 8 November 2026. NSE, BSE and MCX published
 the session on 19 October 2026 (MCX circular MCX/TRD/590/2026):
@@ -19,7 +22,7 @@ set or removed on the Holidays page is left alone and reported, and nothing
 happens when 8 November 2026 is no longer stored as a special session.
 
 The app makes the same change at startup (database.market_calendar_db.
-migrate_muhurat_2026), so restarting OpenAlgo alone is enough; this script is
+migrate_muhurat), so restarting OpenAlgo alone is enough; this script is
 for installs upgraded with migrate_all.py and for checking with --status.
 
 Idempotent, and safe to re-run.
@@ -112,18 +115,19 @@ def calendar_stored(calendar):
     return calendar.Holiday.__tablename__ in set(inspect(calendar.engine).get_table_names())
 
 
-def describe(calendar, step):
+def describe(calendar, day, step):
     """One report line for a planned step.
 
     Args:
         calendar: The database.market_calendar_db module.
-        step: An (exchange, action) tuple from plan_muhurat_2026().
+        day: The Muhurat date.
+        step: An (exchange, action) tuple from plan_muhurat().
 
     Returns:
         str: The line.
     """
     exchange, action = step
-    start, end = (_clock(ms) for ms in calendar.MUHURAT_2026_SESSION[exchange])
+    start, end = (_clock(ms) for ms in calendar._MUHURATS[day][0][exchange])
     window = f"{start} - {end}"
     if action == "update":
         return f"  {exchange:<4} -> {window}"
@@ -142,18 +146,20 @@ def _clock(epoch_ms):
     return datetime.fromtimestamp(epoch_ms / 1000, ist).strftime("%H:%M")
 
 
-def report(calendar, steps):
-    """Print the plan, one line per exchange.
+def report(calendar, day, steps):
+    """Print one day's plan, one line per exchange.
 
     Args:
         calendar: The database.market_calendar_db module.
+        day: The Muhurat date.
         steps: The plan, or None when there is nothing stored to change.
     """
+    print(f"{day:%d %B %Y}")
     if steps is None:
-        print("  8 November 2026 is not stored as a special session; nothing to change.")
+        print("  Not stored as a special session; nothing to change.")
         return
     for step in steps:
-        print(describe(calendar, step))
+        print(describe(calendar, day, step))
 
 
 def main():
@@ -163,7 +169,7 @@ def main():
         int: 0 on success, 1 on failure.
     """
     parser = argparse.ArgumentParser(
-        description="Set the 2026 Diwali Muhurat session to the published timings"
+        description="Set the 2025 and 2026 Diwali Muhurat sessions to the published timings"
     )
     parser.add_argument(
         "--status", action="store_true", help="Report what would change without changing it"
@@ -188,27 +194,31 @@ def main():
             return 0
 
         if args.status:
-            print("Diwali Muhurat 2026 (Sunday 8 November) status")
+            print("Diwali Muhurat status")
             print("-" * 62)
-            steps = calendar.plan_muhurat_2026()
-            report(calendar, steps)
-            pending = sum(1 for _exchange, action in steps or () if action in PENDING)
+            pending = 0
+            for day in calendar._MUHURATS:
+                steps = calendar.plan_muhurat(day)
+                report(calendar, day, steps)
+                pending += sum(1 for _exchange, action in steps or () if action in PENDING)
             print(f"Would change {pending} exchange(s)." if pending else "Nothing to change.")
             return 0
 
         print("=" * 62)
-        print("Migration: Diwali Muhurat 2026 published timings")
+        print("Migration: Diwali Muhurat published timings")
         print("=" * 62)
-        before = calendar.plan_muhurat_2026()
-        calendar.migrate_muhurat_2026()
-        after = calendar.plan_muhurat_2026()
-        report(calendar, before)
-        if any(action in PENDING for _exchange, action in after or ()):
-            print("  [FAIL] The session was not updated. See log/errors.jsonl.")
-            print("-" * 62)
-            print("Migration failed. See the messages above.")
-            return 1
-        changed = sum(1 for _exchange, action in before or () if action in PENDING)
+        changed = 0
+        for day in calendar._MUHURATS:
+            before = calendar.plan_muhurat(day)
+            calendar.migrate_muhurat(day)
+            after = calendar.plan_muhurat(day)
+            report(calendar, day, before)
+            if any(action in PENDING for _exchange, action in after or ()):
+                print("  [FAIL] The session was not updated. See log/errors.jsonl.")
+                print("-" * 62)
+                print("Migration failed. See the messages above.")
+                return 1
+            changed += sum(1 for _exchange, action in before or () if action in PENDING)
         if changed:
             print(f"  [OK] Updated {changed} exchange(s). Restart OpenAlgo to apply them.")
         else:

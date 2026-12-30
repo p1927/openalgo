@@ -240,8 +240,22 @@ def on_sandbox_order_filled(event):
 def on_sandbox_auto_squareoff(event):
     """Emit analyzer_update after the sandbox auto-square-off cycle so
     OrderBook (cancelled MIS orders) and Positions (closed MIS) refresh. An exit
-    that found no price is said out loud: the position is still open."""
+    that found no price is said out loud: the position is still open. So is a long
+    kept because it covers an open short (Trade D743)."""
+    from utils.square_off import hedge_held_message
+
     _emit_analyzer_update(event)
+    for symbol in event.held:
+        socketio.emit(
+            "order_notification",
+            {
+                "symbol": symbol,
+                "status": "warning",
+                "id": f"squareoff-held:{symbol}",
+                "stays": True,
+                "message": hedge_held_message(symbol),
+            },
+        )
     for symbol in event.unfilled:
         socketio.emit(
             "order_notification",

@@ -34,6 +34,7 @@ wrong contract.
 
 from database.token_db import get_symbol_info
 from utils.logging import get_logger
+from utils.margin_amounts import known_amount, known_sum
 from utils.mpp_slab import get_instrument_type_from_symbol
 
 logger = get_logger(__name__)
@@ -162,10 +163,15 @@ def build_margin_leg(position):
 def _requirement(block):
     """(total, span, exposure) for one margin block."""
     if not isinstance(block, dict):
-        return 0.0, 0.0, 0.0
-    total = sum(_float(block.get(key)) for key in MARGIN_COMPONENTS)
-    total -= _float(block.get(MARGIN_BENEFIT))
-    return max(total, 0.0), _float(block.get("span")), _float(block.get("exposureMargin"))
+        return None, None, None
+    # span and exposure must be stated (0 is an answer); any component sent must be a number.
+    # ponytail: another component the broker leaves out is read as not charged.
+    total = known_sum(
+        block.get(key) for key in {"span", "exposureMargin", *(set(MARGIN_COMPONENTS) & set(block))}
+    )
+    if total is not None:
+        total = max(total - _float(block.get(MARGIN_BENEFIT)), 0.0)
+    return total, known_amount(block.get("span")), known_amount(block.get("exposureMargin"))
 
 
 def parse_margin_response(payload):
@@ -182,20 +188,15 @@ def parse_margin_response(payload):
 
     total, span, exposure = _requirement(payload["combinedMargin"])
     individuals = payload.get("individualMarginValues") or []
-    if total <= 0 and isinstance(individuals, list) and individuals:
+    if not total and isinstance(individuals, list) and individuals:
         logger.debug("Pocketful combinedMargin empty; summing individual legs")
-        total = span = exposure = 0.0
-        for entry in individuals:
-            leg_total, leg_span, leg_exposure = _requirement(entry)
-            total += leg_total
-            span += leg_span
-            exposure += leg_exposure
+        total, span, exposure = map(known_sum, zip(*map(_requirement, individuals), strict=True))
 
     return {
         "status": "success",
         "data": {
-            "total_margin_required": round(total, 2),
-            "span_margin": round(span, 2),
-            "exposure_margin": round(exposure, 2),
+            "total_margin_required": total if total is None else round(total, 2),
+            "span_margin": span if span is None else round(span, 2),
+            "exposure_margin": exposure if exposure is None else round(exposure, 2),
         },
     }

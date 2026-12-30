@@ -41,7 +41,8 @@ def calculate_margin_api(positions, auth):
     # Transform positions to Definedge format
     transformed_positions = transform_margin_positions(positions)
 
-    if not transformed_positions:
+    # a leg that could not be mapped is not left out: the rest is not the basket's margin
+    if not transformed_positions or len(transformed_positions) != len(positions):
         error_response = {
             "status": "error",
             "message": "No valid positions to calculate margin. Check if symbols are valid.",
@@ -66,7 +67,9 @@ def calculate_margin_api(positions, auth):
 
     try:
         # Make the request to Definedge Span Calculator API
-        response = rate_limited_request(client, "POST", DEFINEDGE_MARGIN_URL, headers=headers, json=payload)
+        response = rate_limited_request(
+            client, "POST", DEFINEDGE_MARGIN_URL, headers=headers, json=payload
+        )
 
         # Add status attribute for compatibility
         response.status = response.status_code

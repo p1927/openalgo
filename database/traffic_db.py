@@ -556,8 +556,8 @@ def purge_old_traffic_logs(days=None):
     """Delete traffic log entries older than the retention window.
 
     Without this, logs.db grows unbounded (every request ever made is kept)
-    and the traffic/security dashboards slow down over time. Called once at
-    startup from init_traffic_logging().
+    and the traffic/security dashboards slow down over time. Called at startup
+    from init_traffic_logging() and then daily by the traffic-log writer.
 
     Args:
         days: Retention in days. Defaults to TRAFFIC_LOG_RETENTION_DAYS

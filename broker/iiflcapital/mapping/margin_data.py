@@ -4,6 +4,7 @@
 from broker.iiflcapital.mapping.transform_data import map_exchange
 from database.token_db import get_token
 from utils.logging import get_logger
+from utils.margin_amounts import known_amount, known_sum
 
 logger = get_logger(__name__)
 
@@ -35,12 +36,16 @@ def transform_margin_positions(positions):
                 continue
 
             if action not in {"BUY", "SELL"}:
-                logger.warning(f"Invalid action for margin position {symbol} ({exchange}): {action}")
+                logger.warning(
+                    f"Invalid action for margin position {symbol} ({exchange}): {action}"
+                )
                 skipped_positions.append(f"{symbol} ({exchange}) - invalid action: {action}")
                 continue
 
             if quantity <= 0:
-                logger.warning(f"Invalid quantity for margin position {symbol} ({exchange}): {quantity}")
+                logger.warning(
+                    f"Invalid quantity for margin position {symbol} ({exchange}): {quantity}"
+                )
                 skipped_positions.append(f"{symbol} ({exchange}) - invalid quantity: {quantity}")
                 continue
 
@@ -100,10 +105,12 @@ def parse_margin_response(response_data):
         if not isinstance(result, dict):
             return {"status": "error", "message": "Invalid margin payload from broker"}
 
-        span_margin = _safe_float(result.get("span", 0))
-        exposure_margin = _safe_float(result.get("exposureMargin", 0))
-        total_margin_required = _safe_float(
-            result.get("totalMargin", span_margin + exposure_margin)
+        span_margin = known_amount(result.get("span"))
+        exposure_margin = known_amount(result.get("exposureMargin"))
+        total_margin_required = (
+            known_amount(result["totalMargin"])
+            if "totalMargin" in result
+            else known_sum([span_margin, exposure_margin])
         )
 
         return {
@@ -119,13 +126,3 @@ def parse_margin_response(response_data):
     except Exception as error:
         logger.error(f"Error parsing IIFL Capital margin response: {error}")
         return {"status": "error", "message": f"Failed to parse margin response: {error}"}
-
-
-def _safe_float(value, default=0.0):
-    """Convert broker values to float safely."""
-    if value in (None, ""):
-        return default
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default

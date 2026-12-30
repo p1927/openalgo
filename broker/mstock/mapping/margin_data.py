@@ -3,6 +3,7 @@
 
 from database.token_db import get_br_symbol, get_token
 from utils.logging import get_logger
+from utils.margin_amounts import known_amount
 
 logger = get_logger(__name__)
 
@@ -122,11 +123,11 @@ def parse_margin_response(response_data):
         summary = data.get("summary", {})
 
         # Get total charges (total margin required)
-        total_margin_required = summary.get("total_charges", 0)
+        total_margin_required = known_amount(summary.get("total_charges"))
 
         # Extract SPAN and exposure margins from breakup
-        span_margin = 0
-        exposure_margin = 0
+        span_margin = None
+        exposure_margin = None
 
         breakup = summary.get("breakup", [])
         for item in breakup:
