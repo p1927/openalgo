@@ -333,3 +333,33 @@ describe('Action Center, part placed', () => {
     expect(screen.getByText(/SELL NIFTY24500CE: not placed \(margin short\)/)).toBeInTheDocument()
   })
 })
+
+describe('Action Center, an approval that was not sent', () => {
+  it('says on the row that a blocked order was not placed', async () => {
+    respondWith([{ id: 1, symbol: 'SBIN', status: 'approved', broker_status: 'blocked' }])
+    render(<ActionCenterPage />)
+
+    expect(await screen.findByText('Not placed')).toBeInTheDocument()
+  })
+})
+
+describe('Action Center: an approved order the broker did not keep', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+
+  it('flags a cancelled and an unknown broker status, never a plain approval', async () => {
+    respondWith([
+      { id: 1, symbol: 'SBIN', status: 'approved', broker_status: 'cancelled' },
+      { id: 2, symbol: 'TCS', status: 'approved', broker_status: 'frozen' },
+      { id: 3, symbol: 'INFY', status: 'approved', broker_status: 'open' },
+    ])
+    render(<ActionCenterPage />)
+    await screen.findByText('The broker cancelled this order')
+
+    expect(within(rowOf('SBIN')).getByText('Cancelled')).toBeInTheDocument()
+    expect(within(rowOf('TCS')).getByText('Status unclear')).toBeInTheDocument()
+    expect(within(rowOf('INFY')).queryByText(/Cancelled|unclear/)).not.toBeInTheDocument()
+  })
+})

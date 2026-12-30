@@ -463,3 +463,38 @@ def test_a_direct_part_placed_basket_toast_names_the_leg_and_reason(monkeypatch)
 
     assert sent[0][1]["not_placed"] == "SHORT: not placed (RMS: margin)"
     assert (sent[0][1]["successful"], sent[0][1]["total"]) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    "word, ok", [("rejected", False), ("cancelled", False), ("complete", True), ("open", True)]
+)
+def test_an_order_the_broker_then_rejects_is_not_reported_as_placed(monkeypatch, word, ok):
+    """Both order-status replies (live book and sandbox) name the status ``order_status``."""
+    order_data = {"strategy": "s", "symbol": "SBIN", "exchange": "NSE", "action": "BUY"}
+    updates = _configure_execution(monkeypatch, "placeorder", order_data, "zerodha")
+    monkeypatch.setattr(
+        order_router_service,
+        "place_order",
+        lambda **kwargs: (True, {"status": "success", "orderid": "OID-1"}, 200),
+        raising=False,
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "services.place_order_service",
+        SimpleNamespace(
+            place_order=lambda **kwargs: (True, {"status": "success", "orderid": "OID-1"}, 200)
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "services.orderstatus_service",
+        SimpleNamespace(
+            get_order_status=lambda **kwargs: (True, {"data": {"order_status": word}}, 200)
+        ),
+    )
+
+    success, response, _ = execution_service.execute_approved_order(1)
+
+    assert updates == [(1, "OID-1", word)]
+    assert success is ok
+    assert response["status"] == ("success" if ok else "error")

@@ -1280,7 +1280,7 @@ def approve_pending_order_route(order_id):
                         f"Order approved, but not all of it was placed. {not_placed}. "
                         + _CHECK_WHAT_IS_OPEN
                         if not_placed
-                        else "Order approved and executed successfully"
+                        else "Order approved and sent to the broker"
                     )
                     + (f". {response_data['warning']}" if response_data.get("warning") else "")
                     + (f". {hedge_warning}" if hedge_warning else ""),
@@ -1667,13 +1667,13 @@ def approve_all_pending_orders():
         )
         status = "warning"
     elif approved_count == executed_count and not failed_executions:
-        message = f"Successfully approved and executed all {approved_count} orders"
+        message = f"Approved and sent all {approved_count} orders"
         status = "success"
     elif gthread and not failed_executions:
-        message = f"Approved {approved_count} orders. {executed_count} executed successfully"
+        message = f"Approved {approved_count} orders. {executed_count} sent to the broker"
         status = "success"
     elif executed_count > 0:
-        message = f"Approved {approved_count} orders. {executed_count} executed successfully, {len(failed_executions)} failed"
+        message = f"Approved {approved_count} orders. {executed_count} sent to the broker, {len(failed_executions)} failed"
         status = "warning"
     else:
         message = f"Approved {approved_count} orders but all executions failed"
