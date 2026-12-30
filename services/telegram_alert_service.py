@@ -74,18 +74,6 @@ class TelegramAlertService:
 
     def __init__(self):
         self.enabled = True
-        self.alert_templates = {
-            "placeorder": "*Order Placed*\n{details}",
-            "placesmartorder": "*Smart Order Placed*\n{details}",
-            "basketorder": "*Basket Order Executed*\n{details}",
-            "splitorder": "*Split Order Executed*\n{details}",
-            "optionsorder": "*Options Order Executed*\n{details}",
-            "optionsmultiorder": "*Options Multi-Order Executed*\n{details}",
-            "modifyorder": "*Order Modified*\n{details}",
-            "cancelorder": "*Order Cancelled*\n{details}",
-            "cancelallorder": "*All Orders Cancelled*\n{details}",
-            "closeposition": "*Position Closed*\n{details}",
-        }
 
     def format_order_details(
         self, order_type: str, order_data: dict[str, Any], response: dict[str, Any]
@@ -130,8 +118,10 @@ class TelegramAlertService:
                         f"Exchange: {order_data.get('exchange', 'N/A')}",
                     ]
                 )
-                if response.get("status") == "success":
-                    details.append(f"Order ID: `{response.get('orderid', 'N/A')}`")
+                if response.get("orderid"):
+                    details.append(f"Order ID: `{response.get('orderid')}`")
+                elif response.get("message"):
+                    details.append(str(response["message"]))
 
             elif order_type == "basketorder":
                 if response.get("status") == "success":
@@ -227,7 +217,7 @@ class TelegramAlertService:
                                 ]
                             )
                         else:
-                            details.append("All positions closed successfully")
+                            details.append("Close orders sent for all positions")
                 else:
                     details.append(f"Error: {response.get('message', 'Failed')}")
 
@@ -525,11 +515,8 @@ class TelegramAlertService:
             if order_type in NOTICE_TYPES:
                 message = render_report(build_message(order_type, order_data, response))
             else:
-                template = self.alert_templates.get(order_type, "*Order Update*\n{details}")
-                if order_type == "splitorder":
-                    template = f"*{order_title(order_type, response)}*\n{{details}}"
                 details = self.format_order_details(order_type, order_data, response)
-                message = template.format(details=details)
+                message = f"*{order_title(order_type, response)}*\n{details}"
 
             # Send alert in thread pool (non-blocking)
             telegram_id = telegram_user["telegram_id"]

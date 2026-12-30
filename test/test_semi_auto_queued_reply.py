@@ -3,6 +3,7 @@
 import importlib.util
 import runpy
 import sys
+import time
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -82,7 +83,10 @@ def _load(monkeypatch, path):
         if len(naps) > 20:
             raise KeptRunning("the script kept running")
 
-    monkeypatch.setattr("time.sleep", nap)
+    # The script's own ``import time`` gets a copy with this sleep; other threads keep the real one.
+    clock = types.ModuleType("time")
+    clock.__dict__.update(time.__dict__, sleep=nap)
+    monkeypatch.setitem(sys.modules, "time", clock)
     return runpy.run_path(str(ROOT / path), run_name="example"), client
 
 

@@ -9,6 +9,9 @@ A trader on WhatsApp must receive exactly the same text.
 GTT orders are the one deliberate change: the old code had no template for
 them and sent a bare "Order Update" with the mode and the time and nothing
 else. They are checked separately below.
+
+Titles and a few words were later changed on purpose so no alert says more than
+happened ("sent", not "executed"); the fixture holds the new text.
 """
 
 from __future__ import annotations
@@ -129,7 +132,7 @@ def test_an_unreadable_event_still_raises_an_alert():
     message = build_message("basketorder", {}, {"status": "success", "results": [None]})
 
     assert message == AlertMessage(
-        title="Basket Order Executed", lines=("Order Type: basketorder", "Status: success")
+        title="Basket Order", lines=("Order Type: basketorder", "Status: success")
     )
 
 
@@ -147,3 +150,21 @@ def test_the_time_is_the_last_line():
     message = build_message("cancelorder", {"orderid": "1"}, {"status": "success"}, now=RECORDED_AT)
 
     assert message.lines[-1] == "Time: 09:15:30"
+
+
+@pytest.mark.parametrize(
+    "api_type, response, title",
+    [
+        ("basketorder", {"results": [{"status": "success"}]}, "Basket Order Sent"),
+        ("basketorder", {"results": [{"status": "error"}]}, "Basket Order Not Placed"),
+        ("basketorder", {"results": [{"status": "error", "unclear": True}]}, "Basket Order Needs You"),
+        ("optionsorder", {"orderid": "1"}, "Options Order Sent"),
+        ("cancelallorder", {"failed_cancellations": ["1"]}, "Cancel All Incomplete"),
+        ("closeposition", {"failed_closures": 1}, "Position Close Incomplete"),
+        ("closeposition", {}, "Position Close Sent"),
+        ("placesmartorder", {"message": "Positions Already Matched"}, "Smart Order Not Needed"),
+        ("placesmartorder", {"orderid": "1"}, "Smart Order Placed"),
+    ],
+)
+def test_a_title_never_says_more_than_happened(api_type, response, title):
+    assert build_message(api_type, {}, {"status": "success", **response}).title == title

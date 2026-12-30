@@ -86,6 +86,7 @@ function respondWith(rows: Row[]) {
         statistics: {
           total_pending: rows.filter((r) => r.status === 'pending').length,
           total_approved: rows.filter((r) => r.status === 'approved').length,
+          total_unconfirmed: 0,
           total_rejected: 0,
           total_buy_orders: rows.length,
           total_sell_orders: 0,
@@ -361,5 +362,26 @@ describe('Action Center: an approved order the broker did not keep', () => {
     expect(within(rowOf('SBIN')).getByText('Cancelled')).toBeInTheDocument()
     expect(within(rowOf('TCS')).getByText('Status unclear')).toBeInTheDocument()
     expect(within(rowOf('INFY')).queryByText(/Cancelled|unclear/)).not.toBeInTheDocument()
+  })
+})
+
+describe('Action Center: All Orders tells the decisions apart', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+
+  it('names a rejected row and its reason, and an approved one', async () => {
+    respondWith([
+      { id: 1, symbol: 'SBIN', status: 'rejected', broker_status: null, rejected_reason: 'Expired' },
+      { id: 2, symbol: 'TCS', status: 'approved', broker_status: 'open' },
+    ])
+    render(<ActionCenterPage />)
+    await screen.findByText('SBIN')
+
+    expect(within(rowOf('SBIN')).getByText('Rejected')).toBeInTheDocument()
+    expect(within(rowOf('SBIN')).getByText('Expired')).toBeInTheDocument()
+    expect(within(rowOf('SBIN')).queryByText('Approved')).not.toBeInTheDocument()
+    expect(within(rowOf('TCS')).getByText('Approved')).toBeInTheDocument()
   })
 })

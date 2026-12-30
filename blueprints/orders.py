@@ -1746,6 +1746,7 @@ def action_center_api_data():
                     "statistics": {
                         "total_pending": 0,
                         "total_approved": 0,
+                        "total_unconfirmed": 0,
                         "total_rejected": 0,
                         "total_buy_orders": 0,
                         "total_sell_orders": 0,

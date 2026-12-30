@@ -161,7 +161,10 @@ function sendProblem(order: PendingOrder): { badge: string; title: string } | nu
 
 interface OrderStats {
   total_pending: number
+  /** Approved and known to be placed. */
   total_approved: number
+  /** Approved but not known to be (fully) placed. */
+  total_unconfirmed: number
   total_rejected: number
   total_buy_orders: number
   total_sell_orders: number
@@ -240,6 +243,7 @@ export default function ActionCenterPage() {
   const [stats, setStats] = useState<OrderStats>({
     total_pending: 0,
     total_approved: 0,
+    total_unconfirmed: 0,
     total_rejected: 0,
     total_buy_orders: 0,
     total_sell_orders: 0,
@@ -290,6 +294,7 @@ export default function ActionCenterPage() {
           response.data.data.statistics || {
             total_pending: 0,
             total_approved: 0,
+            total_unconfirmed: 0,
             total_rejected: 0,
             total_buy_orders: 0,
             total_sell_orders: 0,
@@ -643,6 +648,12 @@ export default function ActionCenterPage() {
               {!unknown && stats.total_approved > 0 && (
                 <Badge variant="count">{stats.total_approved}</Badge>
               )}
+              {!unknown && stats.total_unconfirmed > 0 && (
+                <Badge variant="count" className="bg-warning-soft text-warning">
+                  {stats.total_unconfirmed}
+                  <span className="sr-only"> not confirmed</span>
+                </Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger value="rejected" disabled={isLoading} className={TAB}>
               Rejected
@@ -661,7 +672,7 @@ export default function ActionCenterPage() {
 
       {/* Stats Grid: every record, whatever the tab. */}
       <SummaryStrip
-        columns="grid-cols-5"
+        columns="grid-cols-3"
         items={[
           {
             label: 'Pending Approval',
@@ -671,6 +682,11 @@ export default function ActionCenterPage() {
           { label: 'Buy Orders', value: count(stats.total_buy_orders) },
           { label: 'Sell Orders', value: count(stats.total_sell_orders) },
           { label: 'Approved', value: count(stats.total_approved) },
+          {
+            label: 'Not confirmed',
+            value: count(stats.total_unconfirmed),
+            warn: !unknown && stats.total_unconfirmed > 0,
+          },
           { label: 'Rejected', value: count(stats.total_rejected) },
         ]}
       />
@@ -772,6 +788,11 @@ export default function ActionCenterPage() {
                       </TableCell>
                       <TableCell className="font-mono font-medium max-xl:order-[1]">
                         {order.symbol}
+                        {order.status === 'rejected' && order.rejected_reason && (
+                          <p className="text-text-2 mt-1 max-w-xs font-sans text-xs whitespace-normal">
+                            {order.rejected_reason}
+                          </p>
+                        )}
                         {typeof order.raw_order_data.warning === 'string' && (
                           <p className="mt-1 max-w-xs whitespace-normal text-xs text-amber-600 dark:text-amber-400">
                             {order.raw_order_data.warning}
@@ -843,6 +864,16 @@ export default function ActionCenterPage() {
                           )}
 
                           {problem && <Badge variant="warning">{problem.badge}</Badge>}
+
+                          {/* Every decided row says which way: they share the All Orders tab. */}
+                          {order.status === 'rejected' && (
+                            <Badge variant="status-failed">Rejected</Badge>
+                          )}
+                          {order.status === 'approved' && !problem && !isClaimed(order) && (
+                            <Badge variant="secondary">
+                              {order.broker_status === 'no_action' ? 'No order needed' : 'Approved'}
+                            </Badge>
+                          )}
 
                           {/* The decisions sit together at the cell's right edge. */}
                           <div className="ml-auto flex items-center gap-1 pl-1 max-xl:gap-2">

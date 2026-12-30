@@ -32,14 +32,15 @@ logger = get_logger(__name__)
 TITLES: dict[str, str] = {
     "placeorder": "Order Placed",
     "placesmartorder": "Smart Order Placed",
-    "basketorder": "Basket Order Executed",
-    "splitorder": "Split Order Executed",
-    "optionsorder": "Options Order Executed",
-    "optionsmultiorder": "Options Multi-Order Executed",
+    # A batch's outcome is added by order_title: these orders are sent, not filled.
+    "basketorder": "Basket Order",
+    "splitorder": "Split Order",
+    "optionsorder": "Options Order",
+    "optionsmultiorder": "Options Multi-Order",
     "modifyorder": "Order Modified",
     "cancelorder": "Order Cancelled",
     "cancelallorder": "All Orders Cancelled",
-    "closeposition": "Position Closed",
+    "closeposition": "Position Close Sent",
     "placegttorder": "GTT Order Placed",
     "modifygttorder": "GTT Order Modified",
     "cancelgttorder": "GTT Order Cancelled",
@@ -68,6 +69,7 @@ RELEASE_TITLE = "OpenAlgo Update Available"
 WHATSAPP_LOGGED_OUT_TITLE = "WhatsApp Logged Out"
 STOP_NEEDS_YOU_TITLE = "Stop Needs You"
 SPLIT_NEEDS_YOU_TITLE = "Split Order Needs You"
+_BATCH_TYPES = frozenset({"basketorder", "splitorder", "optionsorder", "optionsmultiorder"})
 STOP_FINISHED_TITLE = "Stop Exit Finished"
 
 #: A needs-you ping's title for each kind of item.
@@ -280,8 +282,10 @@ def _detail_lines(api_type: str, request: dict[str, Any], response: dict[str, An
             f"Position Size: {request.get('position_size', 'N/A')}",
             f"Exchange: {request.get('exchange', 'N/A')}",
         ]
-        if succeeded:
-            lines.append(f"Order ID: {response.get('orderid', 'N/A')}")
+        if response.get("orderid"):
+            lines.append(f"Order ID: {response.get('orderid')}")
+        elif response.get("message"):
+            lines.append(str(response["message"]))
         return lines
 
     if api_type == "basketorder":
@@ -296,6 +300,8 @@ def _detail_lines(api_type: str, request: dict[str, Any], response: dict[str, An
             )
         if len(results) > BASKET_LISTED:
             lines.append(f"... and {len(results) - BASKET_LISTED} more")
+        if _unclear_parts(results):
+            lines.extend(split_outcome(results))
         return lines
 
     if api_type == "splitorder":
@@ -346,10 +352,22 @@ def _detail_lines(api_type: str, request: dict[str, Any], response: dict[str, An
 
 
 def order_title(api_type: str, response: dict[str, Any]) -> str:
-    """The title for an order type, or what a split without a clear answer asks for."""
-    if api_type == "splitorder" and _unclear_parts(response.get("results") or []):
-        return SPLIT_NEEDS_YOU_TITLE
-    return TITLES.get(api_type, DEFAULT_TITLE)
+    """The one title for an order alert, on every channel. It never says more than happened."""
+    title = TITLES.get(api_type, DEFAULT_TITLE)
+    if response.get("status") == "error":
+        return "Order Request Failed"
+    if api_type in _BATCH_TYPES:
+        results = response.get("results") or []
+        if _unclear_parts(results):
+            return f"{title} Needs You"
+        return f"{title} Not Placed" if results and not _successes(results) else f"{title} Sent"
+    if api_type == "cancelallorder" and response.get("failed_cancellations"):
+        return "Cancel All Incomplete"
+    if api_type == "closeposition" and response.get("failed_closures"):
+        return "Position Close Incomplete"
+    if api_type == "placesmartorder" and not response.get("orderid"):
+        return "Smart Order Not Needed"
+    return title
 
 
 def _unclear_parts(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -374,7 +392,7 @@ def split_outcome(results: list[dict[str, Any]]) -> list[str]:
     if len(failed) == len(results):
         return ["All orders rejected"]
     reason = failed[0].get("message")
-    return ["Partial fill", *([f"Reason: {reason}"] if reason else [])]
+    return ["Partly placed", *([f"Reason: {reason}"] if reason else [])]
 
 
 def _gtt_lines(api_type: str, request: dict[str, Any], response: dict[str, Any]) -> list[str]:
@@ -441,7 +459,7 @@ def _close_position_lines(request: dict[str, Any], response: dict[str, Any]) -> 
     failed = response.get("failed_closures", 0)
     if closed or failed:
         return [f"Closed: {closed} positions", f"Failed: {failed} positions"]
-    return ["All positions closed successfully"]
+    return ["Close orders sent for all positions"]
 
 
 def _options_lines(request: dict[str, Any], response: dict[str, Any]) -> list[str]:
