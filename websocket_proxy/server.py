@@ -19,6 +19,7 @@ from utils.constants import INVALID_API_KEY
 from utils.db_sessions import session_cleanup
 from utils.device_auth.revocation_bus import DEVICE_REVOKE_TOPIC, DEVICE_SIGN_IN_OFF
 from utils.device_auth.scopes import READ_ACCOUNT, READ_MARKET
+from utils.host_gate import MESSAGE, host_refused
 from utils.logging import get_logger, highlight_url, redact_frame
 
 from . import device_auth
@@ -223,6 +224,7 @@ class WebSocketProxy:
                     self.handle_client,
                     self.host,
                     self.port,
+                    process_request=self._refuse_foreign_host,
                     # Enable socket reuse for immediate port availability after close
                     reuse_port=True if hasattr(socket, "SO_REUSEPORT") else False,
                     max_queue=ws_max_queue,
@@ -268,6 +270,12 @@ class WebSocketProxy:
         except Exception as e:
             logger.exception(f"Error in start method: {e}")
             raise
+
+    def _refuse_foreign_host(self, connection, request):
+        """403 a handshake whose Host is foreign (DNS rebinding); None lets it through."""
+        if host_refused(request.headers.get("Host"), self.host):
+            return connection.respond(403, MESSAGE + "\n")
+        return None
 
     async def stop(self):
         """Stop the WebSocket server and clean up all resources"""

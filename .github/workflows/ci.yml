@@ -117,6 +117,7 @@ jobs:
             test/test_tests_leave_the_stack_alone.py \
             test/test_conftest_exported_broker.py \
             test/test_history_service_source_validation.py \
+            test/test_host_gate.py \
             test/test_historify_custom_timeframes.py \
             test/test_historify_unknown_volume.py \
             test/test_chain_unknown_volume.py \
