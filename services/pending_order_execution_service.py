@@ -147,7 +147,7 @@ def _not_placed(api_type: str, order_data: dict[str, Any], response: dict[str, A
 
 
 def _unconfirmed(detail: str) -> str:
-    """Fork (Trade D953): what the row keeps of a send with no clear answer."""
+    """Fork (Trade D954): what the row keeps of a send with no clear answer."""
     return f"{UNCONFIRMED}: {detail} Check the order book before placing it again."
 
 

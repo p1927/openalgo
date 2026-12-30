@@ -355,7 +355,7 @@ def test_a_closing_order_that_raises_does_not_stop_the_next_symbol(world, monkey
     assert "SBIN 10: the closing order may already be at the broker (no reply)" in told(world)
 
 
-# Trade D953: the cases D949 did not cover.
+# Trade D954: the cases D949 did not cover.
 
 
 def restarted(monkeypatch):

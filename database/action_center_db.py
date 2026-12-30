@@ -264,7 +264,7 @@ def get_user_pending_order(order_id, user_id):
 # returned rowcount says which caller that was.
 
 
-#: Fork (Trade D953): starts ``rejected_reason`` of an approved order whose send got no
+#: Fork (Trade D954): starts ``rejected_reason`` of an approved order whose send got no
 #: clear answer: it may be at the broker under no order id.
 UNCONFIRMED = "Outcome unknown"
 

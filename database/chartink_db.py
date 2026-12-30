@@ -68,7 +68,7 @@ class ChartinkSymbolMapping(Base):
 
 
 class ChartinkUnconfirmedExit(Base):
-    """Fork (Trade D953): an exit that may be at the broker under no order id.
+    """Fork (Trade D954): an exit that may be at the broker under no order id.
 
     Written before the send and removed once the broker has answered, so a
     restart at any moment in between still knows of it. Holds the strategy's
