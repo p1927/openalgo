@@ -55,11 +55,11 @@ class FakeSession:
         self.release = threading.Event()
         self.strategy = SimpleNamespace(id=7, webhook_token_hash=None)
 
-    def query(self, model):
-        return FakeQuery(self, model)
+    def query(self, *columns):
+        return FakeQuery(self, columns[0])
 
     def all_rows(self, _query):
-        rows = list(self.rows)
+        rows = [(pnl, None, True) for (pnl,) in self.rows]  # pnl, book_days, in the window
         if threading.get_ident() == self.reader:
             self.read_done.set()
             assert self.release.wait(10), "the test never released the reader"
@@ -125,11 +125,11 @@ def test_the_session_total_is_still_cached_when_nothing_races(fake_session):
 
 
 def test_forgetting_one_strategy_keeps_the_others(fake_session):
-    smdb._session_pnl_cache[(8, SINCE, None)] = 42.0
+    smdb._session_pnl_cache[(8, SINCE, None, None)] = 42.0
     assert smdb.realized_pnl_since(7, SINCE) == 100.0
     smdb._forget_session_pnl(7)
-    assert (7, SINCE, None) not in smdb._session_pnl_cache
-    assert smdb._session_pnl_cache.get((8, SINCE, None)) == 42.0
+    assert (7, SINCE, None, None) not in smdb._session_pnl_cache
+    assert smdb._session_pnl_cache.get((8, SINCE, None, None)) == 42.0
 
 
 class VanishingEntryCache(LockedTTLCache):
