@@ -55,6 +55,12 @@ PROJECT_ROOT = os.path.dirname(UPGRADE_DIR)
 # runs it when they have decided they no longer need the data:
 #   cd upgrade && uv run migrate_drop_legacy_strategy.py --status
 #   cd upgrade && uv run migrate_drop_legacy_strategy.py
+#
+# upgrade/scrub_stored_credentials.py is absent too: it overwrites stored records
+# (credentials in old error rows) with no backup, so the operator runs it, after
+# reading its dry run:
+#   uv run upgrade/scrub_stored_credentials.py
+#   uv run upgrade/scrub_stored_credentials.py --apply
 MIGRATIONS = [
     # Legacy migrations (for users upgrading from older versions)
     ("add_feed_token.py", "Feed Token Support"),
@@ -85,6 +91,7 @@ MIGRATIONS = [
     ("migrate_gtt_sandbox.py", "Sandbox GTT Support"),
     ("migrate_historify_drop_indexes.py", "Historify Unused Index Removal (#1779)"),
     ("migrate_historify_sequences.py", "Historify ID Sequences"),
+    ("migrate_historify_volume.py", "Historify Unknown Volume (nullable column)"),
     ("migrate_watchlist.py", "Charting Terminal Watchlists"),
     ("migrate_strategy_module.py", "Strategy Module (multi-leg options + RMS)"),
     ("migrate_strategy_universe_tab.py", "Strategy Module Universe Tab Normalization"),
@@ -118,6 +125,8 @@ MIGRATIONS = [
     ("migrate_replay_run_id.py", "Sandbox Replay Ownership Columns"),
     ("migrate_sandbox_average_price.py", "Sandbox Average Price Precision"),
     ("migrate_broker_timestamp.py", "Sandbox DAY Order Session Column"),
+    ("migrate_split_adjusted_through.py", "Sandbox Holdings Split/Bonus Watermark"),
+    ("migrate_order_idempotency.py", "Order Idempotency Keys"),
     ("migrate_chart_sync.py", "Chart Sync (web chart setup for devices)"),
 ]
 
@@ -148,6 +157,8 @@ REQUIRED_MIGRATIONS = frozenset(
         "migrate_replay_run_id.py",
         # Without its column every sandbox order is refused.
         "migrate_broker_timestamp.py",
+        # Without its column every sandbox holdings read is refused.
+        "migrate_split_adjusted_through.py",
         # Not migrate_chart_sync.py: the app creates its tables at startup, and
         # a feature traders without a device never use must not stop an
         # upgrade or a Docker start when its script fails.

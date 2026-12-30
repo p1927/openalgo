@@ -92,10 +92,11 @@ function PnlCell({
   value,
   formatCurrency,
 }: {
-  value: number
+  value: number | null
   formatCurrency: (value: number) => string
 }) {
-  const flash = useFlashOnChange(value)
+  const flash = useFlashOnChange(value ?? undefined)
+  if (value === null) return <span className="text-text-3">--</span>
   return (
     <span
       className={cn(
@@ -117,8 +118,8 @@ interface PnlRow {
   leg: StrategyLeg
   current: number | undefined
   stale: boolean // `current` is an old replay price; `pnl` is still marked on it (D671)
-  pnl: number
-  netPnl: number
+  pnl: number | null // null: no price to mark an open leg on
+  netPnl: number | null
   legCharge: number
   isClosed: boolean
 }
@@ -153,11 +154,13 @@ function ChargeValue({
 function PnlPhoneList({
   rows,
   total,
+  totalLabel,
   chargeLines,
   formatCurrency,
 }: {
   rows: PnlRow[]
   total: number
+  totalLabel: string
   chargeLines: ChargeLine[]
   formatCurrency: (value: number) => string
 }) {
@@ -224,7 +227,7 @@ function PnlPhoneList({
         </li>
       ))}
       <li className="flex items-center justify-between gap-3 bg-raised px-4 py-2">
-        <span className={MICRO_LABEL}>Total P&amp;L</span>
+        <span className={MICRO_LABEL}>{totalLabel}</span>
         <span className="text-sm whitespace-nowrap">
           <PnlCell value={total} formatCurrency={formatCurrency} />
         </span>
@@ -300,7 +303,7 @@ export function PnLTab({
   // Price resolution per row:
   //   1) Live WebSocket LTP (true real-time),
   //   2) Option-chain snapshot (fallback until first tick),
-  //   3) Leg entry price (last resort).
+  // With none of these the leg is unpriced and says so.
   // Closed legs don't need a current price — realised P&L is computed
   // directly from exitPrice vs entry.
   const rows = useMemo((): PnlRow[] => {
@@ -318,25 +321,33 @@ export function PnLTab({
           } else if (fallbackPrices[leg.id] !== undefined) {
             current = fallbackPrices[leg.id]
             stale = fallbackStale?.has(leg.id) ?? false
-          } else {
-            current = leg.price
           }
+          // A zero is a contract that has not traded, not a price of nothing.
+          if (current !== undefined && !(current > 0)) current = undefined
         }
         const qty = leg.lots * leg.lotSize
         const sign = leg.side === 'BUY' ? 1 : -1
-        const effective = isClosed ? (leg.exitPrice ?? leg.price) : (current ?? leg.price)
-        const pnl = sign * (effective - leg.price) * qty
+        const effective = isClosed ? leg.exitPrice : current
+        const pnl =
+          effective === undefined || (!isClosed && !(leg.price > 0))
+            ? null
+            : sign * (effective - leg.price) * qty
         // Per-leg charges net only out the *fixed-cost* contribution of one
         // leg's entry charges. Symmetric with `computeChargeOffset` in
         // strategyMath.ts — we sum active, non-excluded legs here because
         // the table only renders `leg.active` rows.
         const legCharge = perLegChargesMap?.[leg.id] ?? 0
-        const netPnl = pnl - legCharge
+        const netPnl = pnl === null ? null : pnl - legCharge
         return { leg, current, stale, pnl, netPnl, legCharge, isClosed }
       })
   }, [legs, marketData, fnoExchange, fallbackPrices, fallbackStale, perLegChargesMap])
 
-  const total = useMemo(() => rows.reduce((acc, r) => acc + r.pnl, 0), [rows])
+  const total = useMemo(() => rows.reduce((acc, r) => acc + (r.pnl ?? 0), 0), [rows])
+  const unpriced = rows.filter((r) => r.pnl === null).length
+  const totalLabel =
+    unpriced > 0
+      ? `Total P&L, without ${unpriced} unpriced ${unpriced === 1 ? 'leg' : 'legs'}`
+      : 'Total P&L'
   // Sum of per-leg charges for legs rendered in the table. `perLegCharge`
   // is 0 for any leg not present in the map, so missing IDs vanish cleanly.
   const totalPerLegCharges = useMemo(() => rows.reduce((acc, r) => acc + r.legCharge, 0), [rows])
@@ -445,6 +456,7 @@ export function PnLTab({
           <PnlPhoneList
             rows={rows}
             total={total}
+            totalLabel={totalLabel}
             chargeLines={chargeLines}
             formatCurrency={formatCurrency}
           />
@@ -556,7 +568,7 @@ export function PnLTab({
                     colSpan={6}
                     className="pl-4 text-xs leading-4 font-medium tracking-[0.06em] text-text-3 uppercase"
                   >
-                    Total P&amp;L
+                    {totalLabel}
                   </TableCell>
                   <TableCell className="pr-4 text-right text-sm whitespace-nowrap">
                     <PnlCell value={total} formatCurrency={formatCurrency} />

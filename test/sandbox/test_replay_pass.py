@@ -20,6 +20,7 @@ from database.sandbox_db import (
     SandboxHoldings,
     SandboxOrders,
     SandboxPositions,
+    SandboxReplaySeen,
     SandboxTrades,
     db_session,
 )
@@ -29,7 +30,7 @@ from sandbox.fund_manager import FundManager
 from sandbox.gtt_manager import GTTManager, try_claim_trigger
 from sandbox.holdings_manager import HoldingsManager
 from sandbox.order_manager import OrderManager
-from sandbox.position_manager import PositionManager
+from sandbox.position_manager import PositionManager, settle_expired_position
 from sandbox.squareoff_manager import SquareOffManager
 
 USER = "replay-pass-user"
@@ -39,6 +40,7 @@ NEXT = "sim_a_e2"
 
 
 def _wipe():
+    SandboxReplaySeen.query.delete()
     for gtt in SandboxGTT.query.filter_by(user_id=USER).all():
         SandboxGTTLeg.query.filter_by(gtt_id=gtt.gtt_id).delete()
     for model in (
@@ -666,9 +668,9 @@ def test_a_live_position_is_settled_at_expiry_only_when_no_replay_runs(market, m
 
     market.run = FALLBACK
     monkeypatch.setattr(integration, "simulator_status", lambda: {"mode": mode})
-    assert replay_pass.may_settle_expired(SandboxPositions(replay_run_id=None)) is settles
-    assert replay_pass.may_settle_expired(SandboxPositions(replay_run_id=FALLBACK)) is True
-    assert replay_pass.may_settle_expired(SandboxPositions(replay_run_id=RUN)) is False
+    assert replay_pass.may_settle_expired(SandboxPositions(replay_run_id=None), FALLBACK) is settles
+    assert replay_pass.may_settle_expired(SandboxPositions(replay_run_id=FALLBACK), FALLBACK) is True
+    assert replay_pass.may_settle_expired(SandboxPositions(replay_run_id=RUN), FALLBACK) is False
 
 
 @pytest.mark.parametrize("sweep", [True, False])
@@ -807,7 +809,7 @@ def test_the_books_state_the_replay_instant_each_order_and_trade_was_made_at(mar
     replayed = pytz.timezone("Asia/Kolkata").localize(datetime(2026, 6, 29, 10, 0, 30))
     monkeypatch.setattr(expiry_reference, "expiry_reference_now", lambda api_key=None: replayed)
     market.run = RUN
-    assert market.buy(product="MIS")[0]
+    assert market.buy()[0]
     market.run = NEXT  # the pass ends: its close is a trade with no order
     PositionManager(USER).get_open_positions(update_mtm=False)
 
@@ -944,6 +946,22 @@ def test_a_position_carried_into_a_later_day_of_its_pass_is_booked_to_that_day(m
     assert _figures() == {TWO: Decimal("-100.00")}
 
 
+def test_the_pass_end_is_booked_to_the_day_last_seen_also_after_a_restart(market, replayed, monkeypatch):
+    market.run = RUN
+    replayed(ONE)
+    assert market.buy()[0]
+    _stamp_fills(ONE)
+    _mark("90")
+    replay_pass._note_seen(RUN, datetime(2026, 6, 30, 15, 0))
+    monkeypatch.setattr(replay_pass, "_last_seen", {})  # a new process
+
+    market.run = None
+    replayed(None)
+    replay_pass.end_previous_pass()
+
+    assert _figures() == {TWO: Decimal("-100.00")}
+
+
 def test_the_pass_clock_is_noted_from_the_simulators_answer(monkeypatch):
     from trade_integrations.stock_simulator import integration, sim_runs
 
@@ -961,3 +979,47 @@ def test_the_pass_clock_is_noted_from_the_simulators_answer(monkeypatch):
     )
     assert replay_pass._current_run_id() == RUN
     assert replay_pass._last_seen == {RUN: datetime(2026, 6, 30, 15, 0)}
+
+
+def test_the_login_catch_up_leaves_an_explicit_replays_mis_position(market):
+    """Its own clock squares it off; the machine's day turning over while it is paused does not."""
+    from sandbox.catch_up_processor import catch_up_mis_squareoff, stage_daily_pnl_reset
+
+    market.run = RUN
+    assert market.buy()[0]
+    position = _position()
+    position.product, position.updated_at = "MIS", datetime(2020, 1, 1)
+    position.today_realized_pnl = Decimal("5.00")
+    db_session.commit()
+
+    catch_up_mis_squareoff()
+    stage_daily_pnl_reset()  # the 03:00 job
+    db_session.commit()
+    ok, response, _ = PositionManager(USER).get_open_positions(update_mtm=False)
+
+    assert (_position().quantity, _position().today_realized_pnl) == (10, Decimal("5.00"))
+    assert ok and [p["quantity"] for p in response["data"]] == [10]
+
+
+def test_settling_an_expired_position_stores_the_replays_last_instant(market, monkeypatch):
+    """Asked under the settlement's own claim, the instant could not be written: every expired position waited out
+    SQLite's lock before settling, and the replay's last instant was never stored."""
+    seen = datetime(2026, 6, 30, 15, 30)
+
+    def current() -> str:
+        replay_pass._note_seen(RUN, seen)
+        return RUN
+
+    monkeypatch.setattr(replay_pass, "_current_run_id", current)
+    monkeypatch.setattr(replay_pass, "_last_seen", {})
+    position = SandboxPositions(
+        user_id=USER, symbol="NIFTY30JUN26FUT", exchange="NFO", product="NRML", quantity=65,
+        average_price=Decimal("24100"), ltp=Decimal("24150"), margin_blocked=Decimal("0"), replay_run_id=RUN,
+    )
+    db_session.add(position)
+    db_session.commit()
+
+    assert settle_expired_position(position)
+
+    db_session.expire_all()
+    assert SandboxReplaySeen.query.filter_by(run_id=RUN).one().seen == seen

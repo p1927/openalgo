@@ -61,6 +61,7 @@ from broker.pocketful.api.baseurl import access_token as stored_access_token
 from broker.pocketful.api.baseurl import client_id as stored_client_id
 from database.auth_db import get_auth_token
 from utils.logging import get_logger
+from utils.order_status import push_fill
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter, to_openalgo_symbol
 
 logger = get_logger(__name__)
@@ -292,12 +293,9 @@ class PocketfulOrderUpdateAdapter(BaseOrderUpdateAdapter):
 
         order_status = map_order_status(record.get("order_status"))
         quantity = _int(record.get("quantity"))
-        filled_quantity = _int(record.get("filled_quantity"))
-        remaining = record.get("remaining_quantity")
-        if remaining is None or _text(remaining) == "":
-            pending_quantity = max(quantity - filled_quantity, 0)
-        else:
-            pending_quantity = _int(remaining)
+        fill = push_fill(
+            record.get("filled_quantity"), quantity, record.get("remaining_quantity")
+        )
 
         order_type = _text(record.get("order_type")).upper()
         product = _text(record.get("product")).upper()
@@ -318,8 +316,7 @@ class PocketfulOrderUpdateAdapter(BaseOrderUpdateAdapter):
             "pricetype": _PRICETYPE_MAP.get(order_type, order_type),
             "product": _PRODUCT_MAP.get(product, product),
             "order_status": order_status,
-            "filled_quantity": filled_quantity,
-            "pending_quantity": pending_quantity,
+            **fill,
             "average_price": _float(record.get("average_price"))
             or _float(record.get("average_trade_price")),
             "rejection_reason": reason,

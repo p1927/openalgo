@@ -40,6 +40,7 @@ from flask import Blueprint, jsonify, request
 from database.auth_db import Auth
 from utils.event_bus import bus
 from utils.logging import get_logger
+from utils.order_status import push_fill, stated_quantity
 from websocket_proxy.order_adapter import to_openalgo_symbol
 
 logger = get_logger(__name__)
@@ -121,9 +122,10 @@ def _normalize_zerodha(data: dict) -> dict | None:
         "pricetype": data.get("order_type", ""),
         "product": data.get("product", ""),
         "order_status": order_status,
-        "filled_quantity": int(data.get("filled_quantity") or 0),
-        "pending_quantity": int(
-            data.get("pending_quantity") or data.get("unfilled_quantity") or 0
+        **push_fill(
+            data.get("filled_quantity"),
+            data.get("quantity"),
+            data.get("pending_quantity") or data.get("unfilled_quantity"),
         ),
         "average_price": float(data.get("average_price") or 0),
         "rejection_reason": (data.get("status_message") or "")
@@ -138,7 +140,6 @@ def _normalize_dhan(data: dict) -> dict | None:
     raw_status = str(data.get("orderStatus", "")).upper()
     order_status = _STATUS_MAP.get(raw_status, raw_status.lower() or "open")
     quantity = int(data.get("quantity") or 0)
-    filled = int(data.get("filled_qty") or 0)
     exchange = _DHAN_POSTBACK_EXCHANGE_MAP.get(
         data.get("exchangeSegment", ""), data.get("exchangeSegment", "")
     )
@@ -159,8 +160,7 @@ def _normalize_dhan(data: dict) -> dict | None:
             data.get("productType", ""), data.get("productType", "")
         ),
         "order_status": order_status,
-        "filled_quantity": filled,
-        "pending_quantity": max(quantity - filled, 0),
+        **push_fill(data.get("filled_qty"), quantity),
         "rejection_reason": (data.get("omsErrorDescription") or "")
         if order_status == "rejected"
         else "",
@@ -180,7 +180,6 @@ def _normalize_fyers(data: dict) -> dict | None:
     raw_status = data.get("status")
     order_status = _STATUS_MAP.get(raw_status, str(raw_status))
     qty = int(data.get("qty") or 0)
-    filled = int(data.get("filledQty") or 0)
     exchange = _oa_exchange(data)
     return {
         "orderid": str(data.get("id", "")),
@@ -193,8 +192,7 @@ def _normalize_fyers(data: dict) -> dict | None:
         "pricetype": _PRICETYPE_MAP.get(data.get("type"), str(data.get("type", ""))),
         "product": data.get("productType", ""),
         "order_status": order_status,
-        "filled_quantity": filled,
-        "pending_quantity": int(data.get("remainingQuantity") or max(qty - filled, 0)),
+        **push_fill(data.get("filledQty"), qty, data.get("remainingQuantity")),
         "average_price": float(data.get("tradedPrice") or 0),
         "rejection_reason": data.get("message", "") if raw_status == 5 else "",
     }
@@ -208,7 +206,6 @@ def _normalize_upstox(data: dict) -> dict | None:
     raw_status = str(data.get("status", "")).lower()
     order_status = _STATUS_MAP.get(raw_status, raw_status or "open")
     quantity = int(data.get("quantity") or 0)
-    filled = int(data.get("filled_quantity") or 0)
     exchange = data.get("exchange", "")
     return {
         "orderid": data.get("order_id", ""),
@@ -225,8 +222,7 @@ def _normalize_upstox(data: dict) -> dict | None:
         "pricetype": data.get("order_type", ""),
         "product": _PRODUCT_MAP.get(data.get("product", ""), data.get("product", "")),
         "order_status": order_status,
-        "filled_quantity": filled,
-        "pending_quantity": int(data.get("pending_quantity") or max(quantity - filled, 0)),
+        **push_fill(data.get("filled_quantity"), quantity, data.get("pending_quantity")),
         "average_price": float(data.get("average_price") or 0),
         "rejection_reason": data.get("status", "") if raw_status == "rejected" else "",
     }
@@ -243,8 +239,10 @@ def _normalize_angel(data: dict) -> dict | None:
         return None
     raw_text = str(data.get("orderstatus") or data.get("status") or "").strip().lower()
     order_status = _STATUS_TEXT_MAP.get(raw_text, raw_text or "open")
-    filled = int(float(data.get("filledshares") or 0))
-    unfilled = int(float(data.get("unfilledshares") or 0))
+    quantity = int(float(data.get("quantity") or 0)) or int(
+        (stated_quantity(data.get("filledshares")) or 0)
+        + (stated_quantity(data.get("unfilledshares")) or 0)
+    )
     exchange = data.get("exchange", "")
     return {
         "orderid": str(data.get("orderid", "")),
@@ -253,14 +251,13 @@ def _normalize_angel(data: dict) -> dict | None:
         ),
         "exchange": exchange,
         "action": str(data.get("transactiontype", "")).upper(),
-        "quantity": int(float(data.get("quantity") or 0)) or (filled + unfilled),
+        "quantity": quantity,
         "price": float(data.get("price") or 0),
         "trigger_price": float(data.get("triggerprice") or 0),
         "pricetype": _PRICETYPE_MAP.get(data.get("ordertype", ""), data.get("ordertype", "")),
         "product": _PRODUCT_MAP.get(data.get("producttype", ""), data.get("producttype", "")),
         "order_status": order_status,
-        "filled_quantity": filled,
-        "pending_quantity": unfilled,
+        **push_fill(data.get("filledshares"), quantity, data.get("unfilledshares")),
         "average_price": float(data.get("averageprice") or 0),
         "rejection_reason": data.get("text", "") if order_status == "rejected" else "",
     }
@@ -278,7 +275,6 @@ def _normalize_aliceblue(data: dict) -> dict | None:
     raw_status = str(data.get("status", "")).strip().lower()
     order_status = _STATUS_MAP.get(raw_status, raw_status or "open")
     qty = int(data.get("qty") or 0)
-    fillshares = int(data.get("fillshares") or 0)
     exchange = data.get("exch", "")
     return {
         "orderid": data.get("norenordno", ""),
@@ -291,8 +287,7 @@ def _normalize_aliceblue(data: dict) -> dict | None:
         "pricetype": _PRICETYPE_MAP.get(data.get("prctyp", ""), data.get("prctyp", "")),
         "product": data.get("pcode", ""),
         "order_status": order_status,
-        "filled_quantity": fillshares,
-        "pending_quantity": max(qty - fillshares, 0),
+        **push_fill(data.get("fillshares"), qty),
         "average_price": float(data.get("avgprc") or 0),
         "rejection_reason": data.get("rejreason", "") if order_status == "rejected" else "",
     }

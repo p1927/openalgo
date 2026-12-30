@@ -4,6 +4,7 @@
 from broker.upstox.mapping.transform_data import map_product_type
 from database.token_db import get_token
 from utils.logging import get_logger
+from utils.margin_amounts import known_sum
 
 logger = get_logger(__name__)
 
@@ -115,7 +116,7 @@ def parse_margin_response(response_data):
         data = response_data.get("data", {})
 
         # Extract top-level margin values
-        required_margin = data.get("required_margin", 0)
+        required_margin = data.get("required_margin")
         final_margin = data.get("final_margin", 0)
 
         # Calculate margin benefit (difference between required and final margin)
@@ -125,12 +126,8 @@ def parse_margin_response(response_data):
         margins = data.get("margins", [])
 
         # Aggregate margin components from all instruments
-        total_span = 0
-        total_exposure = 0
-
-        for margin in margins:
-            total_span += margin.get("span_margin", 0)
-            total_exposure += margin.get("exposure_margin", 0)
+        total_span = known_sum(margin.get("span_margin") for margin in margins)
+        total_exposure = known_sum(margin.get("exposure_margin") for margin in margins)
 
         # Return standardized format matching OpenAlgo API specification
         return {
@@ -139,6 +136,7 @@ def parse_margin_response(response_data):
                 "total_margin_required": required_margin,
                 "span_margin": total_span,
                 "exposure_margin": total_exposure,
+                "margin_note": "Margin before hedge benefit (required_margin), so it errs high",
             },
         }
 

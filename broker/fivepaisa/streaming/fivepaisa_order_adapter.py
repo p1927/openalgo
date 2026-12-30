@@ -95,6 +95,7 @@ from broker.fivepaisa.streaming.fivepaisa_websocket import (
 )
 from database.auth_db import get_auth_token
 from utils.logging import get_logger
+from utils.order_status import push_fill
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter, to_openalgo_symbol
 
 logger = get_logger(__name__)
@@ -296,9 +297,8 @@ class FivepaisaOrderUpdateAdapter(BaseOrderUpdateAdapter):
         # trade's, while OrderQty/OrderPrice/TotalTradedQty describe the parent
         # order. Prefer the order-level fields so consumers see order state.
         quantity = _num(_field(data, "OrderQty", "Qty", default=0), int)
-        filled_quantity = _num(_field(data, "TotalTradedQty", "TradedQty", default=0), int)
-        pending_quantity = _num(
-            _field(data, "PendingQty", default=max(quantity - filled_quantity, 0)), int
+        fill = push_fill(
+            _field(data, "TotalTradedQty", "TradedQty"), quantity, _field(data, "PendingQty")
         )
         price = _num(_field(data, "OrderPrice", "Price", default=0), float, 0.0)
         trigger_price = _num(_field(data, "SLTriggerRate", default=0), float, 0.0)
@@ -324,8 +324,7 @@ class FivepaisaOrderUpdateAdapter(BaseOrderUpdateAdapter):
             "pricetype": _pricetype(data.get("AtMarket"), trigger_price),
             "product": product,
             "order_status": order_status,
-            "filled_quantity": filled_quantity,
-            "pending_quantity": max(pending_quantity, 0),
+            **fill,
             "average_price": average_price,
             "rejection_reason": (
                 str(_field(data, "Remark", "Reason", default="") or "")

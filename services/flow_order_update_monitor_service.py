@@ -274,7 +274,8 @@ class FlowOrderUpdateMonitor:
                     "symbol": event.symbol,
                     "exchange": event.exchange,
                     "order_status": event.order_status,
-                    "filled_quantity": event.filled_quantity,
+                    # Left out when unstated, so an order node reading it refuses.
+                    **{k: v for k, v in event.stated_fill().items() if k == "filled_quantity"},
                     "average_price": event.average_price,
                     "rejection_reason": getattr(event, "rejection_reason", ""),
                     "triggered_at": datetime.now().isoformat(),

@@ -41,6 +41,7 @@ from sandbox.charges import (
     NO_CHARGES,
     SEGMENTS,
     SEGMENTS_BY_KEY,
+    STATUTORY_SCHEDULE_AS_OF,
     Charges,
     brokerage_flat_key,
     brokerage_for,
@@ -322,15 +323,16 @@ def test_commodity_tax_is_kept_to_the_paisa_where_stt_is_not():
     assert futures.total == D("90.43")
 
 
-def test_the_exchange_charge_and_its_levy_are_rounded_apart_and_then_added():
-    """6,670 of NSE turnover: 0.20 and 0.01, where the combined rate gives 0.20."""
+def test_the_exchange_charge_is_rounded_in_two_parts_and_then_added():
+    """6,670 of NSE turnover: 0.20 and 0.01, where the combined rate gives 0.20. The levy that
+    is listed apart is today's Rs 0.01 a crore, which does not show at this size."""
     charges = round_trip("equity_intraday", "NSE", 333, 334, 10)["total"]
     transaction, levy = split_exchange_charges(
         "equity_intraday", "NSE", D("6670"), charges.exchange_charges
     )
 
     assert charges.exchange_charges == D("0.21")
-    assert (transaction, levy) == (D("0.20"), D("0.01"))
+    assert (transaction, levy) == (D("0.21"), D("0.00"))
     assert (D("6670") * D("0.00307") / 100).quantize(D("0.01")) == D("0.20")
 
 
@@ -474,10 +476,10 @@ def test_the_exchange_levy_is_part_of_the_exchange_charge_not_an_addition():
         assert transaction + ipft == paid
         return transaction, ipft
 
-    assert split("equity_delivery", "NSE") == (D("297.00"), D("10.00"))
-    assert split("equity_intraday", "NSE") == (D("297.00"), D("10.00"))
-    assert split("fno_futures", "NFO") == (D("173.00"), D("10.00"))
-    assert split("fno_options", "NFO") == (D("3503.00"), D("50.00"))
+    assert split("equity_delivery", "NSE") == (D("306.99"), D("0.01"))
+    assert split("equity_intraday", "NSE") == (D("306.99"), D("0.01"))
+    assert split("fno_futures", "NFO") == (D("182.99"), D("0.01"))
+    assert split("fno_options", "NFO") == (D("3552.99"), D("0.01"))
     assert split("currency_futures", "CDS") == (D("35.00"), D("5.00"))
     assert split("currency_options", "CDS") == (D("3110.00"), D("200.00"))
     # Exchanges with no such levy.
@@ -496,6 +498,45 @@ def test_the_exchange_levy_is_part_of_the_exchange_charge_not_an_addition():
             assert rate < row.exchange_txn[exchange], (row.key, exchange)
     # An unknown segment has nothing to split.
     assert split_exchange_charges(None, "NSE", value, D("12.34")) == (D("12.34"), D("0.00"))
+
+
+def test_the_standalone_schedule_is_trades_dated_table_on_the_day_it_was_checked():
+    """charges.py is upstream's schedule, used where trade_integrations is absent. Its Indian equity
+    and F&O rates must be the ones of Trade's presets.json, so the two cannot drift apart unseen."""
+    from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
+
+    ensure_trade_integrations_path()
+    calculate = pytest.importorskip("trade_integrations.dataflows.broker_charges.calculate")
+
+    def rates(key, exchange, symbol):
+        return calculate.dated_rates(
+            key, exchange=exchange, symbol=symbol, as_of=STATUTORY_SCHEDULE_AS_OF
+        )
+
+    def percent(value):
+        return Decimal(str(value)) * 100
+
+    for segment, key, nse, bse, symbols in [
+        ("fno_options", "nse_options", "NFO", "BFO", ("NIFTY", "SENSEX")),
+        ("fno_futures", "nse_futures", "NFO", "BFO", ("NIFTY", "SENSEX")),
+        ("equity_delivery", "nse_equity", "NSE", "BSE", ("SBIN", "SBIN")),
+        ("equity_intraday", "nse_equity", "NSE", "BSE", ("SBIN", "SBIN")),
+    ]:
+        row = SEGMENTS_BY_KEY[segment]
+        on_nse = rates(key, nse, symbols[0])
+        assert row.exchange_txn[nse] == percent(on_nse["exchange_rate"]), segment
+        assert row.exchange_txn[bse] == percent(rates(key, bse, symbols[1])["exchange_rate"]), segment
+        taxes = on_nse
+        if key == "nse_equity":
+            taxes = on_nse["CNC" if segment == "equity_delivery" else "MIS"]
+            assert row.stt_buy == percent(taxes["stt_buy_rate"]), segment
+        assert row.stt_sell == percent(taxes["stt_sell_rate"]), segment
+        assert row.stamp_buy == percent(taxes["stamp_buy_rate"]), segment
+        assert row.sebi == percent(on_nse["sebi_per_crore"]) / 10**7, segment
+        assert row.gst == percent(on_nse["gst_rate"]), segment
+    assert SEGMENTS_BY_KEY["fno_options"].stt_exercise == percent(
+        rates("nse_options", "NFO", "NIFTY")["stt_exercise_rate"]
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -36,6 +36,8 @@ from services.flow_node_contracts import (
     select_expiry,
 )
 from services.flow_openalgo_client import FlowOpenAlgoClient, get_flow_client
+from services.flow_protective_stops import _is_stop, note_entry, run_later_stops, stop_guard
+from services.flow_queued_legs import is_queued, queue_later_entries
 from utils import real_threading as _real_threading
 from utils.constants import (
     CRYPTO_EXCHANGES,
@@ -433,6 +435,14 @@ class WorkflowContext:
     def __init__(self, workflow_id: int | None = None):
         self.variables: dict[str, Any] = {}
         self.condition_results: dict[str, bool] = {}
+        self.sent_stops: dict[str, set[tuple]] = {}  # Fork (Trade D816): node id -> legs stopped
+        self.entry_orders: list[str] = []  # Fork (Trade D816): ids of accepted entries
+        # Fork (Trade D828): node id -> legs the proof placed, and legs it refused
+        self.proved_stops: dict[str, set[tuple]] = {}
+        self.refused_stops: dict[str, set[tuple]] = {}
+        # Fork (Trade D828): (symbol or None, action, size, unclear) of the stops sent
+        self.unanswered_stops: list[tuple] = []
+        self.queued_legs: set[tuple] = set()  # Fork (Trade D851): (contract, side) held
         # Which workflow this run belongs to, so a subscription it opens can be
         # released when that workflow is deactivated or deleted.
         self.workflow_id = workflow_id
@@ -948,21 +958,6 @@ class NodeExecutor:
         self.store_output(node_data, result)
         return result
 
-    # Exchange lot sizes are revised by the exchanges periodically, so a
-    # hardcoded table goes stale silently and mis-sizes every order placed
-    # against it. The master contract is refreshed daily and is authoritative;
-    # the table below is only a last resort for an unseeded database.
-    _FALLBACK_LOT_SIZES = {
-        "NIFTY": 65,
-        "BANKNIFTY": 30,
-        "FINNIFTY": 60,
-        "MIDCPNIFTY": 120,
-        "NIFTYNXT50": 25,
-        "SENSEX": 20,
-        "BANKEX": 30,
-        "SENSEX50": 25,
-    }
-
     @staticmethod
     def _invalid_price_reason(price_type: str, price: float, trigger_price: float) -> str | None:
         """Why this price type cannot be sent, or None when it is usable.
@@ -988,9 +983,9 @@ class NodeExecutor:
         """Lot size for an underlying, from the master contract.
 
         Fails closed. A lookup error means the lot size is *unknown*, and
-        guessing it sizes a real order wrongly - the fallback table is used only
+        guessing it sizes a real order wrongly - the exchange circular's dated lot is used only
         when the master contract is genuinely unseeded for this exchange, and
-        only for an underlying whose lot size we ship.
+        only for an underlying that table covers.
 
         Raises:
             LotSizeUnavailable: the lot size cannot be established.
@@ -1062,14 +1057,18 @@ class NodeExecutor:
                 f"{underlying} has no contract on {fo_exchange} in the master contract. "
                 "Check the symbol, or re-download the master contract."
             )
-        fallback = self._FALLBACK_LOT_SIZES.get(underlying)
-        if fallback is None:
+        # An unseeded database only: the dated, circular-cited table (never a second copy of it here).
+        try:
+            from trade_integrations.stock_simulator.lot_sizes import lot_size
+
+            fallback = lot_size(underlying)
+        except (ImportError, LookupError) as exc:
             raise self.LotSizeUnavailable(
                 f"The master contract has no {fo_exchange} contracts loaded and no "
-                f"built-in lot size for {underlying}. Download the master contract first."
-            )
+                f"dated lot size is known for {underlying}. Download the master contract first."
+            ) from exc
         self.log(
-            f"Master contract has no {fo_exchange} contracts loaded; using the built-in "
+            f"Master contract has no {fo_exchange} contracts loaded; using the exchange circular "
             f"lot size {fallback} for {underlying}",
             "warning",
         )
@@ -4399,6 +4398,23 @@ class NodeExecutor:
         return {"status": "success", "condition": condition_met}
 
 
+def _refuse_queued(result: dict) -> bool:
+    """Fork (Trade D842): an order queued for approval is not placed, so its node did not do its
+    work. Changed in place: the node's output variable is this same answer."""
+    queued = is_queued(result)
+    if queued:
+        result.update(
+            status="error",
+            code=409,
+            message=(
+                f"Order #{', #'.join(queued)} waits for your approval in the Action Center: it is "
+                "NOT placed, so nothing wired after this node ran (later entry orders are only "
+                "queued)."
+            ),
+        )
+    return bool(queued)
+
+
 def execute_node_chain(
     node_id: str,
     nodes: list,
@@ -4455,15 +4471,19 @@ def execute_node_chain(
     elif node_type == "start":
         executor.log("Workflow started")
     elif node_type == "placeOrder":
-        result = executor.execute_place_order(node_data)
+        with stop_guard(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
+            result = executor.execute_place_order(node_data)
     elif node_type == "smartOrder":
-        result = executor.execute_smart_order(node_data)
+        with stop_guard(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
+            result = executor.execute_smart_order(node_data)
     elif node_type == "optionsOrder":
-        result = executor.execute_options_order(node_data)
+        with stop_guard(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
+            result = executor.execute_options_order(node_data)
     elif node_type == "modifyOrder":
         result = executor.execute_modify_order(node_data)
     elif node_type == "optionsMultiOrder":
-        result = executor.execute_options_multi_order(node_data)
+        with stop_guard(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
+            result = executor.execute_options_multi_order(node_data)
     elif node_type == "cancelOrder":
         result = executor.execute_cancel_order(node_data)
     elif node_type == "cancelAllOrders":
@@ -4471,9 +4491,11 @@ def execute_node_chain(
     elif node_type == "closePositions":
         result = executor.execute_close_positions(node_data)
     elif node_type == "basketOrder":
-        result = executor.execute_basket_order(node_data)
+        with stop_guard(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
+            result = executor.execute_basket_order(node_data)
     elif node_type == "splitOrder":
-        result = executor.execute_split_order(node_data)
+        with stop_guard(executor, context, node_id, nodes, edge_map):  # Fork (Trade D816)
+            result = executor.execute_split_order(node_data)
     elif node_type == "getQuote":
         result = executor.execute_get_quote(node_data)
     elif node_type == "getDepth":
@@ -4626,6 +4648,10 @@ def execute_node_chain(
     else:
         executor.log(f"Unknown node type: {node_type}", "warning")
 
+    queued = (
+        node_type in ORDER_NODE_TYPES and isinstance(result, dict) and _refuse_queued(result)
+    )
+
     # A node that reported failure must not silently feed its children. Without
     # this, a rejected entry order still let the hedge leg place and the "trade
     # placed" alert fire, leaving a naked position and a run marked completed.
@@ -4647,7 +4673,22 @@ def execute_node_chain(
             executor.log(f"{node_type} could not be evaluated ({message})", "error")
         else:
             executor.log(f"Stopping this branch: {node_type} node failed ({message})", "error")
+            # Fork (Trade D816): the stops behind it still run, for what actually filled.
+            try:
+                graph = (nodes, edge_map, (*BRANCHING_NODE_TYPES, *GATE_NODE_TYPES))
+                report = run_later_stops(node, result, graph, executor, context)
+                if queued and not _is_stop(node, context):
+                    later = queue_later_entries(node, graph, executor, context, _refuse_queued)
+                    report = f"{report} {later}".strip()
+            except Exception as exc:
+                logger.exception("Later stops could not be run")
+                report = f"The stops wired after this node were NOT placed ({exc}); check the position."
+            if report:
+                executor.log(report, "error")
+                executor.errors[-1]["message"] = f"{message} {report}"
             return
+
+    note_entry(node, result, context)  # Fork (Trade D816)
 
     # Determine which edges to follow
     edges_to_follow = edge_map.get(node_id, [])
@@ -4914,6 +4955,7 @@ def start_workflow_in_background(
     api_key: str = None,
     *,
     nodes: list[dict] | None = None,
+    on_done=None,
 ) -> dict:
     """Start a workflow that waits on a shared pool and return at once.
 
@@ -4929,6 +4971,7 @@ def start_workflow_in_background(
         nodes: The workflow's nodes. One whose Wait Until still has time to
             wait goes to the Wait Until pool; any other, and one whose nodes
             are not given, to the Delay pool.
+        on_done: Called with :func:`alert_is_spent` of the run, once an accepted run ends.
 
     Returns:
         ``{"status": "accepted", "accepted": True, ...}`` once started;
@@ -4954,7 +4997,7 @@ def start_workflow_in_background(
         return {"status": "error", "message": FLOW_WAITING_BUSY_MESSAGE, "busy": True}
     try:
         get_executor(pool_name, pool_size).submit(
-            _run_waiting_workflow, lock, slots, workflow_id, webhook_data, api_key
+            _run_waiting_workflow, lock, slots, workflow_id, webhook_data, api_key, on_done
         )
     except Exception:
         slots.release()
@@ -4972,21 +5015,37 @@ def start_workflow_in_background(
     }
 
 
+def alert_is_spent(result: Any) -> bool:
+    """Fork (Trade D781): whether a resend of the alert behind this run must not run.
+
+    True once the run succeeded, and also for a failed one that sent orders: running it
+    again would send them again.
+    """
+    return isinstance(result, dict) and bool(
+        result.get("status") == "success" or result.get("orders_sent")
+    )
+
+
 def _run_waiting_workflow(
     lock: threading.Lock,
     slots: threading.BoundedSemaphore,
     workflow_id: int,
     webhook_data: dict[str, Any] | None,
     api_key: str | None,
+    on_done=None,
 ) -> None:
     """Run one accepted workflow on the pool, then give back its lock and slot."""
+    spent = False
     try:
         result = _execute_workflow_locked(workflow_id, webhook_data, api_key)
+        spent = alert_is_spent(result)
         if isinstance(result, dict) and result.get("status") != "success":
             logger.warning(f"Background workflow {workflow_id} ended: {result.get('message')}")
     except Exception:
         logger.exception(f"Background workflow {workflow_id} failed")
     finally:
+        if on_done:
+            on_done(spent)
         lock.release()
         slots.release()
         # A pool thread has no Flask teardown to release its sessions.
@@ -5044,6 +5103,7 @@ def _execute_workflow_locked(
         context.set_variable("webhook", webhook_data)
         logger.info(f"Webhook data injected: {webhook_data}")
 
+    client = None
     try:
         if not api_key:
             raise Exception("API key required for workflow execution")
@@ -5098,6 +5158,7 @@ def _execute_workflow_locked(
                 ),
                 "execution_id": execution.id,
                 "errors": executor.errors,
+                "orders_sent": getattr(client, "sent_orders", False),
                 "logs": logs,
             }
 
@@ -5120,6 +5181,7 @@ def _execute_workflow_locked(
         )
         update_execution_status(execution.id, "failed", error=str(e), logs=logs)
         return {
+            "orders_sent": getattr(client, "sent_orders", False),
             "status": "error",
             "message": str(e),
             "execution_id": execution.id,

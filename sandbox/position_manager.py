@@ -471,16 +471,15 @@ def settle_expired_position(position) -> bool:
     claimed first (see claim_position_for_settlement); returns False when another settler or a
     fill has it.
     """
-    from sqlalchemy import text
+    from sandbox.replay_pass import current_run_id, may_settle_expired
 
+    run_id = current_run_id()  # before the claim: see may_settle_expired
     if not claim_position_for_settlement(position, position.quantity):
         db_session.rollback()
         logger.info(f"Expired position {position.symbol} was settled or changed elsewhere")
         return False
 
-    from sandbox.replay_pass import may_settle_expired
-
-    if not may_settle_expired(position):
+    if not may_settle_expired(position, run_id):
         db_session.rollback()  # release the claim's write lock
         return False  # a replay's clock does not expire what it did not make
 
@@ -658,6 +657,8 @@ class PositionManager:
             }
             today = datetime.now(UTC).date()
 
+            day = replay_day()  # under a replay, "today" is the replayed day (book_day.py)
+
             # Get all positions (including zero quantity ones from current session)
             positions_query = SandboxPositions.query.filter(
                 SandboxPositions.user_id == self.user_id
@@ -674,7 +675,8 @@ class PositionManager:
                 # This handles the case where the scheduled reset job was missed
                 # Reset if position has non-zero today_realized_pnl and was last updated before session boundary
                 needs_pnl_reset = False
-                if position.today_realized_pnl and position.today_realized_pnl != 0:
+                # Fork (Trade): a replay row's day is its replayed day, not the machine's
+                if position.today_realized_pnl and not is_explicit(position.replay_run_id):
                     # Check if there's been a session boundary since the position was created/traded
                     # If position was last modified before today's session boundary, reset today_realized_pnl
                     position_date = position.updated_at.date() if position.updated_at else today
@@ -713,7 +715,9 @@ class PositionManager:
                     db_session.refresh(position)
 
                 # If position was updated after last session expiry, include it
-                if position.updated_at >= last_session_expiry:
+                if position.updated_at >= last_session_expiry or (
+                    day is not None and is_explicit(position.replay_run_id)
+                ):
                     # For OPEN positions (qty != 0): always include
                     if position.quantity != 0:
                         positions.append(position)
@@ -758,7 +762,6 @@ class PositionManager:
             except Exception:
                 _cv_map = {}
 
-            day = replay_day()  # under a replay, "today" is the replayed day (book_day.py)
             for position in positions:
                 stale = of_another_day(position, day)
                 if stale and not position.quantity:

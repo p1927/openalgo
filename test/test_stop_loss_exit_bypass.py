@@ -81,8 +81,12 @@ def venue(monkeypatch):
     )
     monkeypatch.setattr(router, "emit_from_any_thread", lambda *a, **k: None)
     monkeypatch.setattr(router, "get_analyze_mode", lambda: state.analyze)
+    # The stored switch too: mode_change_refusal (require_live) reads it through settings_db, and an analyze pin
+    # still wins over it, as in the app.
+    monkeypatch.setattr(settings_db, "_settings_cache", SimpleNamespace(get=lambda *a: state.analyze))
     monkeypatch.setattr(basket, "get_auth_token_broker", lambda key: ("token", "zerodha"))
-    for module in (reduce_only, router, execution):
+    # settings_db too: require_live reads the switch there, not through an imported name
+    for module in (settings_db, reduce_only, router, execution):
         monkeypatch.setattr(module, "get_analyze_mode", lambda: state.analyze)
 
     def process(data, token, broker, original):
@@ -354,7 +358,7 @@ def _approve(monkeypatch, data, reply=None, api_type="basketorder"):
     monkeypatch.setattr(execution, "claim_pending_order_for_execution", lambda _id: True)
     monkeypatch.setattr(execution, "get_api_key_for_tradingview", lambda _u: "k")
     monkeypatch.setattr(execution, "get_auth_token", lambda _u: "token")
-    monkeypatch.setattr(execution, "update_broker_status", lambda *args: updates.append(args))
+    monkeypatch.setattr(execution, "update_broker_status", lambda *args, **kwargs: updates.append(args))
 
     class AuthQuery:
         def filter_by(self, **_):
@@ -954,7 +958,7 @@ def test_a_basket_confirmed_live_is_refused_once_analyze_is_on(venue, mode, flag
     venue.mode = mode  # venue.analyze is True: switched after the caller checked
     order = _exit(reduce_only=True) if flags else _exit()
     ok, response, status = _send(order, require_live=True, **flags)
-    assert (ok, status) == (False, 409) and "nothing was sent" in response["message"], response
+    assert (ok, status) == (False, 409) and "now in Sandbox mode" in response["message"], response
     assert venue.sent == [] and venue.queued == []
 
 

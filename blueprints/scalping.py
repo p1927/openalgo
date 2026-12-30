@@ -25,6 +25,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from database.auth_db import get_api_key_for_tradingview
 from database.settings_db import get_analyze_mode
+from restx_api.idempotency_key import idempotent, session_owner
 from services.expiry_service import get_expiry_dates
 from services.history_service import get_history
 from services.option_chain_service import get_option_chain
@@ -255,7 +256,8 @@ def chart_history():
                     "high": float(r.get("high", 0)),
                     "low": float(r.get("low", 0)),
                     "close": float(r.get("close", 0)),
-                    "volume": float(r.get("volume", 0) or 0),
+                    # unknown stays null, never 0: the chart then shows no volume readout
+                    "volume": None if r.get("volume") is None else float(r["volume"]),
                 }
             )
         except (TypeError, ValueError):
@@ -624,6 +626,7 @@ def _validate_quantity(symbol: str, exchange: str, quantity: int) -> str | None:
 @scalping_bp.route("/scalping/api/order", methods=["POST"])
 @check_session_validity
 @track_latency("PLACE")
+@idempotent("scalping", owner=session_owner)
 def order():
     """Place a single MARKET order for a scalping leg (BUY/SELL CE/PE)."""
     data = request.get_json(silent=True) or {}
@@ -713,6 +716,12 @@ def order():
     )
     # Record this instrument in the scalping list so Close-All / the position book
     # stay scoped to the scalping strategy (broker positions carry no strategy tag).
+    if not success and status_code >= 500:
+        # It may have been placed (the broker's reply was lost): Close All and the position
+        # book here must cover it if it was.
+        from database.scalping_db import track_symbol
+
+        track_symbol(symbol, exchange, product, mode=_current_mode())
     if success:
         from database.scalping_db import track_symbol
         from services.scalping_exit import Leg

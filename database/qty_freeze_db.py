@@ -172,12 +172,15 @@ def load_freeze_qty_from_csv(csv_path: str, exchange: str = "NFO") -> bool:
             logger.error(f"CSV file not found: {csv_path}")
             return False
 
-        # Clear existing data for this exchange
-        QtyFreeze.query.filter(QtyFreeze.exchange == exchange).delete()
-        db_session.commit()
+        rows = _read_freeze_csv(csv_path)
+        if not rows:
+            logger.error(f"No freeze quantity rows in {csv_path}; {exchange} left unchanged")
+            return False
 
+        # Replace this exchange's rows in one transaction, so a failure keeps the old limits
+        QtyFreeze.query.filter(QtyFreeze.exchange == exchange).delete()
         count = 0
-        for symbol, freeze_qty in _read_freeze_csv(csv_path):
+        for symbol, freeze_qty in rows:
             db_session.add(QtyFreeze(exchange=exchange, symbol=symbol, freeze_qty=freeze_qty))
             count += 1
 

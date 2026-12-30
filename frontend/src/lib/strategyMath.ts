@@ -116,6 +116,16 @@ export function isLegClosed<T extends { exitPrice?: number }>(
   return leg.exitPrice !== undefined && Number.isFinite(leg.exitPrice) && leg.exitPrice >= 0
 }
 
+/** The legs still held and included in the analysis. */
+export function openLegs(legs: StrategyLeg[]): StrategyLeg[] {
+  return legs.filter((leg) => leg.active && !isLegClosed(leg))
+}
+
+/** Held legs with no entry price yet: any figure built on one would treat it as free. */
+export function unpricedLegs(legs: StrategyLeg[]): StrategyLeg[] {
+  return openLegs(legs).filter((leg) => !(leg.price > 0))
+}
+
 export type ExecutableStrategyLeg = StrategyLeg & { contractValid: true; tickSize: number }
 
 /** A leg may be sent to the broker only after its exact contract was resolved. */
@@ -1122,6 +1132,11 @@ export function hasMultipleActiveExpiries(legs: StrategyLeg[]): boolean {
       .filter(Boolean)
   )
   return expiries.size > 1
+}
+
+/** Held legs past their expiry instant: their value is the settlement's, not this model's. */
+export function expiredOpenLegs(legs: StrategyLeg[], now: ValuationTime): StrategyLeg[] {
+  return openLegs(legs).filter((leg) => remainingDays(leg, 0, now) <= 0)
 }
 
 /**

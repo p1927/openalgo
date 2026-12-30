@@ -342,30 +342,14 @@ class TelegramAlertService:
                 self._queue_failed(telegram_id, message)
                 return False
 
-            url = f"{TELEGRAM_API_BASE}/bot{bot_token}/sendMessage"
-            payload = {
-                "chat_id": telegram_id,
-                "text": message,
-                "parse_mode": "Markdown",
-            }
-
-            resp = _http_client.post(url, json=redact_outbound(payload))
+            resp = self._post_message(
+                bot_token, {"chat_id": telegram_id, "text": message, "parse_mode": "Markdown"}
+            )
 
             if resp.status_code == 200:
                 logger.info(f"Telegram notification sent to {telegram_id}")
-                self._send_queued(telegram_id, url)
+                self._send_queued(telegram_id, bot_token)
                 return True
-
-            # If Markdown parsing fails (bad entities), retry as plain text
-            if resp.status_code == 400 and "can't parse entities" in resp.text:
-                logger.warning(
-                    f"Telegram Markdown parse error, retrying as plain text: {resp.text}"
-                )
-                payload.pop("parse_mode")
-                resp = _http_client.post(url, json=redact_outbound(payload))
-                if resp.status_code == 200:
-                    logger.info(f"Telegram notification sent (plain text) to {telegram_id}")
-                    return True
 
             logger.error(
                 f"Telegram API error {resp.status_code}: {resp.text}"
@@ -381,6 +365,21 @@ class TelegramAlertService:
             logger.exception(f"Error sending telegram alert: {e}")
             self._queue_failed(telegram_id, message)
             return False
+
+    def _post_message(self, token: str, payload: dict[str, Any]) -> httpx.Response:
+        """The one request of this service to the Bot API: redacted, and sent again as
+        plain text when Telegram cannot parse its Markdown."""
+        url = f"{TELEGRAM_API_BASE}/bot{token}/sendMessage"
+        resp = _http_client.post(url, json=redact_outbound(payload))
+        if (
+            "parse_mode" in payload
+            and resp.status_code == 400
+            and "can't parse entities" in resp.text
+        ):
+            logger.warning(f"Telegram Markdown parse error, retrying as plain text: {resp.text}")
+            plain = {key: value for key, value in payload.items() if key != "parse_mode"}
+            resp = _http_client.post(url, json=redact_outbound(plain))
+        return resp
 
     def _queue_failed(self, telegram_id: int, message: str) -> None:
         add_notification(telegram_id, message, priority=8)
@@ -414,13 +413,15 @@ class TelegramAlertService:
         if token:
             chats = {queued["telegram_id"] for queued in get_pending_notifications()}
             for telegram_id in chats:
-                self._send_queued(telegram_id, f"{TELEGRAM_API_BASE}/bot{token}/sendMessage")
+                self._send_queued(telegram_id, token)
         if not token or (chats and get_pending_notifications()):
             self._schedule_retry()
 
-    def _send_queued(self, telegram_id: int, url: str) -> None:
+    def _send_queued(self, telegram_id: int, token: str) -> None:
         """Send what is queued for this chat. An order alert older than an hour is dropped (it would read
-        as news); one that must arrive is kept a day."""
+        as news); one that must arrive is kept a day. A stopped bot sends nothing queued (issue 1577)."""
+        if not self.is_bot_active():
+            return
         with _drain_lock:  # two drains would send one row twice
             try:
                 for queued in get_pending_notifications():
@@ -435,10 +436,7 @@ class TelegramAlertService:
                     payload = {"chat_id": telegram_id, "text": queued["message"]}
                     if must:
                         payload["parse_mode"] = "Markdown"
-                    resp = _http_client.post(url, json=redact_outbound(payload))
-                    if resp.status_code == 400 and "can't parse entities" in resp.text:
-                        payload.pop("parse_mode", None)
-                        resp = _http_client.post(url, json=redact_outbound(payload))
+                    resp = self._post_message(token, payload)
                     if resp.status_code != 200:
                         logger.error(f"Telegram API error {resp.status_code}: {resp.text}")
                         return

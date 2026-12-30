@@ -59,3 +59,26 @@ def test_a_stale_quotes_depth_says_so(monkeypatch):
     monkeypatch.setattr(BrokerData, "get_quotes", lambda self, s, e: {**_QUOTE, "stale": True})
     depth = broker.get_depth("SBIN", "NSE")
     assert depth["stale"] is True and depth["bids"] == [] and depth["asks"] == []
+
+
+def test_a_replayed_forming_minute_serves_the_book_known_at_its_held_price(monkeypatch):
+    """D798: the price holds the bar's open, so a book recorded later in that minute is not served."""
+    pytest.importorskip("trade_integrations")
+    from datetime import datetime
+
+    from trade_integrations.stock_simulator.quotes import to_openalgo_quote
+
+    bar = {"open": 100.0, "high": 130.0, "low": 90.0, "close": 120.0, "bar_ts": "2026-12-28T10:15:00+05:30"}
+    now = datetime.fromisoformat("2026-12-28T10:15:45+05:30")
+    books = {"2026-12-28T10:14:59+05:30": 100.05, "2026-12-28T10:15:40+05:30": 120.05}
+
+    class _Tape:
+        def get_market_depth(self, symbol, exchange, *, at):
+            seen = [ts for ts in books if datetime.fromisoformat(ts) <= datetime.fromisoformat(at)]
+            return {"data": [_row(1, "sell", books[max(seen)], 10)]}
+
+    broker = BrokerData.__new__(BrokerData)
+    broker._client = _Tape()
+    quote = to_openalgo_quote(symbol="SBIN", exchange="NSE", bar=bar, sim_ts=now)
+    monkeypatch.setattr(BrokerData, "get_quotes", lambda self, s, e: {**quote, "mode": "replay"})
+    assert broker.get_depth("SBIN", "NSE")["asks"] == [{"price": 100.05, "quantity": 10}]

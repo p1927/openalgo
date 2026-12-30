@@ -4,12 +4,14 @@ The end of a replay closes the pass's positions with no order. Before this, the 
 open and its stop sent an exit for a position that was gone, opening a new one the other way.
 """
 
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
 
 # restx_api first: see the note in test_strategy_module_order_dispatch.py.
 import restx_api  # noqa: F401
+from database import auth_db
 from database import strategy_module_db as store
 from database.sandbox_db import (
     SandboxFunds,
@@ -23,6 +25,7 @@ from sandbox import replay_pass
 from sandbox.execution_engine import ExecutionEngine
 from sandbox.fund_manager import FundManager
 from sandbox.order_manager import OrderManager
+from sandbox.squareoff_manager import SquareOffManager
 from services.strategy_module import engine, order_dispatch, state
 
 USER = "replay-strategy-user"
@@ -65,7 +68,7 @@ def market(monkeypatch):
     _wipe()
 
 
-def _run_holding_a_leg(kind: str, mode: str = "sandbox") -> tuple[int, int]:
+def _run_holding_a_leg(kind: str, mode: str = "sandbox", product: str = "CNC") -> tuple[int, int]:
     """A run whose one leg was bought 10 at 100 by the current pass."""
     ok, response, _ = OrderManager(USER).place_order(
         {
@@ -74,7 +77,7 @@ def _run_holding_a_leg(kind: str, mode: str = "sandbox") -> tuple[int, int]:
             "action": "BUY",
             "quantity": 10,
             "price_type": "MARKET",
-            "product": "CNC",
+            "product": product,
         },
         prefetched_quote={"ltp": 100, "bid": 0, "ask": 0, "high": 100, "low": 100},
     )
@@ -87,7 +90,7 @@ def _run_holding_a_leg(kind: str, mode: str = "sandbox") -> tuple[int, int]:
             "underlying": "NIFTY",
             "underlying_exchange": "NSE_INDEX",
             "universe_tab": "weekly_monthly",
-            "product": "CNC",
+            "product": product,
             "legs": [{"id": 1, "segment": "cash", "position": "B", "qty": 10}],
         },
     )
@@ -103,7 +106,7 @@ def _run_holding_a_leg(kind: str, mode: str = "sandbox") -> tuple[int, int]:
             "exchange": "NSE",
             "action": "BUY",
             "qty": 10,
-            "product": "CNC",
+            "product": product,
             "broker_order_id": response["orderid"],
             "status": "complete",
         },
@@ -207,7 +210,7 @@ def test_expiry_settlement_ends_the_leg_and_its_stop_sends_nothing(market, monke
     """Settlement closes the position with no order, as the end of a replay does."""
     from sandbox import position_manager
 
-    monkeypatch.setattr(replay_pass, "may_settle_expired", lambda row: True)
+    monkeypatch.setattr(replay_pass, "may_settle_expired", lambda row, run_id: True)
     monkeypatch.setattr(position_manager, "get_expiry_settlement_price", lambda row: Decimal("120"))
     _strategy_id, run_id = _run_holding_a_leg(kind)
     position = SandboxPositions.query.filter_by(user_id=USER, symbol="ZEEL").one()
@@ -222,3 +225,28 @@ def test_expiry_settlement_ends_the_leg_and_its_stop_sends_nothing(market, monke
         leg = state.get_run_state(run_id)["legs"]["1"]
         assert (leg["status"], leg["qty"], leg["realized_pnl"]) == ("closed", 0, 200.0)
     assert SandboxOrders.query.filter_by(user_id=USER).count() == 1  # the entry alone
+
+
+def test_a_stop_after_the_replay_clock_squared_the_leg_off_ends_the_run(market, monkeypatch):
+    """Trade D771: the sandbox's MIS square-off runs on the replay clock, so the run's own wall-clock
+    test says nothing. The stop still sends no order and does not stay pending."""
+    market.run = RUN
+    auth_db.init_db()
+    key = "k" * 64
+    auth_db.upsert_api_key(USER, key)
+    monkeypatch.setattr(engine, "_api_key_for", lambda _user: key)
+    with monkeypatch.context() as entry:  # bought in market hours, whatever the hour this runs at
+        entry.setattr(OrderManager, "_mis_after_square_off_refusal", lambda *a, **k: None)
+        _strategy_id, run_id = _run_holding_a_leg("batch", product="MIS")
+    # Entry and square-off are hours apart in life; trade times have second resolution.
+    for trade in SandboxTrades.query.filter_by(user_id=USER):
+        trade.trade_timestamp -= timedelta(minutes=1)
+    db_session.commit()
+    position = SandboxPositions.query.filter_by(user_id=USER, symbol="ZEEL").one()
+    assert SquareOffManager()._square_off_positions([position]) == set()
+
+    result = engine.stop_run(run_id, USER)
+
+    assert result["ok"] and not result["stop_pending"], result
+    assert store.get_run(run_id).stopped_at is not None
+    assert SandboxOrders.query.filter_by(user_id=USER).count() == 2  # the entry and the square-off

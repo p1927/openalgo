@@ -692,7 +692,9 @@ def test_the_sandbox_reports_its_own_fills(client, order_book):
         (row("1", "BUY", 100, "open"), {}),
         (row("1", "BUY", 100, "trigger pending"), {}),
         (row("1", "BUY", 100, "rejected"), {}),
-        (row("1", "BUY", 100, "cancelled"), {}),
+        # Fork (Trade): a cancel that states no fill may have followed a part fill.
+        (row("1", "BUY", 100, "cancelled"), {("EMA Cross", False): (0.0, None)}),
+        (row("1", "BUY", 100, "cancelled", filled_quantity=0), {}),
         (row("1", "BUY", 100, "PartiallyFilled"), {("EMA Cross", False): (0.0, None)}),
         (row("1", "", 100), {("EMA Cross", False): (0.0, None)}),
         (row("2", "BUY", 100), {("EMA Cross", False): (0.0, None)}),

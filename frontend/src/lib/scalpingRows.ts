@@ -22,6 +22,8 @@ interface Agg {
   sellQty: number
   buyValue: number
   sellValue: number
+  /** A fill states no size, so the day's quantities and P&L are unknown. */
+  unsized?: boolean
   posQty?: number
   ltp?: number
   posAvg?: number
@@ -75,6 +77,7 @@ export function buildPositionRows(
     const product = (t.product || '').toUpperCase()
     const rec = ensure(t.symbol, t.exchange, product)
     // Coerce broker numeric fields: live brokers can return these as strings.
+    if (t.quantity === null) rec.unsized = true
     const qty = Math.abs(Number(t.quantity) || 0)
     const px = Number(t.average_price) || 0
     if ((t.action || '').toUpperCase() === 'BUY') {
@@ -145,6 +148,8 @@ export function buildPositionRows(
       realizedPnl = realizedQty > 0 ? (sellAvg - buyAvg) * realizedQty : 0
     }
 
+    const known = <T>(figure: T) => (rec.unsized ? null : figure)
+
     const sl = findLegSL(slMap, rec.symbol, rec.exchange, rec.product as ScalpingProduct)
 
     rows.push({
@@ -158,14 +163,14 @@ export function buildPositionRows(
       target: sl && sl.target > 0 ? sl.target : null,
       trailingStep: sl?.trailingEnabled && sl.trailingStep > 0 ? sl.trailingStep : null,
       stopExit: (netQty !== 0 && sl?.exit) || null,
-      realizedPnl,
+      realizedPnl: known(realizedPnl),
       unrealizedPnl,
-      totalPnl: realizedPnl + unrealizedPnl,
+      totalPnl: known(realizedPnl + unrealizedPnl),
       avgPrice,
-      buyQty: rec.buyQty,
-      buyAvg,
-      sellQty: rec.sellQty,
-      sellAvg,
+      buyQty: known(rec.buyQty),
+      buyAvg: rec.unsized ? 0 : buyAvg,
+      sellQty: known(rec.sellQty),
+      sellAvg: rec.unsized ? 0 : sellAvg,
     })
   }
 

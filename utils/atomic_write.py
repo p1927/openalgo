@@ -14,9 +14,13 @@ EXDEV/EBUSY/EACCES/EPERM, or on Docker Desktop silently shadows the mount. There
 from __future__ import annotations
 
 import errno
+import logging
 import os
+import time
 import uuid
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 # The rename pattern cannot work here; fall back to an in-place rewrite (same set as utils.env_check).
@@ -87,3 +91,15 @@ def atomic_write_text(path: Path | str, content: str, *, durable: bool = True) -
             os.fsync(dir_fd)
         finally:
             os.close(dir_fd)
+
+
+def set_aside_unreadable(path: Path | str) -> None:
+    """Rename a damaged store to ``<name>.corrupt-<ns>`` before its reader answers "nothing", so the next save
+    cannot write over the only copy. Logs where it went."""
+    path = Path(path)
+    aside = path.with_name(f"{path.name}.corrupt-{time.time_ns()}")
+    try:
+        path.replace(aside)
+    except FileNotFoundError:  # another reader set it aside first
+        return
+    logger.error("Unreadable state file %s kept as %s: restore it by hand", path, aside.name)

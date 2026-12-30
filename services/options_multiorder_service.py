@@ -19,7 +19,6 @@ from services.basket_order_service import (
     _DERIVATIVE_EXCHANGES,
     _WITHHELD,
     hedge_filled,
-    leg_accepted,
     unknown_mark,
 )
 from services.option_symbol_service import (
@@ -35,6 +34,7 @@ from services.quotes_service import get_quotes
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.logging import get_logger
+from utils.order_outcome import leg_accepted, shortfall
 
 logger = get_logger(__name__)
 
@@ -510,9 +510,9 @@ def resolve_and_place_leg(
                 )
                 split_results.append(result)
 
-            # Determine overall status
-            successful_orders = sum(1 for r in split_results if r.get("status") == "success")
-            overall_status = "success" if successful_orders > 0 else "error"
+            # A leg is placed only when every slice of it is: a part-filled buy-back
+            # read as success leaves the trader believing the short is covered.
+            missed = shortfall({"split_results": split_results})
 
             return {
                 "leg": leg_index + 1,
@@ -526,7 +526,8 @@ def resolve_and_place_leg(
                 "strike": leg_data.get("strike"),
                 "option_type": leg_data.get("option_type", "").upper(),
                 "action": leg_data.get("action", "").upper(),
-                "status": overall_status,
+                "status": "error" if missed else "success",
+                **({"message": missed} if missed else {}),
                 "total_quantity": total_quantity,
                 "split_size": splitsize,
                 "split_results": split_results,

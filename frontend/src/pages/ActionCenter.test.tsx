@@ -31,12 +31,21 @@ type Row = {
   api_type?: string
   /** Seconds since approval, as the server measures it when the list is read. */
   approved_age_seconds?: number | null | (() => number)
+  rejected_reason?: string
 }
 
 /** Old enough to investigate, while a large split order may still be sending. */
 const LONG_AGO = 600
 
-function order({ id, symbol, status, broker_status, api_type, approved_age_seconds }: Row) {
+function order({
+  id,
+  symbol,
+  status,
+  broker_status,
+  api_type,
+  approved_age_seconds,
+  rejected_reason,
+}: Row) {
   const age =
     typeof approved_age_seconds === 'function'
       ? approved_age_seconds()
@@ -60,6 +69,7 @@ function order({ id, symbol, status, broker_status, api_type, approved_age_secon
     created_at_ist: '2026-09-23 10:15:00 IST',
     raw_order_data: { symbol, exchange: 'NSE', action: 'BUY', quantity: 10 },
     broker_order_id: null,
+    rejected_reason,
     broker_status,
     approved_age_seconds: age,
   }
@@ -270,3 +280,56 @@ async function findRow(symbol: string) {
   if (!row) throw new Error(`no row for ${symbol}`)
   return row as HTMLElement
 }
+
+describe('Action Center: a read that failed', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+
+  it.each([
+    ['a rejected request', () => http.get.mockRejectedValue(new Error('down'))],
+    ['an error reply', () => http.get.mockResolvedValue({ data: { status: 'error' } })],
+  ])('does not read as no pending orders after %s', async (_name, fail) => {
+    fail()
+    render(<ActionCenterPage />)
+
+    expect(await screen.findByText('Failed to load action center data')).toBeInTheDocument()
+    expect(screen.queryByText('No orders found')).not.toBeInTheDocument()
+    expect(screen.queryByText('0 orders')).not.toBeInTheDocument()
+    const pending = screen.getByText('Pending Approval').parentElement as HTMLElement
+    expect(pending).toHaveTextContent('--')
+  })
+
+  it('takes the rows off and offers no Approve All when a later read fails', async () => {
+    respondWith([{ id: 2, symbol: 'INFY', status: 'pending', broker_status: null }])
+    render(<ActionCenterPage />)
+    await screen.findByText('INFY')
+
+    http.get.mockRejectedValue(new Error('down'))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+
+    await screen.findByText('Failed to load action center data')
+    expect(screen.queryByText('INFY')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Approve All/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('Action Center, part placed', () => {
+  it('says on the row that only part was placed, and which leg was not', async () => {
+    respondWith([
+      {
+        id: 1,
+        symbol: 'BASKET',
+        status: 'approved',
+        broker_status: 'partial',
+        api_type: 'basketorder',
+        rejected_reason: 'SELL NIFTY24500CE: not placed (margin short)',
+      },
+    ])
+    render(<ActionCenterPage />)
+
+    expect(await screen.findByText('Part placed')).toBeInTheDocument()
+    expect(screen.getByText(/SELL NIFTY24500CE: not placed \(margin short\)/)).toBeInTheDocument()
+  })
+})

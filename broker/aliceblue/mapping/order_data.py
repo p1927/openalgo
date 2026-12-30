@@ -38,7 +38,7 @@ def normalize_order(order):
         "transactionType": order.get("transactionType", ""),
         # Quantities
         "Qty": str(order.get("quantity", 0)),
-        "Fillshares": str(order.get("filledQuantity", 0)),
+        "Fillshares": order.get("filledQuantity"),
         "cancelledQuantity": str(order.get("cancelledQuantity", 0)),
         "pendingQuantity": str(order.get("pendingQuantity", 0)),
         # Prices
@@ -85,6 +85,7 @@ def normalize_trade(trade):
         "Pcode": reverse_map_product_type(trade.get("product", "")),
         "Prctype": prctype,
         "Filltime": trade.get("fillTimestamp", trade.get("orderTime", "")),
+        **({} if trade.get("fillTimestamp") else {"order_time": True}),
         "orderTag": trade.get("orderTag", ""),
         "exchangeOrderId": trade.get("exchangeOrderId", ""),
         "exchangeTradeId": trade.get("exchangeTradeId", ""),
@@ -268,6 +269,7 @@ def transform_order_data(orders):
             "product": order.get("Pcode", ""),
             "orderid": order.get("Nstordno", ""),
             "order_status": order.get("Status", ""),
+            "filled_quantity": order.get("Fillshares"),
             "timestamp": order.get("orderentrytime", ""),
         }
 
@@ -375,7 +377,7 @@ def transform_tradebook_data(tradebook_data):
                 try:
                     # Try time-only format: HH:MM:SS (prepend today's date)
                     parsed = _dt.strptime(filltime_raw, "%H:%M:%S")
-                    timestamp = f"{date.today()} {filltime_raw}"
+                    timestamp = f"{date.today()} {parsed:%H:%M:%S}"
                 except ValueError:
                     # Fallback: use as-is
                     logger.warning(f"Could not parse Filltime: {filltime_raw}")
@@ -391,6 +393,7 @@ def transform_tradebook_data(tradebook_data):
             "trade_value": quantity * average_price,
             "orderid": trade.get("Nstordno", ""),
             "timestamp": timestamp,
+            **({"order_time": True} if trade.get("order_time") else {}),
         }
         transformed_data.append(transformed_trade)
     return transformed_data

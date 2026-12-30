@@ -118,7 +118,7 @@ Each object in `data`:
 
 ### Stop reasons
 
-`manual`, `scheduler`, `overall_sl`, `overall_target`, `lock_profit`, `eod`, `expiry`, `daily_loss_limit`, `tick_stale`, `recovery_failed`, `error`
+`manual`, `scheduler`, `overall_sl`, `overall_target`, `lock_profit`, `eod`, `expiry`, `daily_loss_limit`, `tick_stale`, `recovery_failed`, `error`, `leg_sl`, `leg_target`, `leg_trail` (the last leg left on its own stop, target or trail)
 
 ## Notes
 

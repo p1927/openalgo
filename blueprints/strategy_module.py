@@ -1672,10 +1672,10 @@ def close_one_leg(sid, leg_id):
 @check_session_validity
 @_api_limit
 def resolve_lost_order(sid, order_id):
-    """Settle an order whose broker reply was lost (Trade D716).
+    """Settle an order the app cannot settle alone (Trade D716, D759).
 
-    Body: ``{"outcome": "filled"|"not_sent", "broker_order_id"?, "average_price"?,
-    "confirm_earlier_day"?}``. Nothing is ever sent to the broker.
+    Body: ``{"outcome": "filled"|"not_sent"|"cancelled", "broker_order_id"?, "average_price"?,
+    "filled_qty"?, "confirm_earlier_day"?, "confirm_extra_position"?}``. Nothing is ever sent to the broker.
     """
     username, _row, error = _resolve(sid)
     if error:
@@ -1694,6 +1694,8 @@ def resolve_lost_order(sid, order_id):
         broker_order_id=str(payload.get("broker_order_id") or "") or None,
         average_price=payload.get("average_price"),
         confirm_earlier_day=payload.get("confirm_earlier_day") is True,
+        filled_qty=payload.get("filled_qty"),
+        confirm_extra_position=payload.get("confirm_extra_position") is True,
     )
     if not result["ok"]:
         return _error(result["error"], 409)

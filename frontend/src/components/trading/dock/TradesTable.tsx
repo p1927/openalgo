@@ -87,9 +87,9 @@ export function TradesTable({ trades, activeSymbol, onPick, isLoading }: Props) 
                 <SideTag action={t.action} />
               </td>
               <td className={TD_CODE}>{t.product}</td>
-              <td className={TD_NUM}>{t.quantity}</td>
+              <td className={TD_NUM}>{t.quantity ?? '—'}</td>
               <td className={TD_NUM}>{fmt2(t.average_price)}</td>
-              <td className={TD_NUM}>{fmt2(t.trade_value)}</td>
+              <td className={TD_NUM}>{t.trade_value === null ? '—' : fmt2(t.trade_value)}</td>
             </tr>
           )
         })}

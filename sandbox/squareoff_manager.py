@@ -13,17 +13,20 @@ Features:
 import os
 import sys
 import threading
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from decimal import Decimal
+from time import monotonic
 
 # Add parent directory to path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from broker.stock_simulator.api.expiry_reference import expiry_reference_now
+from database.market_calendar_db import get_effective_session_window
 from database.sandbox_db import SandboxPositions, db_session, get_config
+from sandbox.book_day import last_fill_at
 from sandbox.position_manager import PositionManager, resting_market_orders
 from sandbox.replay_pass import of_this_pass
-from sandbox.session_boundary import LAPSED_REASON, day_order_lapsed
+from sandbox.session_boundary import IST, LAPSED_REASON, day_order_lapsed
 from utils.logging import get_logger
 from utils.runtime import gthread_active
 from utils.square_off import SquareOff, hedge_held_message
@@ -34,6 +37,12 @@ logger = get_logger(__name__)
 #: gthread worker only. The backup job runs every minute, so a sweep skipped
 #: here is retried within one.
 SWEEP_WAIT_SECONDS = 120.0
+
+#: How long before the close a session too short or late for the configured time is squared off (Trade).
+SHORT_SESSION_LEAD = timedelta(minutes=15)
+
+#: How often the sweep tries again to price a square-off it missed (Trade).
+CATCH_UP_EVERY_SECONDS = 60
 
 #: One square-off sweep at a time in this process. The exchange's own job and
 #: the one-minute backup both fire at the square-off minute on two scheduler
@@ -49,6 +58,13 @@ def _resting_exits(position) -> list:
     action = "SELL" if position.quantity > 0 else "BUY"
     orders = resting_market_orders(position.user_id, position.symbol, position.exchange, position.product)
     return [o for o in orders if o.action == action]
+
+
+def _carried(position, now) -> bool:
+    """Fork (Trade): a replay's MIS row last filled on an earlier day missed that day's square-off.
+    ``_last_checked`` says so only to the process that saw that day; the last fill says it after a restart."""
+    last = last_fill_at(position)
+    return last is not None and last.date() < now.date()
 
 
 def _exit_waiting(position) -> bool:
@@ -78,15 +94,31 @@ class SquareOffManager:
         self._run_id = None  # the pass running at the current check
         # Per pass too: ids of positions whose close failed, due again at that pass's next check
         self._overdue = {}
+        self._caught_up_at = None  # monotonic time of the last missed square-off look
+
+    def cutoff(self, exchange, day) -> time | None:
+        """The square-off time of ``exchange`` on ``day``: the configured one, unless ``day`` has a
+        special session it is not inside (short or evening), then shortly before that close (Trade).
+        None: no square-off on this exchange."""
+        configured = self.square_off_times.get(exchange)
+        if not configured:
+            return None
+        window = get_effective_session_window(day, exchange)
+        if not window or not window.get("is_special"):
+            return configured
+        start, end = (datetime.fromtimestamp(window[k] / 1000, IST) for k in ("start_ms", "end_ms"))
+        if start.date() == day == end.date() and not start.time() < configured < end.time():
+            return (end - SHORT_SESSION_LEAD).time()
+        return configured
 
     def _due(self, exchange, now):
         """Is `exchange`'s MIS due at `now`: past today's square-off time, or an earlier day's passed unchecked."""
-        square_off_time = self.square_off_times.get(exchange)
+        square_off_time = self.cutoff(exchange, now.date())
         if not square_off_time:
             return False
         last = self._last_checked.get(self._run_id)
         return now.time() >= square_off_time or (
-            last is not None and last.date() < now.date() and last.time() < square_off_time
+            last is not None and last.date() < now.date() and last.time() < self.cutoff(exchange, last.date())
         )
 
     def _parse_time(self, time_str):
@@ -128,6 +160,12 @@ class SquareOffManager:
             # The periodic check: the websocket engine does not poll
             run_id = self._run_id = end_previous_pass()
 
+            # Bars first: a level reached before the close or the square-off fills before they cancel it
+            from sandbox import replay_range
+            from sandbox.execution_engine import ExecutionEngine
+
+            replay_range.sweep_new_bar(ExecutionEngine())
+
             # The broker's own "now": the replay clock under stock_simulator, else the wall clock.
             now = expiry_reference_now()
 
@@ -156,6 +194,14 @@ class SquareOffManager:
             except Exception as e:
                 logger.exception(f"Error settling expired positions: {e}")
 
+            # An earlier session's square-off that nothing has done (restarted, and no login ran the
+            # catch-up): the same catch-up, once its price can be read (Trade)
+            if self._caught_up_at is None or monotonic() - self._caught_up_at >= CATCH_UP_EVERY_SECONDS:
+                self._caught_up_at = monotonic()
+                from sandbox.catch_up_processor import catch_up_mis_squareoff
+
+                catch_up_mis_squareoff(only_priced=True)
+
             # Step 2: Get all open MIS positions (quantity != 0)
             mis_positions = (
                 SandboxPositions.query.filter_by(product="MIS")
@@ -177,7 +223,11 @@ class SquareOffManager:
                         continue  # not this replay's: its clock does not square it off
                     if _exit_waiting(position):
                         continue  # already sent; it rests until a usable quote or the session's close
-                    if position.id in self._overdue.get(run_id, ()) or self._due(exchange, now):
+                    if (
+                        position.id in self._overdue.get(run_id, ())
+                        or self._due(exchange, now)
+                        or (run_id is not None and _carried(position, now))
+                    ):
                         positions_to_close.append(position)
             else:
                 logger.debug("No MIS positions to square-off")

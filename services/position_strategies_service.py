@@ -627,6 +627,9 @@ def _fill_of(row: dict[str, Any] | None) -> _Fill | None:
         return None
     status = str(row.get("order_status") or "").strip().lower()
     complete = status == "complete"
+    # Fork (Trade): a cancel may follow a part fill, so one that states no figure says nothing.
+    if status in ("cancelled", "canceled") and row.get("filled_quantity") in (None, ""):
+        return None
     filled = _number(row.get("filled_quantity")) or (
         _number(row.get("quantity")) if complete else 0.0
     )

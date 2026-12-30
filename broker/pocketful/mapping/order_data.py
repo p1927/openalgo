@@ -200,7 +200,7 @@ def transform_order_data(orders):
                 "order_status": order_status(order),
                 "timestamp": _ist_text(order.get("order_entry_time"))
                 or _ist_text(order.get("exchange_time")),
-                "filled_quantity": _int(order.get("filled_quantity")),
+                "filled_quantity": order.get("filled_quantity"),
                 "pending_quantity": _int(order.get("remaining_quantity")),
                 "average_price": average_price,
             }
@@ -261,6 +261,7 @@ def transform_tradebook_data(tradebook_data):
                 "orderid": str(trade.get("oms_order_id") or ""),
                 "timestamp": _ist_text(trade.get("exchange_time"))
                 or _ist_text(trade.get("order_entry_time")),
+                **({} if _ist_text(trade.get("exchange_time")) else {"order_time": True}),
             }
         )
     return transformed

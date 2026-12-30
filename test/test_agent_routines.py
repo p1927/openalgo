@@ -668,3 +668,18 @@ class TestRunNow:
         (opening,) = [row for row in agent_db.list_messages(chat) if row["role"] == "user"]
         assert opening["origin"] == "routine"
         assert opening["content"].startswith("[Routine] Open check")
+
+
+@pytest.mark.usefixtures("store")
+def test_the_run_is_linked_to_its_chat_before_its_turn_starts() -> None:
+    """A turn can end before the start is recorded; it must still find its run to report."""
+    found: list[Any] = []
+
+    class Quick(Starter):
+        def __call__(self, user: str, chat: int, *rest: Any) -> TurnStart:
+            found.append(agent_db.run_of_chat(chat))
+            return super().__call__(user, chat, *rest)
+
+    routine = made()
+    assert routines.run_due(Quick(), NOW) == 1
+    assert found[0] is not None and found[0]["routine"]["id"] == routine

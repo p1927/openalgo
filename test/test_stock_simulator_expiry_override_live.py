@@ -48,7 +48,7 @@ CLOCK = {"replay_date": "2026-10-08", "sim_now": "2026-10-08T10:00:00+05:30"}
 
 @pytest.mark.unit
 def test_live_mode_serves_live_expiries_even_though_the_clock_has_a_replay_date(patched) -> None:
-    patched({"mode": "live", "clock": CLOCK}, live_expiries=["14-OCT-26"])
+    patched({"mode": "live", "clock": CLOCK}, live_expiries=["2026-10-14"])
     assert ov.get_expiries_override("NIFTY", "NFO") == {
         "status": "success",
         "expiries": ["14-OCT-26"],

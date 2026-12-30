@@ -1402,12 +1402,28 @@ def test_no_entry_is_sent_once_a_stop_is_requested_during_the_start(api_key):
 
 
 @pytest.mark.parametrize(
-    "traded, held, resent",
-    [(25, 50, "50"), (0, 75, "75"), (0, 50, None)],
-    ids=["trade-book", "position-shows-nothing-filled", "unproven"],
+    "traded, held, resent, sibling",
+    [
+        (25, 50, "50", False),
+        (0, 75, "75", False),
+        (0, 50, None, False),
+        (0, 150, None, False),
+        (0, 150, "75", True),
+        (0, 75, None, True),
+        (None, 75, None, False),
+    ],
+    ids=[
+        "trade-book",
+        "position-shows-nothing-filled",
+        "unproven",
+        "a-holding-no-run-owns-proves-nothing",
+        "a-sibling-runs-holding-is-allowed-for",
+        "a-sibling-runs-holding-does-not-hide-a-fill",
+        "a-fill-of-unknown-size-is-not-nothing",
+    ],
 )
 def test_a_cancel_stating_no_filled_quantity_is_not_read_as_unfilled(
-    api_key, traded, held, resent
+    api_key, traded, held, resent, sibling
 ):
     # Trade 2026-12-30: 25 of a 75 exit had traded and the whole 75 was sent again.
     sid = _make(_config(legs=[dict(_config()["legs"][0], position="B")]))
@@ -1416,6 +1432,12 @@ def test_a_cancel_stating_no_filled_quantity_is_not_read_as_unfilled(
     order_events.apply_order_snapshot(
         "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
     )
+    if sibling:
+        other = _make(_config("Sibling", legs=[dict(_config()["legs"][0], position="B")]))
+        _start(other, dispatch=lambda **kw: DispatchResult(ok=True, broker_order_id="SB-2"))
+        order_events.apply_order_snapshot(
+            "SB-2", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+        )
     sent = []
 
     def place(**kw):
@@ -1426,18 +1448,23 @@ def test_a_cancel_stating_no_filled_quantity_is_not_read_as_unfilled(
         state_ = "cancelled" if kw["broker_order_id"] == "EXIT-1" and cancelled else "open"
         return SimpleNamespace(ok=True, order={"order_status": state_}, error=None)
 
-    trades = [{"orderid": "EXIT-1", "quantity": traded}] if traded else []
-    row = {"symbol": symbol, "exchange": "NFO", "product": "NRML", "quantity": held}
+    trades = [{"orderid": "EXIT-1", "quantity": traded}] if traded != 0 else []
+    row = {"symbol": symbol, "exchange": "NFO", "product": "NRML"}
     cancelled = False
+
+    def book(*_args):
+        # Until the exit is cancelled, the account still holds every filled entry.
+        quantity = held if cancelled else (150 if sibling else 75)
+        return True, {"data": [{**row, "quantity": quantity}]}
+
     with (
+        patch.object(order_events, "_unknown_fills", set()),
         patch.object(engine.order_dispatch, "dispatch_order", side_effect=place),
         patch.object(engine.order_dispatch, "fetch_order_status", side_effect=status),
         patch.object(
             engine.order_dispatch, "fetch_tradebook", return_value=(True, {"data": trades})
         ),
-        patch.object(
-            engine.order_dispatch, "fetch_positions", return_value=(True, {"data": [row]})
-        ),
+        patch.object(engine.order_dispatch, "fetch_positions", side_effect=book),
     ):
         engine.stop_run(run_id, USER)
         cancelled = True
@@ -1594,3 +1621,24 @@ def test_a_stop_blocked_by_a_lost_reply_says_it_waits_for_resolve(api_key):
 
     said = [e for e in store.list_events(sid) if "press Resolve" in e["message"]]
     assert [(e["kind"], e["severity"]) for e in said] == [("run_stop_failed", "critical")]
+
+
+@pytest.mark.parametrize(("price", "reason"), [(121.0, "leg_sl"), (None, "manual")])
+def test_a_run_ended_by_its_legs_stop_does_not_read_as_stopped_by_hand(api_key, price, reason):
+    sid = _make()
+    run_id = _start(sid).run_id
+    order_events.apply_order_snapshot(
+        "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    )
+    placed = DispatchResult(ok=True, broker_order_id="EXIT-1", response={})
+
+    with patch.object(engine.order_dispatch, "dispatch_order", return_value=placed):
+        if price:
+            engine.process_tick("NIFTY28MAY2624000CE", "NFO", price)
+        else:
+            engine.close_leg(run_id, 1, USER)
+        order_events.apply_order_snapshot(
+            "EXIT-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 121.0}
+        )
+
+    assert store.get_run(run_id).stop_reason == reason

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -117,8 +117,10 @@ class TestCheck:
     def test_last_months_spend_does_not_count(self, store):
         limit("10")
         spent(25.0)
+        # The ledger stamps the booking with the real clock, so ask in the month after it.
+        next_month = (datetime.now(UTC).replace(day=1) + timedelta(days=32)).replace(day=2)
 
-        assert spend_cap.check(METERED, now=datetime(2027, 1, 2, tzinfo=UTC)).refusal is None
+        assert spend_cap.check(METERED, now=next_month).refusal is None
 
     def test_an_unreadable_ledger_refuses_rather_than_guess(self, store, monkeypatch):
         limit("10")

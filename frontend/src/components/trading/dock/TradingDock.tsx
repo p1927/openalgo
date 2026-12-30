@@ -44,6 +44,7 @@ import {
   closeAllDockPositions,
   closeDockPosition,
   type OrderActionContext,
+  shownBySandbox,
 } from './orderActions'
 import { PnlStrip } from './PnlStrip'
 import { PositionsTable } from './PositionsTable'
@@ -136,12 +137,6 @@ export function TradingDock({
     () => ({ appMode, refuse, refresh }),
     [appMode, refuse, refresh]
   )
-  /** Analyzer mode toasts outcomes globally; see orderActions.ts. */
-  const handledGlobally = useCallback(
-    (e: unknown) => appMode === 'analyzer' && !!(e as { response?: unknown }).response,
-    [appMode]
-  )
-
   // The chart menus read the books at the moment they open, never a copy
   // taken when the bridge was filled.
   const bookRef = useRef({ orders, positions })
@@ -186,16 +181,16 @@ export function TradingDock({
         ok = res.status === 'success'
         if (ok) {
           if (appMode === 'live') showToast.success(`Order modified: ${order.orderid}`, 'orders')
-        } else if (appMode === 'live') {
+        } else if (!shownBySandbox(res)) {
           showToast.error(res.message || 'Modify failed', 'orders')
         }
       } catch (e) {
-        if (!handledGlobally(e)) showToast.error(apiErrorMessage(e), 'orders')
+        if (!shownBySandbox(e)) showToast.error(apiErrorMessage(e), 'orders')
       }
       refresh()
       return ok
     },
-    [refuse, appMode, handledGlobally, refresh]
+    [refuse, appMode, refresh]
   )
 
   const closePosition = useCallback((p: DockPosition) => closeDockPosition(p, actions), [actions])

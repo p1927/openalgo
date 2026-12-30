@@ -91,28 +91,22 @@ function calculatePCR(chain: OptionStrike[]): number | null {
 }
 
 function calculateTotals(chain: OptionStrike[]): {
-  ceVolume: number
-  peVolume: number
   ceOi: number
   peOi: number
 } {
-  let ceVolume = 0
-  let peVolume = 0
   let ceOi = 0
   let peOi = 0
 
   chain.forEach((strike) => {
     if (strike.ce) {
-      ceVolume += strike.ce.volume ?? 0
       ceOi += strike.ce.oi ?? 0
     }
     if (strike.pe) {
-      peVolume += strike.pe.volume ?? 0
       peOi += strike.pe.oi ?? 0
     }
   })
 
-  return { ceVolume, peVolume, ceOi, peOi }
+  return { ceOi, peOi }
 }
 
 /**
@@ -377,8 +371,7 @@ export default function OptionChain() {
 
   const pcr = useMemo(() => (data?.chain ? calculatePCR(data.chain) : null), [data?.chain])
   const totals = useMemo(
-    () =>
-      data?.chain ? calculateTotals(data.chain) : { ceVolume: 0, peVolume: 0, ceOi: 0, peOi: 0 },
+    () => (data?.chain ? calculateTotals(data.chain) : { ceOi: 0, peOi: 0 }),
     [data?.chain]
   )
   const { ceMax: maxCeBarValue, peMax: maxPeBarValue } = useMemo(

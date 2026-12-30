@@ -182,6 +182,7 @@ def test_order_book_mapping():
         "product": "MIS",
         "orderid": "26101900133912345678",
         "order_status": "open",
+        "filled_quantity": 4,
         "timestamp": "2025-05-21 09:00:01",
     }
     assert out[1]["order_status"] == "rejected"

@@ -315,6 +315,7 @@ def transform_order_data(orders):
             "product": order.get("producttype", ""),
             "orderid": order.get("uniqueorderid", ""),  # Motilal uses 'uniqueorderid'
             "order_status": order_status,  # Standardized lowercase status
+            "filled_quantity": order.get("qtytradedtoday"),
             "timestamp": _order_timestamp(order),
         }
 

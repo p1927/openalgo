@@ -49,6 +49,8 @@ class PriceAlert:
     # "Every Time" silently behaved as "Only Once" and expiry never applied.
     trigger: str = "once"
     expiration: str = "none"
+    # Fork (Trade D763): the last quote failure said aloud, so it is said once, not every poll.
+    failure: str = ""
 
 
 class FlowPriceMonitor:
@@ -296,8 +298,16 @@ class FlowPriceMonitor:
             result = client.get_quotes(symbol=alert.symbol, exchange=alert.exchange)
 
             if result.get("status") != "success":
-                logger.debug(f"Failed to get quote for {alert.symbol}: {result}")
+                # Fork (Trade D763): an alert that cannot see its price will never fire.
+                failure = str(result.get("error") or result.get("message") or "no quote")
+                if failure != alert.failure:
+                    alert.failure = failure
+                    logger.warning(
+                        f"Price alert for workflow {alert.workflow_id} cannot check "
+                        f"{alert.symbol}@{alert.exchange}, so it will not fire: {failure}"
+                    )
                 return
+            alert.failure = ""
 
             data = result.get("data", {})
             current_price = float(data.get("ltp", 0) if data else 0)

@@ -30,6 +30,7 @@ import json
 
 from database.auth_db import get_auth_token
 from utils.logging import get_logger
+from utils.order_status import push_fill
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter, to_openalgo_symbol
 
 logger = get_logger(__name__)
@@ -170,7 +171,6 @@ class FyersOrderUpdateAdapter(BaseOrderUpdateAdapter):
             )
 
         qty = int(_pick(data, "qty") or 0)
-        filled_qty = int(_pick(data, "qty_filled", "filledQty") or 0)
 
         # OpenAlgo exchange from (exchange, segment) codes; symbol via
         # get_oa_symbol on Fyers' "NSE:SBIN-EQ"-style brsymbol — the same
@@ -192,8 +192,7 @@ class FyersOrderUpdateAdapter(BaseOrderUpdateAdapter):
             "pricetype": _PRICETYPE_MAP.get(pricetype, str(pricetype or "")),
             "product": _pick(data, "product_type", "productType") or "",
             "order_status": order_status,
-            "filled_quantity": filled_qty,
-            "pending_quantity": max(qty - filled_qty, 0),
+            **push_fill(_pick(data, "qty_filled", "filledQty"), qty),
             "average_price": float(_pick(data, "price_traded", "tradedPrice") or 0),
             "rejection_reason": (
                 _pick(data, "oms_msg", "message", "status_msg") or "" if raw_status == 5 else ""

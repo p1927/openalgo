@@ -52,6 +52,7 @@ import {
 import { useOrderEventRefresh } from '@/hooks/useOrderEventRefresh'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { keyedRows } from '@/lib/rowKeys'
+import { serverMessage } from '@/lib/serverMessage'
 import { cn, makeFormatCurrency, sanitizeCSV } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 import { onModeChange } from '@/stores/themeStore'
@@ -216,8 +217,8 @@ export default function TradeBook() {
         } else {
           setError(response.message || 'Failed to fetch trades')
         }
-      } catch {
-        setError('Failed to fetch trades')
+      } catch (error) {
+        setError(serverMessage(error, 'Failed to fetch trades'))
       } finally {
         setIsLoading(false)
         setIsRefreshing(false)
@@ -531,14 +532,14 @@ export default function TradeBook() {
                   </TableCell>
                   <TableCell className="text-right font-mono tabular-nums max-md:order-[7]">
                     <PhoneLabel>Qty</PhoneLabel>
-                    {trade.quantity}
+                    {trade.quantity ?? '—'}
                   </TableCell>
                   <TableCell className="text-right font-mono tabular-nums max-md:order-[8] max-md:ml-auto">
                     <PhoneLabel>Price</PhoneLabel>
                     {formatCurrency(trade.average_price)}
                   </TableCell>
                   <TableCell className="text-right font-mono tabular-nums max-md:order-[3] max-md:ml-auto max-md:font-medium">
-                    {formatCurrency(trade.trade_value)}
+                    {trade.trade_value === null ? '—' : formatCurrency(trade.trade_value)}
                   </TableCell>
                   <TableCell className="text-text-2 font-mono text-xs max-md:order-[10]">
                     {trade.orderid}

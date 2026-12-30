@@ -30,7 +30,7 @@ from __future__ import annotations
 import threading
 from datetime import datetime
 
-from sqlalchemy import or_
+from sqlalchemy import delete, insert, or_, select
 
 from database.sandbox_db import (
     SandboxGTT,
@@ -38,8 +38,10 @@ from database.sandbox_db import (
     SandboxHoldings,
     SandboxOrders,
     SandboxPositions,
+    SandboxReplaySeen,
     db_session,
 )
+from database.sandbox_db import engine as sandbox_engine
 from utils.logging import get_logger
 from utils.stock_simulator_session import forces_sandbox_routing
 
@@ -50,9 +52,30 @@ _lock = threading.Lock()
 #: The stamp of the automatic market-closed replay.
 FALLBACK = "fallback"
 
-#: run id -> the last instant (IST) of its replay clock seen here
-# ponytail: in memory, so after a restart an ended pass's close is booked to its last fill's day
+#: run id -> the last instant (IST) of its replay clock seen here; stored once a minute for a restart
 _last_seen: dict[str, datetime] = {}
+_SEEN = SandboxReplaySeen.__table__
+
+
+def _note_seen(run_id: str, at: datetime) -> None:
+    before = _last_seen.get(run_id)
+    _last_seen[run_id] = at
+    if before is not None and before.replace(second=0, microsecond=0) == at.replace(second=0, microsecond=0):
+        return
+    try:  # its own connection: never commits what a caller has staged
+        with sandbox_engine.begin() as connection:
+            connection.execute(delete(_SEEN).where(_SEEN.c.run_id == run_id))
+            connection.execute(insert(_SEEN).values(run_id=run_id, seen=at))
+    except Exception:
+        _last_seen.pop(run_id)  # written again at the next look
+        logger.exception(f"Could not store the last instant of replay {run_id}")
+
+
+def _seen_at(run_id: str) -> datetime | None:
+    if run_id in _last_seen:
+        return _last_seen[run_id]
+    with sandbox_engine.connect() as connection:
+        return connection.execute(select(_SEEN.c.seen).where(_SEEN.c.run_id == run_id)).scalar()
 
 
 def is_explicit(stamp: str | None) -> bool:
@@ -88,7 +111,7 @@ def _current_run_id() -> str | None:
         from sandbox.book_day import IST
         from sandbox.replay_range import clock_of
 
-        _last_seen[run_id] = clock_of(status).astimezone(IST).replace(tzinfo=None)
+        _note_seen(run_id, clock_of(status).astimezone(IST).replace(tzinfo=None))
     return run_id
 
 
@@ -97,14 +120,21 @@ def of_this_pass(row, run_id: str | None) -> bool:
     return run_id is None or row.replay_run_id == run_id
 
 
+def current_run_id() -> str | None:
+    """The pass now running (``_current_run_id``)."""
+    return _current_run_id()
+
+
 def of_current_pass(row) -> bool:
     return of_this_pass(row, _current_run_id())
 
 
-def may_settle_expired(row) -> bool:
+def may_settle_expired(row, run_id: str | None) -> bool:
     """May this expired position be settled now? A row of the running pass, or a live-made one while the simulator
-    is ``off`` (stopped, market closed): the clock is then the wall clock and no replay runs to protect it from."""
-    run_id = _current_run_id()
+    is ``off`` (stopped, market closed): the clock is then the wall clock and no replay runs to protect it from.
+
+    ``run_id`` is ``current_run_id()``, asked before the caller claims the row: asking stores the replay's last
+    instant on its own connection, which a caller already writing would block until SQLite gives up."""
     if of_this_pass(row, run_id):
         return True
     if run_id != FALLBACK or row.replay_run_id is not None:
@@ -213,7 +243,7 @@ def _close(position) -> None:
     from sandbox.book_day import booking_at, last_fill_at
 
     at = max(
-        filter(None, (last_fill_at(position), _last_seen.get(position.replay_run_id))), default=None
+        filter(None, (last_fill_at(position), _seen_at(position.replay_run_id))), default=None
     )
     with booking_at(at):
         _book_close(position)

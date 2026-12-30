@@ -5,6 +5,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, AllOrdersCancelledEvent, OrderFailedEvent
+from utils.httpx_client import watch_for_refused_token
+from utils.position_read import session_ended_message
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.logging import get_logger
@@ -135,11 +137,14 @@ def cancel_all_orders_with_auth(
         ))
         return False, error_response, 404
 
+    refused: list[str] = []
     try:
         # Use the dynamically imported module's function to cancel all orders
-        canceled_orders, failed_cancellations = broker_module.cancel_all_orders_api(
-            order_data, auth_token
-        )
+        # Fork (Trade D763): a refused token cancels nothing and must not read as done.
+        with watch_for_refused_token() as refused:
+            canceled_orders, failed_cancellations = broker_module.cancel_all_orders_api(
+                order_data, auth_token
+            )
     except BrokerBusyError as e:
         # Refused before it was sent: the broker's request queue was longer
         # than a caller may wait under the gthread worker. Never raised under
@@ -161,13 +166,25 @@ def cancel_all_orders_with_auth(
         logger.exception(f"Error in broker_module.cancel_all_orders_api: {e}")
         error_response = {
             "status": "error",
-            "message": "Failed to cancel all orders due to internal error",
+            "message": session_ended_message(broker)
+            if refused
+            else "Failed to cancel all orders due to internal error",
         }
         bus.publish(OrderFailedEvent(
             mode="live", api_type=API_TYPE,
             request_data=order_request_data, response_data=error_response,
             api_key=original_data.get("apikey", ""),
             error_message=str(e),
+        ))
+        return False, error_response, 500
+
+    if refused and not canceled_orders and not failed_cancellations:
+        error_response = {"status": "error", "message": session_ended_message(broker)}
+        bus.publish(OrderFailedEvent(
+            mode="live", api_type=API_TYPE,
+            request_data=order_request_data, response_data=error_response,
+            api_key=original_data.get("apikey", ""),
+            error_message=error_response["message"],
         ))
         return False, error_response, 500
 

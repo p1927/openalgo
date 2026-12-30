@@ -15,6 +15,7 @@
 
 from broker.hdfcsky.mapping.transform_data import PRODUCT_NUMERIC_CODES
 from utils.logging import get_logger
+from utils.margin_amounts import known_amount, known_sum
 
 logger = get_logger(__name__)
 
@@ -81,19 +82,23 @@ def build_margin_leg(position, row, series_type, underlying_price):
         "token": str(row.token),
         "quantity": str(int(float(position.get("quantity", 0) or 0))),
         "price": str(_float(position.get("price", 0))),
-        "product": PRODUCT_NUMERIC_CODES.get(
-            str(position.get("product", "MIS")).upper(), "2"
-        ),
+        "product": PRODUCT_NUMERIC_CODES.get(str(position.get("product", "MIS")).upper(), "2"),
     }
 
 
 def _sum_components(block):
     """Net margin requirement for one margin block."""
     if not isinstance(block, dict):
-        return 0.0, 0.0, 0.0
-    total = sum(_float(block.get(key)) for key in _MARGIN_COMPONENTS)
-    total -= _float(block.get(_MARGIN_BENEFIT))
-    return max(total, 0.0), _float(block.get("span")), _float(block.get("exposure_margin"))
+        return None, None, None
+    # span and exposure must be stated (0 is an answer); any component sent must be a number.
+    # ponytail: another component the broker leaves out is read as not charged.
+    total = known_sum(
+        block.get(key)
+        for key in {"span", "exposure_margin", *(set(_MARGIN_COMPONENTS) & set(block))}
+    )
+    if total is not None:
+        total = max(total - _float(block.get(_MARGIN_BENEFIT)), 0.0)
+    return total, known_amount(block.get("span")), known_amount(block.get("exposure_margin"))
 
 
 def parse_margin_response(result):
@@ -109,20 +114,15 @@ def parse_margin_response(result):
 
     total, span, exposure = _sum_components(combined)
 
-    if total <= 0 and individuals:
+    if not total and individuals:
         logger.debug("HDFC Sky combined_margin empty; summing individual legs")
-        span = exposure = total = 0.0
-        for leg in individuals:
-            leg_total, leg_span, leg_exposure = _sum_components(leg)
-            total += leg_total
-            span += leg_span
-            exposure += leg_exposure
+        total, span, exposure = map(known_sum, zip(*map(_sum_components, individuals), strict=True))
 
     return {
         "status": "success",
         "data": {
-            "total_margin_required": round(total, 2),
-            "span_margin": round(span, 2),
-            "exposure_margin": round(exposure, 2),
+            "total_margin_required": total if total is None else round(total, 2),
+            "span_margin": span if span is None else round(span, 2),
+            "exposure_margin": exposure if exposure is None else round(exposure, 2),
         },
     }

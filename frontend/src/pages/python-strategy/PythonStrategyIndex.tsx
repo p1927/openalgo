@@ -39,6 +39,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { failedRequest } from '@/lib/basketExecution'
 import { XL_UP_QUERY } from '@/lib/breakpoints'
 import { cn } from '@/lib/utils'
 import type { MasterContractStatus, PythonStrategy } from '@/types/python-strategy'
@@ -158,10 +159,9 @@ export default function PythonStrategyIndex() {
         showToast.error(response.message || 'Failed to start strategy', 'pythonStrategy')
       }
     } catch (error: unknown) {
-      // Extract error message from Axios response
-      const axiosError = error as { response?: { data?: { message?: string } } }
-      const errorMessage = axiosError.response?.data?.message || 'Failed to start strategy'
-      showToast.error(errorMessage, 'pythonStrategy')
+      // A lost reply is not a refusal: the script may be running and placing orders.
+      showToast.error(failedRequest(error, 'Failed to start strategy'), 'pythonStrategy')
+      fetchData()
     } finally {
       setActionLoading(null)
     }
@@ -178,8 +178,9 @@ export default function PythonStrategyIndex() {
       } else {
         showToast.error(response.message || 'Failed to stop strategy', 'pythonStrategy')
       }
-    } catch (_error) {
-      showToast.error('Failed to stop strategy', 'pythonStrategy')
+    } catch (error) {
+      showToast.error(failedRequest(error, 'Failed to stop strategy'), 'pythonStrategy')
+      fetchData()
     } finally {
       setActionLoading(null)
     }

@@ -123,8 +123,10 @@ export default function TrafficDashboard() {
 
       setLogs(Array.isArray(logsResponse.data) ? logsResponse.data : [])
       setStats(statsResponse.data)
+      return true
     } catch (_error) {
       showToast.error('Failed to load traffic data', 'monitoring')
+      return false
     } finally {
       setIsLoading(false)
     }
@@ -133,11 +135,10 @@ export default function TrafficDashboard() {
   const handleRefresh = async () => {
     setIsRefreshing(true)
     try {
-      await fetchData()
+      if (await fetchData()) showToast.success('Data refreshed', 'monitoring')
     } finally {
       setIsRefreshing(false)
     }
-    showToast.success('Data refreshed', 'monitoring')
   }
 
   const handleExport = () => {

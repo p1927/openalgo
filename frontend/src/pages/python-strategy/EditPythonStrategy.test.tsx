@@ -96,6 +96,19 @@ describe('run controls in the code editor', () => {
     expect(await screen.findByRole('button', { name: 'Stop' })).toBeInTheDocument()
   })
 
+  it('does not call a stop with a lost reply a failure', async () => {
+    const user = userEvent.setup()
+    api.getStrategy.mockResolvedValue(strategy('scheduled'))
+    api.stopStrategy.mockRejectedValue(new Error('Network Error'))
+    renderEditor()
+
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+    expect(showToast.error).toHaveBeenCalledWith(
+      expect.stringContaining('No clear answer'),
+      'pythonStrategy'
+    )
+  })
+
   it('cancels a scheduled start', async () => {
     const user = userEvent.setup()
     api.getStrategy.mockResolvedValue(strategy('scheduled'))

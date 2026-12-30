@@ -8,11 +8,14 @@ import json
 import logging
 import os
 from datetime import datetime
+from functools import partial
 
 from flask import Blueprint, jsonify, request, session
 
 from database.auth_db import get_api_key_for_tradingview
 from limiter import limiter
+from restx_api.idempotency_key import idempotent, session_owner
+from services import webhook_alert_dedupe
 from utils.session import check_session_validity
 
 logger = logging.getLogger(__name__)
@@ -208,7 +211,7 @@ def _execution_status_code(result: dict) -> int:
     return 200
 
 
-def _run_or_start(workflow, **kwargs):
+def _run_or_start(workflow, on_done=None, **kwargs):
     """Execute a triggered workflow, on this request or, if it waits, on the pool.
 
     A Delay or Wait Until node can sleep for minutes inside the run. Under the
@@ -228,7 +231,9 @@ def _run_or_start(workflow, **kwargs):
     from utils.runtime import gthread_active
 
     if gthread_active() and workflow_runs_in_background(workflow.nodes):
-        return start_workflow_in_background(workflow.id, nodes=workflow.nodes, **kwargs)
+        return start_workflow_in_background(
+            workflow.id, nodes=workflow.nodes, on_done=on_done, **kwargs
+        )
     return execute_workflow(workflow.id, **kwargs)
 
 
@@ -739,6 +744,7 @@ def _execution_blocked(workflow):
 
 @flow_bp.route("/api/workflows/<int:workflow_id>/execute", methods=["POST"])
 @check_session_validity
+@idempotent("flow:{workflow_id}", owner=session_owner)
 def execute_workflow_now(workflow_id):
     """Execute a workflow immediately"""
     from database.flow_db import get_workflow
@@ -1143,9 +1149,30 @@ def _execute_webhook(token, webhook_data=None, url_secret=None):
         )
         return jsonify(blocked), 400
 
+    # Fork (Trade D781): a resent alert that asks for it runs once. A run that fails
+    # is forgotten, so sending it again runs it.
+    dedupe_key = webhook_alert_dedupe.key_of(f"flow:{workflow.id}", data, request.args)
+    refused = webhook_alert_dedupe.claim(dedupe_key)
+    if refused:
+        body, status_code = webhook_alert_dedupe.answer(refused)
+        return jsonify({**body, "workflow_id": workflow.id}), status_code
+
+    from services.flow_executor_service import alert_is_spent
+
+    finished_later = False
     try:
         logger.info(f"Webhook triggered for workflow {workflow.id}: {workflow.name}")
-        result = _run_or_start(workflow, webhook_data=data, api_key=api_key)
+        result = _run_or_start(
+            workflow,
+            webhook_data=data,
+            api_key=api_key,
+            **(
+                {"on_done": partial(webhook_alert_dedupe.finish, dedupe_key)} if dedupe_key else {}
+            ),
+        )
+        finished_later = bool(result.get("accepted"))
+        if not finished_later:
+            webhook_alert_dedupe.finish(dedupe_key, alert_is_spent(result))
         status = result.get("status", "success")
         # On failure, report the run's own message. Overwriting it left a caller
         # such as TradingView with HTTP 200 and the text "Workflow 'X' triggered"
@@ -1164,6 +1191,8 @@ def _execute_webhook(token, webhook_data=None, url_secret=None):
         ), _execution_status_code(result)
     except Exception as e:
         logger.exception(f"Webhook execution failed for workflow {workflow.id}: {e}")
+        if not finished_later:
+            webhook_alert_dedupe.finish(dedupe_key, False)
         return jsonify({"error": str(e)}), 500
 
 

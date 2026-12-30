@@ -2,7 +2,7 @@
 
 import pytest
 
-from database import settings_db
+from database import sandbox_db, settings_db
 from events.agent_events import NeedsYouEvent
 from services import analyzer_service, place_order_service, positionbook_service, sandbox_service
 
@@ -23,6 +23,7 @@ def switch(monkeypatch):
         return True, {"status": "success", "data": book["rows"]}, 200
 
     monkeypatch.setattr(positionbook_service, "get_positionbook", positionbook)
+    monkeypatch.setattr(sandbox_db, "open_paper_book", lambda: ([], []))  # its own test file
     monkeypatch.setattr(analyzer_service, "_live_account", lambda: ("trader", "token", "fake"))
     monkeypatch.setattr(analyzer_service, "_reconcile_sandbox", lambda *a, **k: None)
     monkeypatch.setattr(analyzer_service.bus, "publish", heard.append)

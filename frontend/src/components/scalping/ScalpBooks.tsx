@@ -213,14 +213,14 @@ function PositionsTable({ rows, onRisk, onClose, isClosing, onArmAgain }: Positi
                     <span className="font-mono text-text-3">{MISSING}</span>
                   )}
                 </TableCell>
-                <TableCell className={cn(NUM, 'py-1', signTone(r.realizedPnl))}>
-                  {r.realizedPnl.toFixed(2)}
+                <TableCell className={cn(NUM, 'py-1', signTone(r.realizedPnl ?? 0))}>
+                  {r.realizedPnl?.toFixed(2) ?? MISSING}
                 </TableCell>
                 <TableCell className={cn(NUM, 'py-1', signTone(r.unrealizedPnl))}>
                   {r.unrealizedPnl.toFixed(2)}
                 </TableCell>
-                <TableCell className={cn(NUM, 'py-1 font-semibold', signTone(r.totalPnl))}>
-                  {r.totalPnl.toFixed(2)}
+                <TableCell className={cn(NUM, 'py-1 font-semibold', signTone(r.totalPnl ?? 0))}>
+                  {r.totalPnl?.toFixed(2) ?? MISSING}
                 </TableCell>
                 <TableCell className="py-1">
                   {open ? (
@@ -240,14 +240,14 @@ function PositionsTable({ rows, onRisk, onClose, isClosing, onArmAgain }: Positi
                 <TableCell className={cn(NUM, 'py-1', !r.avgPrice && 'text-text-3')}>
                   {r.avgPrice ? r.avgPrice.toFixed(dec) : MISSING}
                 </TableCell>
-                <TableCell className={cn(NUM, 'py-1')}>{r.buyQty}</TableCell>
+                <TableCell className={cn(NUM, 'py-1')}>{r.buyQty ?? MISSING}</TableCell>
                 <TableCell className={cn(NUM, 'py-1', !r.buyAvg && 'text-text-3')}>
                   {r.buyAvg ? r.buyAvg.toFixed(dec) : MISSING}
                 </TableCell>
                 <TableCell className={cn(NUM, 'py-1', !r.sellAvg && 'text-text-3')}>
                   {r.sellAvg ? r.sellAvg.toFixed(dec) : MISSING}
                 </TableCell>
-                <TableCell className={cn(NUM, 'py-1')}>{r.sellQty}</TableCell>
+                <TableCell className={cn(NUM, 'py-1')}>{r.sellQty ?? MISSING}</TableCell>
               </TableRow>
               {r.stopExit && (
                 <TableRow className="hover:bg-transparent">
@@ -294,11 +294,11 @@ function PositionsList({ rows, onRisk, onClose, isClosing, onArmAgain }: Positio
               <span
                 className={cn(
                   'font-mono text-sm font-semibold whitespace-nowrap tabular-nums',
-                  signTone(r.totalPnl)
+                  signTone(r.totalPnl ?? 0)
                 )}
               >
                 <span className="sr-only">P&amp;L </span>
-                {r.totalPnl.toFixed(2)}
+                {r.totalPnl?.toFixed(2) ?? MISSING}
               </span>
             </div>
             <div className="flex items-center justify-between gap-3">
@@ -345,16 +345,16 @@ function PositionsList({ rows, onRisk, onClose, isClosing, onArmAgain }: Positio
             )}
             {/* The day's fills, on a phone too, at full contrast. */}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <Fig label="R. P&L" className={signTone(r.realizedPnl)}>
-                {r.realizedPnl.toFixed(2)}
+              <Fig label="R. P&L" className={signTone(r.realizedPnl ?? 0)}>
+                {r.realizedPnl?.toFixed(2) ?? MISSING}
               </Fig>
               <Fig label="UR. P&L" className={signTone(r.unrealizedPnl)}>
                 {r.unrealizedPnl.toFixed(2)}
               </Fig>
-              <Fig label="Buy Qty">{r.buyQty}</Fig>
+              <Fig label="Buy Qty">{r.buyQty ?? MISSING}</Fig>
               <Fig label="Buy Price">{r.buyAvg ? r.buyAvg.toFixed(dec) : MISSING}</Fig>
               <Fig label="Sell Price">{r.sellAvg ? r.sellAvg.toFixed(dec) : MISSING}</Fig>
-              <Fig label="Sell Qty">{r.sellQty}</Fig>
+              <Fig label="Sell Qty">{r.sellQty ?? MISSING}</Fig>
             </div>
           </li>
         )

@@ -5,6 +5,7 @@
 from broker.deltaexchange.mapping.transform_data import _order_size
 from database.token_db import get_token
 from utils.logging import get_logger
+from utils.margin_amounts import known_amount
 
 logger = get_logger(__name__)
 
@@ -129,7 +130,7 @@ def parse_margin_response(response_data):
         if not isinstance(result, dict):
             return {"status": "error", "message": "Unexpected margin result format"}
 
-        initial_margin = _f(result.get("initial_margin", 0))
+        initial_margin = known_amount(result.get("initial_margin"))
 
         return {
             "status": "success",

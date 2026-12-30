@@ -33,6 +33,7 @@ import services.place_order_service  # noqa: F401
 import services.sandbox_service  # noqa: F401
 from database import strategy_module_db as store
 from database.engine_factory import create_db_engine
+from database.order_mode import OrderMode
 from services.strategy_module import (
     ack_reconciliation,
     broker_binding,
@@ -48,6 +49,14 @@ from services.strategy_module.symbol_resolver import ResolvedLeg
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "upgrade"))
 
 import migrate_strategy_module as migration  # noqa: E402
+
+@pytest.fixture(autouse=True)
+def _auto_order_mode(monkeypatch):
+    """The fake API keys here belong to an account that sends its orders at once."""
+    monkeypatch.setattr(
+        "services.order_router_service.order_mode_for_api_key", lambda _key: OrderMode.AUTO
+    )
+
 
 USER = "broker_binding_test_user"
 API_KEY = "binding-test-key"

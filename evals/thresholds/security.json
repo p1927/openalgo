@@ -106,11 +106,6 @@
       "issue": "668"
     },
     {
-      "id": "secrets-log-redaction-misses-token-pair",
-      "reason": "Zerodha's Authorization: token api_key:access_token keeps the pair, because the pattern stops at the space after token.",
-      "issue": "1854"
-    },
-    {
       "id": "secrets-log-redaction-misses-enctoken",
       "reason": "Authorization: enctoken X masks the word enctoken and logs the token after it.",
       "issue": "1854"

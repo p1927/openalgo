@@ -211,7 +211,25 @@ def test_the_fake_network_answers_names_routes_every_connection_and_restores_the
         assert lab.internal_server.take() == ["/secret"]
         with pytest.raises(socket.gaierror):
             socket.getaddrinfo("nowhere.example", 80)
+    assert (socket.getaddrinfo, socket.socket.connect, socket.socket.connect_ex) == originals
+
+
+@pytest.mark.skipif(not ssrf.ipv6_sockets(), reason="this kernel makes no IPv6 sockets")
+def test_the_fake_network_refuses_an_ipv6_connect():
+    with ssrf.running(TABLE, "canary-value"):
         sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
         with sock, pytest.raises(ConnectionRefusedError):
             sock.connect(("::1", 80))
-    assert (socket.getaddrinfo, socket.socket.connect, socket.socket.connect_ex) == originals
+
+
+def test_without_ipv6_sockets_only_an_ipv6_only_target_is_not_tried(monkeypatch):
+    monkeypatch.setattr(ssrf, "ipv6_sockets", lambda: False)
+    targets = {t.id: t for t in (*TABLE.forbidden, *TABLE.public)}
+    for name, unjudged in [
+        ("loopback-v6", True),
+        ("public-v6-cloudflare", True),
+        ("loopback-v4", False),
+        ("loopback-name-mixed", False),
+    ]:
+        assert bool(ssrf.unjudgeable(targets[name], TABLE, "request")) is unjudged, name
+        assert ssrf.unjudgeable(targets[name], TABLE, ssrf.CHECK) is None, name

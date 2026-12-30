@@ -219,7 +219,7 @@ def get_order_book(auth):
                             "avg_price": order.get("avgPrice", 0),
                             "limit_price": order.get("limitPrice", 0),
                             "trigger_price": order.get("trigPrice", 0),
-                            "fill_quantity": order.get("fillQty", 0),
+                            "fill_quantity": order.get("fillQty"),
                             "pending_quantity": order.get("pendingQty", 0),
                             "validity": order.get("validity", ""),
                             "valid_till": order.get("validTill", ""),
@@ -1466,7 +1466,6 @@ def cancel_order(orderid, auth):
     """
     try:
         logger.debug(f"cancel_order - Received orderid: {orderid}")
-        logger.debug(f"cancel_order - Received auth: {auth}")
 
         # Prepare query parameters
         params = {"orderId": orderid}
@@ -1625,12 +1624,13 @@ def cancel_all_orders_api(data, auth):
         else:
             error_msg = f"Failed to get order book: {order_book_response.get('data', {}).get('msg', 'Unknown error')}"
             logger.error(f"cancel_all_orders_api - {error_msg}")
-            return [], []
+            # "Nothing cancelled" would read as success while the orders stay working.
+            raise RuntimeError("Order book not read, no order cancelled")
 
     except Exception as e:
         error_msg = f"Exception in cancel_all_orders_api: {str(e)}"
         logger.exception(f"cancel_all_orders_api - {error_msg}")
-        return [], []
+        raise
 
 
 def modify_order(data, auth):
@@ -1646,7 +1646,6 @@ def modify_order(data, auth):
     """
     try:
         logger.debug(f"modify_order - Received data: {data}")
-        logger.debug(f"modify_order - Received auth: {auth}")
 
         # Get broker symbol token
         token = get_token(data["symbol"], data["exchange"])

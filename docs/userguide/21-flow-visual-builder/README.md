@@ -33,6 +33,8 @@ For payload authentication, send the secret in the JSON body with the signal fie
 
 A webhook trigger needs an active, webhook-enabled workflow. Test its real response and execution log. Repeated webhook requests can cause repeated trading decisions; do not assume placement requests are automatically deduplicated.
 
+A resent alert runs the workflow again. To run it once, put a `dedupe_id` in the message that changes with every signal (in TradingView, `"dedupe_id": "{{timenow}}"`), or for Chartink add `dedupe=triggered_at` to the URL. An alert identical to one whose run succeeded, or sent any order, in the last 300 seconds is answered `"duplicate": true` and runs nothing, exits included. A run that failed without sending an order can be sent again. After a part-placed run, check the order book and place what is missing yourself.
+
 ## Activation, Edits and Imports
 
 **Activate** registers the workflow's trigger. **Deactivate** unregisters it; deactivating does not cancel broker orders or close positions already created. Inspect any in-flight execution and manage its actual positions separately.

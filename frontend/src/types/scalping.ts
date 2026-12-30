@@ -155,12 +155,13 @@ export interface ScalpingPositionRow {
   target: number | null // take-profit price (null = none)
   trailingStep: number | null // trailing step when TSL enabled (null = off)
   stopExit: StopExit | null
-  realizedPnl: number
+  /** null, as are the day's quantities: a fill of this leg states no size. */
+  realizedPnl: number | null
   unrealizedPnl: number
-  totalPnl: number
+  totalPnl: number | null
   avgPrice: number
-  buyQty: number
+  buyQty: number | null
   buyAvg: number
-  sellQty: number
+  sellQty: number | null
   sellAvg: number
 }
