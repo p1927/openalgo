@@ -467,6 +467,11 @@ def _redact_error_strings(node, tainted: bool):
     return out
 
 
+def redact_stored(node, *, every_string: bool = False):
+    """A payload about to be written to a database, redacted by the rule for a 2xx body."""
+    return _redact_error_strings(node, every_string)
+
+
 def _is_error_name(name: str) -> bool:
     return "error" in name or name.endswith("failed")
 

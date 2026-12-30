@@ -18,7 +18,7 @@ import pandas as pd
 from dotenv import load_dotenv
 
 from utils import real_threading
-from utils.logging import get_logger
+from utils.logging import get_logger, redact_stored
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -2110,6 +2110,7 @@ def get_job_items(job_id: str, status: str = None) -> list[dict[str, Any]]:
 @_serialized_write
 def update_job_status(job_id: str, status: str, error_message: str = None) -> bool:
     """Update the status of a download job."""
+    error_message = redact_stored(error_message, every_string=True)
     try:
         with get_connection() as conn:
             if status == "running":
@@ -2153,6 +2154,7 @@ def update_job_item_status(
     item_id: int, status: str, records_downloaded: int = 0, error_message: str = None
 ) -> bool:
     """Update the status of a job item."""
+    error_message = redact_stored(error_message, every_string=True)
     try:
         with get_connection() as conn:
             if status == "downloading":
@@ -3540,6 +3542,7 @@ def update_schedule_execution(
     download_job_id: str | None = None,
 ) -> tuple[bool, str]:
     """Update an execution record."""
+    error_message = redact_stored(error_message, every_string=True)
     try:
         updates = []
         params = []
