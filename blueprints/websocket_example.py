@@ -349,7 +349,7 @@ def handle_connect(auth):
 
 
 @socketio.on("disconnect", namespace="/market")
-def handle_disconnect():
+def handle_disconnect(reason=None):
     """Handle client disconnection"""
     # Cleanup, not authorization: a socket opened before the rollover still
     # releases what it holds, so this reads the name without the expiry check.
