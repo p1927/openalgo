@@ -331,9 +331,19 @@ def cancel_order(orderid, auth):
         response.raise_for_status()
         logger.debug(f"Arrow cancel order response: {response.text}")
 
-        # Cancel returns a plain string ("order cancellation request accepted"),
-        # so success is signalled by the 200 status, not a JSON body.
-        return {"status": "success", "orderid": orderid}, 200
+        # Cancel is acked with a plain string ("order cancellation request accepted") or a success
+        # envelope. Anything else on a 200 (a gateway page, an error body) leaves the order resting.
+        try:
+            ack = response.json()
+        except ValueError:
+            ack = response.text
+        if isinstance(ack, dict):
+            cancelled = ack.get("status") == "success"
+        else:
+            cancelled = "cancel" in str(ack).lower() and not str(ack).lstrip().startswith("<")
+        if cancelled:
+            return {"status": "success", "orderid": orderid}, 200
+        return {"status": "error", "message": "Arrow did not confirm the cancel"}, 500
     except Exception as e:
         error_msg = str(e)
         try:
