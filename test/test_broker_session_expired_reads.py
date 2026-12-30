@@ -326,3 +326,20 @@ def test_the_telegram_bot_passes_on_log_in_again():
     said = bot._failed("positions", {"status": "error", "message": DHAN_SAYS})
     assert said == f"Failed to fetch positions: {DHAN_SAYS}"
     assert bot._failed("funds", None) == "Failed to fetch funds"
+
+
+def test_a_price_alert_that_cannot_read_its_price_says_so_once(monkeypatch):
+    from services import flow_price_monitor_service as monitor
+
+    client = SimpleNamespace(get_quotes=lambda **k: {"status": "error", "error": DHAN_SAYS})
+    monkeypatch.setattr(monitor, "get_flow_client", lambda key: client)
+    said = []
+    monkeypatch.setattr(monitor.logger, "warning", said.append)
+    alert = monitor.PriceAlert(
+        workflow_id=1, symbol="SBIN", exchange="NSE", condition="greater_than",
+        target_price=1.0, api_key="x",
+    )  # fmt: skip
+    watcher = object.__new__(monitor.FlowPriceMonitor)
+    for _ in range(3):
+        watcher._check_alert(alert)
+    assert len(said) == 1 and "will not fire" in said[0] and "Log in" in said[0]
