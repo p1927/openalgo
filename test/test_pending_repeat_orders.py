@@ -171,3 +171,15 @@ def test_an_agents_repeated_basket_close_is_refused_too(monkeypatch):
     ok, body, _ = approve(first)
     assert ok, body
     assert approve(repeat)[2] == 409 and sent == [1]
+
+
+def test_orders_that_may_still_be_sent_are_the_waiting_and_the_just_approved():
+    """What an exit sender asks before it sends the same quantity again."""
+    waiting, sending, sent = _queue(), _queue(symbol="INFY"), _queue(symbol="TCS")
+    db.approve_pending_order(sending, "alice", "alice")
+    db.approve_pending_order(sent, "alice", "alice")
+    db.update_broker_status(sent, "1", "open")
+
+    assert waiting
+    assert sorted(o["symbol"] for o in db.get_unsent_orders("alice")) == ["INFY", "SBIN"]
+    assert db.get_unsent_orders("bob") == []

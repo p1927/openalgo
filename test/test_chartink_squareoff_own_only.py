@@ -15,8 +15,10 @@ from sqlalchemy.orm import scoped_session, sessionmaker
 from sqlalchemy.pool import NullPool
 
 import blueprints.chartink as chartink
+import database.action_center_db as action_center
 import database.strategy_book_db as book
 import restx_api  # noqa: F401 - imported first, as the app does, to settle its import cycle
+import services.orderbook_service as orderbook
 import services.position_strategies_service as service
 import services.positionbook_service as positionbook
 from limiter import limiter
@@ -40,6 +42,7 @@ def world(tmp_path, monkeypatch):
     book.init_strategy_book_db()
 
     world = SimpleNamespace(sent=[], alerts=[], account={"SBIN": 0}, rows=[], readable=True)
+    world.book_readable, world.unsent, world.answer = True, [], (True, "")
     world.strategy = SimpleNamespace(id=7, user_id="u", name=NAME, is_intraday=True)
     world.others = []
     mapping = SimpleNamespace(chartink_symbol="SBIN", exchange="NSE", product_type="MIS")
@@ -50,7 +53,9 @@ def world(tmp_path, monkeypatch):
 
     def place(endpoint, payload, asked=None):
         world.sent.append((endpoint, payload))
-        return True, ""
+        if isinstance(world.answer, Exception):
+            raise world.answer
+        return world.answer
 
     monkeypatch.setattr(chartink, "get_strategy", lambda _id: world.strategy)
     monkeypatch.setattr(chartink, "get_user_strategies", lambda _u: [world.strategy, *world.others])
@@ -67,9 +72,14 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(positionbook, "get_positionbook", positions)
     monkeypatch.setattr(service, "get_positionbook", positions)
     monkeypatch.setattr(service, "get_auth_token", lambda _u: "t")
-    monkeypatch.setattr(
-        service, "get_orderbook", lambda **_k: (True, {"data": {"orders": world.rows}}, 200)
-    )
+
+    def orders_of_day(**_kwargs):
+        return world.book_readable, {"data": {"orders": world.rows}, "message": "down"}, 200
+
+    monkeypatch.setattr(service, "get_orderbook", orders_of_day)
+    monkeypatch.setattr(orderbook, "get_orderbook", orders_of_day)
+    monkeypatch.setattr(action_center, "get_unsent_orders", lambda _u: world.unsent)
+    monkeypatch.setattr(chartink, "_unconfirmed_exits", {}, raising=False)
     monkeypatch.setattr(service, "get_order_update_status", lambda: {"u": {"connected": True}})
     monkeypatch.setattr(bus, "publish", world.alerts.append)
     yield world
@@ -77,9 +87,21 @@ def world(tmp_path, monkeypatch):
     engine.dispose()
 
 
-def placed(orderid, action, quantity, strategy=NAME, filled=True):
+def row(orderid, action, quantity, status="complete", **more):
+    return {
+        "orderid": orderid,
+        **SBIN,
+        "action": action,
+        "quantity": quantity,
+        "order_status": status,
+        **more,
+    }
+
+
+def placed(world, orderid, action, quantity, strategy=NAME, filled=True):
     book.record_order_tag(orderid, "u", strategy, mode=book.LIVE, **SBIN)
     if filled:
+        world.rows.append(row(orderid, action, quantity))
         book.apply_fill(orderid, quantity, 100.0, action, mode=book.LIVE, completes_order=True)
 
 
@@ -106,7 +128,7 @@ def test_a_position_the_strategy_never_opened_is_left_and_said(world):
 
 
 def test_only_what_the_strategy_opened_is_closed(world):
-    placed("1", "BUY", 10)
+    placed(world, "1", "BUY", 10)
     world.account["SBIN"] = 15  # five bought by hand
     square_off()
     assert orders(world) == [("SBIN", "SELL", "10")]
@@ -114,7 +136,7 @@ def test_only_what_the_strategy_opened_is_closed(world):
 
 
 def test_a_short_is_bought_back(world):
-    placed("1", "SELL", 10)
+    placed(world, "1", "SELL", 10)
     world.account["SBIN"] = -10
     square_off()
     assert orders(world) == [("SBIN", "BUY", "10")]
@@ -123,17 +145,15 @@ def test_a_short_is_bought_back(world):
 
 @pytest.mark.parametrize("account", [0, 4, -10])
 def test_never_more_than_the_account_still_holds(world, account):
-    placed("1", "BUY", 10)
+    placed(world, "1", "BUY", 10)
     world.account["SBIN"] = account
     square_off()
     assert orders(world) == ([("SBIN", "SELL", "4")] if account == 4 else [])
 
 
 def test_a_fill_the_feed_never_reported_is_read_from_the_order_book(world):
-    placed("1", "BUY", 10, filled=False)
-    world.rows.append(
-        {"orderid": "1", **SBIN, "action": "BUY", "quantity": 10, "order_status": "complete"}
-    )
+    placed(world, "1", "BUY", 10, filled=False)
+    world.rows.append(row("1", "BUY", 10))
     world.account["SBIN"] = 10
     square_off()
     assert orders(world) == [("SBIN", "SELL", "10")]
@@ -141,7 +161,7 @@ def test_a_fill_the_feed_never_reported_is_read_from_the_order_book(world):
 
 @pytest.mark.parametrize("why", ["order book silent", "positions unreadable", "same name"])
 def test_unknown_ownership_sends_nothing_and_says_so(world, why):
-    placed("1", "BUY", 10, filled=why != "order book silent")
+    placed(world, "1", "BUY", 10, filled=why != "order book silent")
     world.account["SBIN"] = 10
     if why == "positions unreadable":
         world.readable = False
@@ -177,18 +197,115 @@ def test_an_exit_alert_leaves_what_the_strategy_never_opened(world, monkeypatch,
 @pytest.mark.parametrize("name, entry, out", [("SELL", "BUY", "SELL"), ("COVER", "SELL", "BUY")])
 def test_an_exit_alert_still_closes_the_strategys_own(world, monkeypatch, name, entry, out):
     side = 1 if entry == "BUY" else -1
-    placed("1", entry, 10)
+    placed(world, "1", entry, 10)
     world.account["SBIN"] = 15 * side  # five placed by hand
     alert(world, monkeypatch, f"{name} scan")
     assert orders(world) == [("SBIN", out, "10")]
 
 
 def test_an_exit_alert_reads_a_fill_the_feed_never_reported(world, monkeypatch):
-    placed("1", "BUY", 10, filled=False)
-    world.rows.append(
-        {"orderid": "1", **SBIN, "action": "BUY", "quantity": 10, "order_status": "complete"}
-    )
+    placed(world, "1", "BUY", 10, filled=False)
+    world.rows.append(row("1", "BUY", 10))
     world.account["SBIN"] = 10
     alert(world, monkeypatch, "SELL scan")
     assert orders(world) == [("SBIN", "SELL", "10")]
     assert world.alerts == []
+
+
+def resting(world, quantity=10, **more):
+    """The strategy bought 10 and its own SELL of ``quantity`` still waits at the broker."""
+    placed(world, "1", "BUY", 10)
+    placed(world, "2", "SELL", quantity, filled=False)
+    world.rows.append(row("2", "SELL", quantity, status="open", **more))
+    world.account["SBIN"] = 10
+
+
+@pytest.mark.parametrize("how", ["square-off", "alert"])
+@pytest.mark.parametrize("status", ["open", "trigger pending", "validation pending"])
+def test_a_resting_exit_is_not_sent_again(world, monkeypatch, how, status):
+    resting(world)
+    world.rows[-1]["order_status"] = status
+    square_off() if how == "square-off" else alert(world, monkeypatch, "SELL scan")
+    assert orders(world) == []
+    assert "waiting" in told(world) and "not opened" not in told(world)
+
+
+@pytest.mark.parametrize("more", [{}, {"filled_quantity": 0}])
+def test_only_what_no_waiting_exit_covers_is_sent(world, more):
+    resting(world, quantity=4, **more)
+    square_off()
+    assert orders(world) == [("SBIN", "SELL", "6")]
+
+
+def test_a_part_filled_resting_exit_counts_what_still_waits(world):
+    resting(world, filled_quantity=3)
+    book.apply_fill("2", 3, 100.0, "SELL", mode=book.LIVE, completes_order=False)
+    world.account["SBIN"] = 7
+    square_off()
+    assert orders(world) == []
+
+
+@pytest.mark.parametrize("status", ["cancelled", "rejected"])
+def test_an_exit_that_ended_unfilled_is_sent_again(world, status):
+    resting(world, filled_quantity=0)
+    world.rows[-1]["order_status"] = status
+    square_off()
+    assert orders(world) == [("SBIN", "SELL", "10")]
+
+
+@pytest.mark.parametrize("why", ["order not listed", "order book unreadable"])
+def test_an_order_in_unknown_state_is_not_taken_for_unsent(world, why):
+    placed(world, "1", "BUY", 10)
+    world.account["SBIN"] = 10
+    if why == "order not listed":
+        world.rows.clear()
+    else:
+        world.book_readable = False
+    square_off()
+    assert orders(world) == []
+    assert "SBIN" in told(world) and "left open" in told(world)
+
+
+@pytest.mark.parametrize(
+    "state", [("pending", None), ("approved", None), ("approved", "submitting")]
+)
+def test_an_exit_waiting_in_the_action_center_is_not_queued_again(world, state):
+    placed(world, "1", "BUY", 10)
+    world.account["SBIN"] = 10
+    world.unsent = [{**SBIN, "strategy": NAME, "action": "SELL", "quantity": "10"}]
+    square_off()
+    assert orders(world) == []
+    assert "Action Center" in told(world)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (
+            False,
+            "The connection to the broker dropped after the order was sent, so it may "
+            "have been placed. Check the order book before placing it again.",
+        ),
+        (False, "Exit only partly sent: orders for 5 of 10 were accepted (9)."),
+        TimeoutError("no answer"),
+    ],
+)
+def test_an_exit_that_may_have_reached_the_broker_is_not_sent_again(world, answer):
+    placed(world, "1", "BUY", 10)
+    world.account["SBIN"] = 10
+    world.answer = answer
+    square_off()
+    world.answer = (True, "")
+    square_off()
+    assert len(world.sent) == 1
+    assert "may already be at the broker" in told(world)
+
+
+def test_a_refused_exit_is_sent_by_the_next_square_off(world):
+    placed(world, "1", "BUY", 10)
+    world.account["SBIN"] = 10
+    world.answer = (False, "Failed to place order")
+    square_off()
+    world.answer = (True, "")
+    square_off()
+    assert len(world.sent) == 2
