@@ -463,6 +463,7 @@ jobs:
             test/test_flow_protective_stops.py \
             test/test_unprotected_alert.py \
             test/test_unprotected_alert_after.py \
+            test/sandbox/test_pnl_tracker_hand_worked.py \
             test/test_flow_builder_skill.py \
             test/test_flow_custom_legs.py \
             test/test_flow_default_product.py \
