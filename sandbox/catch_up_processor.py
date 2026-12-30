@@ -369,28 +369,10 @@ def catch_up_t1_settlement():
     Called after master contract download completes
     """
     try:
-        from database.sandbox_db import SandboxPositions
         from sandbox.holdings_manager import process_all_t1_settlements
-        from sandbox.session_boundary import as_db_utc
 
-        # Check if there are any CNC positions that need settlement.
-        # created_at is the database clock (UTC). Build IST midnight, then
-        # convert, or the comparison is read as UTC and lands 5.5h late.
-        today = datetime.now(IST).date()
-        settlement_cutoff = as_db_utc(IST.localize(datetime.combine(today, datetime.min.time())))
-
-        pending_positions = (
-            SandboxPositions.query.filter_by(product="CNC")
-            .filter(SandboxPositions.created_at < settlement_cutoff)
-            .count()
-        )
-
-        if pending_positions > 0:
-            logger.info(f"Catch-up: Found {pending_positions} CNC positions pending T+1 settlement")
-            process_all_t1_settlements()
-            logger.info("Catch-up: T+1 settlement completed")
-        else:
-            logger.debug("Catch-up: No CNC positions pending T+1 settlement")
+        # It picks what is due itself: one cutoff (IST, as positions' created_at is stamped).
+        process_all_t1_settlements()
 
     except Exception as e:
         logger.exception(f"Error in catch-up T+1 settlement: {e}")
