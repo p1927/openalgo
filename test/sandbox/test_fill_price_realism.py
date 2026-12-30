@@ -320,3 +320,31 @@ def test_a_new_limit_the_other_side_reaches_fills_though_the_last_price_does_not
 def _order(orderid):
     db_session.expire_all()
     return SandboxOrders.query.filter_by(orderid=orderid).one()
+
+
+@pytest.mark.parametrize("action,price_type,trigger,rest,expected", [
+    ("BUY", "SL-M", 101, {"ltp": 101.0, "bid": 100.0, "ask": 102.0}, 102),
+    ("SELL", "SL-M", 99, {"ltp": 99.0, "bid": 98.0, "ask": 100.0}, 98),
+    ("BUY", "SL", 101, {"ltp": 101.0, "bid": 100.0, "ask": 102.0}, 102),
+    ("BUY", "MARKET", None, {"ltp": 101.0, "bid": 100.0, "ask": 102.0}, 102),
+])
+def test_a_tick_without_a_book_pays_the_spread_of_the_quote(monkeypatch, action, price_type, trigger, rest, expected):
+    """A broker's LTP tick has no bid or ask: what takes liquidity is priced from the REST quote."""
+    from sandbox import websocket_execution_engine
+    from sandbox.execution_engine import ExecutionEngine
+
+    websocket_execution_engine._books.clear()
+    prices = {"trigger_price": trigger} if trigger else {}
+    if price_type == "SL":
+        prices["price"] = 103
+    order = _place(action, price_type, {**QUOTE, "stale": True}, **prices)
+    monkeypatch.setattr(ExecutionEngine, "_fetch_quote", lambda *a: rest)
+    engine = websocket_execution_engine.WebSocketExecutionEngine()
+    engine._running = True
+    engine._pending_orders_index = {"NSE:ZEEL": [order.orderid]}
+
+    engine._on_market_data({"symbol": "ZEEL", "exchange": "NSE", "data": {"ltp": rest["ltp"]}})
+
+    db_session.expire_all()
+    order = SandboxOrders.query.filter_by(id=order.id).one()
+    assert (order.order_status, order.average_price) == ("complete", Decimal(expected))

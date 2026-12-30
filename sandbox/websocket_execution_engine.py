@@ -28,6 +28,7 @@ from services.websocket_service import subscribe_to_symbols, unsubscribe_from_sy
 from utils import real_threading as _real_threading
 from utils.db_sessions import releases_scoped_sessions, session_cleanup
 from utils.logging import get_logger
+from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
 
@@ -111,6 +112,17 @@ def _start_feed_calls():
     except RuntimeError:
         # The interpreter is exiting, and the proxy goes with it.
         logger.debug("Feed subscription calls not run: the process is shutting down")
+
+
+# A broker's LTP tick has no bid or ask; one REST quote a second per contract supplies them
+_books = LockedTTLCache(maxsize=512, ttl=1)
+
+
+def _takes_liquidity(order, ltp: Decimal) -> bool:
+    """Would this tick make the order trade against the book (MARKET, SL-M, a stop it triggers)?"""
+    if order.order_status == "trigger pending":
+        return ltp >= order.trigger_price if order.action == "BUY" else ltp <= order.trigger_price
+    return order.price_type in ("MARKET", "SL-M")
 
 
 class WebSocketExecutionEngine:
@@ -634,6 +646,8 @@ class WebSocketExecutionEngine:
                 "ask": float(ask or 0),
                 **price_bands.of(order.symbol, order.exchange),  # an LTP tick carries no band
             }
+            if not (bid or ask) and _takes_liquidity(order, ltp):
+                quote.update(self._book_for(order.symbol, order.exchange))
 
             # Use the existing execution engine's order processing logic
             self._execution_engine._process_order(order, quote)
@@ -650,6 +664,19 @@ class WebSocketExecutionEngine:
 
         except Exception as e:
             logger.exception(f"Error checking/executing order {order_id}: {e}")
+
+    def _book_for(self, symbol: str, exchange: str) -> dict:
+        """The REST quote's book (and staleness) for a tick that carries none; {} when there is no
+        quote, and the fill is then at the last price as for any quote without a book.
+        """
+        book = _books.get((symbol, exchange))
+        if book is None:
+            rest = self._execution_engine._fetch_quote(symbol, exchange)
+            if not rest:
+                return {}
+            book = {k: rest[k] for k in ("bid", "ask", "stale") if rest.get(k)}
+            _books[(symbol, exchange)] = book
+        return book
 
     def _start_health_monitor(self):
         """Start a thread to monitor WebSocket health and trigger fallback if needed"""
