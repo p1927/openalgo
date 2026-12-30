@@ -8,6 +8,7 @@ with async_mode="threading" and avoids greenlet errors under eventlet.
 
 from extensions import socketio
 from utils.logging import get_logger
+from utils.order_outcome import missed_legs
 
 logger = get_logger(__name__)
 
@@ -140,7 +141,10 @@ def on_basket_completed(event):
             "order_event",
             {
                 "symbol": event.strategy or "Basket",
-                "action": f"{event.successful}/{event.total} orders",
+                "action": "BASKET",
+                "successful": event.successful,
+                "total": event.total,
+                "not_placed": missed_legs(event.results),
                 "orderid": f"basket_{event.successful}",
                 "exchange": "MULTI",
                 "price_type": "BASKET",

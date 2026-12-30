@@ -198,6 +198,13 @@ class TestPendingOrdersDatabase:
         success = delete_pending_order(order_id, user_id="test_user")
         assert success is False, "Should not delete order in pending status"
 
+    def test_a_part_placed_row_keeps_what_was_not_placed(self):
+        order_id = create_pending_order("test_user", "basketorder", {"strategy": "s"})
+
+        update_broker_status(order_id, "B1", "partial", not_placed="SELL X: not placed")
+
+        assert get_pending_order_by_id(order_id).rejected_reason == "SELL X: not placed"
+
     def test_update_broker_status(self):
         """Test updating broker status after execution"""
         order_data = {"symbol": "TCS", "action": "BUY"}
