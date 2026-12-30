@@ -24,6 +24,7 @@ export function ResolveLostOrder({ strategyId, order }: { strategyId: number; or
   const [price, setPrice] = useState('')
   const [earlierDay, setEarlierDay] = useState(false)
   const [filled, setFilled] = useState('')
+  const [extraPosition, setExtraPosition] = useState(false)
   const mutation = useMutation({
     mutationFn: (outcome: 'filled' | 'not_sent' | 'cancelled') =>
       resolveLostOrder(strategyId, order.id, {
@@ -32,6 +33,7 @@ export function ResolveLostOrder({ strategyId, order }: { strategyId: number; or
         broker_order_id: brokerOrderId.trim() || undefined,
         average_price: price ? Number(price) : undefined,
         confirm_earlier_day: earlierDay,
+        confirm_extra_position: extraPosition || undefined,
       }),
     onSuccess: (status) => {
       showToast.success(`Order resolved: ${status}`)
@@ -94,6 +96,13 @@ export function ResolveLostOrder({ strategyId, order }: { strategyId: number; or
                   onCheckedChange={(value) => setEarlierDay(value === true)}
                 />
                 Earlier trading day: I checked the contract note
+              </Label>
+              <Label className="flex items-center gap-2">
+                <Checkbox
+                  checked={extraPosition}
+                  onCheckedChange={(value) => setExtraPosition(value === true)}
+                />
+                I also hold this contract outside my strategies
               </Label>
             </div>
             <DialogFooter>

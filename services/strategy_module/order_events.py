@@ -534,12 +534,14 @@ def position_and_ledger(
         for leg in ((state.get_run_state(open_run) or {}).get("legs") or {}).values()
     ]
     for leg in legs:
-        for held in (leg, leg.get("superseded") or {}):
-            if (held.get("symbol"), held.get("exchange")) != (row.symbol, exchange):
-                continue
-            filled = held.get("entry_status") == "complete" or held.get("entry_filled_qty")
-            if held.get("status") != "open" or not filled:
-                continue
+        if (leg.get("symbol"), leg.get("exchange")) != (row.symbol, exchange):
+            continue
+        filled = leg.get("entry_status") == "complete" or leg.get("entry_filled_qty")
+        sides = [leg] if leg.get("status") == "open" and filled else []
+        # A flip's outgoing side stays on the leg (no symbol or status of its own) until it is out.
+        if leg.get("superseded"):
+            sides.append(leg["superseded"])
+        for held in sides:
             quantity = int(held.get("qty") or 0)
             ledger += quantity if held.get("position") == "B" else -quantity
     return net, ledger
