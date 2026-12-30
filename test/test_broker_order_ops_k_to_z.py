@@ -114,7 +114,7 @@ WORKING = {
 }  # fmt: skip
 
 
-def _cancel_all(monkeypatch, broker, book):
+def _cancel_all(monkeypatch, module_sleep, broker, book):
     m = _api(broker)
     cancelled = []
 
@@ -127,27 +127,27 @@ def _cancel_all(monkeypatch, broker, book):
     if hasattr(m, "_cancel_row"):
         monkeypatch.setattr(m, "_cancel_row", lambda o, a: cancelled.append(o["ordID"]) or SimpleNamespace(ok=True))
     if broker == "nubra":
-        monkeypatch.setattr(m.time, "sleep", lambda s: None)
+        module_sleep(m, lambda s: None)
     return m.cancel_all_orders_api({}, AUTH), cancelled
 
 
 @pytest.mark.parametrize("broker", sorted(WORKING))
-def test_cancel_all_cancels_every_working_order(monkeypatch, broker):
+def test_cancel_all_cancels_every_working_order(monkeypatch, module_sleep, broker):
     build, working, finished = WORKING[broker]
-    (done, failed), cancelled = _cancel_all(monkeypatch, broker, build(*working, finished))
+    (done, failed), cancelled = _cancel_all(monkeypatch, module_sleep, broker, build(*working, finished))
     assert cancelled == [str(i) for i in range(len(working))]
     assert len(done) == len(working) and not failed
 
 
 @pytest.mark.parametrize("broker", sorted(set(WORKING) - {"nubra"}) + ["mstock"])
 @pytest.mark.parametrize("book", [REFUSAL, {}], ids=["refused", "unreadable"])
-def test_cancel_all_of_an_unread_book_is_not_success(monkeypatch, broker, book):
+def test_cancel_all_of_an_unread_book_is_not_success(monkeypatch, module_sleep, broker, book):
     if broker in ("nuvama", "sahi") and not book:
         pytest.skip("their get_order_book turns an unreadable reply into status error")
     if broker == "zerodha" and not book:
         pytest.skip("Kite's get_api_response raises on an unreadable reply")
     with pytest.raises(RuntimeError):
-        _cancel_all(monkeypatch, broker, book)
+        _cancel_all(monkeypatch, module_sleep, broker, book)
 
 
 @pytest.mark.parametrize(
@@ -164,8 +164,8 @@ def test_cancel_all_of_an_unread_book_is_not_success(monkeypatch, broker, book):
         ("wisdom", {"type": "success", "result": []}),
     ],
 )
-def test_cancel_all_of_an_empty_book(monkeypatch, broker, book):
-    assert _cancel_all(monkeypatch, broker, book)[0] == ([], [])
+def test_cancel_all_of_an_empty_book(monkeypatch, module_sleep, broker, book):
+    assert _cancel_all(monkeypatch, module_sleep, broker, book)[0] == ([], [])
 
 
 @pytest.mark.parametrize("fn", ["map_order_data", "map_trade_data"])
