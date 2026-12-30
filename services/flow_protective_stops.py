@@ -120,7 +120,10 @@ def _is_stop(node: dict, context: Any) -> bool:
     """Whether every order the node asks for is an SL or SL-M."""
     data = node.get("data", {})
     common = data.get("priceType", "MARKET")
-    rows = data.get("orders") or data.get("legs")
+    rows = data.get("orders")
+    if node.get("type") == "optionsMultiOrder":  # a generated strategy ignores its stale legs
+        shape = str(data.get("strategy") or data.get("strategyType") or "custom").lower()
+        rows = (data.get("legs") or data.get("orderLegs")) if shape == "custom" else None
     kinds = (
         [r.get("pricetype") or r.get("priceType") or common for r in rows if isinstance(r, dict)]
         if isinstance(rows, list)
@@ -346,14 +349,18 @@ class _StopsOnly:
         return {"status": "success" if ok else "error", "results": results}
 
 
-def _entry_states(client: FlowOpenAlgoClient, ids: list[str]) -> tuple[dict, set]:
-    """``(over, waiting)`` by (symbol, exchange, product, entry side): ``over`` holds what filled
+def _entry_states(client: FlowOpenAlgoClient, ids: list[str]) -> tuple[dict, set, dict]:
+    """``(over, waiting, entered)`` by (symbol, exchange, product, entry side): ``over`` holds what filled
     of the entries that were rejected or cancelled and have no other entry still live there;
-    ``waiting`` names those not yet shown complete. An unread order is neither."""
+    ``waiting`` names those not yet shown complete; ``entered`` is what the entries may hold.
+    While any order is unread (it may have filled anywhere) ``over`` caps nothing: the proof
+    alone sizes the stop."""
     filled: dict = {}
     live: set = set()
     waiting: set = set()
-    for row in _read_orders(client, ids).values():
+    entered: dict = {}
+    rows = _read_orders(client, ids)
+    for row in rows.values():
         key = tuple(
             str(row.get(f) or "").upper() for f in ("symbol", "exchange", "product", "action")
         )
@@ -363,11 +370,16 @@ def _entry_states(client: FlowOpenAlgoClient, ids: list[str]) -> tuple[dict, set
         done = row.get("filled_quantity")
         if status == "rejected" or (status == "cancelled" and done not in (None, "")):
             filled[key] = filled.get(key, 0.0) + _size(done)
+            entered[key] = entered.get(key, 0.0) + _size(done)
         else:
             live.add(key)
+            entered[key] = entered.get(key, 0.0) + _size(row.get("quantity"))
             if status != "complete":
                 waiting.add(key)
-    return {k: v for k, v in filled.items() if k not in live}, waiting
+    over = {k: v for k, v in filled.items() if k not in live}
+    if not all(rows.values()):
+        over = dict.fromkeys(over, float("inf"))
+    return over, waiting, entered
 
 
 class _StopGuard:
@@ -382,12 +394,12 @@ class _StopGuard:
         self.sent = context.sent_stops.get(node_id, set())  # stopped after a failed node
         self.proved = context.proved_stops.setdefault(node_id, set())
         self.refused = context.refused_stops.setdefault(node_id, set())
-        self._states: tuple[dict, set] | None = None
+        self._states: tuple[dict, set, dict] | None = None
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.client, name)
 
-    def _entries(self) -> tuple[dict, set]:
+    def _entries(self) -> tuple[dict, set, dict]:
         # ponytail: read once per stop node, so each stop behind a resting entry waits it out
         if self._states is None:
             self._states = _entry_states(self.client, self.context.entry_orders)
@@ -421,7 +433,7 @@ class _StopGuard:
             self.log(note, "error")
             return {"status": "success", "message": note}
         entry = (*key[:3], _OPPOSITE.get(key[3], ""))
-        over, waiting = self._entries()
+        over, waiting, entered = self._entries()
         if not (self.around or self.sent or entry in over):
             if entry in waiting:
                 self.log(
@@ -437,12 +449,14 @@ class _StopGuard:
         else:
             why = str(result.get("error"))
             found = _EXITING.search(why)
-            if key in self.proved and found and _size(found[2]) >= _size(found[1]):
+            held = entered.get(entry, 0.0)  # one node's exit need not cover two entries
+            if key in self.proved and found and _size(found[2]) >= max(_size(found[1]), held):
                 note = f"{key[3]} stop on {key[0]}: the position already has its exit resting"
                 self.log(note)
                 return {"status": "success", "message": note}
             self.log(why, "error")
-            self.refused.add(key)
+            # only a leg the run had not yet entered may be cleared by a later visit
+            self.refused.add(("unproven",) if entry in entered else key)
         return result
 
     def _unproven(self, result: dict) -> dict:
@@ -632,6 +646,11 @@ def run_later_stops(
     if unknown:
         notes.append("whether the failed order filled is unknown; check the position")
     no_entry = stop_failed and not context.entry_orders
+    if no_entry and (lost or (not ids and "code" in result and _may_be_sent(result))):
+        # nothing sizes the next stop, and the book may not list this one yet: two could fill
+        return (
+            "No later stop was placed: the failed stop may be at the broker; check the order book."
+        )
     gate = _StopsOnly(executor.client, None if no_entry else fills)
     before = copy.deepcopy(context.variables)
     counted: set[str] = set()  # what value nodes wrote here; their own branch writes them again

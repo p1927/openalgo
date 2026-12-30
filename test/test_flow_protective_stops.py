@@ -9,6 +9,7 @@ import services.flow_executor_service as flow
 import services.place_order_service as place
 import services.reduce_only_service as reduce_only
 from services.flow_openalgo_client import FlowOpenAlgoClient
+from services.flow_protective_stops import note_entry
 
 LEG = {"exchange": "NFO", "quantity": 130, "product": "NRML"}
 
@@ -455,3 +456,94 @@ def test_a_shared_stop_that_places_every_leg_in_the_end_records_no_failure(monke
     )
     assert sent.count(("BUY", CE)) == sent.count(("BUY", FAR)) == 1
     assert message == ""
+
+
+def _two_entries(monkeypatch, held, fail_first_stop=False):
+    """Entries a [CE] and o [CE] share a stop for CE; the broker may refuse the first stop."""
+    stops: list = []
+
+    def refused(action, symbol):
+        stops.append(action)
+        return fail_first_stop and action == "BUY" and stops.count("BUY") == 1
+
+    sent = _book(monkeypatch, refused, held)
+    resting: list = []
+    monkeypatch.setattr(reduce_only, "_orders", lambda *a: resting)
+    fake = place.import_broker_module("zerodha")
+    accept = fake.place_order_api
+
+    def rests(data, auth):
+        response = accept(data, auth)
+        if data["action"] == "BUY" and response[2]:
+            resting.append({**LEG, **data, "orderid": response[2], "order_status": "open"})
+        return response
+
+    fake.place_order_api = rests
+    stop = {"id": "b", "type": "basketOrder", "data": {"orders": [{**LEG, **SL, "symbol": CE}]}}
+    stop["data"]["orders"][0].update(action="BUY", pricetype="SL-M")
+    message = _flow(
+        [_entry("a", CE), _entry("o", CE), stop],
+        [("s", "a"), ("s", "o"), ("a", "b"), ("o", "b")],
+    )
+    return sent, message
+
+
+def test_a_refusal_behind_an_accepted_entry_is_not_erased_by_a_later_visit(monkeypatch):
+    sent, message = _two_entries(
+        monkeypatch, [{**LEG, "symbol": CE, "quantity": -260}], fail_first_stop=True
+    )
+    assert sent.count(("BUY", CE)) == 2
+    assert "RMS" in message
+
+
+def test_one_resting_exit_does_not_pass_for_two_entries(monkeypatch):
+    """The position book shows only the first entry at the second visit."""
+    sent, message = _two_entries(monkeypatch, _short(CE))
+    assert sent.count(("BUY", CE)) == 1
+    assert "already exiting" in message
+
+
+def test_an_entry_that_cannot_be_read_is_not_taken_as_unfilled(monkeypatch):
+    sent = _book(monkeypatch, lambda action, symbol: False, _short(CE))
+
+    def order_row(self, order_id):
+        if order_id != "O1":
+            raise OSError("status not read")
+        data = {**LEG, "symbol": CE, "action": "SELL", "order_status": "rejected"}
+        return {"status": "success", "data": {**data, "filled_quantity": 0}}
+
+    monkeypatch.setattr(FlowOpenAlgoClient, "get_order_status", order_row)
+    _flow(
+        [_entry("a", CE), _entry("o", CE), _stop("c", CE)],
+        [("s", "a"), ("a", "o"), ("o", "c")],
+    )
+    assert sent.count(("BUY", CE)) == 1
+
+
+def test_no_second_stop_behind_one_with_no_clear_answer(monkeypatch):
+    """No entry in the run: the unanswered stop may rest at the broker, not yet in the book."""
+    sent = _book(monkeypatch, lambda action, symbol: False, _short(CE))
+    fake = place.import_broker_module("zerodha")
+    accept = fake.place_order_api
+
+    def first_lost(data, auth):
+        response = accept(data, auth)
+        if len(sent) == 1:
+            return SimpleNamespace(status=500), {"status": "error", "message": "timeout"}, None
+        return response
+
+    fake.place_order_api = first_lost
+    message = _flow([_stop("c", CE), _stop("p", CE)], [("s", "c"), ("c", "p")])
+    assert sent.count(("BUY", CE)) == 1
+    assert "check the order book" in message
+
+
+def test_stale_legs_do_not_make_a_generated_strategy_a_stop():
+    node = {
+        "id": "m",
+        "type": "optionsMultiOrder",
+        "data": {"strategy": "straddle", "legs": [{"priceType": "SL-M"}]},
+    }
+    context = flow.WorkflowContext()
+    note_entry(node, {"status": "success", "results": [{"orderid": "7"}]}, context)
+    assert context.entry_orders == ["7"]
