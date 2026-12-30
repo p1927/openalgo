@@ -25,10 +25,10 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytz
-
 from sqlalchemy import delete, insert, select
 
-from database.sandbox_db import SandboxOrders, SandboxReplayMark, db_session, engine as sandbox_engine
+from database.sandbox_db import SandboxOrders, SandboxReplayMark, db_session
+from database.sandbox_db import engine as sandbox_engine
 from utils.logging import get_logger
 from utils.stock_simulator_session import forces_sandbox_routing
 

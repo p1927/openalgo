@@ -405,7 +405,6 @@ def stage_daily_pnl_reset(before=None):
     from sqlalchemy import or_
 
     from database.sandbox_db import SandboxFunds, SandboxPositions
-
     from sandbox.replay_pass import FALLBACK
 
     funds, positions = SandboxFunds.query, SandboxPositions.query
@@ -513,17 +512,16 @@ def catch_up_daily_pnl_snapshot():
 
         from sqlalchemy import func, or_
 
-        from database.sandbox_db import SandboxOrders
-        from sandbox.book_day import mark_account
-        from sandbox.replay_pass import FALLBACK
-
         from database.sandbox_db import (
             SandboxDailyPnL,
             SandboxDayFigures,
             SandboxFunds,
+            SandboxOrders,
             SandboxTrades,
             db_session,
         )
+        from sandbox.book_day import mark_account
+        from sandbox.replay_pass import FALLBACK
 
         today = date.today()
         yesterday = today - timedelta(days=1)
