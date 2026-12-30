@@ -34,6 +34,7 @@ import { useEffect, useRef, useState } from 'react'
 import { scalpingApi } from '@/api/scalping'
 import { DataWarnings } from '@/components/options-a/DataWarnings'
 import { useMarketData } from '@/hooks/useMarketData'
+import { replayTickMs } from '@/hooks/useSimulatorStatus'
 import { priceDecimals } from '@/lib/scalpingPrice'
 import { buildChartTheme, quietVolumeStyle } from '@/lib/trading/chartTheme'
 import { buildChartLegend, legendHtml } from '@/lib/trading/legend'
@@ -375,6 +376,7 @@ export function ScalpChart({
   const ltp = tick?.ltp
   const stale = !!tick?.stale
   const ts = tick?.timestamp
+  const replayMs = replayTickMs(tick)
   const tickVol = typeof tick?.volume === 'number' ? tick.volume : null
   useEffect(() => {
     staleRef.current = stale
@@ -387,7 +389,7 @@ export function ScalpChart({
     const vol = volRef.current
     if (!candle || !vol || !readyRef.current || ltp == null || !Number.isFinite(ltp)) return
 
-    const parsed = ts ? Date.parse(ts) : Number.NaN
+    const parsed = replayMs ?? (ts ? Date.parse(ts) : Number.NaN)
     const epochUtc = Number.isNaN(parsed)
       ? Math.floor(Date.now() / 1000)
       : Math.floor(parsed / 1000)
@@ -438,7 +440,7 @@ export function ScalpChart({
     renderLegendRef.current()
     // Clear the live-only "waiting for ticks" placeholder once a bar exists.
     setStatus((s) => (s ? '' : s))
-  }, [ltp, ts, tickVol])
+  }, [ltp, ts, tickVol, replayMs])
 
   if (!enabled) {
     return (

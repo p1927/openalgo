@@ -79,6 +79,10 @@ SIGNAL_CHECK_INTERVAL = int(os.getenv("SIGNAL_CHECK_INTERVAL", "5"))
 # TRADING BOT WITH FIXED DATETIME
 # ===============================================================================
 
+# The position book can trail a fill by this long: until then "flat" may only mean "not shown
+# yet", and a sale already made may not be in it.
+BOOK_LAG_SECONDS = 60
+
 
 def held_quantity(client, strategy, symbol, exchange, product):
     """The account's signed position, or None when it cannot be read."""
@@ -113,6 +117,9 @@ class ConfigurableEMABot:
         self.entry_price = 0
         self.stoploss_price = 0
         self.target_price = 0
+        self.filled_at = 0  # when the entry was seen filled
+        self.closed = 0  # how much of the entry has been closed
+        self.not_before = 0
 
         # Real-time price tracking
         self.ltp = None
@@ -489,6 +496,9 @@ class ConfigurableEMABot:
                 if executed_price:
                     self.position = signal
                     self.entry_price = executed_price
+                    self.filled_at = time.time()
+                    self.closed = 0
+                    self.not_before = 0
 
                     if signal == "BUY":
                         self.stoploss_price = round(self.entry_price - STOPLOSS, 2)
@@ -524,7 +534,7 @@ class ConfigurableEMABot:
 
     def place_exit_order(self, reason="Manual"):
         """Place exit order - called immediately from WebSocket handler"""
-        if not self.position or self.held_for_approval:
+        if not self.position or self.held_for_approval or time.time() < self.not_before:
             self.exit_in_progress = False
             return
 
@@ -537,8 +547,13 @@ class ConfigurableEMABot:
         if held is None:
             self.exit_in_progress = False  # retried on the next tick
             return
-        quantity = min(QUANTITY, max(held if self.position == "BUY" else -held, 0))
+        signed = held if self.position == "BUY" else -held
+        quantity = min(QUANTITY - self.closed, max(signed, 0))
         if not quantity:
+            if time.time() - self.filled_at < BOOK_LAG_SECONDS:
+                print("[EXIT] The position book does not show the fill yet: still watching.")
+                self.exit_in_progress = False
+                return
             self.halt(f"No {self.position} position in {SYMBOL} to close: nothing was sent.")
             return
 
@@ -582,6 +597,14 @@ class ConfigurableEMABot:
                     return
                 else:
                     self.halt(f"Exit order {order_id} was accepted but not seen filled.")
+                    return
+
+                self.closed += quantity
+                if self.closed < QUANTITY:
+                    # The rest of the entry is not in the book yet: watch on, after this exit
+                    # has had time to be.
+                    self.not_before = time.time() + BOOK_LAG_SECONDS
+                    self.exit_in_progress = False
                     return
 
                 self.position = None

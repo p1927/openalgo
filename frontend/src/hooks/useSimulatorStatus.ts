@@ -77,6 +77,13 @@ export function useSimulatorStatus(options: UseSimulatorStatusOptions = {}) {
   return { status, setStatus, available, error, clock: status?.clock ?? null }
 }
 
+/** The replay's `sim_now` while the stock simulator is replaying, else undefined. */
+export function useReplaySimNow(): string | undefined {
+  const enabled = useBrokerStore((s) => s.capabilities?.broker_name === 'stock_simulator')
+  const { status } = useSimulatorStatus({ enabled })
+  return status?.mode === 'replay' ? status.clock?.sim_now : undefined
+}
+
 /** Bumps when the replayed day moves to another one, so a page holding that day's expiry list
  * loads it again. The first status seen is not a change, unless it was a stopped simulator: a page
  * opened then holds no day's list, so the day that starts counts. */
@@ -125,6 +132,11 @@ export function simNowEpochSec(clock: SimulatorClock | null): number | null {
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : null
 }
 
+/** A replayed tick's own instant (epoch ms), else null: the caller's clock then applies. */
+export function replayTickMs(data: { simulated?: boolean; timestamp?: unknown } | undefined) {
+  return data?.simulated && typeof data.timestamp === 'number' ? data.timestamp : null
+}
+
 /** `sim_now` (ISO, IST) as "2026-06-30 11:00:00 IST"; anything else is shown as it came. */
 export function formatSimNow(simNow: string | undefined): string {
   const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(\.\d+)?\+05:30$/.exec(simNow ?? '')
@@ -134,13 +146,17 @@ export function formatSimNow(simNow: string | undefined): string {
 /** When a read landed, on the market's clock: "SIM 09:15:00" under a replay (`simNow` set), else
  * this machine's time. Held from the moment of the read, so it stops when the reads do.
  * ponytail: the clock is the last status poll, so it can trail by one poll times the replay speed. */
-export function useReadTime(at: Date | null, simNow: string | undefined): string {
+export function useReadTime(
+  at: Date | null,
+  simNow: string | undefined,
+  live: (at: Date) => string = (d) => d.toLocaleTimeString()
+): string {
   const read = at?.getTime()
   const [stamp, setStamp] = useState({ read, simNow })
   // The first clock can arrive after the first read.
   if (stamp.read !== read || (!stamp.simNow && simNow)) setStamp({ read, simNow })
   if (!at) return '-'
-  if (!simNow) return at.toLocaleTimeString()
+  if (!simNow) return live(at)
   const held = stamp.simNow ?? simNow
   return `SIM ${/T(\d{2}:\d{2}:\d{2})/.exec(held)?.[1] ?? held}`
 }
