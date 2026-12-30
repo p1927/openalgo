@@ -279,6 +279,9 @@ class HoldingsManager:
                 db_session.delete(position)
                 settled_count += 1
 
+            from sandbox.fund_manager import FundManager
+
+            FundManager(self.user_id).stage_unrealized_pnl()  # the settled rows' P&L left the positions
             db_session.commit()
 
             logger.debug(f"Settled {settled_count} CNC positions for user {self.user_id}")

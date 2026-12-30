@@ -93,6 +93,7 @@ def test_delivery_bought_away_from_the_margin_price_settles_at_its_cost(om, spre
     _next_day()
     funds = _assert_adds_up()
     assert funds.used_margin == 0
+    assert funds.unrealized_pnl == 0
     assert funds.available_balance == CAPITAL - 100 * (200 + Decimal(spread))
 
 
