@@ -118,7 +118,7 @@ export function ScalpChart({
     const style = theme
       ? quietVolumeStyle({ upColor: theme.upColor, downColor: theme.downColor }, theme.background)
       : {}
-    return volumePoint(toBar(k), prevClose, k.volume ?? 0, style, true)
+    return volumePoint(toBar(k), prevClose, k.volume ?? NaN, style, true)
   }
 
   // Create the chart once per symbol/exchange (candles + volume). The theme is
@@ -403,7 +403,9 @@ export function ScalpChart({
       const v =
         tickVol != null && barStartVolRef.current != null
           ? Math.max(0, tickVol - barStartVolRef.current)
-          : (prev?.volume ?? 0)
+          : prev
+            ? prev.volume
+            : 0
       bar = prev
         ? {
             time: bucket,

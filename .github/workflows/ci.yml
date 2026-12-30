@@ -120,6 +120,7 @@ jobs:
             test/test_historify_custom_timeframes.py \
             test/test_historify_unknown_volume.py \
             test/test_candle_volume_unknown_totals.py \
+            test/test_history_day_total_volume.py \
             test/test_endpoint_auth_gaps.py \
             test/test_gthread_historify_writes.py \
             test/test_gthread_hosts_historify_jobs.py \
@@ -437,6 +438,7 @@ jobs:
             test/sandbox/test_expiry_reference_cache.py \
             test/sandbox/test_carried_expiry_day_margin.py \
             test/test_eval_gate_fork_fixes.py \
+            test/test_conftest_argument_order.py \
             test/test_historify_metadata_enrich.py \
             test/test_strategy_owner_alert.py \
             test/test_stream_redaction.py \
