@@ -113,7 +113,7 @@ def _mask_bearer(found: re.Match) -> str:
 # three redactors (Trade http/redaction.py, Vibe-Trading tools/redaction.py, OpenAlgo utils/logging.py): D733, D737.
 _CRED_NAMES = (
     r"(?:api[_-]?(?:key|secret)(?:[_-](?:market|pepper|id))?|secret(?:[_-]?key)?(?:[_-]base)?|token|password|passwd"
-    r"|passphrase|private[_-]?key|app[_-]?key|access[_-]?key|authorization|cookie|pepper)"
+    r"|passphrase|private[_-]?key|app[_-]?key|access[_-]?key|authorization|cookie|pepper|user[_-]?session|api[_-]session[_-]key|uniquekey|appidkey)"
 )
 #: A quoted value, to its closing quote: plain, escaped (JSON inside JSON), bytes or the first of a list.
 _QUOTED_VALUE = (
@@ -123,7 +123,7 @@ _QUOTED_VALUE = (
 )
 _BARE_VALUE = (
     r"(?P<prefix>(?:api[_-]?(?:key|secret)[_-](?:market|pepper)|app[_-]?key|secret[_-]?key[_-]base"
-    r"|\b(?:mpin|totp|checksum))\s*=\s*)(?P<value>(?!\*\*\*|\[redacted\]|<redacted>)[^\s'\",;&{}\[\]()<>]{4,})"
+    r"|user[_-]?session|api[_-]session[_-]key|uniquekey|appidkey|\b(?:mpin|totp|checksum))\s*=\s*)(?P<value>(?!\*\*\*|\[redacted\]|<redacted>)[^\s'\",;&{}\[\]()<>]{4,})"
 )
 _TUPLE_VALUE = (  # ('x-api-key', 'value'), a header list
     r"(?P<prefix>[\"'][\w\-]*(?:api[_-]?key|secret|token|password|authorization|cookie|x-auth(?:-key)?)[\"']\s*,\s*b?"
