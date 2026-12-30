@@ -30,6 +30,8 @@ def get_underlying_quote_symbol(base_symbol: str, exchange: str) -> str:
 def split_lot_refusal(symbol: str, exchange: str, total: int, splitsize: int) -> str:
     """Why a split order must not start, or "": a child that is not a multiple of the lot is refused
     by the broker while the others are placed. A symbol the master contract lacks is left to the broker."""
+    if exchange in CRYPTO_EXCHANGES:  # fractions of a contract are sent: no whole-lot rule
+        return ""
     info = get_symbol_info(symbol, exchange) if exchange in FNO_EXCHANGES else None
     lot = int((info and info.lotsize) or 1)
     if total % lot or (total > splitsize and splitsize % lot):
