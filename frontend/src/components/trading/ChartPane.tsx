@@ -92,7 +92,7 @@ function IndicatorIcon({ className }: { className?: string }) {
   )
 }
 
-import { simNowEpochSec, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
+import { simNowEpochSec, useReplayRewinds, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
 import type { IntervalGroup } from '@/lib/trading/intervals'
 import { lotInfoText } from '@/lib/trading/legend'
 import { isProfileKind } from '@/lib/trading/profileSettings'
@@ -742,6 +742,13 @@ export function ChartPane({
     // the effect above that constructs it), not just when isSimulator flips.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isSimulator, paneId, apiKey, wsUrl, linkGroup, initialWorkspacePane])
+
+  const rewinds = useReplayRewinds(isSimulator ? clock : null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a new rewind reloads; `clock` moves every poll
+  useEffect(() => {
+    // `simNowRef` already holds the new instant (its effect runs first), so the load asks up to it.
+    if (rewinds) void terminalRef.current?.reloadAfterRewind()
+  }, [rewinds])
 
   /* ── follow the page-level drawing rail ───────────────────────────────── */
   useEffect(() => {
