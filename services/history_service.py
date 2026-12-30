@@ -31,6 +31,11 @@ _next_history_slot: float = 0.0
 _history_slot_lock = real_threading.Lock()
 
 
+def _records(df: pd.DataFrame) -> list[dict]:
+    """The rows as JSON-safe records: an unknown value is null, never NaN (which no browser can parse)."""
+    return df.astype(object).where(df.notna(), None).to_dict(orient="records")
+
+
 def _enforce_rate_limit(*, background: bool = False):
     """Wait for this request's turn (~3 per second).
 
@@ -174,7 +179,7 @@ def get_history_with_auth(
         if "oi" not in df.columns:
             df["oi"] = 0
 
-        return True, {"status": "success", "data": df.to_dict(orient="records")}, 200
+        return True, {"status": "success", "data": _records(df)}, 200
     except BrokerBusyError as e:
         return broker_busy_result(e, f"History request for {exchange}:{symbol}")
     except Exception as e:
@@ -250,7 +255,7 @@ def get_history_from_db(
         columns = ["timestamp", "open", "high", "low", "close", "volume", "oi"]
         df = df[columns]
 
-        return True, {"status": "success", "data": df.to_dict(orient="records")}, 200
+        return True, {"status": "success", "data": _records(df)}, 200
 
     except Exception as e:
         logger.exception(f"Error fetching history from DB: {e}")
