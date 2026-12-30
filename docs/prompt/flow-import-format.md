@@ -558,7 +558,7 @@ Fires on a clock schedule.
 | `scheduleType` | `"once"` \| `"daily"` \| `"weekly"` \| `"interval"` | `"daily"` | |
 | `time` | `"HH:MM"` | `"09:15"` | Required for `once` / `daily` / `weekly`. |
 | `days` | `number[]` | `[0,1,2,3,4]` | **`weekly` only.** 0=Mon, 1=Tue, ..., 6=Sun. The `daily` branch builds a cron trigger from `time` alone and never reads `days`, so `scheduleType: "daily"` with `days: [0,1,2,3,4]` still fires on Saturday and Sunday. Use `weekly` for a weekday-only schedule, and set `marketHoursOnly` as well: an imported JSON that omits it is not gated. |
-| `executeAt` | `"YYYY-MM-DD"` | - | Required when `scheduleType="once"`. |
+| `executeAt` | `"YYYY-MM-DD"` | - | Required when `scheduleType="once"`. The run is at `time` (IST) on that date; a time already passed is refused. |
 | `intervalValue` | number | `1` | For `interval` mode. |
 | `intervalUnit` | `"seconds"` \| `"minutes"` \| `"hours"` | `"minutes"` | For `interval` mode. |
 | `marketHoursOnly` | boolean | **`false` when the key is absent** | Skip runs outside the trading window. The editor writes `true` into every new schedule node, so a workflow built there is gated. A hand-written or imported JSON that omits the key **runs around the clock**: set it explicitly. |

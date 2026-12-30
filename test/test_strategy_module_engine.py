@@ -1402,12 +1402,26 @@ def test_no_entry_is_sent_once_a_stop_is_requested_during_the_start(api_key):
 
 
 @pytest.mark.parametrize(
-    "traded, held, resent",
-    [(25, 50, "50"), (0, 75, "75"), (0, 50, None)],
-    ids=["trade-book", "position-shows-nothing-filled", "unproven"],
+    "traded, held, resent, sibling",
+    [
+        (25, 50, "50", False),
+        (0, 75, "75", False),
+        (0, 50, None, False),
+        (0, 150, None, False),
+        (0, 150, "75", True),
+        (0, 75, None, True),
+    ],
+    ids=[
+        "trade-book",
+        "position-shows-nothing-filled",
+        "unproven",
+        "a-holding-no-run-owns-proves-nothing",
+        "a-sibling-runs-holding-is-allowed-for",
+        "a-sibling-runs-holding-does-not-hide-a-fill",
+    ],
 )
 def test_a_cancel_stating_no_filled_quantity_is_not_read_as_unfilled(
-    api_key, traded, held, resent
+    api_key, traded, held, resent, sibling
 ):
     # Trade 2026-12-30: 25 of a 75 exit had traded and the whole 75 was sent again.
     sid = _make(_config(legs=[dict(_config()["legs"][0], position="B")]))
@@ -1416,6 +1430,12 @@ def test_a_cancel_stating_no_filled_quantity_is_not_read_as_unfilled(
     order_events.apply_order_snapshot(
         "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
     )
+    if sibling:
+        other = _make(_config("Sibling", legs=[dict(_config()["legs"][0], position="B")]))
+        _start(other, dispatch=lambda **kw: DispatchResult(ok=True, broker_order_id="SB-2"))
+        order_events.apply_order_snapshot(
+            "SB-2", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+        )
     sent = []
 
     def place(**kw):
@@ -1430,6 +1450,7 @@ def test_a_cancel_stating_no_filled_quantity_is_not_read_as_unfilled(
     row = {"symbol": symbol, "exchange": "NFO", "product": "NRML", "quantity": held}
     cancelled = False
     with (
+        patch.object(order_events, "_unknown_fills", set()),
         patch.object(engine.order_dispatch, "dispatch_order", side_effect=place),
         patch.object(engine.order_dispatch, "fetch_order_status", side_effect=status),
         patch.object(

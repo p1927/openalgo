@@ -511,8 +511,8 @@ def _exit_owner_still_held(
 def _proven_fill(row: Any) -> int | None:
     """What a cancelled order with no stated filled quantity traded, or None when unproven.
 
-    The order's trades in the trade book; with none, zero only when the position book still shows
-    everything this run holds apart from this order (Trade D690).
+    The order's trades in the trade book; with none, zero only when the position book equals what
+    the open runs hold apart from this order (Trade D690).
     """
     from services.strategy_module import engine, state
 
@@ -548,7 +548,14 @@ def _proven_fill(row: Any) -> int | None:
             == (row.symbol, exchange, product)
         )
         ledger = 0
-        for leg in ((state.get_run_state(run_id) or {}).get("legs") or {}).values():
+        # Every open run of this mode, as D690 subtracts the other holders: a sibling run's
+        # quantity must not stand in for what this order traded.
+        legs = [
+            leg
+            for open_run in [int(r.id) for r in store.list_open_runs() if r.mode == mode]
+            for leg in ((state.get_run_state(open_run) or {}).get("legs") or {}).values()
+        ]
+        for leg in legs:
             for held in (leg, leg.get("superseded") or {}):
                 if (held.get("symbol"), held.get("exchange")) != (row.symbol, exchange):
                     continue
@@ -557,8 +564,8 @@ def _proven_fill(row: Any) -> int | None:
                     continue
                 quantity = int(held.get("qty") or 0)
                 ledger += quantity if held.get("position") == "B" else -quantity
-        direction = 1 if row.action.upper() == "BUY" else -1
-        return 0 if direction * net <= direction * ledger else None
+        # Equality, not "at least": a holding no run owns hides a fill, so it proves nothing.
+        return 0 if net == ledger else None
     except Exception:
         logger.exception("Could not prove what order %s traded", row.broker_order_id)
         return None
