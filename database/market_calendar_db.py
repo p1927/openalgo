@@ -184,6 +184,78 @@ def init_db():
     except Exception as e:
         db_session.rollback()
         logger.debug(f"Market Calendar DB: Holiday seeding may have race condition: {e}")
+    add_published_sessions()
+
+
+#: What the 2025 calendar shipped for the 21 October Muhurat before the exchanges published it:
+#: 18:00 to 19:15. A row still holding it is moved to the published session.
+_MUHURAT_2025_GUESS = (1761049800000, 1761054300000)
+#: NSE's equity and equity F&O markets, the ones Trade's calendar file speaks for.
+_PUBLISHED_EXCHANGES = ("NSE", "BSE", "NFO", "BFO")
+#: The first year OpenAlgo ships a holiday list for.
+_FIRST_SHIPPED_YEAR = 2025
+
+
+def add_published_sessions() -> None:
+    """Fork (Trade D461): add the NSE sessions published in Trade's calendar file that this calendar
+    lacks. A replay trades by that file (a short Saturday, a Budget Sunday, a Muhurat hour), so paper
+    must too, or it fills nothing then and squares MIS off at the wrong time. For years OpenAlgo ships
+    no list for, the file's holidays are added as well. A stored day is left alone, except the guessed
+    2025 Muhurat hours. OpenAlgo run without Trade keeps only its own calendar.
+    """
+    try:
+        from nautilus_openalgo_bridge.config import shipped_nse_calendar
+    except ImportError:
+        return
+    try:
+        stored = {holiday.holiday_date: holiday for holiday in Holiday.query.all()}
+        changed = 0
+        for year, entry in shipped_nse_calendar().items():
+            sessions = {s["date"]: s for s in entry.get("special_sessions", []) if s.get("normal_market")}
+            if int(year) < _FIRST_SHIPPED_YEAR:
+                for closed in entry.get("holidays", []):
+                    day = date.fromisoformat(closed["date"])
+                    if day in stored or closed["date"] in sessions or day.weekday() >= 5:
+                        continue
+                    _add_holiday(
+                        {"date": closed["date"], "description": closed["description"],
+                         "closed": list(_PUBLISHED_EXCHANGES), "open": []},
+                        int(year),
+                    )
+                    changed += 1
+            for day_text, session in sessions.items():
+                day = date.fromisoformat(day_text)
+                midnight = ist_midnight_ms(day)
+                start, end = (
+                    midnight + (int(t[:2]) * 60 + int(t[3:])) * 60000 for t in session["normal_market"]
+                )
+                holiday = stored.get(day)
+                if holiday is None:
+                    _add_holiday(
+                        {"date": day_text, "description": session["description"],
+                         "holiday_type": "SPECIAL_SESSION", "closed": [],
+                         "open": [{"exchange": x, "start_time": start, "end_time": end}
+                                  for x in _PUBLISHED_EXCHANGES]},
+                        int(year),
+                    )
+                    changed += 1
+                elif holiday.holiday_type == "SPECIAL_SESSION" and day_text == "2025-10-21":
+                    changed += HolidayExchange.query.filter(
+                        HolidayExchange.holiday_id == holiday.id,
+                        HolidayExchange.exchange_code.in_(_PUBLISHED_EXCHANGES),
+                        HolidayExchange.start_time == _MUHURAT_2025_GUESS[0],
+                        HolidayExchange.end_time == _MUHURAT_2025_GUESS[1],
+                    ).update(
+                        {HolidayExchange.start_time: start, HolidayExchange.end_time: end},
+                        synchronize_session=False,
+                    )
+        if changed:
+            db_session.commit()
+            clear_market_calendar_cache()
+            logger.info(f"Market Calendar DB: added or corrected {changed} published NSE day(s)")
+    except Exception as e:
+        db_session.rollback()
+        logger.exception(f"Market Calendar DB: could not add the published NSE sessions: {e}")
 
 
 def seed_holidays_2025():
