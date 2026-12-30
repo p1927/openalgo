@@ -6,7 +6,7 @@ import { orderFeedFetch } from '@/lib/trading/terminal'
 import { NOT_SENT, useServerStore } from '@/stores/serverStore'
 import { CHECK_EVERY_MS, CHECK_TIMEOUT_MS, ServerConnection } from './ServerConnection'
 
-// Trade D939: a server that stops answering is said on screen, nothing is opened against it, and
+// Trade D943: a server that stops answering is said on screen, nothing is opened against it, and
 // screens read again when it is back.
 describe('ServerConnection', () => {
   const healthy = () => Promise.resolve(new Response(JSON.stringify({ status: 'pass' })))
