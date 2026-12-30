@@ -376,6 +376,7 @@ def test_square_off_cancels_only_orders_on_contracts_that_stopped_trading(
     calendar, master, at_1535_on_month_end, monkeypatch
 ):
     import database.sandbox_db
+    import sandbox.gtt_manager  # noqa: F401 - binds OrderManager on import: never first under the stub
     import sandbox.order_manager
     from sandbox.squareoff_manager import SquareOffManager
 

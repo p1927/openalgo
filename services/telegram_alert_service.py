@@ -419,7 +419,9 @@ class TelegramAlertService:
 
     def _send_queued(self, telegram_id: int, token: str) -> None:
         """Send what is queued for this chat. An order alert older than an hour is dropped (it would read
-        as news); one that must arrive is kept a day."""
+        as news); one that must arrive is kept a day. A stopped bot sends nothing queued (issue 1577)."""
+        if not self.is_bot_active():
+            return
         with _drain_lock:  # two drains would send one row twice
             try:
                 for queued in get_pending_notifications():
