@@ -7,12 +7,16 @@ position book's own checks (utils/position_read.py) use the same sentence.
 """
 
 import functools
+import importlib
 import json
 from collections.abc import Callable
 from typing import Any
 
 from utils.httpx_client import watch_for_refused_token, watch_for_unreadable_replies
+from utils.logging import get_logger
 from utils.position_read import broker_display_name, says_no_positions, session_ended_message
+
+logger = get_logger(__name__)
 
 #: The key that holds the rows in each book's answer; the others are the data itself.
 _ROW_KEYS = ("holdings", "orders")
@@ -54,6 +58,64 @@ def _says_empty(body: bytes) -> bool:
         return True
     text = str(reply).lower()
     return any(words in text for words in _BOOKS_EMPTY_WORDS)
+
+
+def _funds_failure_reason(funds_data):
+    """Return a reason when a broker funds response represents auth/API failure."""
+    if not funds_data:
+        return "empty funds response"
+
+    if not isinstance(funds_data, dict):
+        return None
+
+    status = str(funds_data.get("status", "")).lower()
+    if status in {"error", "failed", "failure"}:
+        return str(
+            funds_data.get("message")
+            or funds_data.get("errorMessage")
+            or funds_data.get("errors")
+            or funds_data.get("error")
+            or "broker returned error status"
+        )
+
+    for key in ("errorType", "errorCode", "errorMessage", "errors", "error"):
+        value = funds_data.get(key)
+        if value:
+            return str(value)
+
+    return None
+
+
+def check_token(broker: str, auth_token: str) -> tuple[str, str]:
+    """Ask the broker whether ``auth_token`` still works, with a funds call.
+
+    The plugins return the same empty or error result for a refused token and
+    for a timeout or an outage, so the broker's own answers are watched
+    (utils.httpx_client.watch_for_refused_token): a failed check is a refusal
+    only when the broker said so.
+
+    Returns:
+        ("valid" | "refused" | "unknown", why the check failed).
+    """
+    failure = None
+    with watch_for_refused_token() as refused:
+        try:
+            broker_module = importlib.import_module(f"broker.{broker}.api.funds")
+            if hasattr(broker_module, "test_auth_token"):
+                is_valid, error_message = broker_module.test_auth_token(auth_token)
+                if not is_valid:
+                    failure = str(error_message or "the token test failed")
+            if failure is None:
+                failure = _funds_failure_reason(
+                    broker_module.get_margin_data(auth_token)
+                )
+        except Exception as e:
+            # A plugin raises whatever its client raised: a boundary.
+            logger.exception(f"Could not check the stored {broker} token")
+            failure = f"{type(e).__name__}: {e}"
+    if failure is None:
+        return "valid", ""
+    return ("refused" if refused else "unknown"), failure
 
 
 def guard_book_read(book: str) -> Callable:

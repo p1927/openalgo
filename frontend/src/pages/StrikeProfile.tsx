@@ -2,6 +2,7 @@ import { Check, ChevronsUpDown, Copy } from 'lucide-react'
 import type * as PlotlyTypes from 'plotly.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type StrikeProfileResponse, strikeProfileApi } from '@/api/strike-profile'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   AutoToggle,
   ChartMessage,
@@ -888,6 +889,8 @@ export default function StrikeProfile() {
           {isLoading ? 'Loading...' : 'Refresh'}
         </Button>
       </ToolBand>
+
+      <DataWarnings warnings={data?.warnings} />
 
       {/* What was loaded, and what the figures are */}
       <div className={`flex flex-col gap-1 border-b border-line py-2 ${INSET} ${RULE}`}>

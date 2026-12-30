@@ -32,6 +32,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { markStale } from '@/hooks/useLivePrice'
 import { useMarketData } from '@/hooks/useMarketData'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useOrderEventRefresh } from '@/hooks/useOrderEventRefresh'
@@ -591,14 +592,18 @@ export default function Scalping() {
       tradingApi
         .getMultiQuotes(apiKey, symbols)
         .then((resp) => {
-          if (cancelled || resp.status !== 'success' || !resp.results) return
+          if (cancelled) return
+          if (resp.status !== 'success' || !resp.results) return setMqMap(markStale)
           const next = new Map<string, QuotesData>()
           for (const r of resp.results) {
             if (r.data) next.set(`${r.exchange}:${r.symbol}`, r.data)
           }
           setMqMap(next)
         })
-        .catch(() => {})
+        // The kept prices are no longer being read: say they are old.
+        .catch(() => {
+          if (!cancelled) setMqMap(markStale)
+        })
     }
     fetchMq()
     const id = window.setInterval(fetchMq, 30_000)

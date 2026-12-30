@@ -20,7 +20,7 @@ import pytz
 from database.token_db_enhanced import fno_search_symbols
 from services.history_service import get_history
 from services.oi_units import known_oi
-from services.option_chain_service import get_option_chain
+from services.option_chain_service import chain_warnings, get_option_chain
 from services.option_symbol_service import NO_SPOT_EXCHANGES, find_option_contract_futures
 from services.strategy_chart_service import (
     _cap_last_n_trading_dates,
@@ -428,6 +428,7 @@ def get_oi_profile_data(
             "interval": interval,
             "candles": candles,
             "oi_chain": oi_chain,
+            **chain_warnings(chain_response),
         }
         missing_oi_legs = sum(
             bool(item.get(side)) and item[side].get("oi") is None

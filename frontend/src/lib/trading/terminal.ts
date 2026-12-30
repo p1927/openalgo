@@ -228,6 +228,7 @@ export interface DrawStats {
 
 import type { AgentChartCommand } from '@/lib/agent/stream'
 import { intentOf, sayIfReplayed, sendKeyed } from '@/lib/orderIdempotency'
+import { refuseWhileServerLost } from '@/stores/serverStore'
 import { type AppMode, type ThemeMode, useThemeStore } from '@/stores/themeStore'
 import {
   type AlertChart,
@@ -344,6 +345,27 @@ export class OrderQueued extends Error {}
 /** A chart read that has not answered by now is given up, so it cannot hold the exit button. */
 const READ_TIMEOUT_MS = 30_000
 
+/** Says what the server said about the bars (candles over unrecorded minutes): the datafeed reads only the rows. */
+export function historyWarningFetch(say: (message: string) => void): typeof fetch {
+  const said = new Set<string>()
+  return async (input, init) => {
+    const res = await fetch(input, init)
+    if (String(input).endsWith('/api/v1/history') && res.ok) {
+      const body = await res
+        .clone()
+        .json()
+        .catch(() => null)
+      const message = (body?.warnings ?? []).join(' ')
+      const key = `${init?.body} ${message}`
+      if (message && !said.has(key)) {
+        said.add(key)
+        say(message)
+      }
+    }
+    return res
+  }
+}
+
 /**
  * The trade feed's `fetch`. An Analyze screen says so on every new order, as `sendConfirmedOrder`
  * does, so the server refuses (409) rather than send it live if the mode was switched elsewhere.
@@ -362,6 +384,8 @@ export function orderFeedFetch(isPaper: () => boolean, closes = false): typeof f
     }
     let res: Response
     if (newOrder) {
+      if (!closes) refuseWhileServerLost()
+      if (!closes) refuseWhileServerLost()
       const order = { ...JSON.parse(String(init?.body)), ...extra }
       res = await sendKeyed(
         intentOf('/api/v1/placeorder', order),
@@ -406,6 +430,10 @@ export function orderFeedFetch(isPaper: () => boolean, closes = false): typeof f
  * feed's other throws refused before or at the server.
  */
 function outcomeUnknown(e: unknown): boolean {
+  // Refused before it was sent.
+  if ((e as { outcomeUnknown?: boolean })?.outcomeUnknown === false) return false
+  // Refused before it was sent.
+  if ((e as { outcomeUnknown?: boolean })?.outcomeUnknown === false) return false
   const raw = String((e as Error)?.message ?? e)
   return (
     !raw.startsWith('openalgo-charts:') ||
@@ -8268,6 +8296,7 @@ export class TradingTerminal {
     this.rest = new OpenAlgoDataFeed({
       baseUrl: '',
       apiKey: this.apiKey,
+      fetchImpl: historyWarningFetch((message) => this.toast(message)),
       hasOpenInterest: (request) => {
         const sym = this.sym
         return sym?.symbol === request.symbol && sym.exchange === request.exchange

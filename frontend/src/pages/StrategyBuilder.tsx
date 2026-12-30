@@ -7,6 +7,7 @@ import { optionChainApi } from '@/api/option-chain'
 import { scalpingApi } from '@/api/scalping'
 import { type PortfolioEntry, strategyPortfolioApi, type Watchlist } from '@/api/strategy-portfolio'
 import { tradingApi } from '@/api/trading'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import { CheeseTab } from '@/components/strategy-builder/CheeseTab'
 import DrawTargetPayoff from '@/components/strategy-builder/DrawTargetPayoff'
 import { EditLegDialog } from '@/components/strategy-builder/EditLegDialog'
@@ -1310,7 +1311,12 @@ export default function StrategyBuilder() {
           res.data?.data?.margin_required ??
           null
         // A new basket never needs none: 0 is a figure the broker did not give.
-        if (res.status === 200 && res.data.status === 'success' && typeof total === 'number' && total > 0) {
+        if (
+          res.status === 200 &&
+          res.data.status === 'success' &&
+          typeof total === 'number' &&
+          total > 0
+        ) {
           setMarginRequired(total)
           setMarginIsEstimate(res.data.data?.estimate === true)
           marginSupportedRef.current = true
@@ -2187,6 +2193,8 @@ export default function StrategyBuilder() {
           </span>
         )}
       </div>
+
+      <DataWarnings warnings={activeChain?.warnings} />
 
       {/* Symbol header */}
       <SymbolHeader

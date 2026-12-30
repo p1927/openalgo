@@ -4,6 +4,7 @@ import { useMarketData } from '@/hooks/useMarketData'
 import { useMarketStatus } from '@/hooks/useMarketStatus'
 import { usePageVisibility } from '@/hooks/usePageVisibility'
 import { useAuthStore } from '@/stores/authStore'
+import { useServerLost } from '@/stores/serverStore'
 
 /**
  * Base interface for items that can have live price data
@@ -60,6 +61,11 @@ export interface UseLivePriceResult<T extends PriceableItem> {
   multiQuotes: Map<string, QuotesData>
   /** Manually refresh MultiQuotes data */
   refreshMultiQuotes: () => Promise<void>
+}
+
+/** The same quotes, each marked old: a failed read must not leave them looking current. */
+export function markStale(quotes: Map<string, QuotesData>): Map<string, QuotesData> {
+  return new Map([...quotes].map(([key, quote]) => [key, { ...quote, stale: true }]))
 }
 
 /**
@@ -125,7 +131,8 @@ export function useLivePrice<T extends PriceableItem>(
 
   // Effective live status. Replay ticks are live whatever the wall clock says.
   const replaying = items.some((i) => marketData.get(`${i.exchange}:${i.symbol}`)?.data?.simulated)
-  const isLive = wsConnected && (anyMarketOpen || replaying) && !wsPaused
+  const serverLost = useServerLost()
+  const isLive = wsConnected && (anyMarketOpen || replaying) && !wsPaused && !serverLost
 
   /**
    * Fetch MultiQuotes data from API
@@ -150,9 +157,10 @@ export function useLivePrice<T extends PriceableItem>(
           }
         })
         setMultiQuotes(quotesMap)
-      }
+      } else setMultiQuotes(markStale)
     } catch {
-      // Silently fail - MultiQuotes is a fallback mechanism
+      // The kept prices are no longer being read: say they are old.
+      setMultiQuotes(markStale)
     }
   }, [apiKey, items, useMultiQuotesFallback])
 
