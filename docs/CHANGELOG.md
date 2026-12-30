@@ -8,6 +8,17 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Scheduled runs: stops and one-time runs happen when set
+
+- **A one-time Flow runs at its chosen IST time**, not at midnight, and a time
+  that has passed is refused.
+- **A Python or OpenScript strategy whose scheduled stop did not run is stopped**,
+  and is not restarted after a restart of the server.
+- **A strategy waiting for master contracts is not started** after the trader
+  pressed Stop, or after its stop time.
+- **A Chartink square-off still runs when the scheduler wakes late** (up to five
+  minutes), and a square-off time already passed at restart is logged.
+
 ### Strategies: a failed scheduled start is on the Events tab
 
 - **A scheduled start that fails before a run exists** now writes why to the

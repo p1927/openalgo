@@ -91,7 +91,7 @@ import signal
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -1260,7 +1260,7 @@ def reap_finished_runs() -> list[str]:
         return _forget_finished_locked()
 
 
-def restore_runs() -> tuple[int, int]:
+def restore_runs(skip: Callable[[str, str | None], bool] | None = None) -> tuple[int, int]:
     """Put back what a trader had running, and say how much was taken over.
 
     Answers how many were adopted and how many were started fresh.
@@ -1276,6 +1276,10 @@ def restore_runs() -> tuple[int, int]:
     **A strategy that will not come back is left out of the record rather than
     retried for ever.** It is written to the log with the reason, and a trader
     presses Start when they have dealt with it.
+
+    ``skip`` is asked with the run's id and the time it was recorded: a run it
+    names is not started again (its scheduled stop passed while the server was
+    down). One still alive is taken over, so that it can be stopped.
 
     Nothing here raises. It runs at startup, and a worker that will not come up
     because one strategy could not be restored is worse than one that comes up
@@ -1302,6 +1306,14 @@ def restore_runs() -> tuple[int, int]:
                     run_id,
                     pid,
                 )
+                continue
+
+            if skip is not None and skip(run_id, held.get("since")):
+                logger.warning(
+                    "%s passed its scheduled stop while the server was down; it is not restarted",
+                    run_id,
+                )
+                mark_stopped(run_id)
                 continue
 
             ok, why = start_run(run_id)
