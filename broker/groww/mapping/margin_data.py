@@ -10,6 +10,7 @@ from broker.groww.mapping.transform_data import (
 )
 from database.token_db import get_br_symbol
 from utils.logging import get_logger
+from utils.margin_amounts import known_amount
 
 logger = get_logger(__name__)
 
@@ -87,8 +88,8 @@ def parse_margin_response(response_data):
     return {
         "status": "success",
         "data": {
-            "total_margin_required": float(payload.get("total_requirement") or 0),
-            "span_margin": float(payload.get("span_required") or 0),
-            "exposure_margin": float(payload.get("exposure_required") or 0),
+            "total_margin_required": known_amount(payload.get("total_requirement")),
+            "span_margin": known_amount(payload.get("span_required")),
+            "exposure_margin": known_amount(payload.get("exposure_required")),
         },
     }

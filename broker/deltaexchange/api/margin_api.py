@@ -12,6 +12,7 @@ from broker.deltaexchange.mapping.margin_data import (
 )
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
+from utils.margin_amounts import known_sum
 
 logger = get_logger(__name__)
 
@@ -117,9 +118,8 @@ def calculate_margin_api(positions, auth):
         }
 
     client = get_httpx_client()
-    aggregated = {"total_margin_required": 0.0, "span_margin": 0.0, "exposure_margin": 0.0}
+    priced = []
     failed = []
-    ok_count = 0
 
     for pos in transformed:
         product_id = pos["product_id"]
@@ -171,11 +171,7 @@ def calculate_margin_api(positions, auth):
             parsed = parse_margin_response(response_data)
 
             if parsed.get("status") == "success":
-                d = parsed["data"]
-                aggregated["total_margin_required"] += d.get("total_margin_required", 0)
-                aggregated["span_margin"] += d.get("span_margin", 0)
-                aggregated["exposure_margin"] += d.get("exposure_margin", 0)
-                ok_count += 1
+                priced.append(parsed["data"])
             else:
                 logger.warning(
                     f"[DeltaExchange] margin_required failed for product_id={product_id}: "
@@ -187,15 +183,17 @@ def calculate_margin_api(positions, auth):
             logger.error(f"[DeltaExchange] Error fetching margin for product_id={product_id}: {e}")
             failed.append(str(product_id))
 
-    if ok_count == 0:
-        msg = "Margin calculation failed for all positions."
-        if failed:
-            msg += f" Failed product_ids: {', '.join(failed)}"
-        return MockResponse(500), {"status": "error", "message": msg}
+    # The legs that did answer are not the basket's margin.
+    if failed:
+        return MockResponse(500), {
+            "status": "error",
+            "message": f"Delta Exchange did not price product_ids: {', '.join(failed)}",
+        }
 
-    logger.info(
-        f"[DeltaExchange] Margin aggregation done: {ok_count}/{len(transformed)} positions. "
-        f"total_margin={aggregated['total_margin_required']:.2f}"
-    )
+    aggregated = {
+        key: known_sum(data.get(key) for data in priced)
+        for key in ("total_margin_required", "span_margin", "exposure_margin")
+    }
+    logger.info(f"[DeltaExchange] Margin aggregation done: {len(priced)} positions")
 
     return MockResponse(200), {"status": "success", "data": aggregated}

@@ -1,9 +1,14 @@
 # Mapping OpenAlgo API Request https://openalgo.in/docs
 # RMoney XTS Margin Calculator API mappings
 
-from broker.rmoney.mapping.transform_data import map_exchange_numeric, map_order_type, map_product_type
+from broker.rmoney.mapping.transform_data import (
+    map_exchange_numeric,
+    map_order_type,
+    map_product_type,
+)
 from database.token_db import get_token
 from utils.logging import get_logger
+from utils.margin_amounts import known_amount
 
 logger = get_logger(__name__)
 
@@ -128,11 +133,9 @@ def parse_margin_response(response_data):
             "message": "No margin details in response",
         }
 
-    margin_required = _safe_float(brokerage_details.get("MarginRequired", 0), "MarginRequired")
+    margin_required = known_amount(brokerage_details.get("MarginRequired"))
     margin_available = _safe_float(brokerage_details.get("MarginAvailable", 0), "MarginAvailable")
-    margin_shortfall = _safe_float(
-        brokerage_details.get("MarginShortfall", 0), "MarginShortfall"
-    )
+    margin_shortfall = _safe_float(brokerage_details.get("MarginShortfall", 0), "MarginShortfall")
     is_valid = brokerage_details.get("IsValid", False)
     error_message = brokerage_details.get("ErrorMessage", "")
 
@@ -140,7 +143,7 @@ def parse_margin_response(response_data):
     logger.info("RMONEY MARGIN CALCULATION RESULT")
     logger.info("=" * 60)
     logger.info(f"  IsValid:         {is_valid}")
-    logger.info(f"  MarginRequired:  Rs. {margin_required:,.2f}")
+    logger.info(f"  MarginRequired:  Rs. {margin_required}")
     logger.info(f"  MarginAvailable: Rs. {margin_available:,.2f}")
     logger.info(f"  MarginShortfall: Rs. {margin_shortfall:,.2f}")
     if error_message:
