@@ -223,6 +223,92 @@ def test_every_example_stops_on_an_unclear_reply(path, entry):
             space[name](*args)
 
 
+# --- the straddle example: each filled leg gets its stop whatever happens to the other ------------
+
+
+class Straddle:
+    """Entry legs as given; every order with an id is filled at 100; stops are recorded."""
+
+    def __init__(self, legs, stop_replies=(), status=None):
+        self.legs, self.replies, self.status = legs, list(stop_replies), status or {}
+        self.stops = []
+
+    def quotes(self, **_):
+        return {"status": "success", "data": {"ltp": 25000}}
+
+    def optionsmultiorder(self, **_):
+        return {"status": "success", "results": self.legs}
+
+    def orderstatus(self, order_id, **_):
+        filled = {"order_status": "complete", "average_price": 100.0}
+        return self.status.get(order_id, {"status": "success", "data": filled})
+
+    def placeorder(self, symbol, **_):
+        self.stops.append(symbol)
+        return self.replies.pop(0) if self.replies else {"status": "success", "orderid": "9"}
+
+
+CE = {"status": "success", "option_type": "CE", "symbol": "CE", "orderid": "1"}
+PE = {"status": "success", "option_type": "PE", "symbol": "PE", "orderid": "2"}
+NO_PE = {"status": "error", "option_type": "PE", "message": "no margin"}
+
+
+def _straddle(monkeypatch, client):
+    import runpy
+    import types
+
+    sdk = types.ModuleType("openalgo")
+    sdk.api = lambda **_: client
+    monkeypatch.setitem(sys.modules, "openalgo", sdk)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    script = runpy.run_path(str(ROOT / "examples/python/straddle_with_stops.py"), run_name="ex")
+    return script["place_nifty_straddle_with_sl"]
+
+
+@pytest.mark.parametrize(
+    "legs",
+    [
+        [CE, NO_PE],
+        [NO_PE, CE],
+        [CE, {"status": "success", "option_type": "PE", "symbol": "PE", "outcome_unknown": True}],
+    ],
+)
+def test_a_part_entry_still_stops_the_filled_leg(monkeypatch, capsys, legs):
+    client = Straddle(legs)
+    _straddle(monkeypatch, client)()
+    assert client.stops == ["CE"]
+    assert "PE has NO stop" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        {"status": "error", "message": "no book"},
+        {"status": "success", "data": {"order_status": "complete", "average_price": 0}},
+        {"status": "success", "data": {"order_status": "complete"}},
+    ],
+)
+def test_an_unreadable_fill_gets_no_stop_and_does_not_block_the_other(monkeypatch, capsys, status):
+    client = Straddle([CE, PE], status={"1": status})
+    _straddle(monkeypatch, client)()
+    assert client.stops == ["PE"]
+    assert "CE has NO stop" in capsys.readouterr().out
+
+
+def test_an_unclear_first_stop_still_places_the_second(monkeypatch):
+    client = Straddle([CE, PE], stop_replies=[dict(TIMEOUT)])
+    with pytest.raises(SystemExit, match="may have been sent"):
+        _straddle(monkeypatch, client)()
+    assert client.stops == ["CE", "PE"]
+
+
+def test_a_refused_entry_places_no_stop(monkeypatch, capsys):
+    client = Straddle([])
+    client.optionsmultiorder = lambda **_: {"status": "error", "message": "no margin"}
+    _straddle(monkeypatch, client)()
+    assert client.stops == [] and "NOT placed" in capsys.readouterr().out
+
+
 # --- the agent chat order tool -----------------------------------------------------------------
 
 
