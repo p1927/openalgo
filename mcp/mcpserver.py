@@ -586,6 +586,9 @@ def place_order(
     """
     Place a new order (market or limit).
 
+    For a LIMIT or SL price, read the quote before asking the person to confirm, and tell them if the price is more
+    than 10% from it or on the wrong side. An order queued for approval answers with a `warning`: repeat it.
+
     Args:
         symbol: Stock symbol (e.g., 'RELIANCE')
         quantity: Number of shares
