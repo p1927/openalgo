@@ -96,6 +96,7 @@ class HoldingsManager:
                         "pnlpercent": float(holding.pnl_percent),
                         "current_value": float(current_value),
                         "settlement_date": holding.settlement_date.strftime("%Y-%m-%d"),
+                        **({"stale": True} if getattr(holding, "price_stale", False) else {}),
                     }
                 )
 
@@ -378,6 +379,8 @@ class HoldingsManager:
                     ltp = Decimal(str(quote.get("ltp", 0)))
                     if ltp > 0:
                         holding.ltp = ltp
+                        # Not a column: said for this read only (D752)
+                        holding.price_stale = bool(quote.get("stale"))
                         holding.pnl = self._calculate_holding_pnl(
                             holding.quantity, holding.average_price, ltp
                         )

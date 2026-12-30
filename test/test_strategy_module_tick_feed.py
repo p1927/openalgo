@@ -869,3 +869,17 @@ def test_ticks_are_applied_even_with_no_price_hook_registered():
     feed._drain_ticks_once()
 
     assert feed.get_ltp("RELIANCE", "NSE") == 1287.5
+
+
+def test_a_stale_replay_price_judges_no_stop():
+    """An earlier session's close marked stale is no print: a stop fired off it rests unfilled (D671)."""
+    feed, clock, _ws, _quotes = make_feed()
+    try:
+        feed.add_run_subscriptions(1, [("CE", "NFO")])
+        feed.on_tick({**tick("CE", "NFO", 100.0), "data": {"ltp": 100.0, "stale": True}})
+        feed._drain_ticks_once()
+        assert feed.get_ltp("CE", "NFO") is None
+        assert tf._price_from({"ltp": 100.0, "stale": True}) is None
+        assert tf._price_from({"ltp": 100.0, "stale": False}) == 100.0
+    finally:
+        feed.stop()

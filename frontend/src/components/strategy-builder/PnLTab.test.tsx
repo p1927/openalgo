@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { STALE_TITLE } from '@/components/ui/stale-mark'
 import type { StrategyLeg } from '@/lib/strategyMath'
 import { makeFormatCurrency } from '@/lib/utils'
 import { PnLTab } from './PnLTab'
@@ -168,5 +169,29 @@ describe('PnLTab charge currency', () => {
     )
 
     expect(screen.getByText('−$1.95')).toBeInTheDocument()
+  })
+})
+
+describe('PnLTab stale price (replay)', () => {
+  it('marks an old snapshot price and still computes P&L on it', () => {
+    mocks.useMarketData.mockReturnValue({
+      data: new Map(),
+      isConnected: false,
+      isPaused: false,
+      isFallbackMode: false,
+    })
+
+    render(
+      <PnLTab
+        legs={[activeLeg('ce', 'BUY', 100)]}
+        fnoExchange="NFO"
+        fallbackPrices={{ ce: 110 }}
+        fallbackStale={new Set(['ce'])}
+        formatCurrency={makeFormatCurrency(null)}
+      />
+    )
+
+    expect(screen.getAllByTitle(STALE_TITLE).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('₹250.00').length).toBeGreaterThan(0)
   })
 })

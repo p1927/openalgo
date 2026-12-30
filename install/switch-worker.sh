@@ -377,10 +377,11 @@ find_openalgo_units() {
 }
 
 # Resolve the web server .env asks for, with the install's own Python.
+# The web server .env gets ($3 "worker", the default) or asks for ("requested").
 requested_worker() {
     local workdir="$1" venv="$2" python="$2/bin/python"
     if [ -x "$python" ] && [ -f "$workdir/$RESOLVER_REL" ]; then
-        as_root "$python" "$workdir/$RESOLVER_REL" --env-file "$workdir/.env" --print worker 2>/dev/null
+        as_root "$python" "$workdir/$RESOLVER_REL" --env-file "$workdir/.env" --print "${3:-worker}" 2>/dev/null
         return
     fi
     printf 'eventlet'
@@ -644,9 +645,14 @@ restore_one() {
     env_worker="eventlet"
     [ "$OLD_WORKER" = "gthread" ] && env_worker="gthread"
     env_differs=0
-    if [ -n "$workdir" ] && [ -f "$workdir/.env" ] \
-        && [ "$(requested_worker "$workdir" "$OLD_VENV")" != "$env_worker" ]; then
-        env_differs=1
+    if [ -n "$workdir" ] && [ -f "$workdir/.env" ]; then
+        # What it asks for, not what it would get: where eventlet is not installed
+        # a .env that names nothing gets gthread, and must still be left alone.
+        case "$(requested_worker "$workdir" "$OLD_VENV" requested)" in
+            default|unrecognised) [ "$env_worker" = "eventlet" ] || env_differs=1 ;;
+            "$env_worker") ;;
+            *) env_differs=1 ;;
+        esac
     fi
     if [ "$DRY_RUN" -eq 1 ]; then
         say "  Would put back $backup and restart on the ${expected:-previous} web server."

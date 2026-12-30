@@ -28,6 +28,8 @@ from database.sandbox_db import SandboxOrders, SandboxPositions, SandboxTrades, 
 from database.symbol import SymToken
 from database.token_db import get_symbol_info
 from sandbox import price_bands
+from sandbox.book_day import booking_instant
+from sandbox.book_day import replay_day, stamped_on
 from sandbox.fund_manager import FundManager
 from sandbox.position_locks import holds_position_lock
 from sandbox.position_manager import expired_contract_refusal
@@ -66,6 +68,14 @@ def api_order_status(status):
 _order_id_lock = threading.Lock()
 _last_order_day = None
 _last_order_seq = -1
+
+
+def margin_unchanged(held):
+    """The order's margin is still the one read. Within a paisa: an older row may hold more places
+    than the column reads back."""
+    if held is None:
+        return SandboxOrders.margin_blocked.is_(None)
+    return func.abs(SandboxOrders.margin_blocked - held) < 0.01
 
 
 def exchange_rule_refusal(symbol, exchange, *prices):
@@ -131,6 +141,10 @@ def _passed_trigger_refusal(symbol, exchange, action: str, trigger, quote=None) 
         return None
     side = "above" if action == "BUY" else "below"
     return f"Trigger price for a {action} stop order must be {side} the last price {ltp}"
+
+
+def _broker_stamp(stamp) -> str:
+    return stamp.strftime("%Y-%m-%d %H:%M:%S")
 
 
 class OrderManager:
@@ -489,6 +503,7 @@ class OrderManager:
                     # ordering again. Rejections are audited via the order's own
                     # strategy/rejection_reason instead.
                     order_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
+                    broker_timestamp=booking_instant() or expiry_reference_now().astimezone(IST),
                 )
 
                 db_session.add(order)
@@ -552,7 +567,7 @@ class OrderManager:
                     actual_margin_to_block if actual_margin_to_block > 0 else null()
                 ),
                 gtt_leg_id=order_data.get("gtt_leg_id"),
-                broker_timestamp=expiry_reference_now().astimezone(IST),
+                broker_timestamp=booking_instant() or expiry_reference_now().astimezone(IST),
                 order_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
             )
 
@@ -974,7 +989,7 @@ class OrderManager:
                         db_session.rollback()
                         return False, {"status": "error", "message": message, "mode": "analyze"}, 400
                     # A concurrent modify that already moved the margin wins.
-                    unchanged.append(SandboxOrders.margin_blocked == held)
+                    unchanged.append(margin_unchanged(held))
                     values["margin_blocked"] = margin if margin > 0 else null()
 
             values["update_timestamp"] = datetime.now(pytz.timezone("Asia/Kolkata"))
@@ -1174,6 +1189,8 @@ class OrderManager:
                     SandboxOrders.id == order.id,
                     SandboxOrders.order_status.in_(_PENDING_STATUSES),
                     func.coalesce(SandboxOrders.filled_quantity, 0) == filled,
+                    # A modify since the read moved the margin: release what is held now
+                    margin_unchanged(recorded_amount),
                 )
                 .values(
                     order_status="cancelled",
@@ -1185,8 +1202,9 @@ class OrderManager:
             if cancelled.rowcount != 1:
                 db_session.rollback()
                 db_session.refresh(order)
-                if order.order_status in _PENDING_STATUSES and (order.filled_quantity or 0) != filled:
-                    return self.cancel_order(orderid, reason)  # part-filled meanwhile: cancel what is left
+                if order.order_status in _PENDING_STATUSES:
+                    # part-filled or modified meanwhile: cancel what is there now
+                    return self.cancel_order(orderid, reason)
                 return (
                     False,
                     {
@@ -1289,7 +1307,7 @@ class OrderManager:
             logger.debug(f"Failed to publish OrderUpdateEvent for {order.orderid}: {pub_err}")
 
     def get_orderbook(self):
-        """Get all orders for the user for current session only"""
+        """Get all orders for the user for the current session, or the replayed day"""
         try:
             import os
             from datetime import datetime
@@ -1308,14 +1326,17 @@ class OrderManager:
             # converting it to UTC first (that used to skew this comparison by 5.5h).
             session_start = last_session_expiry_local(session_expiry_str, datetime.now(IST))
 
+            day = replay_day()
+            today = (
+                SandboxOrders.order_timestamp >= session_start
+                if day is None
+                else stamped_on(SandboxOrders.broker_timestamp, SandboxOrders.order_timestamp, day)
+            )
             orders = (
                 SandboxOrders.query.filter(
                     SandboxOrders.user_id == self.user_id,
                     # An order still resting can still fill, so it is listed however old it is
-                    or_(
-                        SandboxOrders.order_timestamp >= session_start,
-                        SandboxOrders.order_status.in_(["open", "trigger pending"]),
-                    ),
+                    or_(today, SandboxOrders.order_status.in_(["open", "trigger pending"])),
                 )
                 .order_by(SandboxOrders.order_timestamp.desc())
                 .all()
@@ -1341,6 +1362,7 @@ class OrderManager:
                         "rejection_reason": order.rejection_reason
                         or "",  # Include rejection reason
                         "timestamp": order.order_timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                        "broker_timestamp": _broker_stamp(order.broker_timestamp or order.order_timestamp),
                         "strategy": order.strategy or "",
                     }
                 )
@@ -1401,6 +1423,7 @@ class OrderManager:
                         "filled_quantity": order.filled_quantity,
                         "pending_quantity": order.pending_quantity,
                         "timestamp": order.order_timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                        "broker_timestamp": _broker_stamp(order.broker_timestamp or order.order_timestamp),
                         "strategy": order.strategy or "",
                     },
                     "mode": "analyze",

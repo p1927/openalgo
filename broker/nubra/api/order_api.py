@@ -15,6 +15,7 @@ from broker.nubra.mapping.order_data import (
     resolve_position,
 )
 from broker.nubra.mapping.transform_data import (
+    map_order_delivery_type,
     reverse_map_product_type,
     transform_data,
     transform_modify_order_data,
@@ -23,7 +24,8 @@ from database.token_db import get_token
 from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
+from utils.order_outcome import says_failed
+from utils.position_read import PositionReadError, refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 
@@ -300,12 +302,22 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
         pos_symbol, pos_exchange = resolve_position(position)
         pos_producttype = reverse_map_product_type(position.get("deliveryType", ""))
 
+        # Compared as the deliveryType an order would carry: Nubra has no NRML,
+        # so an NRML order opens a CNC row.
         if (
             pos_exchange == exchange
-            and pos_producttype == producttype
+            and map_order_delivery_type(pos_producttype) == map_order_delivery_type(producttype)
             and pos_symbol == tradingsymbol
         ):
-            net_qty = str(position_net_qty(position))
+            quantity = position.get("netQty")
+            if quantity is None:
+                quantity = position.get("netQuantity")
+            try:
+                net_qty = str(int(float(0 if quantity is None else quantity)))
+            except (TypeError, ValueError) as exc:
+                raise PositionReadError(
+                    "nubra", f"net quantity {quantity!r} of {exchange}:{tradingsymbol}"
+                ) from exc
             break
 
     return net_qty
@@ -673,13 +685,13 @@ def cancel_order(orderid, auth):
 
     logger.debug(f"Nubra cancel order response (status={response.status_code}): {data}")
 
-    if response.status_code in (200, 201, 204):
+    if response.status_code in (200, 201, 204) and isinstance(data, dict) and not says_failed(data):
         return {"status": "success", "orderid": orderid}, 200
 
     return {
         "status": "error",
         "message": data.get("message", data.get("error", "Failed to cancel order")),
-    }, response.status_code
+    }, response.status_code if response.status_code >= 300 else 400
 
 
 def modify_order(data, auth):
@@ -748,7 +760,7 @@ def modify_order(data, auth):
 
     logger.debug(f"Nubra modify order response (status={response.status_code}): {response_data}")
 
-    if response.status_code in (200, 201):
+    if response.status_code in (200, 201) and isinstance(response_data, dict) and not says_failed(response_data):
         orders = response_data.get("orders")
         if isinstance(orders, list) and orders and isinstance(orders[0], dict):
             returned_id = orders[0].get("intentOrderId")
@@ -759,7 +771,7 @@ def modify_order(data, auth):
     return {
         "status": "error",
         "message": response_data.get("message", response_data.get("error", "Failed to modify order")),
-    }, response.status_code
+    }, response.status_code if response.status_code >= 300 else 400
 
 
 def cancel_all_orders_api(data, auth):
@@ -773,7 +785,8 @@ def cancel_all_orders_api(data, auth):
 
     order_book_response = get_order_book(AUTH_TOKEN)
 
-    if is_error_response(order_book_response):
+    # An unparseable reply arrives as {}: no "orders" means the book was not read.
+    if is_error_response(order_book_response) or "orders" not in order_book_response:
         # Raise rather than return ([], []). cancel_all_order_service turns any
         # returned tuple into HTTP 200 "Canceled 0 orders", so an unreadable
         # order book would tell the caller cancellation succeeded while their

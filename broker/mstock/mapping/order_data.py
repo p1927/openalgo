@@ -2,6 +2,7 @@ import json
 
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
+from utils.position_read import says_no_positions
 
 logger = get_logger(__name__)
 
@@ -57,6 +58,17 @@ def map_order_type_to_openalgo(ordertype):
     return order_type_mapping.get(ordertype, ordertype)
 
 
+def _require_read(response):
+    """mStock answers {} or status false when it cannot be read; that is not an empty book."""
+    response = response or {}
+    if response.get("data") is None and str(response.get("status", "")).lower() not in (
+        "true",
+        "success",
+    ):
+        if not says_no_positions(response, ("message",), orders=True):
+            raise ValueError(f"mStock did not return the book: {response.get('message')}")
+
+
 def map_order_data(order_data):
     """
     Processes and modifies order data from mStock Type B API.
@@ -68,6 +80,7 @@ def map_order_data(order_data):
     Returns:
     - List of processed order dictionaries
     """
+    _require_read(order_data)
     if not order_data or "data" not in order_data or order_data["data"] is None:
         logger.info("No order data available.")
         return []
@@ -269,6 +282,7 @@ def map_trade_data(trade_data):
     Returns:
     - List of processed trade dictionaries
     """
+    _require_read(trade_data)
     if not trade_data or "data" not in trade_data or trade_data["data"] is None:
         logger.info("No trade data available.")
         return []
@@ -476,7 +490,7 @@ def map_position_data(position_data):
                 position["producttype"] = "CNC"
             elif producttype == "INTRADAY":
                 position["producttype"] = "MIS"
-            elif exchange in ["NFO", "MCX", "BFO", "CDS"] and producttype == "CARRYFORWARD":
+            elif lookup_exchange in ["NFO", "MCX", "BFO", "CDS"] and producttype == "CARRYFORWARD":
                 position["producttype"] = "NRML"
 
     return position_data

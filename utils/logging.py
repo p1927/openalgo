@@ -11,6 +11,7 @@ from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 from typing import Optional
 
+from flask import session
 from werkzeug.wsgi import ClosingIterator
 
 from utils import real_threading as _real_threading
@@ -84,6 +85,134 @@ try:
 except ImportError:
     COLORAMA_AVAILABLE = False
 
+def _looks_secret(word: str, first: bool) -> bool:
+    """Whether a word after an unlabelled "bearer" is a credential rather than prose."""
+    word = word.rstrip(".")
+    if len(word) >= 16:
+        return True
+    if first:  # anything but an ordinary word: digits, ALLCAPS, mIxEd, punctuation inside
+        return bool(word) and not re.fullmatch(r"[A-Za-z][a-z]*(?:['-][A-Za-z][a-z]*)*", word)
+    mixed = re.search(r"[a-z]", word) and re.search(r".[A-Z]", word)
+    return len(word) >= 6 and bool(re.search(r"\d", word) or mixed)
+
+
+def _mask_bearer(found: re.Match) -> str:
+    """In an Authorization header every word is credential. In prose ("bearer bonds rose")
+    only a run holding something credential-shaped in its first three words is masked, up
+    to the last such word. ponytail: an all-lowercase token under 16 letters with no header
+    name in front of it is read as prose."""
+    head = (found["label"] or "") + found["scheme"]
+    if found["label"]:
+        return head + "[REDACTED]"
+    words = list(re.finditer(r"[^:\s]+", found["run"]))[:3]
+    ends = [w.end() for i, w in enumerate(words) if _looks_secret(w[0], i == 0)]
+    return head + "[REDACTED]" + found["run"][ends[-1] :] if ends else found[0]
+
+
+# Shapes a plain `name=value` rule cannot see, and words that are not credentials. The same block is in all
+# three redactors (Trade http/redaction.py, Vibe-Trading tools/redaction.py, OpenAlgo utils/logging.py): D733, D737.
+_CRED_NAMES = (
+    r"(?:api[_-]?(?:key|secret)(?:[_-](?:market|pepper|id))?|secret(?:[_-]?key)?(?:[_-]base)?|token|password|passwd"
+    r"|passphrase|private[_-]?key|app[_-]?key|access[_-]?key|authorization|cookie|pepper)"
+)
+#: A quoted value, to its closing quote: plain, escaped (JSON inside JSON), bytes or the first of a list.
+_QUOTED_VALUE = (
+    r"(?P<prefix>(?:" + _CRED_NAMES + r"|(?<=[\"'])(?:totp|otp|m?pin|sid|checksum|jkey)(?=\\*[\"']))"
+    r"(?:\\*[\"'])?\s*[:=]\s*(?:[\[(]\s*)?(?:b(?=\\*[\"']))?(?P<quote>\\*[\"']))"
+    r"(?P<value>(?:(?!(?P=quote))(?:\\.|[^\\\r\n]))+)(?=(?P=quote))"
+)
+_BARE_VALUE = (
+    r"(?P<prefix>(?:api[_-]?(?:key|secret)[_-](?:market|pepper)|app[_-]?key|secret[_-]?key[_-]base"
+    r"|\b(?:mpin|totp|checksum))\s*=\s*)(?P<value>(?!\*\*\*|\[redacted\]|<redacted>)[^\s'\",;&{}\[\]()<>]{4,})"
+)
+_TUPLE_VALUE = (  # ('x-api-key', 'value'), a header list
+    r"(?P<prefix>[\"'][\w\-]*(?:api[_-]?key|secret|token|password|authorization|cookie|x-auth(?:-key)?)[\"']\s*,\s*b?"
+    r"(?P<quote>[\"']))(?P<value>(?=[^\"'\r\n]*\d)[^\"'\r\n]{12,})(?=(?P=quote))"
+)
+_ENCODED_QUERY = (  # ...%3Fapi_key%3Dvalue%26...
+    r"(?P<prefix>(?:%3F|%26|%23|[?&])(?:api[_-]?(?:key|secret)|access_token|auth_token|refresh_token|request_token"
+    r"|client_secret|token|secret|password|auth_code|enctoken)%3D)(?P<value>(?:(?!%26|%23)[^\s&#'\"<>]){4,})"
+)
+#: A letter, digit, `_` or `-` written as a unicode escape, as a key name in raw JSON may be (D742).
+_NAME_ESCAPE = re.compile(r"(?<!\\)\\+u00(2d|5f|3\d|4[1-9a-f]|5[0-9a]|6[1-9a-f]|7[0-9a])", re.IGNORECASE)
+_COMMA_CHAR = r"(?:(?!&[\w.\-%]*=)[^\s'\",;{}\[\]()<>])"
+_COMMA_VALUE = (  # password=ab,cd: a comma not followed by `name=` or a space belongs to the password
+    r"(?P<prefix>(?:password|passwd|passphrase)\s*[=:]\s*)(?P<value>(?!\*\*\*|\[redacted\]|<redacted>)"
+    + _COMMA_CHAR + r"+(?:,(?![\w.\-]*[=:])" + _COMMA_CHAR + r"+)+)"
+)
+_CURL_USER = (  # curl -u user:password, as typed or as an argv list
+    r"(?P<prefix>(?<=[\s'\"])(?:-[a-z]{0,6}u|--(?:proxy-)?user)(?:['\"]\s*,\s*|\s*=\s*|\s*)\\*(?P<quote>['\"])?"
+    r"[^\s:'\"\\]{1,128}:)(?!\*\*\*|\[redacted\]|<redacted>)(?P<value>(?(quote)(?:(?!(?P=quote))[^\r\n\\])+|[^\s'\"\\]+))"
+)
+_X_AUTH = (  # X-Auth: value, X-Auth-Key: value
+    r"(?P<prefix>(?<![a-z0-9])x[_-]auth(?:[_-]key)?(?:\\*[\"'])?\s*[:=]\s*(?:b(?=[\"']))?(?:\\*[\"'])?"
+    r"(?:(?:bearer|basic|token)\s+)?)(?P<value>(?!\*\*\*|\[redacted\]|<redacted>|(?:bearer|basic|token)\s)"
+    r"[^\s'\",;{}\[\]()<>\\]{4,})"
+)
+_ECHOED_KEY = (  # a provider quoting the key back: "detected your API key as X", "Invalid api key 'X'"
+    r"(?P<prefix>\b(?:api[ _-]?(?:key|secret)|access[ _-]?token)(?:\s+(?:as|is|provided))?\s*:?\s+[\"']?)"
+    r"(?P<value>(?=[\w\-]*\d)(?=[\w\-]*[A-Za-z])[\w\-]{12,}|(?-i:[A-Z0-9]{16})(?![\w\-]))"
+)
+_STATUS_WORDS = frozenset(
+    "expired missing required invalid incorrect revoked rejected unavailable none null true false not must empty"
+    " please header".split()
+)
+_SENTENCE_WORDS = _STATUS_WORDS | {"is", "be", "are", "was", "at"}
+#: An exchange-prefixed or F&O symbol, or `<instrument token>|<name>`: never a credential.
+_SYMBOL = re.compile(
+    r"(?:NSE|BSE|NFO|BFO|MCX|CDS)(?:_INDEX)?(?:[|:]|$)|\d+\|[A-Z]"
+    r"|[A-Z][A-Z&\-]*\d{2}[A-Z]{3}(?:\d{2})?(?:\d+(?:\.\d+)?(?:CE|PE)|FUT)(?![A-Za-z0-9])"
+)
+_INSTRUMENT_NAME = re.compile(r"(?:token|(?<![a-z_\-])key)[^a-z]*$")
+_LOGIN_TOKEN_NAME = re.compile(r"(?:access|auth|refresh|session|request|api|bearer|jwt|feed|enc|csrf|id)[_\-]?token[^a-z]*$")
+
+
+def _is_prose(match: re.Match, value: str) -> bool:
+    """Whether what follows a credential name is a message to read: a status word, a sentence, or (after a
+    bare `token` / `key`) a broker's instrument token or symbol."""
+    if value.rstrip(".,:!?").lower() in _STATUS_WORDS:
+        return True
+    words = value.split()
+    if (
+        len(words) >= 3
+        and all(re.fullmatch(r"[A-Za-z]?[a-z]*[.,!?]?|\d+[.,]?", w) for w in words)
+        and any(w.strip(".,!?").lower() in _SENTENCE_WORDS for w in words)
+    ):
+        return True
+    name = match.string[max(0, match.start() - 16) : match.end("prefix")].lower()
+    if _INSTRUMENT_NAME.search(name) and not _LOGIN_TOKEN_NAME.search(name):
+        return value.isdigit() or bool(_SYMBOL.match(value))
+    return False
+
+
+def _mask_quoted(match: re.Match) -> str:
+    value = match["value"]
+    if (
+        len(value) < 4
+        or re.match(r"\*\*\*|\[redacted\]|<redacted>", value, re.IGNORECASE)
+        # `Authorization: "Bearer x"` keeps its scheme word: the scheme rules mask it.
+        or ("authorization" in match["prefix"].lower() and re.match(r"[\w\-]+\s+\S", value))
+        or _is_prose(match, value)
+    ):
+        return match[0]
+    return match["prefix"] + "[REDACTED]"
+
+
+def _mask_value(match: re.Match) -> str:
+    return match[0] if _is_prose(match, match["value"]) else match["prefix"] + "[REDACTED]"
+
+
+def _mask_comma(match: re.Match) -> str:
+    first = match["value"].split(",")[0].rstrip(".:!?").lower()
+    return match[0] if first in _STATUS_WORDS else match["prefix"] + "[REDACTED]"
+
+
+def _mask_curl(match: re.Match) -> str:
+    # Only on a curl command: `git log -u HEAD:path` and `docker run -u uid:gid` use the same flag.
+    near = match.string[max(0, match.start() - 500) : match.start()]
+    return match["prefix"] + "[REDACTED]" if "curl" in near.lower() else match[0]
+
+
 # Sensitive patterns to filter out.
 #
 # The patterns must match the forms the codebase actually emits, not just
@@ -103,15 +232,44 @@ SENSITIVE_PATTERNS = [
     # the log. Continue across ':' and single spaces between word characters.
     # That still stops at a quote, comma or brace, so it cannot swallow the rest
     # of a headers dict.
-    (r"(Bearer\s+)[\w\-\.]+(?:[:\s][\w\-\.]+)*", r"\1[REDACTED]"),
+    (
+        r"(?P<label>authorization['\"]?\s*[:=]\s*['\"]?)?(?P<scheme>Bearer\s+)"
+        r"(?P<run>[\w\-.+/~=]+(?:[:\s][\w\-.+/~=]+)*)",
+        _mask_bearer,
+    ),
+    # The other schemes: Kite sends "token <api_key>:<access_token>", and the generic rule below would mask
+    # only the word "token".
+    (
+        r"((?:authorization)[\\]*['\"]?\s*[:=]\s*[\\]*['\"]?(?:token|basic|apikey|api-key|digest|sso)\s+)"
+        r"(?!\[REDACTED\]|<redacted>)[^\s'\",;}\]\\]+",
+        r"\1[REDACTED]",
+    ),
+    (_CURL_USER, _mask_curl),
+    (_COMMA_VALUE, _mask_comma),
+    (_X_AUTH, _mask_value),
+    (_QUOTED_VALUE, _mask_quoted),
+    (_BARE_VALUE, _mask_value),
+    (_TUPLE_VALUE, _mask_value),
+    (_ENCODED_QUERY, _mask_value),
+    (_ECHOED_KEY, _mask_value),
     # Legacy callback diagnostics also used prose rather than key=value:
     # "Received authorization code: X", "The request token is X", and
     # similar forms. Keep the useful label while removing the replayable
     # value. This is deliberately narrower than a generic ``code`` rule so
     # HTTP/status/error codes remain visible.
     (
-        r"((?:received\s+(?:authorization\s+code|token[_-]?id)|the\s+(?:request\s+token|code)\s+is|oauth\s+callback\s+with\s+code)\s*:?\s*)[^\s'\",;}\]]+",
+        r"((?:received\s+(?:authorization\s+code|token[_-]?id)|the\s+(?:request\s+token|code)\s+is|oauth\s+callback\s+with\s+code)\s*:?\s*)(?!:?\s*(?:\[REDACTED\]|<redacted>))[^\s'\",;}\]]+",
         r"\1[REDACTED]",
+    ),
+    # In a URL query "&name=" starts the next parameter, so only the credential goes.
+    # The short names are matched whole: the generic rule below used to take them
+    # along with the rest of the query.
+    (
+        r"(?P<prefix>[?&](?:[\w.\-]*(?:api[_-]?key(?:[_-]?pepper)?|app[_-]?key|secret(?:[_-]?key)?|password|enctoken"
+        r"|token|token[_-]?id|api[_-]?session|auth[_-]?code|authorization|cookie|pepper)"
+        r"|totp|otp|m?pin|pwd|passwd|passphrase|checksum|signature|sig|jwt|jkey|key|sid|session[_-]?id|hash)=)"
+        r"(?!\[REDACTED\]|<redacted>)(?P<value>(?:(?!&[\w.\-\[\]%]*=)[^\s'\",;}\]])+)",
+        _mask_value,
     ),
     # Common credential keys in any of: key=val, key: val, 'key': 'val',
     # "key":"val", key="val". Includes broker-token aliases the codebase
@@ -119,8 +277,10 @@ SENSITIVE_PATTERNS = [
     # Value class is a negated set so passwords with symbols (@!#$ ...) are
     # fully consumed; we stop at whitespace, quotes, and dict/JSON structure.
     (
-        r"(['\"]?(?:api[_-]?key[_-]?pepper|apca[_-]api[_-](?:key[_-]id|secret[_-]key)|api[_-]?key|app[_-]?key|secret[_-]?key|password|access[_-]?token|enctoken|feed[_-]?token|session[_-]?token|auth[_-]?token|api[_-]?session|token[_-]?id|request[_-]?token|auth[_-]?code|authorization|cookie|secret|pepper|token)['\"]?\s*[:=]\s*['\"]?)[^\s'\",;}\]]+",
-        r"\1[REDACTED]",
+        r"(?P<prefix>['\"]?(?:api[_-]?key[_-]?pepper|apca[_-]api[_-](?:key[_-]id|secret[_-]key)|api[_-]?key|app[_-]?key|secret[_-]?key|password|access[_-]?token|enctoken|feed[_-]?token|session[_-]?token|auth[_-]?token|api[_-]?session|token[_-]?id|request[_-]?token|auth[_-]?code|authorization|cookie|secret|pepper|token)['\"]?\s*[:=]\s*['\"]?)"
+        r"(?!\[REDACTED\]|<redacted>|b['\"]|(?:token|basic|apikey|api-key|digest|sso|bearer)\s*\[REDACTED\])"
+        r"(?P<value>[^\s'\",;}\]]+)",
+        _mask_value,
     ),
 ]
 
@@ -232,7 +392,7 @@ def add_redactor(redactor: Callable[[str], str]) -> None:
 
 def redact_text(text: str) -> str:
     """Apply every sensitive pattern to a piece of text."""
-    text = redact_url_credentials(text)
+    text = redact_url_credentials(_NAME_ESCAPE.sub(lambda m: chr(int(m[1], 16)), text))
     for pattern, replacement in SENSITIVE_PATTERNS:
         text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
     for redactor in tuple(_EXTRA_REDACTORS):
@@ -244,10 +404,20 @@ def redact_text(text: str) -> str:
 _OUTBOUND_TEXT_KEYS = frozenset({"text", "caption", "content", "description", "alt_txt"})
 
 
+def redact_flash(sender, message, category, **_extra) -> None:
+    """``flask.message_flashed``: a flashed message is stored in the session cookie, which
+    :func:`redact_error_response` does not see."""
+    flashed = session.get("_flashes")
+    if flashed and isinstance(message, str):
+        masked = redact_text(message)
+        if masked != message:
+            flashed[-1] = (category, masked)
+            session["_flashes"] = flashed
+
+
 def redact_outbound(payload):
     """A chat message, or a chat app's API payload, with credentials masked in what a person
-    reads. Each transport calls it where it hands the message to the chat app, once: a
-    second pass would double the closing bracket of a mask."""
+    reads. Each transport calls it where it hands the message to the chat app."""
     if isinstance(payload, str):
         return redact_text(payload)
     if isinstance(payload, list):
@@ -267,6 +437,7 @@ _ERROR_PROSE_KEYS = frozenset({"message", "detail", "reason", "text"})
 _FAILED_KEYS = ("status", "type", "level", "severity")
 _FAILED_VALUES = ("error", "failed")
 _MAYBE_ERROR = re.compile(r"err|fail", re.IGNORECASE)  # cheap skip for the frames that carry no error
+_MAYBE_ERROR_BYTES = re.compile(rb"err|fail", re.IGNORECASE)
 
 
 def _redact_error_strings(node, tainted: bool):
@@ -371,7 +542,7 @@ def redact_error_response(response):
     if response.direct_passthrough or response.is_streamed or not (failed or response.is_json):
         return response
     body = response.get_data()
-    if not failed and b"error" not in body:
+    if not failed and not _MAYBE_ERROR_BYTES.search(body):
         return response
     try:
         data = json.loads(body)

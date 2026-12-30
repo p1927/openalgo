@@ -9,6 +9,7 @@ import {
 } from '@/components/strategy-module/strategyLook'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { StaleMark } from '@/components/ui/stale-mark'
 import {
   Table,
   TableBody,
@@ -17,6 +18,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { useStaleContracts } from '@/hooks/useLivePrice'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { PHONE_QUERY } from '@/lib/breakpoints'
 import { cn } from '@/lib/utils'
@@ -113,6 +115,7 @@ interface LegRowView {
   qtyUnit: string | null
   position: string
   mtm: number | undefined
+  stale: boolean
 }
 
 /**
@@ -160,7 +163,15 @@ function LegPhoneRow({
           }
         />
         <RowFigure label="Entry" value={formatPrice(row.legLive?.entry_avg)} />
-        <RowFigure label="LTP" value={formatPrice(row.legLive?.ltp)} />
+        <RowFigure
+          label="LTP"
+          value={
+            <>
+              {formatPrice(row.legLive?.ltp)}
+              <StaleMark stale={row.stale} />
+            </>
+          }
+        />
       </div>
       <div className="text-text-3 flex flex-wrap gap-x-4 gap-y-1 text-xs leading-4">
         <RowFigure
@@ -212,6 +223,7 @@ export function LiveTab({
   const phone = useMediaQuery(PHONE_QUERY)
   const isRunning = strategy.status === 'running'
   const isStopped = strategy.status === 'stopped'
+  const isStale = useStaleContracts(live.legs, isRunning)
 
   // The REST fallback for a leg that has no live state yet. Scoped to the
   // current run: without that filter an exit from a previous run marks the leg
@@ -271,7 +283,9 @@ export function LiveTab({
     const qtyUnit =
       resolvedQty != null || leg.lots == null ? null : leg.segment === 'cash' ? 'shares' : 'lots'
     const position = legLive?.position ?? leg.position ?? leg.side ?? '--'
-    return { leg, legLive, isOpen, state, symbol, qty, qtyUnit, position, mtm: legLive?.mtm }
+    const stale = !!legLive && isStale(legLive.symbol, legLive.exchange)
+    const mtm = legLive?.mtm
+    return { leg, legLive, isOpen, state, symbol, qty, qtyUnit, position, mtm, stale }
   })
 
   // Why Close leg is unavailable: a tooltip on desktop, a visible line on a
@@ -417,6 +431,7 @@ export function LiveTab({
                   </TableCell>
                   <TableCell className="text-right font-mono">
                     {formatPrice(row.legLive?.ltp)}
+                    <StaleMark stale={row.stale} />
                   </TableCell>
                   <TableCell className={cn('text-right font-mono', pnlToneClass(row.mtm))}>
                     {formatLivePnl(row.mtm)}

@@ -126,46 +126,43 @@ def _invalidate_position_cache(auth):
 
 
 def get_open_position(tradingsymbol, exchange, producttype, auth):
-    # Convert Trading Symbol from OpenAlgo Format to Broker Format Before Search in OpenPosition
-    tradingsymbol = get_br_symbol(tradingsymbol, exchange)
-    positions_data = _get_cached_positions(auth)
+    """Net quantity of one position, as text ("0" when none is held).
 
-    # Map exchange from OpenAlgo format to XTS format
-    exchange_mapping = {
+    XTS answers {"type": "success", "result": {"positionList": [...]}} with
+    rows keyed TradingSymbol, ExchangeSegment, ExchangeInstrumentId and
+    ProductType. XTS names an F&O position its own way, not as the contract
+    list does, so a row is matched by instrument and falls back to the name
+    only when it carries no instrument id.
+    """
+    token = get_token(tradingsymbol, exchange)
+    br_symbol = get_br_symbol(tradingsymbol, exchange)
+    xts_exchange = {
         "NSE": "NSECM",
         "BSE": "BSECM",
         "NFO": "NSEFO",
         "BFO": "BSEFO",
         "MCX": "MCXFO",
         "CDS": "NSECD",
-    }
-    xts_exchange = exchange_mapping.get(exchange, exchange)
+    }.get(exchange, exchange)
+    positions_data = _get_cached_positions(auth)
 
     net_qty = "0"
+    if not _position_book_ok(positions_data):
+        return net_qty
 
-    logger.debug(
-        f"Looking for position: symbol={tradingsymbol}, exchange={xts_exchange}, product={producttype}"
-    )
-    logger.debug(f"Positions data: {positions_data}")
-
-    # XTS returns {"type": "success", "result": {"positionList": [...]}}
-    if positions_data and positions_data.get("type") == "success":
-        position_list = positions_data.get("result", {}).get("positionList", [])
-        for position in position_list:
-            pos_symbol = position.get("TradingSymbol", "")
-            pos_exchange = position.get("ExchangeSegment", "")
-            pos_product = position.get("ProductType", "")
-            logger.debug(
-                f"Checking position: symbol={pos_symbol}, exchange={pos_exchange}, product={pos_product}"
-            )
-            if (
-                pos_symbol == tradingsymbol
-                and pos_exchange == xts_exchange
-                and pos_product == producttype
-            ):
-                net_qty = str(position.get("Quantity", 0))
-                logger.debug(f"Found matching position. Net Quantity: {net_qty}")
-                break
+    for position in (positions_data.get("result") or {}).get("positionList") or []:
+        pos_token = position.get("ExchangeInstrumentId", position.get("ExchangeInstrumentID"))
+        if pos_token not in (None, "") and token:
+            same_instrument = str(pos_token) == str(token)
+        else:
+            same_instrument = position.get("TradingSymbol") == br_symbol
+        if (
+            same_instrument
+            and position.get("ExchangeSegment") == xts_exchange
+            and position.get("ProductType") == producttype
+        ):
+            net_qty = str(position.get("Quantity", 0))
+            break
 
     return net_qty
 
@@ -396,7 +393,7 @@ def cancel_order(orderid, auth):
     data = json.loads(response.text)
 
     # Check if the request was successful
-    if data.get("status"):
+    if data.get("type") == "success":
         # Return a success response
         return {"status": "success", "orderid": orderid}, 200
     else:
@@ -404,12 +401,13 @@ def cancel_order(orderid, auth):
         return {
             "status": "error",
             "message": data.get("message", "Failed to cancel order"),
-        }, response.status
+        }, response.status if response.status != 200 else 400
 
 
 def modify_order(data, auth):
     # Assuming you have a function to get the authentication token
     AUTH_TOKEN = auth
+    order_id = data.get("orderid")
 
     # Get the shared httpx client with connection pooling
     client = get_httpx_client()
@@ -435,13 +433,27 @@ def modify_order(data, auth):
     logger.debug(f"Response of modify order :{response.status}")
     data = json.loads(response.text)
 
-    if data.get("status") == "true" or data.get("message") == "SUCCESS":
-        return {"status": "success", "orderid": data["data"]["orderid"]}, 200
+    if data.get("type") == "success":
+        result = data.get("result") if isinstance(data.get("result"), dict) else {}
+        orderid = result.get("AppOrderID") or order_id
+        return {"status": "success", "orderid": str(orderid)}, 200
     else:
         return {
             "status": "error",
             "message": data.get("message", "Failed to modify order"),
-        }, response.status
+        }, response.status if response.status != 200 else 400
+
+
+# XTS order statuses still working at the exchange (Order Status enum, XTS v2 docs).
+_CANCELLABLE_STATUSES = {
+    "New",
+    "Open",
+    "Replaced",
+    "PartiallyFilled",
+    "PendingNew",
+    "PendingReplace",
+    "Trigger Pending",
+}
 
 
 def cancel_all_orders_api(data, auth):
@@ -452,14 +464,14 @@ def cancel_all_orders_api(data, auth):
     order_book_response = get_order_book(AUTH_TOKEN)
     logger.debug(f"Order book response: {order_book_response}")
     if order_book_response.get("type") != "success":
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+        raise RuntimeError("Order book not read, no order cancelled")
 
     orders = order_book_response.get("result", [])
 
     # Filter orders that are in 'open' or 'trigger_pending' state
     # logger.debug(f"Orders: {orders}")
     orders_to_cancel = [
-        order for order in orders if order["OrderStatus"] in ["New", "Trigger Pending"]
+        order for order in orders if order["OrderStatus"] in _CANCELLABLE_STATUSES
     ]
     logger.debug(f"Orders to cancel: {orders_to_cancel}")
     canceled_orders = []

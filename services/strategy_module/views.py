@@ -535,20 +535,9 @@ def _fetch_orderbook(mode: str, api_key: str) -> tuple[bool, Any]:
 
 
 def _fetch_tradebook(mode: str, api_key: str) -> tuple[bool, Any]:
-    if mode == "sandbox":
-        from services.sandbox_service import sandbox_get_tradebook
+    from services.strategy_module.order_dispatch import fetch_tradebook
 
-        ok, response, _status = sandbox_get_tradebook(api_key, {"apikey": api_key})
-        return ok, response
-
-    auth_token, broker, error = resolve_live_auth(api_key)
-    if error:
-        return False, {"status": "error", "message": error}
-
-    from services.tradebook_service import get_tradebook_with_auth
-
-    ok, response, _status = get_tradebook_with_auth(auth_token, broker, None)
-    return ok, response
+    return fetch_tradebook(mode, api_key)
 
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
+from utils.position_read import says_no_positions
 
 logger = get_logger(__name__)
 
@@ -40,8 +41,19 @@ def normalize_order_status(raw_status):
     return status.lower()
 
 
+def _require_read(response):
+    """An empty book says "no data"; any other Not_Ok is a failed read, not an empty one."""
+    if (
+        isinstance(response, dict)
+        and response.get("stat") == "Not_Ok"
+        and not says_no_positions(response, ("emsg",))
+    ):
+        raise ValueError(f"TradeSmart did not return the book: {response.get('emsg')}")
+
+
 def map_order_data(order_data):
     """Normalize raw OrderBook rows: resolve OpenAlgo symbol + product/pricetype."""
+    _require_read(order_data)
     if order_data is None or (isinstance(order_data, dict) and (order_data.get("stat") == "Not_Ok")):
         logger.warning("No order data available.")
         order_data = {}
@@ -163,6 +175,7 @@ def transform_order_data(orders):
 
 def map_trade_data(trade_data):
     """Normalize raw TradeBook rows."""
+    _require_read(trade_data)
     if trade_data is None or (isinstance(trade_data, dict) and (trade_data.get("stat") == "Not_Ok")):
         logger.warning("No trade data available.")
         trade_data = {}

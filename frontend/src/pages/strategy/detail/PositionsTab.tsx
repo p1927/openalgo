@@ -9,6 +9,7 @@ import {
 import { RowFigure, StratPanel } from '@/components/strategy-module/StrategyParts'
 import { MICRO, sideBadge } from '@/components/strategy-module/strategyLook'
 import { Badge } from '@/components/ui/badge'
+import { StaleMark } from '@/components/ui/stale-mark'
 import {
   Table,
   TableBody,
@@ -17,6 +18,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { useStaleContracts } from '@/hooks/useLivePrice'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { PHONE_QUERY } from '@/lib/breakpoints'
 import { rowKeyMap } from '@/lib/rowKeys'
@@ -44,7 +46,7 @@ type PositionRow = Omit<DerivedPosition, 'net_qty' | 'side'> & {
  * A position as a phone row: symbol, side and Unrealized, then exchange,
  * product and the book's figures, then the source and the lifetime realized.
  */
-function PositionPhoneRow({ position }: { position: PositionRow }) {
+function PositionPhoneRow({ position, stale }: { position: PositionRow; stale: boolean }) {
   return (
     <PhoneRow
       title={
@@ -72,7 +74,15 @@ function PositionPhoneRow({ position }: { position: PositionRow }) {
         <span className="font-mono">{position.product}</span>
         <RowFigure label="Net Qty" value={brokerNumber(position.net_qty, 0)} />
         <RowFigure label="Avg Entry" value={brokerNumber(position.avg_entry_price)} />
-        <RowFigure label="LTP" value={brokerNumber(position.ltp)} />
+        <RowFigure
+          label="LTP"
+          value={
+            <>
+              {brokerNumber(position.ltp)}
+              <StaleMark stale={stale} />
+            </>
+          }
+        />
       </PhoneLine>
       <PhoneLine>
         <Badge variant="outline" className="font-mono">
@@ -177,6 +187,7 @@ export function PositionsTab({
       .map((row) => ({ ...row, source: 'local/unreconciled' as const }))
     return [...brokerPositions, ...omittedResiduals]
   }, [broker.rows, derived])
+  const isStale = useStaleContracts(positions, active)
   const positionKeys = useMemo(
     () =>
       rowKeyMap(
@@ -264,7 +275,11 @@ export function PositionsTab({
       ) : phone ? (
         <ul>
           {positions.map((position) => (
-            <PositionPhoneRow key={positionKeys.get(position)} position={position} />
+            <PositionPhoneRow
+              key={positionKeys.get(position)}
+              position={position}
+              stale={isStale(position.symbol, position.exchange)}
+            />
           ))}
         </ul>
       ) : (
@@ -307,7 +322,10 @@ export function PositionsTab({
                 <TableCell className="text-right font-mono">
                   {brokerNumber(position.avg_entry_price)}
                 </TableCell>
-                <TableCell className="text-right font-mono">{brokerNumber(position.ltp)}</TableCell>
+                <TableCell className="text-right font-mono">
+                  {brokerNumber(position.ltp)}
+                  <StaleMark stale={isStale(position.symbol, position.exchange)} />
+                </TableCell>
                 <TableCell
                   className={cn('text-right font-mono', pnlToneClass(position.unrealized_pnl))}
                 >

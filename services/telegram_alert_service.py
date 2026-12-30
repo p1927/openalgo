@@ -9,6 +9,7 @@ under Gunicorn + eventlet deployments.
 
 import json
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -26,7 +27,9 @@ from database.telegram_db import (
     mark_notification_sent,
 )
 from services.alerts.formatting import (
+    BOT_REPORT,
     NOTICE_TYPES,
+    STOP_EXIT_NOTICE,
     AlertMessage,
     build_message,
     order_title,
@@ -56,6 +59,14 @@ def render_report(message: AlertMessage) -> str:
 
 
 TELEGRAM_API_BASE = "https://api.telegram.org"
+
+#: Fork: alerts somebody has to act on. Saved before the first send, and retried for a day.
+_MUST_ARRIVE = frozenset({BOT_REPORT, STOP_EXIT_NOTICE})
+_MUST_PRIORITY = 9
+_RETRY_SECONDS = 60
+_retry_lock = threading.Lock()
+_drain_lock = threading.Lock()
+_retry_timer: threading.Timer | None = None
 
 
 class TelegramAlertService:
@@ -328,68 +339,108 @@ class TelegramAlertService:
             bot_token = self._get_bot_token()
             if not bot_token:
                 logger.error("No bot token configured, queueing notification")
-                add_notification(telegram_id, message, priority=8)
+                self._queue_failed(telegram_id, message)
                 return False
 
-            url = f"{TELEGRAM_API_BASE}/bot{bot_token}/sendMessage"
-            payload = {
-                "chat_id": telegram_id,
-                "text": message,
-                "parse_mode": "Markdown",
-            }
-
-            resp = _http_client.post(url, json=redact_outbound(payload))
+            resp = self._post_message(
+                bot_token, {"chat_id": telegram_id, "text": message, "parse_mode": "Markdown"}
+            )
 
             if resp.status_code == 200:
                 logger.info(f"Telegram notification sent to {telegram_id}")
-                self._send_queued(telegram_id, url)
+                self._send_queued(telegram_id, bot_token)
                 return True
-
-            # If Markdown parsing fails (bad entities), retry as plain text
-            if resp.status_code == 400 and "can't parse entities" in resp.text:
-                logger.warning(
-                    f"Telegram Markdown parse error, retrying as plain text: {resp.text}"
-                )
-                payload.pop("parse_mode")
-                resp = _http_client.post(url, json=redact_outbound(payload))
-                if resp.status_code == 200:
-                    logger.info(f"Telegram notification sent (plain text) to {telegram_id}")
-                    return True
 
             logger.error(
                 f"Telegram API error {resp.status_code}: {resp.text}"
             )
-            add_notification(telegram_id, message, priority=8)
+            self._queue_failed(telegram_id, message)
             return False
 
         except httpx.TimeoutException:
             logger.error("Timeout sending telegram notification")
-            add_notification(telegram_id, message, priority=8)
+            self._queue_failed(telegram_id, message)
             return False
         except Exception as e:
             logger.exception(f"Error sending telegram alert: {e}")
-            add_notification(telegram_id, message, priority=8)
+            self._queue_failed(telegram_id, message)
             return False
 
-    def _send_queued(self, telegram_id: int, url: str) -> None:
-        """Resend what failed to reach this chat in the last hour, as plain text. Older ones are
-        dropped: an order alert from hours ago would read as news.
+    def _post_message(self, token: str, payload: dict[str, Any]) -> httpx.Response:
+        """The one request of this service to the Bot API: redacted, and sent again as
+        plain text when Telegram cannot parse its Markdown."""
+        url = f"{TELEGRAM_API_BASE}/bot{token}/sendMessage"
+        resp = _http_client.post(url, json=redact_outbound(payload))
+        if (
+            "parse_mode" in payload
+            and resp.status_code == 400
+            and "can't parse entities" in resp.text
+        ):
+            logger.warning(f"Telegram Markdown parse error, retrying as plain text: {resp.text}")
+            plain = {key: value for key, value in payload.items() if key != "parse_mode"}
+            resp = _http_client.post(url, json=redact_outbound(plain))
+        return resp
 
-        ponytail: retried only when a later alert gets through; add a timer if that is too slow.
-        """
-        try:
-            for queued in get_pending_notifications():
-                if queued["telegram_id"] != telegram_id:
-                    continue
-                if datetime.utcnow() - queued["created_at"] > timedelta(hours=1):
-                    mark_notification_sent(queued["id"], False, "expired")
-                    continue
-                payload = {"chat_id": telegram_id, "text": queued["message"]}
-                if _http_client.post(url, json=redact_outbound(payload)).status_code != 200:
-                    return
-                mark_notification_sent(queued["id"], True)
-        except Exception:
-            logger.exception("Could not resend queued telegram alerts")
+    def _queue_failed(self, telegram_id: int, message: str) -> None:
+        add_notification(telegram_id, message, priority=8)
+        self._schedule_retry()
+
+    def keep_and_send(self, telegram_id: int, message: str) -> None:
+        """Save an alert that must arrive, then send it: a restart or an outage leaves it queued."""
+        if not add_notification(telegram_id, message, priority=_MUST_PRIORITY):
+            alert_executor.submit(self.send_alert_sync, telegram_id, message)  # no queue: one try
+            return
+        self.retry_queued()
+
+    def _schedule_retry(self) -> None:
+        """One timer at a time; it runs :meth:`retry_queued`, which sets the next while anything waits."""
+        global _retry_timer
+        with _retry_lock:
+            if _retry_timer is not None and _retry_timer.is_alive():
+                return
+            _retry_timer = threading.Timer(_RETRY_SECONDS, self.retry_queued)
+            _retry_timer.daemon = True
+            _retry_timer.start()
+
+    def retry_queued(self) -> None:
+        """Send what waits, for every chat, and come back later for what still does not go."""
+        global _retry_timer
+        with _retry_lock:
+            if _retry_timer is threading.current_thread():
+                _retry_timer = None
+        token = self._get_bot_token()
+        chats = set()
+        if token:
+            chats = {queued["telegram_id"] for queued in get_pending_notifications()}
+            for telegram_id in chats:
+                self._send_queued(telegram_id, token)
+        if not token or (chats and get_pending_notifications()):
+            self._schedule_retry()
+
+    def _send_queued(self, telegram_id: int, token: str) -> None:
+        """Send what is queued for this chat. An order alert older than an hour is dropped (it would read
+        as news); one that must arrive is kept a day."""
+        with _drain_lock:  # two drains would send one row twice
+            try:
+                for queued in get_pending_notifications():
+                    if queued["telegram_id"] != telegram_id:
+                        continue
+                    must = queued.get("priority", 0) >= _MUST_PRIORITY
+                    if datetime.utcnow() - queued["created_at"] > timedelta(hours=24 if must else 1):
+                        if must:
+                            logger.error(f"Telegram alert {queued['id']} never delivered, dropped after a day")
+                        mark_notification_sent(queued["id"], False, "expired")
+                        continue
+                    payload = {"chat_id": telegram_id, "text": queued["message"]}
+                    if must:
+                        payload["parse_mode"] = "Markdown"
+                    resp = self._post_message(token, payload)
+                    if resp.status_code != 200:
+                        logger.error(f"Telegram API error {resp.status_code}: {resp.text}")
+                        return
+                    mark_notification_sent(queued["id"], True)
+            except Exception:
+                logger.exception("Could not resend queued telegram alerts")
 
     def send_order_alert(
         self,
@@ -481,7 +532,10 @@ class TelegramAlertService:
             # Send alert in thread pool (non-blocking)
             telegram_id = telegram_user["telegram_id"]
             logger.info(f"Queueing alert via thread pool for telegram_id: {telegram_id}")
-            alert_executor.submit(self.send_alert_sync, telegram_id, message)
+            if order_type in _MUST_ARRIVE:
+                alert_executor.submit(self.keep_and_send, telegram_id, message)
+            else:
+                alert_executor.submit(self.send_alert_sync, telegram_id, message)
 
             logger.info(f"Telegram alert queued successfully for {order_type}")
 

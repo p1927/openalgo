@@ -11,6 +11,8 @@ export interface OptionChainResponse {
   expiry_ts?: number | null
   /** Server time as epoch seconds, used to correct for client clock skew */
   server_ts?: number
+  /** The chain comes from a replay, not the market */
+  simulated?: boolean
   atm_strike: number
   /** Forward price used for Greeks, present when the server computed them */
   forward_price?: number | null
@@ -61,7 +63,7 @@ export interface OptionStrike {
 }
 
 export interface OptionData {
-  /** Replay only: `ltp` is an earlier session's close, shown but not a price to compute from. */
+  /** Replay only: `ltp` is an old price (no recent trade), shown but not a price to compute from. */
   stale?: boolean
   symbol: string
   label: string

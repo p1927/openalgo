@@ -172,6 +172,14 @@ describe('OptionChainPanel', () => {
     await waitFor(() => expect(useOptionChainLive.mock.calls.at(-1)?.[4]).toBe('19OCT26'))
   })
 
+  it('does not call the market closed over a replayed chain', async () => {
+    useOptionChainLive.mockReturnValue(live({ data: chain({ simulated: true }) }))
+    renderPanel()
+    await screen.findByTitle('Chart NIFTY01SEP2624200CE')
+
+    expect(screen.queryByText(/Market closed/)).not.toBeInTheDocument()
+  })
+
   it('charts the leg that was clicked', async () => {
     const onPick = renderPanel()
     await userEvent.click(await screen.findByTitle('Chart NIFTY01SEP2624200CE'))
@@ -445,6 +453,6 @@ describe('OptionChainPanel stale leg (replay)', () => {
     useOptionChainLive.mockReturnValue(live({ data }))
     renderPanel()
     expect(await screen.findByText('127.50*')).toBeInTheDocument()
-    expect(screen.getByText(/not traded on this day/i)).toBeInTheDocument()
+    expect(screen.getByText(/no recent trade/i)).toBeInTheDocument()
   })
 })

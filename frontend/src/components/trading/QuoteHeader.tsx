@@ -2,6 +2,7 @@
 // Real-time quote header display for PlaceOrderDialog
 
 import { Badge } from '@/components/ui/badge'
+import { StaleMark } from '@/components/ui/stale-mark'
 import { RULE_LINE as RULE } from '@/lib/classes'
 import { cn } from '@/lib/utils'
 
@@ -10,6 +11,7 @@ export interface QuoteHeaderProps {
   symbol?: string
   exchange: string
   ltp?: number
+  stale?: boolean
   prevClose?: number
   change?: number
   changePercent?: number
@@ -78,6 +80,7 @@ export function QuoteHeader({
   symbol,
   exchange,
   ltp,
+  stale,
   prevClose,
   change,
   changePercent,
@@ -144,6 +147,7 @@ export function QuoteHeader({
               )}
             >
               {ltp !== undefined ? ltp.toFixed(2) : '--'}
+              <StaleMark stale={stale} />
             </span>
           </span>
           {displayChange !== undefined && (

@@ -39,6 +39,7 @@ from blueprints import brlogin
 from blueprints.broker_config import broker_config_bp
 from blueprints.broker_credentials import broker_credentials_bp
 from database.engine_factory import create_db_engine
+from limiter import limiter
 from utils.session import end_session_if_signed_out, last_rollover_boundary
 
 pytestmark = pytest.mark.usefixtures("rollover_half_a_day_away")
@@ -70,6 +71,14 @@ SAVED_FYERS = {
 FORK_REMOVED = pytest.mark.skip(
     reason="fork blocks compositedge logins (brlogin.REMOVED_LOGIN_BROKERS)"
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_rate_limits(monkeypatch):
+    """These tests send one route more logins than a minute allows, and _app()
+    binds no limiter: without this, whether they are refused depends on whether
+    an earlier test in the process bound it."""
+    monkeypatch.setattr(limiter, "enabled", False)
 
 
 def _swap_store(monkeypatch, module, engine, session_name="db_session"):
@@ -364,7 +373,11 @@ def test_each_broker_links_to_its_own_setup_guide():
     assert docs_url("fivepaisa") == "https://docs.openalgo.in/connect-brokers/brokers/5paisa"
     assert docs_url("kotak") == "https://docs.openalgo.in/connect-brokers/brokers/kotak-securities"
     # The crypto brokers have no page on docs.openalgo.in yet.
-    assert {broker for broker in GUIDES if docs_url(broker) is None} == {"coindcx", "deltaexchange", "stock_simulator"}
+    assert {broker for broker in GUIDES if docs_url(broker) is None} == {
+        "coindcx",
+        "deltaexchange",
+        "stock_simulator",
+    }
     pages = [docs_url(broker) for broker in GUIDES if docs_url(broker)]
     assert len(set(pages)) == len(pages)
 
@@ -1622,6 +1635,9 @@ def _run_startup_check(tmp_path, redirect_url):
     """Run the real startup check against a copy of .sample.env."""
     root = tmp_path / "install"
     (root / "utils").mkdir(parents=True)
+    # A package, as in a real download: a bare folder loses to any other ``utils``
+    # on the path (PYTHONPATH naming the checkout), which would write .env there.
+    (root / "utils" / "__init__.py").write_text("", encoding="utf-8")
     (root / "utils" / "env_check.py").write_text(
         (ROOT / "utils" / "env_check.py").read_text(encoding="utf-8"), encoding="utf-8"
     )
@@ -1667,6 +1683,9 @@ def _bare_install(tmp_path):
     """A fresh download: the startup check and .sample.env, no .env, no database."""
     root = tmp_path / "fresh"
     (root / "utils").mkdir(parents=True)
+    # A package, as in a real download: a bare folder loses to any other ``utils``
+    # on the path (PYTHONPATH naming the checkout), which would write .env there.
+    (root / "utils" / "__init__.py").write_text("", encoding="utf-8")
     (root / "utils" / "env_check.py").write_text(
         (ROOT / "utils" / "env_check.py").read_text(encoding="utf-8"), encoding="utf-8"
     )
@@ -2003,7 +2022,7 @@ def commit(monkeypatch):
     return emitted
 
 
-def _commit(broker, token="new-token", path="/", **session_values):
+def _commit(broker, token="new-token", path="/", account=None, **session_values):
     """Run the real commit of a login to `broker` from a fresh browser."""
     from utils.auth_utils import handle_auth_success
 
@@ -2013,7 +2032,7 @@ def _commit(broker, token="new-token", path="/", **session_values):
         session["user"] = USER
         session["auth_at"] = datetime.now(UTC).isoformat()
         session.update(session_values)
-        answer = handle_auth_success(token, USER, broker)
+        answer = handle_auth_success(token, USER, broker, user_id=account)
         return answer, dict(session)
 
 
@@ -2553,9 +2572,7 @@ def test_iifl_capital_carries_the_state_and_its_answer_is_checked(
     return_url = parse_qs(urlparse(start.headers["Location"]).query)["redirecturl"][0]
     state = parse_qs(urlparse(return_url).query)["state"][0]
 
-    stranger = app.test_client().get(
-        f"/iiflcapital/callback?state={state}&authCode=x&clientId=c"
-    )
+    stranger = app.test_client().get(f"/iiflcapital/callback?state={state}&authCode=x&clientId=c")
     forged = starter.get("/iiflcapital/callback?state=guessed&authCode=x&clientId=c")
     answered = starter.get(f"/iiflcapital/callback?state={state}&authCode=a1&clientId=c1")
 
@@ -4224,3 +4241,24 @@ def test_the_default_broker_is_saved_to_env_and_listed(stores, environment, monk
     assert client.put("/api/broker/default/fyers").status_code == 200
     assert "DEFAULT_BROKER = 'fyers'" in env_file.read_text()
     assert client.get("/api/broker/list").get_json()["data"]["default_broker"] == "fyers"
+
+
+@pytest.mark.parametrize("signed_out", [False, True])
+def test_another_account_of_the_broker_is_refused_while_automation_runs(
+    stores, environment, commit, monkeypatch, signed_out
+):
+    """A stop would read the new account's book, find nothing and drop itself."""
+    environment.write(ENV_ZERODHA)
+    _logged_in("zerodha")
+    auth_db.Auth.query.filter_by(name=USER).one().user_id = "AB1234"
+    auth_db.db_session.commit()
+    if signed_out:
+        auth_db.upsert_auth(USER, "", "", revoke=True)
+    monkeypatch.setattr(broker_switch, "_blockers", lambda username: (0, 0, 0, 1))
+
+    assert broker_switch.refusal_for_login("zerodha", USER, "AB1234") is None
+    refusal = broker_switch.refusal_for_login("zerodha", USER, "CD5678")
+    assert "not moved to another account" in refusal
+
+    _commit("zerodha", "other-token", account="CD5678")
+    assert auth_db.Auth.query.filter_by(name=USER).one().user_id == "AB1234"

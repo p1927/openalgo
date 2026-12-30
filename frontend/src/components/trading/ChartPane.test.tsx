@@ -37,6 +37,12 @@ const fake = vi.hoisted(() => ({
   catalogue: [] as { id: string; name: string; category: string }[],
   /** The broker's intervals the fake terminal reports when it boots. */
   intervalGroups: [] as { label: string; items: string[] }[],
+  /** `exchange:symbol` of every contract whose replay price is old. */
+  stale: new Set<string>(),
+}))
+vi.mock('@/hooks/useLivePrice', () => ({
+  useStaleContracts: () => (symbol: string, exchange: string) =>
+    fake.stale.has(`${exchange}:${symbol}`),
 }))
 vi.mock('@/utils/toast', () => ({
   showToast: { success: fake.toast, error: fake.toast, info: fake.toast },
@@ -52,6 +58,7 @@ vi.mock('@/lib/trading/terminal', () => ({
     })
     destroy = vi.fn()
     setTimeSource = vi.fn()
+    setPriceStale = vi.fn()
     setArmed = vi.fn()
     setWorkspaceTransitionLocked = vi.fn()
     setLinkGroup = vi.fn()
@@ -137,6 +144,59 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('chart pane preparation ownership', () => {
+  it('flags an expression chart when any of its legs has an old price (D752)', async () => {
+    fake.stale = new Set(['NFO:OLDCE'])
+    render(<ChartPane {...props} />)
+    const owner = fake.owners[0] as Owner & { setPriceStale: ReturnType<typeof vi.fn> }
+    await act(async () => owner.resolve())
+    act(() =>
+      owner.options.callbacks.onSymbolLoaded({
+        symbol: 'NEWCE-OLDCE',
+        exchange: '',
+        name: '',
+        lots: false,
+        lotsize: 1,
+        tick: 0,
+        freezeQty: 1,
+        quoteOnly: true,
+        synthetic: true,
+        legs: [
+          { symbol: 'NEWCE', exchange: 'NFO' },
+          { symbol: 'OLDCE', exchange: 'NFO' },
+        ],
+        productOptions: [],
+        product: '',
+      })
+    )
+    expect(owner.setPriceStale).toHaveBeenLastCalledWith(true)
+    fake.stale = new Set()
+  })
+
+  it('names an expression chart without an empty exchange in the data dialog', async () => {
+    const view = render(<ChartPane {...props} />)
+    const owner = fake.owners[0]
+    await act(async () => owner.resolve())
+    act(() =>
+      owner.options.callbacks.onSymbolLoaded({
+        symbol: 'NIFTY-BANKNIFTY',
+        exchange: '',
+        name: '',
+        lots: false,
+        lotsize: 1,
+        tick: 0,
+        freezeQty: 1,
+        quoteOnly: true,
+        synthetic: true,
+        productOptions: [],
+        product: '',
+      })
+    )
+    fireEvent.click(view.getByRole('button', { name: 'Chart snapshot' }))
+    fireEvent.click(view.getByRole('button', { name: 'Download CSV' }))
+    const dialog = await view.findByRole('dialog', { name: 'Download chart data' })
+    expect(within(dialog).getByText('NIFTY-BANKNIFTY, 5m')).toBeInTheDocument()
+  })
+
   it('disables CSV during replay selection and history loading, then allows the active prefix', async () => {
     const snapshot = {
       phase: 'picking' as const,

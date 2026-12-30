@@ -342,3 +342,16 @@ def test_a_sandbox_order_still_goes_to_the_sandbox_with_the_toggle_off():
     assert sandbox.call_count == 1
     assert live.call_count == 0
     assert result.broker_order_id == "SB-1"
+
+
+def test_a_live_success_with_no_order_id_is_an_unknown_outcome():
+    # Trade 2026-12-30: recorded as accepted, the row could never be filled or resolved.
+    with (
+        patch("database.auth_db.get_auth_token_broker", return_value=("tok", "zerodha")),
+        patch("services.place_order_service.place_order_with_auth") as live,
+    ):
+        live.return_value = (True, {"status": "success", "orderid": None}, 200)
+
+        result = od.dispatch_order(mode="live", api_key="k", order=_order(), binding=ZERODHA)
+
+    assert (result.ok, result.unknown, result.broker_order_id) == (False, True, None)

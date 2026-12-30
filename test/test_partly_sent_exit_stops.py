@@ -163,3 +163,40 @@ def test_a_sliced_paper_basket_leg_keeps_every_order_id(monkeypatch):
     _, response, _ = basket.process_basket_order_with_auth(data, "auth", "zerodha", data)
 
     assert response["results"][0]["orderids"] == ["p1", "p2"]
+
+
+def _reduce_only_basket(monkeypatch, broker):
+    monkeypatch.setattr(basket, "get_analyze_mode", lambda: False)
+    monkeypatch.setattr(basket.bus, "publish", lambda event: None)
+    monkeypatch.setattr(basket, "import_broker_module", lambda name: broker)
+    data = {"apikey": "k", "strategy": "s", "orders": [{**ORDER, "quantity": "4000"}]}
+    monkeypatch.setattr(slices, "get_freeze_qty_for_option", lambda s, e: 0)  # one order
+    _, result = reduce_only.send_reduce_only(
+        data["orders"], "u", "k", "auth", "zerodha",
+        lambda analyze: basket.process_basket_order_with_auth(data, "auth", "zerodha", data),
+    )
+    return result[1]
+
+
+def test_a_refused_exit_leg_is_not_told_to_cancel_its_stop(monkeypatch):
+    refused = SimpleNamespace(place_order_api=lambda o, a: (
+        SimpleNamespace(status=400), {"status": "error", "message": "margin"}, None))
+
+    assert "warning" not in _reduce_only_basket(monkeypatch, refused)
+
+
+def test_an_unanswered_exit_leg_is_not_told_to_cancel_its_stop(monkeypatch):
+    def lost(order, auth):
+        raise TimeoutError("lost")
+
+    response = _reduce_only_basket(monkeypatch, SimpleNamespace(place_order_api=lost))
+
+    assert "GTT gtt9" in response["warning"] and "cancel it if" not in response["warning"]
+
+
+def test_a_partly_placed_resting_order_names_nothing():
+    """Its slices are resting orders, not a position already closed."""
+    _, response, _ = reduce_only.send_freeze_safe(
+        Broker(), {**ORDER, "quantity": "4000", "pricetype": "SL-M"}, "auth", "zerodha", "k")
+
+    assert response["closed_quantity"] == 1800 and "gtt9" not in response["message"]

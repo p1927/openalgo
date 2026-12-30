@@ -524,12 +524,12 @@ export function ConfigPanel() {
                 <div className="flex items-center justify-between gap-2">
                   <Label>Only during market hours</Label>
                   <Switch
-                    checked={nodeData.marketHoursOnly !== false}
+                    checked={nodeData.marketHoursOnly === true}
                     onCheckedChange={(v) => handleDataChange('marketHoursOnly', v)}
                   />
                 </div>
 
-                {nodeData.marketHoursOnly !== false && (
+                {nodeData.marketHoursOnly === true && (
                   <>
                     <div className="grid grid-cols-2 gap-2">
                       <div className="space-y-2">

@@ -15,7 +15,7 @@ from database.token_db import get_br_symbol, get_symbol, get_token
 from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import carries_book, refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import carries_book, refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure, says_no_positions
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 
@@ -206,8 +206,8 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
     """
     # Convert Trading Symbol from OpenAlgo Format to Broker Format
     tradingsymbol = get_br_symbol(tradingsymbol, exchange)
-    if "&" in tradingsymbol:
-        tradingsymbol = tradingsymbol.replace("&", "%26")
+    # The book may name an "&" symbol as it is or URL-encoded as orders send it.
+    symbols = (tradingsymbol, tradingsymbol.replace("&", "%26"))
 
     # Convert product type to Firstock format
     producttype = map_product_type(producttype)
@@ -220,7 +220,7 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
         if isinstance(positions, list):
             for position in positions:
                 if (
-                    position.get("tradingSymbol") == tradingsymbol
+                    position.get("tradingSymbol") in symbols
                     and position.get("exchange") == exchange
                     and position.get("product") == producttype
                 ):
@@ -229,7 +229,7 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
         elif isinstance(positions, dict):
             # Handle case where single position is returned as dict
             if (
-                positions.get("tradingSymbol") == tradingsymbol
+                positions.get("tradingSymbol") in symbols
                 and positions.get("exchange") == exchange
                 and positions.get("product") == producttype
             ):
@@ -320,7 +320,7 @@ def place_smartorder_api(data, auth):
 
         # Get current open position for the symbol
         current_position = int(
-            get_open_position(symbol, exchange, map_product_type(product), AUTH_TOKEN)
+            get_open_position(symbol, exchange, product, AUTH_TOKEN)
         )
 
         logger.debug(f"position_size : {position_size}")
@@ -566,7 +566,7 @@ def cancel_order(orderid, auth):
                 "code": response_data.get("code"),
                 "name": response_data.get("name"),
                 "field": error.get("field"),
-            }, int(response_data.get("code", 400))
+            }, int(response_data.get("code", 400)) if str(response_data.get("code", 400)) != "200" else 400
 
     except Exception as e:
         logger.error(f"Error cancelling order: {e}")
@@ -637,7 +637,7 @@ def modify_order(data, auth):
                 "message": error_msg,
                 "code": response_data.get("code"),
                 "name": response_data.get("name"),
-            }, response.status or 400
+            }, response.status if response.status != 200 else 400
 
     except Exception as e:
         logger.error(f"Error modifying order: {e}")
@@ -651,14 +651,17 @@ def cancel_all_orders_api(data, auth):
 
     order_book_response = get_order_book(AUTH_TOKEN)
     # logger.debug(f"{order_book_response}")
-    if order_book_response is None:
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+    if not isinstance(order_book_response, dict) or order_book_response.get("status") != "success":
+        if says_no_positions(order_book_response):
+            return [], []
+        raise RuntimeError(f"Order book not read, no order cancelled: {order_book_response}")
 
     # Filter orders that are in 'open' or 'trigger_pending' state
     orders_to_cancel = [
         order
-        for order in order_book_response.get("data", [])
-        if order["status"] in ["OPEN", "TRIGGER_PENDING"]
+        for order in order_book_response.get("data") or []
+        if str(order.get("status", "")).upper()
+        in ["OPEN", "PENDING", "TRIGGER_PENDING", "TRIGGER PENDING"]
     ]
     # logger.debug(f"{orders_to_cancel}")
     canceled_orders = []

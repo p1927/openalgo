@@ -76,7 +76,7 @@ import os
 import re
 import tempfile
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
 
@@ -109,8 +109,10 @@ from services.openscript_runner_service import (
     status_of,
     stop_run,
 )
+from services.openscript_running import all_running
 from utils.db_sessions import releases_scoped_sessions
 from utils.logging import get_logger
+from utils.schedule_window import missed_stop
 from utils.session import check_session_validity
 
 logger = get_logger(__name__)
@@ -590,10 +592,31 @@ REAP_MINUTES = 5
 REAP_JOB_ID = "openscript_reap_finished_runs"
 
 
+def _missed_scheduled_stop(
+    run_id: str, since: str | None, margin: timedelta = timedelta(0)
+) -> bool:
+    """True if a schedule naming this run had its stop time pass after ``since``."""
+    return any(
+        _as_run_id(filename) == run_id
+        and missed_stop(since, datetime.now(IST), entry.get("days"), entry.get("stop_time"), margin)
+        for filename, entry in _load_schedules().items()
+    )
+
+
+def _stop_missed_runs(margin: timedelta = timedelta(0)) -> None:
+    """Make the scheduled stops that did not run."""
+    for run_id, held in all_running().items():
+        if _missed_scheduled_stop(run_id, held.get("since"), margin):
+            for filename in _load_schedules():
+                if _as_run_id(filename) == run_id:
+                    _scheduled_stop(filename)
+
+
 @releases_scoped_sessions
 def _reap_quietly():
     """The scheduled sweep. Never raises, because a job that raises is dropped."""
     try:
+        _stop_missed_runs(timedelta(minutes=2))
         gone = reap_finished_runs()
         if gone:
             logger.info("Swept %d finished OpenScript run(s): %s", len(gone), ", ".join(gone))
@@ -675,7 +698,8 @@ def _restore_schedules_locked():
     # still leaves the next call able to retry the whole restoration.
     try:
         # It says for itself what it put back, so nothing is logged twice here.
-        restore_runs()
+        restore_runs(skip=_missed_scheduled_stop)
+        _stop_missed_runs()
     except Exception:
         logger.exception("Could not put back the OpenScript runs after a restart")
 

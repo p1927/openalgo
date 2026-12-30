@@ -913,7 +913,9 @@ def _store_auth(name, auth_token, broker, feed_token, user_id, revoke):
         auth_obj.auth = encrypted_token
         auth_obj.feed_token = encrypted_feed_token
         auth_obj.broker = broker
-        auth_obj.user_id = user_id
+        # A sign-out keeps the account, so the next login can tell another one.
+        if user_id or not revoke:
+            auth_obj.user_id = user_id
         auth_obj.is_revoked = revoke
     else:
         auth_obj = Auth(

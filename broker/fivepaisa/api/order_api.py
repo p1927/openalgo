@@ -28,6 +28,7 @@ from utils.position_read import (
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
+from broker.fivepaisa.mapping.order_data import normalize_order_status, require_book
 
 logger = get_logger(__name__)
 
@@ -349,7 +350,8 @@ def get_open_position(
         raise
     except Exception as e:
         logger.error(f"Error in get_open_position: {e}")
-        return "0"  # Return default quantity on error
+        # A position that could not be looked up is not a flat position.
+        raise PositionReadError("fivepaisa", f"{type(e).__name__}: {e}") from e
 
 
 def place_order_api(data: dict[str, Any], auth: str) -> dict[str, Any]:
@@ -677,7 +679,9 @@ def cancel_order(orderid: str, auth: str) -> dict[str, Any]:
         else:
             error_msg = data.get("body", {}).get("Message", "Failed to cancel order")
             logger.error(f"Cancel order error: {error_msg}")
-            return {"status": "error", "message": error_msg}, response.status_code
+            return {"status": "error", "message": error_msg}, (
+                response.status_code if response.status_code != 200 else 400
+            )
 
     except Exception as e:
         logger.error(f"Error cancelling order: {e}")
@@ -756,7 +760,9 @@ def modify_order(data: dict[str, Any], auth: str) -> dict[str, Any]:
             return {"status": "success", "orderid": order_id}, response.status_code
         else:
             error_msg = result.get("head", {}).get("statusDescription", "Failed to modify order")
-            return {"status": "error", "message": error_msg}, response.status_code
+            return {"status": "error", "message": error_msg}, (
+                response.status_code if response.status_code != 200 else 400
+            )
 
     except Exception as e:
         logger.error(f"Error modifying order: {e}")
@@ -779,6 +785,7 @@ def cancel_all_orders_api(data: dict[str, Any], auth: str) -> dict[str, Any]:
         # Get the order book using shared client
         order_book_response = get_order_book(AUTH_TOKEN)
 
+        require_book(order_book_response, "OrderBookDetail")
         if order_book_response["body"]["OrderBookDetail"] is None:
             return [], []  # Return empty lists if no orders found
 
@@ -786,7 +793,7 @@ def cancel_all_orders_api(data: dict[str, Any], auth: str) -> dict[str, Any]:
         orders_to_cancel = [
             order
             for order in order_book_response["body"]["OrderBookDetail"]
-            if order["OrderStatus"] in ["Pending", "Modified"]
+            if normalize_order_status(order["OrderStatus"]) == "open"
         ]
 
         canceled_orders = []

@@ -10,14 +10,17 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+import pytz
 
 from database.sandbox_db import (
+    SandboxDayFigures,
     SandboxFunds,
     SandboxGTT,
     SandboxGTTLeg,
     SandboxHoldings,
     SandboxOrders,
     SandboxPositions,
+    SandboxReplaySeen,
     SandboxTrades,
     db_session,
 )
@@ -37,10 +40,12 @@ NEXT = "sim_a_e2"
 
 
 def _wipe():
+    SandboxReplaySeen.query.delete()
     for gtt in SandboxGTT.query.filter_by(user_id=USER).all():
         SandboxGTTLeg.query.filter_by(gtt_id=gtt.gtt_id).delete()
     for model in (
-        SandboxGTT, SandboxOrders, SandboxTrades, SandboxFunds, SandboxPositions, SandboxHoldings
+        SandboxGTT, SandboxOrders, SandboxTrades, SandboxFunds, SandboxPositions, SandboxHoldings,
+        SandboxDayFigures,
     ):
         model.query.filter_by(user_id=USER).delete()
     db_session.commit()
@@ -128,6 +133,9 @@ def test_an_explicit_replay_closes_its_own_position_when_the_pass_wraps(market):
     assert ok and [(p["quantity"], p["today_realized_pnl"]) for p in response["data"]] == [(0, 100)]
     assert _funds().used_margin == 0
     assert _funds().available_balance == capital + Decimal("100")
+    # the close is a trade, so the Trade Book nets to the flat position; no charges are taken
+    close = SandboxTrades.query.filter(SandboxTrades.tradeid.startswith("REPLAYEND-")).one()
+    assert (close.action, close.quantity, close.price, close.total_charges) == ("SELL", 10, 110, 0)
 
 
 def test_a_replay_position_closed_at_no_profit_is_still_listed_and_reopens_as_the_users(market):
@@ -791,3 +799,203 @@ def test_a_part_close_with_no_order_leaves_the_strategys_leg_what_is_still_held(
     legs = book.get_strategy_legs(book.SANDBOX, USER, "part")
     assert [(leg["quantity"], leg["realized_pnl"]) for leg in legs] == [(4, 60)]
     book.reset_strategy(USER, "part")
+
+
+def test_the_books_state_the_replay_instant_each_order_and_trade_was_made_at(market, monkeypatch):
+    """`timestamp` stays the wall clock (sessions, ageing and sorting read it); `broker_timestamp`
+    is the broker's clock, the simulator's own while a replay runs."""
+    from broker.stock_simulator.api import expiry_reference
+
+    replayed = pytz.timezone("Asia/Kolkata").localize(datetime(2026, 6, 29, 10, 0, 30))
+    monkeypatch.setattr(expiry_reference, "expiry_reference_now", lambda api_key=None: replayed)
+    market.run = RUN
+    assert market.buy()[0]
+    market.run = NEXT  # the pass ends: its close is a trade with no order
+    PositionManager(USER).get_open_positions(update_mtm=False)
+
+    orders = OrderManager(USER).get_orderbook()[1]["data"]["orders"]
+    status = OrderManager(USER).get_order_status(orders[0]["orderid"])[1]["data"]
+    trades = PositionManager(USER).get_tradebook()[1]["data"]
+    stamp = "2026-06-29 10:00:30"
+    assert [o["broker_timestamp"] for o in orders] == [stamp] == [status["broker_timestamp"]]
+    assert [t["broker_timestamp"] for t in trades] == [stamp, stamp]  # the fill and the close
+    assert orders[0]["timestamp"] != stamp
+
+
+def test_the_tradebook_states_what_each_fill_was_charged(market):
+    """Trade's execution ledger sums this instead of working the charges a second time."""
+    market.buy()
+    db_session.expire_all()
+    stored = SandboxTrades.query.filter_by(user_id=USER).one()
+    rows = PositionManager(USER).get_tradebook()[1]["data"]
+    assert [r["total_charges"] for r in rows] == [float(stored.total_charges)]
+
+
+def test_a_flat_row_keeps_a_live_price_and_its_realized_figure(market, monkeypatch):
+    """Two strategies holding opposite sides net the row to zero; each prices its own leg off this LTP."""
+    monkeypatch.setattr(
+        PositionManager, "_fetch_quotes_batch", lambda self, s: {k: market.quote() for k in s}
+    )
+    market.buy()
+    market.buy(action="SELL")
+    before = PositionManager(USER).get_open_positions()[1]["data"][0]
+    stamp = _position().updated_at
+    market.ltp = 140
+    row = PositionManager(USER).get_open_positions()[1]["data"][0]
+    assert row["quantity"] == 0 and row["ltp"] == 140
+    assert row["pnl"] == before["pnl"] and _position().updated_at == stamp
+
+
+@pytest.fixture
+def replayed(monkeypatch):
+    """``replayed(day)`` puts the replay clock at 10:00 of that day; ``replayed(None)`` is live."""
+    from sandbox import replay_range
+
+    now = {"at": None}
+    monkeypatch.setattr(replay_range, "replay_now", lambda: now["at"])
+    monkeypatch.setattr(replay_pass, "_last_seen", {}, raising=False)
+
+    def move(day):
+        now["at"] = (
+            day
+            and pytz.timezone("Asia/Kolkata")
+            .localize(datetime(day.year, day.month, day.day, 10))
+            .timestamp()
+        )
+
+    return move
+
+
+ONE, TWO = date(2026, 6, 29), date(2026, 6, 30)
+
+
+def _figures():
+    db_session.expire_all()
+    return {
+        row.day: row.realized_pnl for row in SandboxDayFigures.query.filter_by(user_id=USER).all()
+    }
+
+
+def _stamp_fills(day):
+    """The fills so far were made at 10:00 of ``day`` by the replay's clock."""
+    SandboxTrades.query.filter_by(user_id=USER).update(
+        {"broker_timestamp": datetime(day.year, day.month, day.day, 10)}
+    )
+    db_session.commit()
+
+
+def _mark(price):
+    position = _position()
+    position.ltp = Decimal(price)
+    db_session.commit()
+
+
+def test_a_replays_profit_is_not_netted_off_the_live_days_loss(market, replayed):
+    assert market.buy()[0]
+    market.ltp = 90
+    assert market.buy(action="SELL")[0]
+    assert FundManager(USER).get_funds()["today_realized_pnl"] == -100
+
+    market.run, market.ltp = RUN, 100
+    replayed(ONE)
+    assert market.buy()[0]
+    market.ltp = 130
+    assert market.buy(action="SELL")[0]
+    assert FundManager(USER).get_funds()["today_realized_pnl"] == 300
+
+    market.run = None
+    replayed(None)
+    assert FundManager(USER).get_funds()["today_realized_pnl"] == -100
+
+
+@pytest.mark.parametrize("then", [None, TWO])
+def test_a_position_force_closed_at_pass_end_is_booked_to_the_day_it_was_traded(
+    market, replayed, then
+):
+    market.run = RUN
+    replayed(ONE)
+    assert market.buy()[0]
+    _stamp_fills(ONE)
+    _mark("90")
+
+    market.run = then and NEXT  # disarmed, or re-armed on another day
+    replayed(then)
+    replay_pass.end_previous_pass()
+
+    assert _position().quantity == 0
+    assert _figures() == {ONE: Decimal("-100.00")}
+    assert _funds().today_realized_pnl == 0  # not the live day's
+    close = SandboxTrades.query.filter(SandboxTrades.tradeid.startswith("REPLAYEND-")).one()
+    assert close.broker_timestamp.date() == ONE
+    ok, response, _ = PositionManager(USER).get_open_positions(update_mtm=False)
+    assert ok and [p["quantity"] for p in response["data"]] == ([0] if then is None else [])
+
+
+def test_a_position_carried_into_a_later_day_of_its_pass_is_booked_to_that_day(market, replayed):
+    market.run = RUN
+    replayed(ONE)
+    assert market.buy()[0]
+    _stamp_fills(ONE)
+    _mark("90")
+    replay_pass._last_seen[RUN] = datetime(2026, 6, 30, 15, 0)  # the pass was last seen there
+
+    market.run = None
+    replayed(None)
+    replay_pass.end_previous_pass()
+
+    assert _figures() == {TWO: Decimal("-100.00")}
+
+
+def test_the_pass_end_is_booked_to_the_day_last_seen_also_after_a_restart(market, replayed, monkeypatch):
+    market.run = RUN
+    replayed(ONE)
+    assert market.buy()[0]
+    _stamp_fills(ONE)
+    _mark("90")
+    replay_pass._note_seen(RUN, datetime(2026, 6, 30, 15, 0))
+    monkeypatch.setattr(replay_pass, "_last_seen", {})  # a new process
+
+    market.run = None
+    replayed(None)
+    replay_pass.end_previous_pass()
+
+    assert _figures() == {TWO: Decimal("-100.00")}
+
+
+def test_the_pass_clock_is_noted_from_the_simulators_answer(monkeypatch):
+    from trade_integrations.stock_simulator import integration, sim_runs
+
+    monkeypatch.setattr(replay_pass, "_last_seen", {}, raising=False)
+    monkeypatch.setattr(replay_pass, "forces_sandbox_routing", lambda: True)
+    monkeypatch.setattr(sim_runs, "simulation_run_id", lambda status: RUN)
+    monkeypatch.setattr(
+        integration,
+        "simulator_status",
+        lambda: {
+            "mode": "replay",
+            "reason": "explicit",
+            "clock": {"sim_now": "2026-06-30T15:00:00+05:30"},
+        },
+    )
+    assert replay_pass._current_run_id() == RUN
+    assert replay_pass._last_seen == {RUN: datetime(2026, 6, 30, 15, 0)}
+
+
+def test_the_login_catch_up_leaves_an_explicit_replays_mis_position(market):
+    """Its own clock squares it off; the machine's day turning over while it is paused does not."""
+    from sandbox.catch_up_processor import catch_up_mis_squareoff, stage_daily_pnl_reset
+
+    market.run = RUN
+    assert market.buy()[0]
+    position = _position()
+    position.product, position.updated_at = "MIS", datetime(2020, 1, 1)
+    position.today_realized_pnl = Decimal("5.00")
+    db_session.commit()
+
+    catch_up_mis_squareoff()
+    stage_daily_pnl_reset()  # the 03:00 job
+    db_session.commit()
+    ok, response, _ = PositionManager(USER).get_open_positions(update_mtm=False)
+
+    assert (_position().quantity, _position().today_realized_pnl) == (10, Decimal("5.00"))
+    assert ok and [p["quantity"] for p in response["data"]] == [10]

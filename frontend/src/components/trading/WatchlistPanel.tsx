@@ -35,6 +35,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
+import { StaleMark } from '@/components/ui/stale-mark'
 import { type PriceableItem, useLivePrice } from '@/hooks/useLivePrice'
 import { useMarketStatus } from '@/hooks/useMarketStatus'
 import { MICRO, RULE_LINE as RULE } from '@/lib/classes'
@@ -107,6 +108,8 @@ interface Quote {
   /** How its figures are grouped: lakhs and crores, or thousands. */
   grouping: Grouping
   volume?: number
+  /** `ltp` is an old replay price. */
+  stale?: boolean
   high?: number
   low?: number
   open?: number
@@ -549,6 +552,7 @@ export function WatchlistPanel({ apiKey, onPick, search, activeSymbol }: Props) 
       const move = typeof prevClose === 'number' && prevClose > 0 ? moveFrom(prevClose, ltp) : null
       next[key] = {
         ltp,
+        stale: row.stale,
         change: move == null ? null : roundTo(move, decimals),
         changePercent: move == null ? null : (move / (prevClose as number)) * 100,
         decimals,
@@ -1196,6 +1200,7 @@ export function WatchlistPanel({ apiKey, onPick, search, activeSymbol }: Props) 
                     )}
                   >
                     {quote ? column.get(quote) : '--'}
+                    {column.id === 'last' && <StaleMark stale={quote?.stale} />}
                   </span>
                 ))}
 
