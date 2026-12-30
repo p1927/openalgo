@@ -1026,13 +1026,14 @@ _held_hedges: dict[tuple[int, str, bool], object] = {}  # the value: the IST day
 _ACCOUNT_REREAD_S = 5.0
 _account_holds = LockedTTLCache(maxsize=512, ttl=_ACCOUNT_REREAD_S)
 #: Fork (Trade D771): (api_key, mode, symbol, exchange, product, position) -> {(run_id, leg_id): (what the
-#: account has left to close once that leg's exit fills, when it was let through)}. The position book lags an
-#: exit, so the next exit of the same contract and side counts no more than this. An entry lasts
-#: _EXIT_LAG_S, and as long as its exit is still in flight; a leg entered after it is not bound by it.
+#: account had left to close, the quantity sent, when it was let through, when that leg was entered)}. The
+#: position book lags an exit, so the next exit of the same contract and side takes off what was sent since
+#: a figure was read. An entry lasts _EXIT_LAG_S, and as long as its exit is still in flight; a leg entered
+#: after it is not bound by it, and a refused exit drops out (forget_sent_exit).
 # ponytail: per process, so a restart forgets it and a book lagging more than _EXIT_LAG_S is trusted again;
 # deriving it from the durable exit rows would close both.
 _EXIT_LAG_S = 60.0
-_sent_exits: dict[tuple, dict[tuple[int, str], tuple[float, datetime]]] = {}
+_sent_exits: dict[tuple, dict[tuple[int, str], tuple[float, int, datetime, datetime | None]]] = {}
 _sent_exits_lock = real_threading.Lock()
 
 
@@ -1312,18 +1313,36 @@ def _take_after_sent_exits(
     lag = timedelta(seconds=_EXIT_LAG_S)
     with _sent_exits_lock:  # no broker or database call in here
         sent = _sent_exits.setdefault(key, {})
-        for other, (_, at) in list(sent.items()):
+        for other, (_, gone, at, _) in list(sent.items()):
             if now - at > lag and not _exit_in_flight(*other):
                 del sent[other]
-        ceilings = [
-            ceiling
-            for other, (ceiling, at) in sent.items()
-            if other != own and (entered is None or at >= entered)
+                # The figures read after it may not have shown it: they keep counting it.
+                for later, (seen, qty, when, since) in list(sent.items()):
+                    if when >= at and (since is None or at >= since):
+                        sent[later] = (seen - gone, qty, when, since)
+        bounds = [
+            seen
+            - sum(
+                qty
+                for other, (_, qty, when, since) in sent.items()
+                if other != own and when >= at and (since is None or at >= since)
+            )
+            for first, (seen, _, at, _) in sent.items()
+            if first != own and (entered is None or at >= entered)
         ]
-        left = min([found, *ceilings])
+        left = min([found, *bounds])
         if left >= quantity:
-            sent[own] = (left - quantity, now)
+            sent[own] = (found, quantity, now, entered)
     return left
+
+
+def forget_sent_exit(run_id: int, leg_id: Any, symbol: str, position: str) -> None:
+    """The exit let through for this leg closed nothing (not sent, or refused with nothing filled), so
+    it counts against no other exit of the contract (Trade D771)."""
+    with _sent_exits_lock:
+        for key, sent in _sent_exits.items():
+            if (key[2], key[5]) == (symbol, position):
+                sent.pop((run_id, str(leg_id)), None)
 
 
 def _closed_outside_in_trades(
@@ -2113,6 +2132,7 @@ def _exit_legs(
                     state.release_superseded_exit(run_id, leg["leg_id"], claim_token)
                 else:
                     state.release_leg_exit(run_id, leg["leg_id"], claim_token)
+                forget_sent_exit(run_id, leg["leg_id"], leg["symbol"], leg["position"])
                 _emit(
                     strategy["id"],
                     user_id,
@@ -2151,6 +2171,7 @@ def _exit_legs(
             # duplicate and skipped for the rest of the session. A lost reply
             # keeps it: the order may be live, and a second one would reverse
             # the position.
+            forget_sent_exit(run_id, leg["leg_id"], leg["symbol"], leg["position"])
             if exit_owner == "superseded":
                 released = state.release_superseded_exit(run_id, leg["leg_id"], exit_claim_id)
                 if released:
