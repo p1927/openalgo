@@ -24,6 +24,7 @@
 import { useMemo } from 'react'
 import { PayoffChart } from '@/components/strategy-builder/PayoffChart'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { useReplaySimNow } from '@/hooks/useSimulatorStatus'
 import {
   computePayoff,
   type PayoffResult,
@@ -168,13 +169,16 @@ export function PayoffCard({ spec, title }: PayoffCardProps) {
   const legs = Array.isArray(parsed?.legs) ? parsed.legs : NO_LEGS
   const spot = typeof parsed?.spot === 'number' ? parsed.spot : 0
   const currency = parsed?.currency || ''
+  // To the minute, so a running replay does not redraw the curve on every poll.
+  const replayMinute = useReplaySimNow()?.slice(0, 16)
 
   // One memo for the whole computation: computePayoff walks every leg across
   // 240 samples twice, and re-running it on an unrelated re-render is the kind
   // of cost that only shows up once several cards sit in one thread.
   const model = useMemo(() => {
     if (legs.length === 0 || spot <= 0) return null
-    const now = new Date()
+    // `sim_now` is IST; a replayed contract is measured on its own clock.
+    const now = replayMinute ? new Date(`${replayMinute}+05:30`) : new Date()
     const daysAtExpiry = daysToNearestExpiry(legs, now)
     const range: [number, number] = [spot * (1 - RANGE_FRACTION), spot * (1 + RANGE_FRACTION)]
     const fallbackIv = typeof parsed?.atm_iv === 'number' ? parsed.atm_iv : 0
@@ -200,7 +204,7 @@ export function PayoffCard({ spec, title }: PayoffCardProps) {
       remainingYears: daysAtExpiry / 365,
       credit: netPremium(legs),
     }
-  }, [legs, spot, parsed?.atm_iv])
+  }, [legs, spot, parsed?.atm_iv, replayMinute])
 
   if (legs.length === 0 || spot <= 0) {
     return (

@@ -35,6 +35,8 @@ ltp_hit = False
 # yet", and a sale already made may not be in it.
 BOOK_LAG_SECONDS = 60
 RETRY_SECONDS = 5  # after a refused exit
+FILL_WAIT_SECONDS = 30  # then the current price stands in for an unread fill price
+WARN_EVERY_SECONDS = 60
 # What this script bought, kept for a restart by /python.
 STATE_FILE = Path(__file__).with_suffix(".state.json")
 trade = {}
@@ -61,6 +63,78 @@ def remember_entry(price):
     )
     set_levels(price)
     save_state()
+
+
+def remember_order(order_id):
+    """Saved as soon as the entry is accepted, so a restart while its fill is unread does not buy again."""
+    trade.clear()
+    trade.update(
+        contract=[SYMBOL, EXCHANGE, PRODUCT],
+        day=date.today().isoformat(),
+        order_id=order_id,
+        filled_at=time.time(),
+        sold=0,
+    )
+    STATE_FILE.write_text(json.dumps(trade))
+
+
+def read_order(order_id):
+    """(order status, average fill price); ("", 0) for what cannot be read."""
+    try:
+        data = client.orderstatus(order_id=order_id, strategy=STRATEGY_NAME).get("data") or {}
+        status = str(data.get("order_status") or "").lower()
+        return status, float(data.get("average_price") or 0)
+    except Exception as e:
+        print(f"[ERROR] Order status not read: {e}")
+        return "", 0.0
+
+
+def last_price():
+    try:
+        return float(client.quotes(symbol=SYMBOL, exchange=EXCHANGE)["data"]["ltp"])
+    except Exception as e:
+        print(f"[ERROR] Price not read: {e}")
+        return 0.0
+
+
+def wait_for_fill():
+    """The price to set the stop from, or None when the order is over and nothing is held.
+
+    Never gives up while a position may exist: a script that exits here leaves it with no stop.
+    """
+    order_id = trade.get("order_id")
+    warn_at = 0
+    while True:
+        status, price = read_order(order_id)
+        if status == "complete" and price > 0:
+            return price
+        held = held_quantity(client, STRATEGY_NAME, SYMBOL, EXCHANGE, PRODUCT)
+        has_position = held is not None and held > 0
+        waited = time.time() - trade["filled_at"]
+        over = status == "rejected" or (
+            status in ("cancelled", "complete") and held == 0 and waited > BOOK_LAG_SECONDS
+        )
+        if over and not has_position:
+            print(f"Order {order_id} is {status} and no {SYMBOL} is held: nothing to protect.")
+            forget_state()
+            return None
+        # ponytail: the current price stands in for the unread fill price, and is not corrected
+        # later. A filled order or a held position is needed first.
+        if waited >= FILL_WAIT_SECONDS and (status == "complete" or has_position):
+            price = last_price()
+            if price > 0:
+                print(
+                    f"WARNING: the fill price of order {order_id} is not read. The stop is set "
+                    f"from the current price {price}, NOT from what you paid: check it."
+                )
+                return price
+        if time.time() >= warn_at:
+            warn_at = time.time() + WARN_EVERY_SECONDS
+            print(
+                f"WARNING: {SYMBOL} has NO stop yet: order {order_id} fill not read (status "
+                f"{status or 'unreadable'}). Still asking. Check the order book and positions."
+            )
+        time.sleep(1)
 
 
 def saved_entry():
@@ -138,31 +212,23 @@ def place_entry_order():
     stop_if_queued(response)
     if response.get("status") == "success":
         order_id = response.get("orderid")
+        remember_order(order_id)
         return True
     return False
 
 
-# Step 2: Get order status and price
+# Step 2: Get the fill price
 def wait_for_execution():
-    print(f"Waiting for order execution: {order_id}")
-    for _ in range(20):
-        status_resp = client.orderstatus(order_id=order_id, strategy=STRATEGY_NAME)
-        data = status_resp.get("data", {})
-        order_status = data.get("order_status", "").lower()
-
-        if order_status == "complete":
-            remember_entry(float(data["price"]))
-            print("Order completed!")
-            print(f"Entry Price : {entry_price}")
-            print(f"Stoploss    : {stoploss_price}")
-            return True
-        elif order_status == "rejected":
-            print("Order was rejected. Exiting.")
-            exit(1)
-        time.sleep(1)
-
-    print("Order not completed in time. Exiting.")
-    exit(1)
+    if "entry_price" in trade:  # watched again after a restart
+        return True
+    print(f"Waiting for order execution: {trade.get('order_id')}")
+    price = wait_for_fill()
+    if price is None:
+        return False
+    remember_entry(price)
+    print(f"Entry Price : {entry_price}")
+    print(f"Stoploss    : {stoploss_price}")
+    return True
 
 
 # Step 3: LTP Callback
@@ -238,7 +304,11 @@ def refuse_if_held():
     state = saved_entry()
     if state:
         fresh = time.time() - state["filled_at"] < BOOK_LAG_SECONDS
-        if held is None or held > 0 or (held == 0 and fresh):
+        pending = "entry_price" not in state  # accepted, fill price not read yet
+        # An order of an earlier day is no longer in the order book.
+        today = state["day"] == date.today().isoformat()
+        waiting = pending and today and (held is None or held >= 0)
+        if waiting or (not pending and (held is None or held > 0 or (held == 0 and fresh))):
             if state.get("exit_unanswered"):
                 message = (
                     "No entry: an exit was sent with no clear answer before the restart. Check "
@@ -247,7 +317,8 @@ def refuse_if_held():
                 print(message)
                 raise SystemExit(message)
             trade.update(state)
-            set_levels(state["entry_price"])
+            if not pending:
+                set_levels(state["entry_price"])
             print(f"Watching the {SYMBOL} position bought before the restart. No new entry.")
             return True
     if held != 0:
@@ -264,7 +335,7 @@ def refuse_if_held():
 # === Main Execution ===
 if __name__ == "__main__":
     print("OpenAlgo Python Bot is running.")
-    if refuse_if_held() or (place_entry_order() and wait_for_execution()):
+    if (refuse_if_held() or place_entry_order()) and wait_for_execution():
         try:
             client.connect()
             client.subscribe_ltp([{"exchange": EXCHANGE, "symbol": SYMBOL}], on_data_received)

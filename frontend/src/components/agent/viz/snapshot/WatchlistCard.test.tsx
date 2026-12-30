@@ -1,9 +1,15 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/MarketDataManager', () => import('@/test/marketDataHarness'))
+
+const replay = vi.hoisted(() => ({ simNow: undefined as string | undefined }))
+vi.mock('@/hooks/useSimulatorStatus', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useSimulatorStatus')>()),
+  useReplaySimNow: () => replay.simNow,
+}))
 
 const client = vi.hoisted(() => ({ post: vi.fn(), put: vi.fn() }))
 vi.mock('@/api/client', () => ({ webClient: client }))
@@ -106,6 +112,7 @@ function row(symbol: string): HTMLElement {
 
 beforeEach(() => {
   feed.reset()
+  replay.simNow = undefined
   client.post.mockReset()
   client.post.mockImplementation(async (_url: string, body: { args: { symbol: string } }) =>
     history(body.args.symbol)
@@ -152,6 +159,17 @@ describe('the watchlist card', () => {
         },
       })
     }
+  })
+
+  it('reads the lines up to the replayed day under a replay', async () => {
+    replay.simNow = '2026-06-30T11:00:00+05:30'
+    renderCard(WATCHLIST)
+
+    await waitFor(() => expect(client.post).toHaveBeenCalledTimes(3))
+    expect(client.post.mock.calls[0][1].args).toMatchObject({
+      start_date: '2026-06-23',
+      end_date: '2026-06-30',
+    })
   })
 
   it('colours each line against the reference close the read answered', async () => {
