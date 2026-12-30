@@ -273,6 +273,7 @@ class SquareOffManager:
                 logger.info(f"Found {len(positions_to_close)} MIS positions to square-off")
                 self._replay_clock = None if run_id is None else now
                 failed = self._square_off_positions(positions_to_close)
+                self._replay_clock = None  # a forced square-off closes as of now
             else:
                 logger.debug(f"No positions due for square-off at {now.strftime('%H:%M')}")
             self._overdue[run_id] = failed or set()
