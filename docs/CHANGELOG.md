@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: a breached stop no longer repeats on every tick
+
+- **A stop or target that stays breached is retried at once, then after 1, 2, 4
+  seconds up to a minute**, and written to Events once per episode.
+
 ### Basket, split and options multi-order
 
 - **A sliced buy-back must be filled in every slice before a sell goes out.** The

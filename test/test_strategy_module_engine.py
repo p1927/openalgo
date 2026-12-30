@@ -1516,3 +1516,24 @@ def test_an_exit_rejected_after_acceptance_is_reported_without_a_pending_stop(ap
 
     said = [e for e in store.list_events(sid) if "(RMS)" in e["message"]]
     assert [(e["kind"], e["severity"]) for e in said] == [("leg_exit_rejected", "critical")]
+
+
+def test_a_refused_exit_is_not_resent_and_relogged_on_every_tick(api_key):
+    # Trade 2026-12-30: 50 ticks past the stop sent 50 refused exits and 100 events.
+    sid = _make()
+    run_id = _start(sid).run_id
+    order_events.apply_order_snapshot(
+        "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    )
+    with patch.object(
+        engine.order_dispatch,
+        "dispatch_order",
+        return_value=DispatchResult(ok=False, error="Too many requests"),
+    ) as dispatch:
+        for _ in range(50):
+            engine.process_tick(_resolved().symbol, "NFO", 500.0)
+
+    kinds = [e["kind"] for e in store.list_events(sid)]
+    assert dispatch.call_count == 2  # at once, and the one immediate retry
+    assert kinds.count("leg_sl_hit") == 1
+    assert state.get_run_state(run_id)["legs"]["1"]["status"] == "open"
