@@ -1,5 +1,5 @@
 """Which trading day the sandbox books' "today" is: the replayed day under a stock_simulator replay
-(Trade D741), else the live session. The one answer for day P&L, day charges, the position rows'
+(Trade D745), else the live session. The one answer for day P&L, day charges, the position rows'
 today figure and the Trade Book. The session day itself is ``session.session_day``.
 
 Live reads keep the funds row's ``today_*`` columns, which the SESSION_EXPIRY_TIME reset zeroes.
