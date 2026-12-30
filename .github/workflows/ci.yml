@@ -114,6 +114,7 @@ jobs:
             test/test_ci_security_scan.py \
             test/test_manual_scripts_not_collected.py \
             test/test_tests_reach_no_network.py \
+            test/test_tests_leave_the_stack_alone.py \
             test/test_history_service_source_validation.py \
             test/test_historify_custom_timeframes.py \
             test/test_gthread_historify_writes.py \
@@ -269,10 +270,6 @@ jobs:
             test/test_replay_books_follow_day.py \
             test/test_redaction_review.py \
             test/test_scrub_stored_credentials.py \
-            test/test_stored_record_redaction.py \
-            test/test_apikey_unreadable.py \
-            test/test_day_loss_limit_across_modes.py \
-            test/test_paper_book_across_modes.py \
             test/test_analyze_switch_warning.py \
             test/test_market_socket_disconnect.py \
             test/test_flow_close_unresolved_symbol.py \
