@@ -65,7 +65,7 @@ def _require_read(response):
         "true",
         "success",
     ):
-        if not says_no_positions(response, ("message",)):
+        if not says_no_positions(response, ("message",), orders=True):
             raise ValueError(f"mStock did not return the book: {response.get('message')}")
 
 

@@ -11,7 +11,7 @@ logger = get_logger(__name__)
 def _require_read(response):
     """An error answer carries no result; it must not read as an empty book."""
     if not response.get("result") and response.get("type") != "success":
-        if not says_no_positions(response, ("description", "message")):
+        if not says_no_positions(response, ("description", "message"), orders=True):
             raise ValueError(f"Wisdom did not return the book: {response.get('description')}")
 
 

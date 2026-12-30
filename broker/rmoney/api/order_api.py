@@ -486,7 +486,7 @@ def cancel_all_orders_api(data, auth):
     order_book_response = get_order_book(AUTH_TOKEN)
     logger.debug(f"Order book response: {order_book_response}")
     if order_book_response.get("type") != "success":
-        if says_no_positions(order_book_response, ("description", "message")):
+        if says_no_positions(order_book_response, ("description", "message"), orders=True):
             return [], []
         raise RuntimeError(
             f"RMoney did not return the order book: {order_book_response.get('description')}"

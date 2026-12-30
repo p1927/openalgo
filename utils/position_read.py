@@ -155,6 +155,10 @@ EMPTY_BOOK_MESSAGE_FIELDS: dict[str, tuple[str, ...]] = {
     "samco": ("statusMessage",),
 }
 
+#: Extra wordings for an empty ORDER or TRADE book. Not used for positions: a refused position
+#: read must stay a failed read.
+_EMPTY_ORDER_MARKERS = ("no orders", "no order found", "no trades", "no trade found")
+
 _PREVIEW_CHARS = 300
 
 
@@ -235,7 +239,9 @@ def _broker_reason(response: Any) -> str:
     return ""
 
 
-def says_no_positions(response: Any, fields: tuple[str, ...] = MESSAGE_FIELDS) -> bool:
+def says_no_positions(
+    response: Any, fields: tuple[str, ...] = MESSAGE_FIELDS, *, orders: bool = False
+) -> bool:
     """True when the message of a response that is not a success means "no positions".
 
     Args:
@@ -255,7 +261,8 @@ def says_no_positions(response: Any, fields: tuple[str, ...] = MESSAGE_FIELDS) -
         if not isinstance(value, str) or len(value) > _EMPTY_BOOK_MAX_CHARS:
             continue
         text = value.lower()
-        if any(marker in text for marker in _EMPTY_BOOK_MARKERS):
+        markers = _EMPTY_BOOK_MARKERS + (_EMPTY_ORDER_MARKERS if orders else ())
+        if any(marker in text for marker in markers):
             return True
     return False
 

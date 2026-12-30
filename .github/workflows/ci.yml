@@ -257,6 +257,7 @@ jobs:
             test/test_broker_order_ops_a_to_j.py \
             test/test_broker_order_ops_k_to_z.py \
             test/test_cancel_all_partial_is_not_success.py \
+            test/test_empty_order_book_wording.py \
             test/test_broker_close_matching_k_to_z.py \
             test/test_broker_close_matching_a_to_j.py \
             test/test_close_one_matches_exactly.py \

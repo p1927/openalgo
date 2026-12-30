@@ -14,7 +14,7 @@ and each had the same three defects, fixed here once:
 import math
 from decimal import Decimal, InvalidOperation
 
-from utils.position_read import broker_display_name
+from utils.position_read import broker_display_name, says_no_positions
 
 
 def exact_order_id(value):
@@ -80,6 +80,8 @@ def traded_average_price(position, net_quantity):
 def require_success(data, broker, book):
     """Raise for any answer XTS does not mark a success: it is not an empty book."""
     if isinstance(data, dict) and data.get("type") == "success":
+        return
+    if says_no_positions(data, ("description",), orders=True):
         return
     reason = data.get("description") if isinstance(data, dict) else None
     raise ValueError(

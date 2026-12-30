@@ -72,7 +72,7 @@ def _require_read(response):
     if str(response.get("status", "")).lower() != "success" and not (
         response.get("orderBookDetails") or response.get("tradeBookDetails")
     ):
-        if not says_no_positions(response, ("statusMessage",)):
+        if not says_no_positions(response, ("statusMessage",), orders=True):
             raise ValueError(f"Samco did not return the book: {response.get('statusMessage')}")
 
 
