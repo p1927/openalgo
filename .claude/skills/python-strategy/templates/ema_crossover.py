@@ -36,7 +36,7 @@ WEBSOCKET_URL = os.getenv("WEBSOCKET_URL", "ws://127.0.0.1:8765")
 STRATEGY_NAME = "EMA Crossover"
 SYMBOL = "SBIN"
 EXCHANGE = "NSE"  # where the orders go
-PRODUCT = "MIS"  # MIS intraday, CNC delivery, NRML F&O carry-forward
+PRODUCT = "MIS"  # MIS intraday, NRML F&O carry-forward (CNC is refused)
 INTERVAL = "5m"  # 1m 3m 5m 10m 15m 30m 1h D
 QUANTITY = 10
 SIDES = "both"  # "long", "short" or "both"
@@ -84,7 +84,7 @@ def signals(df):
 
 
 # =============================================================================
-# openalgo-strategy-kit 1.0.3 BEGIN
+# openalgo-strategy-kit 1.0.4 BEGIN
 #
 # The engine that runs the settings and signals above. Every strategy the
 # python-strategy skill builds carries this same block, so change the strategy
@@ -114,7 +114,7 @@ import numpy as np  # noqa: F811 (a strategy may import it above too)
 import pandas as pd  # noqa: F811 (a strategy may import it above too)
 from openalgo import api as _OpenAlgoClient
 
-KIT_VERSION = "1.0.3"
+KIT_VERSION = "1.0.4"
 IST = ZoneInfo("Asia/Kolkata")
 SIGNAL_COLUMNS = ("long_entry", "long_exit", "short_entry", "short_exit")
 log = logging.getLogger("strategy")
@@ -288,8 +288,15 @@ def load_config():
         warmup_bars=int(setting("WARMUP_BARS", 200)),
         bar_delay_seconds=float(setting("BAR_DELAY_SECONDS", 2.0)),
     )
-    if cfg.product not in ("MIS", "CNC", "NRML"):
-        raise SystemExit(f"PRODUCT must be MIS, CNC or NRML, not {cfg.product!r}.")
+    if cfg.product == "CNC":
+        # openposition never reads holdings: after settlement the shares read as sold,
+        # the stop is dropped and the next signal buys them again.
+        raise SystemExit(
+            "PRODUCT CNC is not supported: the kit cannot see delivery holdings after "
+            "settlement. Use MIS, or NRML for F&O."
+        )
+    if cfg.product not in ("MIS", "NRML"):
+        raise SystemExit(f"PRODUCT must be MIS or NRML, not {cfg.product!r}.")
     if cfg.quantity <= 0:
         raise SystemExit("QUANTITY must be a positive whole number.")
     return cfg
@@ -1305,6 +1312,6 @@ def main():
         raise SystemExit(1) from None
 
 
-# openalgo-strategy-kit 1.0.3 END
+# openalgo-strategy-kit 1.0.4 END
 if __name__ == "__main__":
     main()
