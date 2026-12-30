@@ -42,7 +42,7 @@ pytestmark = pytest.mark.usefixtures("rollover_half_a_day_away")
 
 USER = "follow-up-tests"
 API = "/agent/api"
-WAIT = 15
+WAIT = 30
 
 
 @pytest.fixture
@@ -368,6 +368,16 @@ def ended(chat: int) -> bool:
     return not live_turns.busy(chat, USER)
 
 
+def run_known(chat: int, user: str = USER) -> bool:
+    """Whether the server has read the running turn's ``start`` frame.
+
+    The tool can start before the drive has read it on a loaded machine, and a
+    Stop sent then abandons the turn: no ``done: cancelled`` reaches the page.
+    """
+    turn = live_turns.running(chat, user)
+    return turn is not None and turn.run_id is not None
+
+
 def test_an_api_model_takes_two_messages_sent_during_a_tool_call_and_answers_them(api_turn):
     client, turn = api_turn
     turn.script(calls("get_funds"), answers_the_last_message)
@@ -503,6 +513,7 @@ def test_stop_and_send_stops_the_turn_and_sends_the_message_next(api_turn):
     chat = conversation()
     response = start(client, chat, "What are my funds?")
     assert turn.tool_started.wait(WAIT)
+    assert wait_until(lambda: run_known(chat))
 
     body = follow_up(client, chat, "Forget that, show NIFTY", "restart")
 

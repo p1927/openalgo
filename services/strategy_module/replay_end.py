@@ -58,7 +58,9 @@ def end_expired(user_id: str, symbol: str, exchange: str, product: str, price: f
                 if entry is None or (entry.user_id, entry.product) != (user_id, product):
                     continue
                 why = "was settled when its contract expired"
-                _close_leg(run_id, leg, owner, superseded, entry, price, "exit_expiry", why)
+                close_without_order(
+                    run_id, leg, owner, superseded, entry.product, price, "exit_expiry", why
+                )
         except Exception:
             logger.exception("Could not end the expired legs of run %s", run_id)
 
@@ -112,20 +114,20 @@ def _end(
         return  # not closed yet; the next end_previous_pass() closes it
     price = float(position.ltp) if position is not None and position.ltp else 0.0
     why = "was closed when its replay ended"
-    _close_leg(run_id, leg, owner, superseded, entry, price, KIND, why)
+    close_without_order(run_id, leg, owner, superseded, entry.product, price, KIND, why)
 
 
-def _close_leg(
+def close_without_order(
     run_id: int,
     leg: dict[str, Any],
     owner: dict[str, Any],
     superseded: bool,
-    entry: SandboxOrders,
+    product: str,
     price: float,
     kind: str,
     why: str,
 ) -> None:
-    """Record the exit of one position of a leg that the sandbox closed with no order."""
+    """Record the exit of one position of a leg that was closed with no order of this run."""
     leg_id = leg["leg_id"]
     position_ref = owner.get("position_ref")
 
@@ -165,7 +167,7 @@ def _close_leg(
             "exchange": leg["exchange"],
             "action": action,
             "qty": quantity,
-            "product": entry.product,
+            "product": product,
             "broker_order_id": broker_order_id,
             "position_ref": position_ref,
         },
@@ -187,7 +189,7 @@ def _close_leg(
     strategy = store.get_strategy_unscoped(strategy_id)
     store.record_event(
         strategy_id,
-        strategy.user_id if strategy is not None else entry.user_id,
+        strategy.user_id,
         "leg_exit_placed",
         f"The {leg['symbol']} position of leg {leg_id} {why}. No order was sent.",
         run_id=run_id,

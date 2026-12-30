@@ -194,6 +194,8 @@ def transform_order_data(orders):
 
 
 def map_trade_data(trade_data):
+    if isinstance(trade_data, dict) and trade_data.get("error"):
+        raise ValueError(f"The broker did not return the book: {trade_data['error']}")
     trades = _unwrap(trade_data, "trades")
     for trade in trades:
         exchange = to_oa_exchange(trade.get("exchange"))

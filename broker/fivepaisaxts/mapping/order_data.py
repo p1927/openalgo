@@ -2,7 +2,12 @@ import json
 
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
-from utils.xts_order_data import exact_order_id, position_rows, traded_average_price
+from utils.xts_order_data import (
+    exact_order_id,
+    position_rows,
+    require_success,
+    traded_average_price,
+)
 
 logger = get_logger(__name__)
 
@@ -33,6 +38,7 @@ def map_order_data(order_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol' and 'product' fields.
     """
+    require_success(order_data, "fivepaisaxts", "orders")
     exchange_mapping = {
         "NSECM": "NSE",
         "BSECM": "BSE",
@@ -187,6 +193,7 @@ def map_trade_data(trade_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol' and 'product' fields.
     """
+    require_success(trade_data, "fivepaisaxts", "trades")
     exchange_mapping = {
         "NSECM": "NSE",
         "BSECM": "BSE",

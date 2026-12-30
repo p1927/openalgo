@@ -312,6 +312,8 @@ def _normalise_row(row):
 
 def map_order_data(order_data):
     """Normalize broker symbols/codes in the order book in place."""
+    if isinstance(order_data, dict) and order_data.get("error"):
+        raise ValueError(f"The broker did not return the book: {order_data['error']}")
     orders = _unwrap(order_data)
     for order in orders:
         _normalise_row(order)
@@ -380,6 +382,8 @@ def transform_order_data(orders):
 
 
 def map_trade_data(trade_data):
+    if isinstance(trade_data, dict) and trade_data.get("error"):
+        raise ValueError(f"The broker did not return the book: {trade_data['error']}")
     trades = _unwrap(trade_data)
     for trade in trades:
         _normalise_row(trade)

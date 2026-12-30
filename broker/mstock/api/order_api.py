@@ -18,7 +18,13 @@ from database.token_db import get_symbol, get_token
 from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import carries_book, refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import (
+    carries_book,
+    read_position_book,
+    refuse_close_all_on_read_failure,
+    refuse_smart_order_on_read_failure,
+    says_no_positions,
+)
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 
@@ -716,14 +722,18 @@ def cancel_all_orders_api(data, auth):
             order
             for order in order_book_response.get("data", [])
             if order.get("status", "").lower()
-            in ["open", "pending", "o-pending", "trigger pending"]
+            in ["open", "pending", "o-pending", "o-modified", "trigger pending"]
         ]
         pending_order_ids = [
             order.get("orderid") for order in pending_orders if order.get("orderid")
         ]
         logger.info(f"Found {len(pending_order_ids)} pending orders to cancel: {pending_order_ids}")
-    else:
-        logger.warning("Failed to fetch order book or no data available")
+    elif not (
+        is_success_payload(order_book_response)
+        or says_no_positions(order_book_response, ("message",), orders=True)
+    ):
+        # "Nothing to cancel" would read as success while the orders stay working.
+        raise RuntimeError("mStock did not return the order book")
 
     # If no pending orders, return early
     if not pending_order_ids:

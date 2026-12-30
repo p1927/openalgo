@@ -8,6 +8,55 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: Close leg says what really happened
+
+- **Closing the last open leg no longer reports the run stopped** while another
+  order of the run is still unconfirmed.
+- **A close whose broker reply was lost says the order may be at the broker**,
+  not that the exit was refused.
+
+### Strategies: square-off on every trading day
+
+- **An intraday strategy is squared off on every weekday**, whatever days the
+  scheduler starts it on.
+
+### Strategies: a breached stop no longer repeats on every tick
+
+- **A stop or target that stays breached is retried at once, then after 1, 2, 4
+  seconds up to a minute**, and written to Events once per episode.
+
+### Basket, split and options multi-order
+
+- **A sliced buy-back must be filled in every slice before a sell goes out.** The
+  options multi-order looked at the first slice only. Split, options order and
+  approved orders now report every slice's order id too.
+- **A `buy` or `sell` in lower case reaches the broker in capitals.** Some
+  brokers sent a lower-case `buy` from a basket or split order as a sell.
+- **A split slice whose broker reply was lost is marked as unknown**, not refused.
+- **A split order no longer cuts a fraction**: crypto sends it, other exchanges
+  refuse it.
+
+### Strategies: success with no order id
+
+- **A live order the broker calls a success but gives no order id is treated as a
+  lost reply**: it stays pending, is not re-sent, and can be resolved.
+
+### Strategies: an order rejected after the broker accepted it
+
+- **A rejected or cancelled exit or entry now raises a critical event with the
+  broker's reason**, not only when a stop is pending.
+- **A run whose every entry was rejected ends as an error** instead of staying
+  running with nothing held.
+
+### Strategies: a square-off missed across a restart
+
+- **An intraday run still open after its square-off time is squared off** when
+  OpenAlgo is back, with a critical event.
+- **An intraday (MIS) position past its square-off is checked against the
+  position book before any exit.** If the broker already closed it, no order is
+  sent and the leg ends; if the book cannot be read or shows less, the exit is
+  held.
+
 ### Strategies: fills no longer depend on a pushed order update
 
 - **A running strategy now reads its working orders from the broker** every 15

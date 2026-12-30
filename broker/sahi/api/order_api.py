@@ -48,7 +48,7 @@ logger = get_logger(__name__)
 LTP_BATCH_SIZE = 100
 
 # Order statuses that can still be cancelled or modified.
-WORKING_STATUSES = ("Open", "OpenPartial")
+WORKING_STATUSES = ("Open", "OpenPartial", "AwaitingTrigger")
 
 
 class _Response:
@@ -430,7 +430,7 @@ def modify_order(data, auth):
 def cancel_all_orders_api(data, auth):
     book = get_order_book(auth)
     if book.get("status") == "error":
-        return [], []
+        raise RuntimeError(f"Sahi did not return the order book: {book.get('message')}")
 
     canceled, failed = [], []
     for order in book.get("orders", []):

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from database import strategy_module_db as store
@@ -81,17 +82,10 @@ _STOP_REASON_FOR_REASON = {
     "lock_profit": "lock_profit",
 }
 
-# The tick events a breach writes again on every tick for as long as nothing
-# can be exited. Not repeated once a run's broker refusal has been reported.
-_REPEATING_BREACH_EVENTS = frozenset(
-    {
-        "leg_sl_hit",
-        "leg_target_hit",
-        "overall_sl_hit",
-        "overall_target_hit",
-        "lock_profit_triggered",
-    }
-)
+# A breach still standing is acted on again at once, then 1, 2, 4 ... seconds apart, at most this:
+# a refused exit re-sent on every tick feeds the rate limit that refused it.
+_BREACH_RETRY_MAX_S = 60.0
+_BREACH_FLAP_S = 5.0
 
 
 @dataclass
@@ -1099,6 +1093,99 @@ def _account_uncovers(
     )
 
 
+def _squared_off_mis(run_id: int, leg: dict[str, Any]) -> bool:
+    """Whether the broker's own MIS square-off may already have closed this leg's position: its
+    entry is from an earlier trading session, or its strategy's square-off time has passed."""
+    from services.strategy_module import scheduler
+
+    row_id = leg.get("entry_order_id")
+    entry = store.get_order(row_id) if row_id else None
+    if entry is None or entry.product != "MIS" or entry.placed_at is None:
+        return False
+    now = datetime.now(session.IST)
+    placed = entry.placed_at.replace(tzinfo=UTC).astimezone(session.IST)
+    if session.session_day(placed) < session.session_day(now):
+        return True
+    run = store.get_run(run_id)
+    strategy = store.get_strategy_unscoped(run.strategy_id) if run is not None else None
+    if strategy is None or strategy.strategy_type != "intraday":
+        return False
+    due = scheduler.squareoff_due(strategy, entry.placed_at)
+    return due is not None and now >= due + timedelta(minutes=1)
+
+
+def _held_at_broker(
+    leg: dict[str, Any], mode: str, api_key: str, binding: order_dispatch.BrokerBinding | None
+) -> float | None:
+    """The MIS quantity the position book shows in this leg's own direction; None if unreadable."""
+    try:
+        ok, response = order_dispatch.fetch_positions(mode, api_key, binding)
+        if not ok:
+            return None
+        net = sum(
+            float(row["quantity"])
+            for row in response["data"]
+            if (row.get("symbol"), row.get("exchange"), row.get("product"))
+            == (leg["symbol"], leg["exchange"], "MIS")
+        )
+    except Exception:
+        logger.exception("Could not read the position book for %s", leg.get("symbol"))
+        return None
+    return net if leg["position"] == "B" else -net
+
+
+def _mis_hold(
+    run_id: int,
+    leg: dict[str, Any],
+    mode: str,
+    api_key: str,
+    binding: order_dispatch.BrokerBinding | None,
+) -> str | None:
+    """Why exiting this MIS leg could open a new position instead of closing one, or None."""
+    if not _squared_off_mis(run_id, leg):
+        return None
+    held = _held_at_broker(leg, mode, api_key, binding)
+    if held is None:
+        why = "the position book could not be read"
+    elif held >= float(leg.get("qty") or leg.get("quantity") or 0):
+        return None
+    else:
+        why = "the position book does not show it"
+    return (
+        f"this intraday (MIS) position is past its square-off and {why}, so the broker may "
+        "already have closed it. Check the broker's app before placing any order"
+    )
+
+
+def _end_squared_off_legs(
+    run_id: int,
+    leg_ids: list[Any],
+    mode: str,
+    api_key: str,
+    binding: order_dispatch.BrokerBinding | None,
+) -> None:
+    """End, with no order, each overdue MIS leg the position book shows nothing of."""
+    for leg_id in leg_ids:
+        leg = ((state.get_run_state(run_id) or {}).get("legs") or {}).get(str(leg_id))
+        if not leg or leg.get("status") != "open" or leg.get("entry_status") != "complete":
+            continue
+        if leg.get("exit_kind") or not _squared_off_mis(run_id, leg):
+            continue
+        if _held_at_broker(leg, mode, api_key, binding) != 0:
+            continue
+        replay_end.close_without_order(
+            run_id,
+            leg,
+            leg,
+            False,
+            "MIS",
+            0.0,
+            "exit_eod",
+            "is not in the position book after its intraday square-off time, so the broker has "
+            "already closed it; its exit price is unverifiable",
+        )
+
+
 def sale_hold(
     run_id: int,
     leg: dict[str, Any],
@@ -1108,11 +1195,15 @@ def sale_hold(
     *,
     reread: bool = True,
 ) -> str | None:
-    """Fork (Trade D712, D714): why the long ``leg`` may not be sold now, or None. Never holds a buy-back.
+    """Why ``leg`` may not be exited now, or None: a MIS position the broker has likely squared off
+    already, or (Fork, Trade D712, D714) a long that covers a short. The hedge rules never hold a buy-back.
 
     A stopping run is judged on its own shorts alone, so a whole-run square-off and the kill switch are
     never held by another run's positions. ``reread=False`` (a stop firing tick after tick) repeats a
     recent account hold without another read."""
+    squared_off = _mis_hold(run_id, leg, mode, api_key, binding)
+    if squared_off:
+        return squared_off
     if leg["position"] != "B" or leg["exchange"] not in DERIVATIVE_EXCHANGES:
         return None
     if (state.get_run_state(run_id) or {}).get("stopping"):
@@ -1135,7 +1226,9 @@ def report_held_sale(
     strategy_id: int, user_id: str, run_id: int, leg: dict[str, Any], reason: str
 ) -> str:
     """Say once, not on every retry, that a long was not sold and what to do."""
-    message = f"Long on leg {leg['leg_id']} {leg['symbol']} not sold: {reason}"
+    side = "Short" if leg.get("position") == "S" else "Long"
+    verb = "bought back" if side == "Short" else "sold"
+    message = f"{side} on leg {leg['leg_id']} {leg['symbol']} not {verb}: {reason}"
     stopping = bool((state.get_run_state(run_id) or {}).get("stopping"))
     held_key = (run_id, str(leg["leg_id"]), stopping)
     today = store.ist_day()
@@ -1610,6 +1703,11 @@ def _exit_legs(
     # with the position still open.
     if mode == "sandbox":
         replay_end.end_gone_legs(run_id)
+    # The broker every exit below belongs to: the run's, never the session's.
+    # A refusal for a session on another broker releases the claim like any
+    # other refusal, so the leg stays open, priced and exitable.
+    binding = _binding_for(run_id, mode, api_key, user_id) if leg_ids else None
+    _end_squared_off_legs(run_id, leg_ids, mode, api_key, binding)
     live_targets, unfilled_legs = state.claim_legs_for_exit(run_id, leg_ids, kind)
     targets: list[tuple[dict[str, Any], str]] = [(leg, "live") for leg in live_targets]
 
@@ -1646,11 +1744,6 @@ def _exit_legs(
         }
         for leg in unfilled_legs
     ]
-
-    # The broker every exit below belongs to: the run's, never the session's.
-    # A refusal for a session on another broker releases the claim like any
-    # other refusal, so the leg stays open, priced and exitable.
-    binding = _binding_for(run_id, mode, api_key, user_id) if targets else None
 
     # Dispatch outside the lock. See the module docstring.
     # Fork (Trade D714): shorts are bought back first, and while the run is stopping no long
@@ -1862,6 +1955,7 @@ def _exit_legs(
                 "leg_id": leg["leg_id"],
                 "ok": result.ok,
                 "error": result.error,
+                "unknown": result.unknown is True,
                 "position_ref": leg.get("position_ref"),
                 "exit_owner": exit_owner,
             }
@@ -2379,8 +2473,17 @@ def close_leg(run_id: int, leg_id: Any, user_id: str) -> dict[str, Any]:
     # the order. Reporting a refused exit as closed tells an operator a
     # position is gone when it is still on the book.
     if not all(outcome.get("ok") for outcome in exits):
-        errors = "; ".join(o.get("error") or "refused" for o in exits if not o.get("ok"))
-        return {"ok": False, "error": f"Exit refused: {errors}", "exits": exits}
+        failed = [o for o in exits if not o.get("ok")]
+        errors = "; ".join(o.get("error") or "refused" for o in failed)
+        if any(o.get("unknown") for o in failed):
+            # Not "refused": closing it again at the broker could reverse the position.
+            error = (
+                f"Reply lost on the exit ({errors}): it may be at the broker. Check the order "
+                "book before closing it there; it is not re-sent."
+            )
+        else:
+            error = f"Exit refused: {errors}"
+        return {"ok": False, "error": error, "exits": exits}
 
     _emit(
         strategy_id,
@@ -2396,9 +2499,41 @@ def close_leg(run_id: int, leg_id: Any, user_id: str) -> dict[str, Any]:
         still_open = bool(state.open_legs(run)) if run else False
     if not still_open:
         _finalise(run_id, strategy_id, user_id, "manual", "All legs closed")
-        return {"ok": True, "exits": exits, "run_stopped": True}
+        # The exit's own fill may have finalised it; an unconfirmed order keeps it running.
+        ended = store.get_run(run_id)
+        if ended is not None and ended.stopped_at is not None:
+            return {"ok": True, "exits": exits, "run_stopped": True}
+        return {
+            "ok": True,
+            "exits": exits,
+            "run_stopped": False,
+            "warning": "The run is still running: another order of it is not confirmed yet. "
+            "Check the Orders tab.",
+        }
 
     return {"ok": True, "exits": exits, "run_stopped": False}
+
+
+def finish_rejected_run(run_id: int) -> None:
+    """Close a batch run whose every entry was rejected: it holds nothing and nothing will fill."""
+    run = store.get_run(run_id)
+    if run is None or run.stopped_at is not None or run.stop_requested_reason is not None:
+        return
+    strategy = store.get_strategy_unscoped(run.strategy_id)
+    if strategy is None or (strategy.strategy_kind or "batch") != "batch":
+        return  # a signal run stays open for its session
+    snapshot = state.get_run_state(run_id)
+    if snapshot is None or _run_requires_management(snapshot):
+        return
+    if not all(leg.get("status") == "rejected" for leg in snapshot["legs"].values()):
+        return
+    _finalise(
+        run_id,
+        int(run.strategy_id),
+        str(strategy.user_id),
+        "error",
+        "Every entry order was rejected",
+    )
 
 
 def _finalise(run_id: int, strategy_id: int, user_id: str, reason: str, message: str) -> bool:
@@ -2580,6 +2715,43 @@ def _tick_broker_refusal(run_id: int, run_mode: str, user_id: str, acting: bool)
     return broker_binding.refusal_for_run(run_id, api_key=api_key, user_id=user_id)
 
 
+def _breach_due(run: dict[str, Any], key: str, in_flight: bool = False) -> str | None:
+    """Under the run lock: "new" the first time of a breach, "again" when a retry is due, else None.
+
+    The first retry is immediate (an accepted exit the broker then rejects), later ones back off.
+    An exit already in flight uses up no attempt."""
+    episodes = run.setdefault("breaches", {})
+    now = time.monotonic()
+    episode = episodes.get(key)
+    if episode is None:
+        episodes[key] = (0, 0.0) if in_flight else (1, now)
+        return "new"
+    attempts, next_try = episode
+    if in_flight or now < next_try:
+        return None
+    delay = min(2.0 ** (attempts - 1), _BREACH_RETRY_MAX_S) if attempts else 0.0
+    episodes[key] = (attempts + 1, now + delay)
+    return "again"
+
+
+def _breach_over(run: dict[str, Any], prefix: str) -> None:
+    """Forget a breach the price has left for good, so a later one is news. A price flapping on the
+    level stays one episode."""
+    episodes = run.get("breaches") or {}
+    now = time.monotonic()
+    gone = [k for k, v in episodes.items() if k.startswith(prefix) and now >= v[1] + _BREACH_FLAP_S]
+    for key in gone:
+        del episodes[key]
+
+
+def _retry_at_once(run_id: int, keys: list[str]) -> None:
+    """Nothing was sent for these breaches, so the next tick tries again."""
+    with state.run_state(run_id) as run:
+        for key in keys:
+            if run is not None and key in run.get("breaches", {}):
+                run["breaches"][key] = (0, 0.0)
+
+
 def _process_tick_for_run(run_id: int, symbol: str, exchange: str, ltp: float) -> None:
     run_row = store.get_run(run_id)
     if not run_row or run_row.stopped_at is not None:
@@ -2598,6 +2770,7 @@ def _process_tick_for_run(run_id: int, symbol: str, exchange: str, ltp: float) -
     leg_exits: list[tuple[Any, str]] = []
     stop_reason: str | None = None
     events: list[tuple[str, str, dict]] = []
+    attempted: list[str] = []
 
     # Read before the lock is taken, never inside it. This is the one input to
     # the tick evaluation that can reach the database, and only on a cache
@@ -2622,16 +2795,24 @@ def _process_tick_for_run(run_id: int, symbol: str, exchange: str, ltp: float) -
                         {"leg_id": leg["leg_id"]},
                     )
                 )
+            episode = f"{leg['leg_id']}:{leg.get('position_ref')}:"
             if decision.breached and decision.reason in _EXIT_KIND_FOR_REASON:
                 kind = _EXIT_KIND_FOR_REASON[decision.reason]
+                due = _breach_due(run, episode + kind, leg.get("exit_kind") is not None)
+                if due is None:
+                    continue
+                attempted.append(episode + kind)
                 leg_exits.append((leg["leg_id"], kind))
-                events.append(
-                    (
-                        "leg_sl_hit" if decision.reason == "sl" else "leg_target_hit",
-                        decision.detail,
-                        {"leg_id": leg["leg_id"], "severity": "warn"},
+                if due == "new":
+                    events.append(
+                        (
+                            "leg_sl_hit" if decision.reason == "sl" else "leg_target_hit",
+                            decision.detail,
+                            {"leg_id": leg["leg_id"], "severity": "warn"},
+                        )
                     )
-                )
+            else:
+                _breach_over(run, episode)
 
         # Trail to entry, when a stop fired and the strategy asks for it.
         if strategy.get("trail_sl_to_entry"):
@@ -2673,15 +2854,20 @@ def _process_tick_for_run(run_id: int, symbol: str, exchange: str, ltp: float) -
         # every time a run opens, which for a signal or scheduled strategy is
         # several times a day.
         day_loss_reason = _daily_loss_breached(strategy, banked_pnl, run)
+        run_due = None
         if day_loss_reason is not None:
-            stop_reason = "daily_loss_limit"
-            events.append(
-                (
-                    "overall_sl_hit",
-                    day_loss_reason,
-                    {"severity": "critical"},
+            run_due = _breach_due(run, "run:daily_loss_limit")
+            if run_due:
+                attempted.append("run:daily_loss_limit")
+                stop_reason = "daily_loss_limit"
+            if run_due == "new":
+                events.append(
+                    (
+                        "overall_sl_hit",
+                        day_loss_reason,
+                        {"severity": "critical"},
+                    )
                 )
-            )
         elif aggregate.breached and aggregate.reason in _STOP_REASON_FOR_REASON:
             stop_reason = _STOP_REASON_FOR_REASON[aggregate.reason]
             if stop_reason == "overall_sl":
@@ -2718,8 +2904,10 @@ def _process_tick_for_run(run_id: int, symbol: str, exchange: str, ltp: float) -
                     if leg.get("status") == "open" or leg.get("realized_pnl")
                 ],
             }
-            events.append(
-                (
+            run_due = _breach_due(run, f"run:{stop_reason}")
+            if run_due:
+                attempted.append(f"run:{stop_reason}")
+            event = (
                     {
                         "overall_sl": "overall_sl_hit",
                         "overall_target": "overall_target_hit",
@@ -2727,8 +2915,13 @@ def _process_tick_for_run(run_id: int, symbol: str, exchange: str, ltp: float) -
                     }[stop_reason],
                     aggregate.detail,
                     {"severity": "warn", "payload": breach_payload},
-                )
             )
+            if run_due == "new":
+                events.append(event)
+            if not run_due:
+                stop_reason = None
+        else:
+            _breach_over(run, "run:")
 
     # Lock released. Everything below reaches the database or the broker.
     _push_delta(run_id)
@@ -2737,18 +2930,14 @@ def _process_tick_for_run(run_id: int, symbol: str, exchange: str, ltp: float) -
     # and keeps firing, tick after tick. Everything it would send is refused,
     # so it is said once, below, and nothing is sent, written or stop-requested
     # until the run's own broker is back. A stop or target still breached then
-    # fires on the next tick, as it would have. Once said, the breach events
-    # that would repeat on every tick in between are not written again.
+    # fires on the next tick, as it would have.
     refusal = _tick_broker_refusal(run_id, run_mode, user_id, bool(leg_exits or stop_reason))
-    repeating = refusal is not None and _is_unactionable(run_id)
-
     for kind, message, extra in events:
-        if repeating and kind in _REPEATING_BREACH_EVENTS:
-            continue
         severity = extra.pop("severity", "info")
         _emit(strategy["id"], user_id, kind, message, run_id=run_id, severity=severity, **extra)
 
     if refusal:
+        _retry_at_once(run_id, attempted)
         _note_unactionable(strategy["id"], user_id, run_id, leg_exits, stop_reason, reason=refusal)
         return
 
@@ -2762,6 +2951,7 @@ def _process_tick_for_run(run_id: int, symbol: str, exchange: str, ltp: float) -
 
     api_key = _api_key_for(user_id)
     if not api_key:
+        _retry_at_once(run_id, attempted)
         _note_unactionable(strategy["id"], user_id, run_id, leg_exits, stop_reason)
         return
 

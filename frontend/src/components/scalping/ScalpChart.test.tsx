@@ -190,6 +190,22 @@ describe('ScalpChart', () => {
     expect(container.textContent).toContain('C 108.00')
   })
 
+  it('marks an old replay price on the latest bar only (D752)', async () => {
+    const props = { symbol: 'NIFTY28OCT2525000CE', exchange: 'NFO', interval: '1m' }
+    const { container, rerender } = render(<ScalpChart {...props} />)
+    await waitFor(() => expect(container.textContent).toContain('C 103.00'))
+    pushTick(props.symbol, props.exchange, 105, T0 - IST + 125)
+    const key = `${props.exchange}:${props.symbol}`
+    harness.quotes.data.get(key)!.data.stale = true
+    rerender(<ScalpChart {...props} />)
+    expect(container.textContent).toContain('* old price')
+
+    act(() => {
+      for (const cb of chart().crosshair) cb({ time: T0 - IST })
+    })
+    expect(container.textContent).not.toContain('old price')
+  })
+
   it('destroys the chart when it unmounts', async () => {
     const { unmount } = render(<ScalpChart symbol="USDINR" exchange="CDS" interval="1m" />)
     await waitFor(() => expect(candles().setData.mock.lastCall?.[0]).toHaveLength(2))

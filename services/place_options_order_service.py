@@ -81,6 +81,7 @@ def place_single_split_order(
                 "quantity": int(order_data["quantity"]),
                 "status": "success",
                 "orderid": order_response.get("orderid"),
+                **({"orderids": order_response["orderids"]} if order_response.get("orderids") else {}),
                 "mode": order_response.get("mode", "live"),
                 **unknown_mark(True, status_code, order_response.get("orderid")),
             }
@@ -374,6 +375,7 @@ def place_options_order(
             enhanced_response = {
                 "status": "success",
                 "orderid": order_response.get("orderid"),
+                **({"orderids": order_response["orderids"]} if order_response.get("orderids") else {}),
                 "symbol": resolved_symbol,
                 "exchange": resolved_exchange,
                 "underlying": underlying,

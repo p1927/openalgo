@@ -15,7 +15,7 @@ import pytest
 # restx_api first: see the note in test_strategy_module_order_dispatch.py.
 import restx_api  # noqa: F401
 from database import strategy_module_db as store
-from services.strategy_module import engine, order_events, state
+from services.strategy_module import engine, order_events, scheduler, state
 from services.strategy_module.order_dispatch import DispatchResult
 from services.strategy_module.symbol_resolver import ResolvedLeg
 
@@ -1480,3 +1480,104 @@ def test_a_fill_and_a_rejection_that_were_never_pushed_are_read_from_the_broker(
     sweep()
     leg = state.get_run_state(run_id)["legs"]["1"]
     assert (leg["status"], leg["entry_avg"]) == ("open", 100.0)
+
+
+def test_an_order_rejected_after_acceptance_is_reported_and_an_empty_run_ends(api_key):
+    # Trade 2026-12-30: no event, and the strategy stayed running holding nothing.
+    sid = _make()
+    _start(sid)
+    rejected = {"order_status": "rejected", "filled_quantity": 0, "rejection_reason": "RMS margin"}
+
+    order_events.apply_order_snapshot("SB-1", rejected)
+    scheduler.reconcile_pending_stops()
+
+    said = [e for e in store.list_events(sid) if "RMS margin" in e["message"]]
+    assert [(e["kind"], e["severity"]) for e in said] == [("leg_entry_rejected", "critical")]
+    assert store.get_strategy(sid, USER).status == "stopped"
+    assert store.list_runs(sid)[0]["stop_reason"] == "error"
+
+
+def test_an_exit_rejected_after_acceptance_is_reported_without_a_pending_stop(api_key):
+    sid = _make()
+    run_id = _start(sid).run_id
+    order_events.apply_order_snapshot(
+        "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    )
+    with patch.object(
+        engine.order_dispatch,
+        "dispatch_order",
+        return_value=DispatchResult(ok=True, broker_order_id="EXIT-1", response={}),
+    ):
+        engine.close_leg(run_id, 1, USER)
+
+    order_events.apply_order_snapshot(
+        "EXIT-1", {"order_status": "rejected", "filled_quantity": 0, "rejection_reason": "RMS"}
+    )
+
+    said = [e for e in store.list_events(sid) if "(RMS)" in e["message"]]
+    assert [(e["kind"], e["severity"]) for e in said] == [("leg_exit_rejected", "critical")]
+
+
+def test_a_refused_exit_is_not_resent_and_relogged_on_every_tick(api_key):
+    # Trade 2026-12-30: 50 ticks past the stop sent 50 refused exits and 100 events.
+    sid = _make()
+    run_id = _start(sid).run_id
+    order_events.apply_order_snapshot(
+        "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    )
+    with patch.object(
+        engine.order_dispatch,
+        "dispatch_order",
+        return_value=DispatchResult(ok=False, error="Too many requests"),
+    ) as dispatch:
+        for _ in range(50):
+            engine.process_tick(_resolved().symbol, "NFO", 500.0)
+
+    kinds = [e["kind"] for e in store.list_events(sid)]
+    assert dispatch.call_count == 2  # at once, and the one immediate retry
+    assert kinds.count("leg_sl_hit") == 1
+    assert state.get_run_state(run_id)["legs"]["1"]["status"] == "open"
+
+
+def test_close_leg_says_the_run_is_still_running_and_that_a_lost_exit_may_be_live(api_key):
+    # Trade 2026-12-30: "run stopped" for a running run, and "Exit refused" for a lost reply.
+    legs = [dict(_config()["legs"][0], id=i) for i in (1, 2)]
+    sid = _make(_config(legs=legs))
+    replies = iter(
+        [
+            DispatchResult(ok=True, broker_order_id="SB-1", response={}),
+            DispatchResult(ok=False, unknown=True, error="timeout"),  # leg 2's entry
+            DispatchResult(ok=False, unknown=True, error="timeout"),  # leg 1's exit
+        ]
+    )
+    run_id = _start(
+        sid, dispatch=lambda **kw: next(replies), resolved=[_resolved(), _resolved()]
+    ).run_id
+    order_events.apply_order_snapshot(
+        "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    )
+    with patch.object(engine.order_dispatch, "dispatch_order", side_effect=lambda **kw: next(replies)):
+        lost = engine.close_leg(run_id, 1, USER)
+    assert "may be at the broker" in lost["error"]
+    assert "refused" not in lost["error"].lower()
+
+    def filled(**kw):
+        return DispatchResult(ok=True, broker_order_id="EXIT-2", response={})
+
+    state.release_order_exit(
+        run_id, 1, state.get_run_state(run_id)["legs"]["1"]["exit_order_id"], None
+    )
+    with (
+        patch.object(engine.order_dispatch, "dispatch_order", side_effect=filled),
+        patch.object(
+            engine,
+            "_replay_order_update",
+            lambda oid: order_events.apply_order_snapshot(
+                oid, {"order_status": "complete", "filled_quantity": 75, "average_price": 90.0}
+            ),
+        ),
+    ):
+        closed = engine.close_leg(run_id, 1, USER)
+
+    assert (closed["ok"], closed["run_stopped"]) == (True, False)
+    assert "still running" in closed["warning"]

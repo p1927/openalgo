@@ -254,6 +254,10 @@ jobs:
             test/test_migrate_agent_mcp_connectors.py \
             test/test_attribution_names.py \
             test/test_outbound_chat_redaction.py \
+            test/test_broker_order_ops_a_to_j.py \
+            test/test_broker_order_ops_k_to_z.py \
+            test/test_cancel_all_partial_is_not_success.py \
+            test/test_empty_order_book_wording.py \
             test/test_broker_close_matching_k_to_z.py \
             test/test_broker_close_matching_a_to_j.py \
             test/test_close_one_matches_exactly.py \
@@ -409,15 +413,13 @@ jobs:
             test/test_rmoney_history_slices.py test/test_rmoney_margin_api.py \
             test/test_rmoney_master_contract.py test/test_rmoney_order_adapter.py \
             -v --timeout=60
-      # Own process: with test_multileg_hedge_guard first in a shared one, the sandbox fill tests
-      # that follow see their orders rejected.
-      - name: Run the multi-leg hedge guard tests in their own process
-        if: matrix.part == '1/2'
-        run: uv run pytest test/test_multileg_hedge_guard.py test/test_multileg_hedge_adversarial.py test/test_signal_and_account_hedge_holds.py -v --timeout=60
       - name: Run the fork's Trade tests in their own process
         if: matrix.part == '1/2'
         run: |
           uv run pytest \
+            test/test_multileg_hedge_guard.py \
+            test/test_multileg_hedge_adversarial.py \
+            test/test_signal_and_account_hedge_holds.py \
             test/sandbox/test_expiry_reference_cache.py \
             test/sandbox/test_carried_expiry_day_margin.py \
             test/test_eval_gate_fork_fixes.py \
@@ -449,6 +451,7 @@ jobs:
             test/test_live_exit_freeze_slices.py \
             test/test_ui_exit_failure_log.py \
             test/test_live_freeze_slicing.py \
+            test/test_multi_order_live_walk.py \
             test/test_max_pain_keeps_simulated_label.py \
             test/test_notify_needs_you.py \
             test/test_portfolio_ledger_money.py \
@@ -463,10 +466,12 @@ jobs:
             test/test_upstox_gtt_book_direction.py \
             test/sandbox/test_expiry_settled_once.py \
             test/sandbox/test_failed_fill.py \
+            test/sandbox/test_stale_book_flag.py \
             test/sandbox/test_fill_margin.py \
             test/sandbox/test_margin_open_loss.py \
             test/sandbox/test_fill_price_realism.py \
             test/sandbox/test_depth_part_fill.py \
+            test/sandbox/test_engine_thread_sessions.py \
             test/sandbox/test_margin_one_rule.py \
             test/sandbox/test_margin_reconcile_race.py \
             test/sandbox/test_margin_sibling_races.py \
