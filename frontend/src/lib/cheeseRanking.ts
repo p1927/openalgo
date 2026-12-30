@@ -38,6 +38,7 @@ export interface CheeseCombo {
     pop: number | null
     /** True when `pop` was priced on an assumed 18% IV (D531); shown beside it. */
     iv_assumed?: boolean | null
+    carry_source?: string | null
     max_profit: number | null
     max_loss: number | null
     net_debit_credit: number | null
