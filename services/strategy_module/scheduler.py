@@ -827,6 +827,13 @@ def reconcile_pending_stops() -> dict[str, int]:
             logger.exception("Could not check for stops with no price")
 
         try:
+            from services.scalping_risk_monitor_service import get_scalping_risk_monitor
+
+            get_scalping_risk_monitor().check_blind_stops()
+        except Exception:
+            logger.exception("Could not check the scalping stops for prices")
+
+        try:
             from services.order_router_service import reping_waiting_stops
 
             reping_waiting_stops()

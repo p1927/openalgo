@@ -312,7 +312,8 @@ class FlowPriceMonitor:
             data = result.get("data", {})
             current_price = float(data.get("ltp", 0) if data else 0)
 
-            if current_price <= 0:
+            # An old price (Trade D671, a replay with no print) is not a level reached.
+            if current_price <= 0 or data.get("stale"):
                 return
 
             condition_met = self._evaluate_condition(alert, current_price)

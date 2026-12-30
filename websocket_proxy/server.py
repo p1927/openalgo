@@ -1036,7 +1036,8 @@ class WebSocketProxy:
                     )
 
         # Create or reuse broker adapter
-        if user_id not in self.broker_adapters:
+        is_new_adapter = user_id not in self.broker_adapters
+        if is_new_adapter:
             try:
                 # Create broker adapter with dynamic broker selection
                 adapter = create_broker_adapter(broker_name)
@@ -1202,7 +1203,35 @@ class WebSocketProxy:
                     await self.send_error(client_id, "BROKER_ERROR", error_str)
                     return False
 
+        if is_new_adapter:
+            self._replay_subscriptions(user_id)
         return True
+
+    def _replay_subscriptions(self, user_id):
+        """Put the subscriptions of the sockets already signed in on a rebuilt adapter.
+
+        Those sockets stay open and think they are subscribed, so without this their
+        prices, and any stop judged on them, stop for good.
+        """
+        adapter = self.broker_adapters.get(user_id)
+        invalidated = getattr(self, "_invalidated_clients", set())  # closed, they ask again
+        wanted = {}
+        for client_id, rows in list(getattr(self, "subscriptions", {}).items()):
+            if self.user_mapping.get(client_id) != user_id or client_id in invalidated:
+                continue
+            for row in list(rows):
+                sub = json.loads(row)
+                wanted[(sub["symbol"], sub["exchange"], sub["mode"])] = sub.get("depth_level", 5)
+        for (symbol, exchange, mode), depth_level in wanted.items():
+            try:
+                response = adapter.subscribe(symbol, exchange, mode, depth_level)
+            except Exception as e:
+                response = {"status": "error", "message": str(e)}
+            if response.get("status") != "success":
+                logger.error(
+                    f"No live price for {exchange}:{symbol} after the {user_id} feed was "
+                    f"rebuilt: {response.get('message')}"
+                )
 
     # -- device sign-in (websocket_proxy/device_auth.py, I-6) ----------------------
 

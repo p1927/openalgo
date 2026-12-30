@@ -8,6 +8,13 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: a stop or alert is no longer left blind, or fired, on a price that is not there
+
+- A scalping stop or target whose live prices stop (broker feed dropped, expired login) reads the price over REST;
+  with neither, you are told once that it cannot fire.
+- Scalping stops and Flow price alerts ignore a replayed price marked stale.
+- When a dropped broker feed is rebuilt, the already connected consumers get their subscriptions back.
+
 ### Fixed: Strategy Builder, Portfolio and the agent payoff describe only what is still held
 
 - Positional Greeks leave closed legs out, and show "--" when a held leg has no Greek instead of a partial sum.
