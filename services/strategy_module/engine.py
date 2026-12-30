@@ -1025,6 +1025,15 @@ _held_hedges: dict[tuple[int, str, bool], object] = {}  # the value: the IST day
 #: fires on every tick, and each fire must not be another broker read.
 _ACCOUNT_REREAD_S = 5.0
 _account_holds = LockedTTLCache(maxsize=512, ttl=_ACCOUNT_REREAD_S)
+#: Fork (Trade D771): (api_key, mode, symbol, exchange, product, position) -> {(run_id, leg_id): (what the
+#: account has left to close once that leg's exit fills, when it was let through)}. The position book lags an
+#: exit, so the next exit of the same contract and side counts no more than this. An entry lasts
+#: _EXIT_LAG_S, and as long as its exit is still in flight; a leg entered after it is not bound by it.
+# ponytail: per process, so a restart forgets it and a book lagging more than _EXIT_LAG_S is trusted again;
+# deriving it from the durable exit rows would close both.
+_EXIT_LAG_S = 60.0
+_sent_exits: dict[tuple, dict[tuple[int, str], tuple[float, datetime]]] = {}
+_sent_exits_lock = real_threading.Lock()
 
 
 def _cover_group(leg: dict[str, Any]) -> tuple[str, str, str] | None:
@@ -1248,13 +1257,24 @@ def _gone_hold(
     *,
     reread: bool,
 ) -> str | None:
-    """Why exiting this leg would open a position: it was closed outside the run (Trade D771)."""
+    """Why exiting this leg would open a position: it was closed outside the run (Trade D771), or the
+    exits already let through for its contract leave too little to close. A passed check is counted
+    against the next one, so call it only when about to send."""
     key = ("gone", run_id, str(leg["leg_id"]))
     reason = None if reread else _account_holds.get(key)
     if reason:
         return reason
     found = _held_outside(run_id, leg, mode, api_key, binding)
     quantity = int(leg.get("qty") or leg.get("quantity") or 0)
+    if found is not None and found[0] >= quantity:
+        left = _take_after_sent_exits(run_id, leg, mode, api_key, found[0], quantity)
+        if left < quantity:
+            # Not cached: it ends as soon as the earlier exit settles.
+            return (
+                f"the exits already sent for this contract leave only {max(left, 0):g} of its "
+                f"{quantity} to close, and the position book may not show them yet. It is checked "
+                "again the next time the exit fires; check your positions"
+            )
     if found is None or found[0] >= quantity:
         _account_holds.pop(key, None)
         return None
@@ -1265,6 +1285,42 @@ def _gone_hold(
     )
     _account_holds[key] = reason
     return reason
+
+
+def _exit_in_flight(run_id: int, leg_id: str) -> bool:
+    """Whether the leg still has an exit order working."""
+    leg = ((state.get_run_state(run_id) or {}).get("legs") or {}).get(leg_id) or {}
+    if leg.get("status") == "open" and leg.get("exit_order_id"):
+        return True
+    return bool((leg.get("superseded") or {}).get("exit_order_id"))
+
+
+def _take_after_sent_exits(
+    run_id: int, leg: dict[str, Any], mode: str, api_key: str, found: float, quantity: int
+) -> float:
+    """How much is left for this leg to close after the other legs' recent exits of the same contract
+    and side; when that covers ``quantity``, this exit is counted for the legs that follow."""
+    product = _exit_product(run_id, leg)
+    key = (api_key, mode, leg["symbol"], leg["exchange"], product, leg["position"])
+    own = (run_id, str(leg["leg_id"]))
+    entry = store.get_order(leg["entry_order_id"]) if leg.get("entry_order_id") else None
+    entered = entry.placed_at.replace(tzinfo=UTC) if entry and entry.placed_at else None
+    now = datetime.now(UTC)
+    lag = timedelta(seconds=_EXIT_LAG_S)
+    with _sent_exits_lock:  # no broker or database call in here
+        sent = _sent_exits.setdefault(key, {})
+        for other, (_, at) in list(sent.items()):
+            if now - at > lag and not _exit_in_flight(*other):
+                del sent[other]
+        ceilings = [
+            ceiling
+            for other, (ceiling, at) in sent.items()
+            if other != own and (entered is None or at >= entered)
+        ]
+        left = min([found, *ceilings])
+        if left >= quantity:
+            sent[own] = (left - quantity, now)
+    return left
 
 
 def _end_closed_outside_legs(
