@@ -244,12 +244,13 @@ export async function listOrders(id: number, runId?: number): Promise<Order[]> {
   return response.data.data ?? []
 }
 
-/** Settle a pending order whose broker reply was lost. Returns its new status. */
+/** Settle an order the app cannot settle alone. Returns its new status. */
 export async function resolveLostOrder(
   id: number,
   orderId: number,
   body: {
-    outcome: 'filled' | 'not_sent'
+    outcome: 'filled' | 'not_sent' | 'cancelled'
+    filled_qty?: number
     broker_order_id?: string
     average_price?: number
     confirm_earlier_day?: boolean
