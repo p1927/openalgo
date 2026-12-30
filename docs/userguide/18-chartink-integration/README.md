@@ -58,6 +58,7 @@ For Intraday:
 - Before start, orders are refused.
 - From entry-end onward, BUY/SHORT entries are refused while SELL/COVER exits remain eligible until square-off.
 - At or after square-off, webhook orders are refused. The module schedules its separate square-off workflow.
+- The scheduled square-off closes only what the strategy's own orders opened, never more than the account still holds. Anything else on a mapped symbol, or a part OpenAlgo cannot attribute, is left open and named in a "Needs you" alert.
 
 Positional strategies do not apply those intraday time checks. Deactivation does not itself close existing positions. Confirm the scheduled square-off's actual orders and positions rather than treating a schedule as a fill guarantee.
 

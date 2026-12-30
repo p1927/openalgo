@@ -24,7 +24,7 @@ from flask import (
     url_for,
 )
 
-from database.auth_db import get_api_key_for_tradingview
+from database.auth_db import get_api_key_for_tradingview, get_auth_token_broker
 from database.chartink_db import (
     ChartinkStrategy,
     ChartinkSymbolMapping,
@@ -43,11 +43,14 @@ from database.chartink_db import (
     update_strategy_times,
 )
 from database.settings_db import get_analyze_mode, mode_change_refusal
+from database.strategy_book_db import LIVE, SANDBOX, position_contract
 from database.symbol import enhanced_search_symbols
+from events.agent_events import NeedsYouEvent
 from limiter import limiter
 from services import webhook_alert_dedupe
 from utils import runtime
 from utils.db_sessions import releases_scoped_sessions, remove_all_scoped_sessions
+from utils.event_bus import bus
 from utils.logging import get_logger
 from utils.session import check_session_validity
 
@@ -193,6 +196,10 @@ def process_orders():
                 if smart_order is None:  # Poison pill
                     break
 
+                if smart_order["endpoint"] == "squareoff":
+                    _send_squareoff(smart_order["payload"]["strategy_id"], smart_order["analyze"])
+                    continue
+
                 try:
                     ok, detail = _place(
                         "placesmartorder", smart_order["payload"], smart_order.get("analyze")
@@ -275,7 +282,7 @@ def queue_order(endpoint, payload):
     ensure_order_processor()
 
     item = {"endpoint": endpoint, "payload": payload, "analyze": bool(get_analyze_mode())}
-    if endpoint == "placesmartorder":
+    if endpoint in ("placesmartorder", "squareoff"):
         smart_order_queue.put(item)
     else:  # placeorder
         regular_order_queue.put(item)
@@ -528,7 +535,7 @@ if runtime.gthread_active():
 
 @releases_scoped_sessions
 def squareoff_positions(strategy_id):
-    """Square off all positions for intraday strategy"""
+    """Square off what an intraday strategy opened (Trade D938)."""
     from services.scheduler_run_log_buffer import append_log
 
     job_id = f"squareoff_{strategy_id}"
@@ -536,43 +543,147 @@ def squareoff_positions(strategy_id):
     try:
         strategy = get_strategy(strategy_id)
         if not strategy or not strategy.is_intraday:
-            append_log(job_id, f"skipped: strategy not found or not intraday for strategy {strategy_id}")
+            append_log(
+                job_id, f"skipped: strategy not found or not intraday for strategy {strategy_id}"
+            )
             return
-
-        # Get API key for authentication
-        api_key = get_api_key_for_tradingview(strategy.user_id)
-        if not api_key:
+        if not get_api_key_for_tradingview(strategy.user_id):
             logger.error(f"No API key found for strategy {strategy_id}")
             append_log(job_id, f"failed: no API key for strategy {strategy_id}")
+            _tell_left_open(strategy, "everything, as there is no API key to close it with")
             return
-
-        # Get all symbol mappings
-        mappings = get_symbol_mappings(strategy_id)
-
-        for mapping in mappings:
-            # Use placesmartorder with quantity=0 and position_size=0 for squareoff
-            payload = {
-                "apikey": api_key,
-                "strategy": strategy.name,
-                "symbol": mapping.chartink_symbol,
-                "exchange": mapping.exchange,
-                "action": "SELL",  # Direction doesn't matter for closing
-                "product": mapping.product_type,
-                "pricetype": "MARKET",
-                "quantity": "0",
-                "position_size": "0",  # This will close the position
-                "price": "0",
-                "trigger_price": "0",
-                "disclosed_quantity": "0",
-            }
-
-            # Queue the order instead of executing directly
-            queue_order("placesmartorder", payload)
-
-        append_log(job_id, f"squareoff completed: {len(mappings)} order(s) queued")
+        # Queued behind the exits already waiting, so what they close is not closed twice.
+        queue_order("squareoff", {"strategy_id": strategy_id})
+        append_log(job_id, "squareoff queued")
     except Exception as e:
         logger.exception(f"Error in squareoff_positions for strategy {strategy_id}: {str(e)}")
         append_log(job_id, f"failed: {e}")
+
+
+def _send_squareoff(strategy_id, asked):
+    """Close what the strategy itself opened and the account still holds, never more.
+
+    A target of no position would close whatever is held on a mapped symbol, the strategy's
+    or not. The strategy book says what is the strategy's. Where it does not know, nothing
+    is sent, and the trader is told what was left open.
+    """
+    from services.scheduler_run_log_buffer import append_log
+
+    job_id = f"squareoff_{strategy_id}"
+    strategy, left, sent = None, [], 0
+    try:
+        strategy = get_strategy(strategy_id)
+        if not strategy:
+            return
+        api_key = get_api_key_for_tradingview(strategy.user_id)
+        mappings = get_symbol_mappings(strategy_id)
+        mode = SANDBOX if get_analyze_mode() else LIVE
+        try:
+            account, held = _holdings(strategy, api_key, mode)
+        except Exception as e:
+            logger.exception(f"Square-off of strategy {strategy_id}: holdings could not be read")
+            symbols = ", ".join(sorted({m.chartink_symbol for m in mappings}))
+            left.append(f"{symbols}: what is held could not be read ({e}); nothing was sent")
+            return
+        # The book knows a strategy by its name only.
+        twins = any(
+            s.id != strategy.id and s.name == strategy.name
+            for s in get_user_strategies(strategy.user_id)
+        )
+        done = set()
+        for mapping in mappings:
+            symbol, exchange, product = (
+                mapping.chartink_symbol,
+                mapping.exchange,
+                mapping.product_type,
+            )
+            contract = position_contract(symbol, exchange, product, mode)
+            position = account.get(contract, 0.0)
+            if contract in done or not position:
+                continue
+            done.add(contract)
+            legs = [
+                leg
+                for leg in held["legs"] + held["undecided"]
+                if leg["strategy"] == strategy.name
+                and position_contract(leg["symbol"], leg["exchange"], leg["product"], mode)
+                == contract
+            ]
+            # An undecided leg has no "confirmed": it may be of the other mode.
+            if twins or not all(leg.get("confirmed") for leg in legs):
+                left.append(
+                    f"{symbol} {position:g}: OpenAlgo cannot tell what this strategy opened"
+                )
+                continue
+            own = sum(leg["quantity"] for leg in legs)
+            close = min(abs(own), abs(position)) if own * position > 0 else 0.0
+            if close:
+                ok, detail = _place(
+                    "placeorder",
+                    {
+                        "apikey": api_key,
+                        "strategy": strategy.name,
+                        "symbol": symbol,
+                        "exchange": exchange,
+                        "action": "SELL" if position > 0 else "BUY",
+                        "product": product,
+                        "pricetype": "MARKET",
+                        "quantity": f"{close:.10g}",
+                    },
+                    asked,
+                )
+                if not ok:
+                    left.append(f"{symbol} {position:g}: the closing order failed ({detail})")
+                    continue
+                sent += 1
+            rest = position - (close if position > 0 else -close)
+            if rest:
+                left.append(f"{symbol} {rest:g}: not opened by this strategy")
+    except Exception as e:
+        logger.exception(f"Error squaring off strategy {strategy_id}: {str(e)}")
+        left.append(f"the square-off failed ({e}); check what is still open")
+    finally:
+        if strategy:
+            append_log(job_id, f"squareoff completed: {sent} order(s) sent")
+            if left:
+                _tell_left_open(strategy, "; ".join(left))
+        # This thread has no request teardown.
+        remove_all_scoped_sessions()
+
+
+def _holdings(strategy, api_key, mode):
+    """``(account positions by contract, what the strategy book says is whose)``."""
+    from services.position_strategies_service import strategy_positions
+    from services.positionbook_service import get_positionbook
+
+    broker = get_auth_token_broker(api_key)[1]
+    held = strategy_positions(strategy.user_id, mode, broker, settle=True)
+    ok, answer, _status = get_positionbook(api_key=api_key)
+    if not ok:
+        raise RuntimeError(answer.get("message") or "no position book")
+    account = {}
+    for row in answer.get("data") or []:
+        contract = position_contract(row["symbol"], row["exchange"], row["product"], mode)
+        account[contract] = account.get(contract, 0.0) + float(row["quantity"] or 0)
+    return account, held
+
+
+def _tell_left_open(strategy, what):
+    text = (
+        f"The square-off of Chartink strategy {strategy.name} left open: {what}. "
+        "Close it yourself if you do not want to keep it."
+    )
+    logger.warning(text)
+    bus.publish(
+        NeedsYouEvent(
+            username=strategy.user_id,
+            bot="OpenAlgo",
+            kind="engine",
+            origin="engine",
+            subject="Chartink square-off left positions open",
+            text=text,
+        )
+    )
 
 
 @chartink_bp.route("/")
