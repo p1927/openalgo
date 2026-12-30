@@ -6,6 +6,7 @@ from typing import Any
 from database.action_center_db import (
     NO_ACTION,
     SUBMITTING,
+    UNCONFIRMED,
     claim_pending_order_for_execution,
     find_sent_twin,
     get_pending_order_by_id,
@@ -18,7 +19,7 @@ from services.pending_order_expiry import refuse_if_barred
 from utils.broker_backpressure import BrokerBusyError, RefusalRecorder
 from utils.broker_session_refused import check_token
 from utils.logging import get_logger
-from utils.order_outcome import leg_accepted, missed_legs
+from utils.order_outcome import leg_accepted, may_be_sent, missed_legs
 from utils.position_read import session_ended_message
 
 # Initialize logger
@@ -143,6 +144,11 @@ def _not_placed(api_type: str, order_data: dict[str, Any], response: dict[str, A
             {"symbol": response.get("symbol") or order_data.get("symbol"), "split_results": rows}
         ]
     return missed_legs(rows)
+
+
+def _unconfirmed(detail: str) -> str:
+    """Fork (Trade D954): what the row keeps of a send with no clear answer."""
+    return f"{UNCONFIRMED}: {detail} Check the order book before placing it again."
 
 
 def _summarize_order_ids(order_ids: list[str]) -> str:
@@ -450,8 +456,12 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                 # everything else) may hide a send whose outcome is unknown. A basket answers 4xx
                 # only when it refused before sending.
                 refused_unsent = api_type == "basketorder" and 400 <= status_code < 500
+                message = str(response_data.get("message") or "")
                 update_broker_status(
-                    pending_order_id, None, "no_orders" if refused_unsent else "rejected"
+                    pending_order_id,
+                    None,
+                    "no_orders" if refused_unsent else "rejected",
+                    not_placed=_unconfirmed(message) if may_be_sent(message) else None,
                 )
                 logger.warning(f"Order rejected by broker: pending_order_id={pending_order_id}")
 
@@ -487,7 +497,10 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                     # "nothing placed".
                     refused = api_type == "basketorder" and not lost
                     update_broker_status(
-                        pending_order_id, None, "no_orders" if refused else "rejected"
+                        pending_order_id,
+                        None,
+                        "no_orders" if refused else "rejected",
+                        not_placed=_unconfirmed("a leg's reply was lost") if lost else None,
                     )
                     response_data = {
                         **response_data,
@@ -509,7 +522,9 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                     pending_order_id,
                     broker_order_id,
                     broker_status,
-                    not_placed=response_data.get("not_placed"),
+                    not_placed=_unconfirmed(response_data.get("not_placed") or "")
+                    if lost
+                    else response_data.get("not_placed"),
                 )
                 logger.info(
                     f"Batch order executed: pending_order_id={pending_order_id}, "
@@ -596,7 +611,9 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
 
         except Exception as e:
             logger.exception(f"Error executing order via service: {e}")
-            update_broker_status(pending_order_id, None, "rejected")
+            update_broker_status(
+                pending_order_id, None, "rejected", not_placed=_unconfirmed(str(e))
+            )
             return False, {"status": "error", "message": f"Order execution failed: {str(e)}"}, 500
 
         finally:
