@@ -821,7 +821,7 @@ def place_smartorder_api(data, auth):
         # Get current open position for the symbol
         try:
             current_position = int(
-                get_open_position(symbol, exchange, map_product_type(product), AUTH_TOKEN)
+                float(get_open_position(symbol, exchange, product, AUTH_TOKEN))
             )
         except BrokerBusyError as exc:
             # The position read was refused by the pacer (gthread only).

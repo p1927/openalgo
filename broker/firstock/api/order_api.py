@@ -206,8 +206,8 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
     """
     # Convert Trading Symbol from OpenAlgo Format to Broker Format
     tradingsymbol = get_br_symbol(tradingsymbol, exchange)
-    if "&" in tradingsymbol:
-        tradingsymbol = tradingsymbol.replace("&", "%26")
+    # The book may name an "&" symbol as it is or URL-encoded as orders send it.
+    symbols = (tradingsymbol, tradingsymbol.replace("&", "%26"))
 
     # Convert product type to Firstock format
     producttype = map_product_type(producttype)
@@ -220,7 +220,7 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
         if isinstance(positions, list):
             for position in positions:
                 if (
-                    position.get("tradingSymbol") == tradingsymbol
+                    position.get("tradingSymbol") in symbols
                     and position.get("exchange") == exchange
                     and position.get("product") == producttype
                 ):
@@ -229,7 +229,7 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
         elif isinstance(positions, dict):
             # Handle case where single position is returned as dict
             if (
-                positions.get("tradingSymbol") == tradingsymbol
+                positions.get("tradingSymbol") in symbols
                 and positions.get("exchange") == exchange
                 and positions.get("product") == producttype
             ):
@@ -320,7 +320,7 @@ def place_smartorder_api(data, auth):
 
         # Get current open position for the symbol
         current_position = int(
-            get_open_position(symbol, exchange, map_product_type(product), AUTH_TOKEN)
+            get_open_position(symbol, exchange, product, AUTH_TOKEN)
         )
 
         logger.debug(f"position_size : {position_size}")
