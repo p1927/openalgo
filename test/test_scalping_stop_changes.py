@@ -13,7 +13,7 @@ import random
 import time
 
 import pytest
-from scalping_desk import FREEZE, LEG, SECOND_LEG, Presses
+from scalping_desk import EXPIRY, FREEZE, LEG, SECOND_LEG, Presses
 from sqlalchemy import text
 
 import blueprints.scalping as scalping
@@ -510,7 +510,7 @@ def test_the_wait_is_for_one_contract_and_product(desk) -> None:
     exchange = desk.open(75, [])
     fire(desk, 0.1)
     assert exchange.left() == 0
-    other = {**saved_by_hand(), "symbol": "NIFTY30DEC2625000PE", "current_sl": 95.0}
+    other = {**saved_by_hand(), "symbol": f"NIFTY{EXPIRY}25000PE", "current_sl": 95.0}
     scalping_db.upsert_sl_state(other)
     desk.clock.at(0, desk.monitor.sync)
     desk.clock.run(0)

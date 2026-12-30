@@ -14,6 +14,7 @@ from flask import Blueprint, jsonify, request, session
 
 from database.auth_db import get_api_key_for_tradingview
 from limiter import limiter
+from restx_api.idempotency_key import idempotent, session_owner
 from services import webhook_alert_dedupe
 from utils.session import check_session_validity
 
@@ -743,6 +744,7 @@ def _execution_blocked(workflow):
 
 @flow_bp.route("/api/workflows/<int:workflow_id>/execute", methods=["POST"])
 @check_session_validity
+@idempotent("flow:{workflow_id}", owner=session_owner)
 def execute_workflow_now(workflow_id):
     """Execute a workflow immediately"""
     from database.flow_db import get_workflow
@@ -1155,6 +1157,8 @@ def _execute_webhook(token, webhook_data=None, url_secret=None):
         body, status_code = webhook_alert_dedupe.answer(refused)
         return jsonify({**body, "workflow_id": workflow.id}), status_code
 
+    from services.flow_executor_service import alert_is_spent
+
     finished_later = False
     try:
         logger.info(f"Webhook triggered for workflow {workflow.id}: {workflow.name}")
@@ -1168,7 +1172,7 @@ def _execute_webhook(token, webhook_data=None, url_secret=None):
         )
         finished_later = bool(result.get("accepted"))
         if not finished_later:
-            webhook_alert_dedupe.finish(dedupe_key, result.get("status", "success") == "success")
+            webhook_alert_dedupe.finish(dedupe_key, alert_is_spent(result))
         status = result.get("status", "success")
         # On failure, report the run's own message. Overwriting it left a caller
         # such as TradingView with HTTP 200 and the text "Workflow 'X' triggered"

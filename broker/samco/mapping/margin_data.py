@@ -3,6 +3,7 @@
 
 from database.token_db import get_br_symbol
 from utils.logging import get_logger
+from utils.margin_amounts import known_amount, known_sum
 
 logger = get_logger(__name__)
 
@@ -134,8 +135,8 @@ def parse_margin_response(response_data):
         if span_details:
             # Samco returns: totalMargin, marginRequired, exposureMargin, spreadBenefit
             # totalMargin = marginRequired + exposureMargin
-            total_margin = safe_float(span_details.get("totalMargin", 0)) or safe_float(
-                span_details.get("totalRequirement", 0)
+            total_margin = known_amount(span_details.get("totalMargin")) or known_amount(
+                span_details.get("totalRequirement")
             )
             span_margin = safe_float(span_details.get("marginRequired", 0)) or safe_float(
                 span_details.get("spanRequirement", 0)
@@ -144,8 +145,9 @@ def parse_margin_response(response_data):
             spread_benefit = safe_float(span_details.get("spreadBenefit", 0))
         else:
             # Single scrip response (fallback)
-            total_margin = safe_float(response_data.get("totalMargin", 0)) or safe_float(
-                response_data.get("marginRequired", 0)
+            # marginRequired leaves out exposure margin (totalMargin is their sum)
+            total_margin = known_amount(response_data.get("totalMargin")) or known_sum(
+                [response_data.get("marginRequired"), response_data.get("exposureMargin")]
             )
             span_margin = safe_float(response_data.get("marginRequired", 0))
             exposure_margin = safe_float(response_data.get("exposureMargin", 0))

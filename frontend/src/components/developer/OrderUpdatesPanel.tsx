@@ -24,7 +24,7 @@ export interface OrderUpdateView {
   pricetype: string
   product: string
   order_status: string
-  filled_quantity: number
+  filled_quantity?: number
   average_price: number
   rejection_reason: string
   broker: string
@@ -224,7 +224,7 @@ export function OrderUpdatesPanel<T extends OrderUpdateView>({
                     </TableCell>
                     <TableCell className="text-right font-mono text-foreground tabular-nums @max-[52rem]:order-[6]">
                       <RowSeparator />
-                      {u.filled_quantity}/{u.quantity}
+                      {u.filled_quantity ?? '-'}/{u.quantity}
                     </TableCell>
                     <TableCell className="text-right font-mono text-foreground tabular-nums @max-[52rem]:order-[7]">
                       <RowSeparator />

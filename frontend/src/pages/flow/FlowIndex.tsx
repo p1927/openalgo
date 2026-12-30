@@ -58,6 +58,7 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { failedRequest } from '@/lib/basketExecution'
 import { MICRO, RULE } from '@/lib/classes'
 import { cn } from '@/lib/utils'
 import { showToast } from '@/utils/toast'
@@ -100,7 +101,8 @@ function WorkflowRow({ workflow }: { workflow: WorkflowListItem }) {
       showToast.success('Workflow activated', 'flow')
     },
     onError: (error: Error) => {
-      showToast.error(error.message, 'flow')
+      showToast.error(failedRequest(error, error.message), 'flow')
+      queryClient.invalidateQueries({ queryKey: flowQueryKeys.workflows() })
     },
   })
 
@@ -111,7 +113,8 @@ function WorkflowRow({ workflow }: { workflow: WorkflowListItem }) {
       showToast.success('Workflow deactivated', 'flow')
     },
     onError: (error: Error) => {
-      showToast.error(error.message, 'flow')
+      showToast.error(failedRequest(error, error.message), 'flow')
+      queryClient.invalidateQueries({ queryKey: flowQueryKeys.workflows() })
     },
   })
 

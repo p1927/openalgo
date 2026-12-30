@@ -1590,6 +1590,8 @@ class OrderManager:
 
 #### Order Modification
 
+A new price on an `open` LIMIT or triggered SL takes the ask (BUY) or bid (SELL) at once if the new limit reaches it, as a new order does (Trade D685). If the old limit had already reached it, the order rests. The code below is a simplified sketch; `sandbox/order_manager.py` is the reference.
+
 ```python
 def modify_order(self, orderid, new_data):
     """

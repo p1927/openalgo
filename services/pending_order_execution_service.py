@@ -16,6 +16,7 @@ from database.settings_db import analyze_mode_pinned, get_analyze_mode
 from services.pending_order_expiry import refuse_if_barred
 from utils.broker_backpressure import BrokerBusyError, RefusalRecorder
 from utils.logging import get_logger
+from utils.order_outcome import leg_accepted, missed_legs
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -110,6 +111,14 @@ def _leg_order_ids(result: dict[str, Any]) -> list[str]:
         [result.get("orderid")] if result.get("status") == "success" else []
     )
     return [str(order_id) for order_id in ids if order_id]
+
+
+def _not_placed(api_type: str, order_data: dict[str, Any], response: dict[str, Any]) -> str:
+    """Every leg of an approved batch that is not confirmed placed, one clause each."""
+    rows = [row for row in response["results"] if isinstance(row, dict)]
+    if api_type in ("splitorder", "optionsorder"):  # the rows are slices of one order
+        rows = [{"symbol": response.get("symbol") or order_data.get("symbol"), "split_results": rows}]
+    return missed_legs(rows)
 
 
 def _summarize_order_ids(order_ids: list[str]) -> str:
@@ -438,15 +447,19 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                     }
                     return False, response_data, 502
 
-                has_failures = any(
-                    result.get("status") != "success" or not result.get("orderid")
-                    for result in leaf_results
-                )
+                has_failures = not all(map(leg_accepted, leaf_results))
                 broker_order_id = _summarize_order_ids(order_ids)
                 broker_status = "rejected" if lost else "partial" if has_failures else "open"
-                update_broker_status(pending_order_id, broker_order_id, broker_status)
                 response_data["broker_order_id"] = broker_order_id
                 response_data["broker_order_ids"] = order_ids
+                if has_failures:
+                    response_data["not_placed"] = _not_placed(api_type, order_data, response_data)
+                update_broker_status(
+                    pending_order_id,
+                    broker_order_id,
+                    broker_status,
+                    not_placed=response_data.get("not_placed"),
+                )
                 logger.info(
                     f"Batch order executed: pending_order_id={pending_order_id}, "
                     f"submitted={len(order_ids)}, status={broker_status}"

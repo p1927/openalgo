@@ -471,16 +471,15 @@ def settle_expired_position(position) -> bool:
     claimed first (see claim_position_for_settlement); returns False when another settler or a
     fill has it.
     """
-    from sqlalchemy import text
+    from sandbox.replay_pass import current_run_id, may_settle_expired
 
+    run_id = current_run_id()  # before the claim: see may_settle_expired
     if not claim_position_for_settlement(position, position.quantity):
         db_session.rollback()
         logger.info(f"Expired position {position.symbol} was settled or changed elsewhere")
         return False
 
-    from sandbox.replay_pass import may_settle_expired
-
-    if not may_settle_expired(position):
+    if not may_settle_expired(position, run_id):
         db_session.rollback()  # release the claim's write lock
         return False  # a replay's clock does not expire what it did not make
 

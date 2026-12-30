@@ -146,3 +146,47 @@ def test_lazy_extend_write_failure_rolls_back_and_raises():
     with pytest.raises(Exception):
         replace_symtoken_rows([bad], exchange="NFO")
     assert SymToken.query.filter_by(symbol="NIFTY28AUG2624000CE").count() == 1  # the delete did not stick
+
+
+@pytest.mark.parametrize("vendor_answers", [True, False])
+def test_a_live_build_lists_a_contract_with_no_recorded_tape(tmp_path, monkeypatch, vendor_answers):
+    """A live contract the recorder never saw was listed only after an option-chain request added its expiry."""
+    from datetime import date, timedelta
+    from types import SimpleNamespace
+
+    from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
+
+    ensure_trade_integrations_path()
+    from broker.stock_simulator.database.master_contract_db import master_contract_download
+    from database.master_contract_status_db import get_status
+
+    def chain(*args, **kwargs):
+        if not vendor_answers:
+            raise RuntimeError("vendor down")
+        return {"data": {"strikes": {"24000": {"ce": {}, "pe": {}}}}}
+
+    today = date.today()
+    expiry = today + timedelta(days=7)
+    window = {"replay_date": today.isoformat(), "window_end": today.isoformat()}
+    monkeypatch.setenv("SIM_MC_UNDERLYINGS", "NIFTY")
+    monkeypatch.setattr(
+        "trade_integrations.stock_simulator.config.load_sim_config", lambda: SimpleNamespace(data_root=tmp_path)
+    )
+    monkeypatch.setattr(
+        "trade_integrations.stock_simulator.client.StockSimulatorClient",
+        lambda: SimpleNamespace(status=lambda: {"mode": "live", "listing_window": window}),
+    )
+    monkeypatch.setattr(
+        "trade_integrations.stock_simulator.live_quotes.get_live_quote_service",
+        lambda: SimpleNamespace(
+            list_expiries=lambda underlying, **kw: [expiry.isoformat()],
+            get_raw_option_chain=chain,
+        ),
+    )
+
+    master_contract_download()
+
+    listed = {r.symbol for r in SymToken.query.filter(SymToken.name == "NIFTY", SymToken.instrumenttype == "CE")}
+    assert listed == ({f"NIFTY{expiry:%d%b%y}24000CE".upper()} if vendor_answers else set())
+    # A build the vendor did not answer is not recorded as live, so the freshness check rebuilds it.
+    assert get_status("stock_simulator")["exchange_stats"]["live"] is vendor_answers

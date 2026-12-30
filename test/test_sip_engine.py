@@ -131,6 +131,16 @@ def test_lumpsum_beats_sip_in_a_steadily_rising_market():
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def rates_day(monkeypatch):
+    """The charge tests compare venues on a fixed day: statutory rates are dated, and BSE's cash rate
+    drops below NSE's on 2027-01-01."""
+    monkeypatch.setattr(
+        "broker.stock_simulator.api.expiry_reference.expiry_reference_date",
+        lambda *_a, **_k: date(2026, 6, 30),
+    )
+
+
 def india_costs(exchange="NSE"):
     from services.sip_service import _build_costs
 

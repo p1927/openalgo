@@ -22,7 +22,12 @@ LOT = 75
 CE = "NIFTY28MAR3024000CE"
 PE = "NIFTY28MAR3024000PE"
 USER = "fill-margin-user"
-SHORT_MARGIN = Decimal(24000 * LOT) / 16
+
+
+def short_margin(price):
+    """A 24000 NIFTY short over 9 months from expiry: premium + 22.7% of strike notional and premium."""
+    premium = Decimal(price * LOT)
+    return premium + Decimal("0.227") * (24000 * LOT + premium)
 
 
 @pytest.fixture
@@ -41,8 +46,16 @@ def om(monkeypatch):
 
 def _place(om, symbol, action, quantity, price_type, ltp, price=None, trigger=None):
     ok, body, _ = om.place_order(
-        {"symbol": symbol, "exchange": "NFO", "action": action, "quantity": quantity, "price": price,
-         "trigger_price": trigger, "price_type": price_type, "product": "NRML"},
+        {
+            "symbol": symbol,
+            "exchange": "NFO",
+            "action": action,
+            "quantity": quantity,
+            "price": price,
+            "trigger_price": trigger,
+            "price_type": price_type,
+            "product": "NRML",
+        },
         prefetched_quote={"ltp": ltp},
     )
     assert ok, body
@@ -76,7 +89,7 @@ def test_stop_and_target_both_filling_reserve_the_short_they_open(om):
     target = _place(om, CE, "SELL", LOT, "LIMIT", 100, price=130)
     _tick(target, 130)
     _tick(stop, 80)
-    assert _funds().used_margin == SHORT_MARGIN
+    assert _funds().used_margin == short_margin(80)
 
 
 def test_a_fill_the_account_cannot_carry_is_rejected(om):
@@ -95,7 +108,7 @@ def test_a_fill_the_account_cannot_carry_is_rejected(om):
 def test_a_reversal_holds_the_full_margin_of_the_new_side(om):
     _place(om, CE, "BUY", LOT, "MARKET", 100)
     _place(om, CE, "SELL", 2 * LOT, "MARKET", 100)
-    assert _funds().used_margin == SHORT_MARGIN
+    assert _funds().used_margin == short_margin(100)
 
 
 def test_closing_a_position_with_no_margin_still_books_its_pnl(om):

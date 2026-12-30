@@ -97,7 +97,7 @@ class BrokerData:
         return chain
 
     def get_depth(self, symbol: str, exchange: str) -> dict[str, Any]:
-        """The book recorded at the quote's instant; where none was, a one-level book marked synthetic."""
+        """The book recorded when the quote's price was known; where none was, a one-level book marked synthetic."""
         quote = self.get_quotes(symbol, exchange)
         ltp = float(quote.get("ltp") or 0)
         depth = {
@@ -114,7 +114,8 @@ class BrokerData:
         }
         if quote.get("stale"):  # an earlier session's close: nobody to trade with (D671)
             return {**depth, "stale": True, "totalbuyqty": 0, "totalsellqty": 0, "bids": [], "asks": []}
-        rows = self._recorded_book(symbol, exchange, quote.get("sim_ts"))
+        # A replayed bar holds its open (`price_ts`), so a later book of that minute would show where it went (D798).
+        rows = self._recorded_book(symbol, exchange, quote.get("price_ts") or quote.get("sim_ts"))
         sides = {
             side: [
                 {"price": row["price"], "quantity": int(row["quantity"])}
@@ -290,19 +291,24 @@ class BrokerData:
         # A day's candle is the aggregate of that day's minute bars, clipped to the sim clock like the
         # intraday path. It used to be the single 15:25 minute bar (open ~ close, one minute of volume)
         # and ignored the clock, so a replay at 10:00 drew the finished close of its own day.
-        from trade_integrations.stock_simulator.quotes import bar_tick, clip_forming_bars
+        from trade_integrations.stock_simulator.quotes import clip_forming_bars
 
         frame = catalog.frame(symbol, exchange, through=end)
         if frame.empty:
             return []
         day_frame = frame[(frame["day"] >= start) & (frame["day"] <= end)]
         if until is not None:
-            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until, tick=bar_tick(exchange))
+            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until)
         if day_frame.empty:
             return []
+        day_frame = day_frame.sort_values("ts_ist")
+        # Recorder bars also carry the vendor's running day total: the day's last one is the day's volume, even
+        # when a bar is unknown (a recording that started late, D506). Without it, only a whole sum is a total.
+        totals = (
+            day_frame.groupby("day")["volume_cum"].agg(lambda c: c.iloc[-1]) if "volume_cum" in day_frame else {}
+        )
         daily = (
-            day_frame.sort_values("ts_ist")
-            .assign(volume=lambda f: pd.to_numeric(f["volume"], errors="coerce"))
+            day_frame.assign(volume=lambda f: pd.to_numeric(f["volume"], errors="coerce"))
             .groupby("day", sort=True)
             .agg(
                 open=("open", "first"),
@@ -312,6 +318,9 @@ class BrokerData:
                 volume=("volume", lambda v: v.sum(min_count=len(v))),  # any unknown: unknown (D410)
             )
         )
+        for day, total in totals.items():
+            if pd.notna(total):
+                daily.loc[day, "volume"] = total
         return [
             {
                 "timestamp": day,
@@ -346,10 +355,10 @@ class BrokerData:
         # not-yet-reached minutes (the catalog may hold a full day even
         # though sim_now is only partway through it) never render as
         # "future" candles ahead of where the simulator actually is.
-        from trade_integrations.stock_simulator.quotes import bar_tick, clip_forming_bars
+        from trade_integrations.stock_simulator.quotes import clip_forming_bars
 
         if until is not None:
-            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until, tick=bar_tick(exchange))
+            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until)
         if day_frame.empty:
             return []
 

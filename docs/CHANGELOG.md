@@ -8,6 +8,51 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: in Semi-Auto a Flow chain queues its later entry legs too, so a short does not wait without its hedge
+
+- After a queued order node, the entry orders wired after it are also queued for approval. Alerts, stops, exits,
+  waits and anything behind a condition still do not run; a leg behind a condition is named as not queued.
+
+### Added: an order or a Flow run sent twice after a lost reply is placed once
+
+- The order API takes an optional `idempotency_key`; a repeat is answered with the first reply and places
+  nothing. See "Retrying an order safely" in the API docs. Without a key nothing changes.
+- The web order dialogs, baskets, scalping, the chart's Buy and Sell, and Flow's Run Now send one, and use it
+  again only when they got no clear answer, within five minutes and until the page is reloaded.
+- Existing installs: `upgrade/migrate_order_idempotency.py` (the app also creates the table at startup).
+
+### Fixed: a Flow stop with no clear answer is not sent a second time
+
+- When a stop order's reply is lost, or it waits for approval, a later stop of the same run goes out only for
+  what the entries hold beyond every stop the run already sent there; with no entry, none goes. The run log
+  says to check the order book.
+- A multi-leg options node whose whole reply is lost blocks only stops on the same side as its own.
+- A multi-leg or options stop keeps its split size, so a stop above the exchange freeze quantity is not
+  refused for going out as one order.
+
+### Fixed: an order update that states no filled quantity no longer says 0
+
+- `order_update` messages (WebSocket and Socket.IO) leave `filled_quantity`, and a `pending_quantity` that
+  depended on it, out when the broker's push or postback states none. Clients that read the field as
+  required must treat a missing one as unknown, not as nothing filled.
+- A cancel pushed without the figure is checked against the trade and position books before a strategy
+  run acts on it. A part-filled update of unknown size is no longer booked as the whole order.
+- A watch or routine on a cancelled order says nothing about its fill when the broker gave no figure.
+- An IIFL Capital trade message with no quantity is ignored.
+
+### Fixed: Strategy Builder, Portfolio and the agent payoff describe only what is still held
+
+- Positional Greeks leave closed legs out, and show "--" when a held leg has no Greek instead of a partial sum.
+- A held leg with no entry price hides max profit, max loss, breakevens and totals, and says why. An expired leg
+  that was not closed is named.
+- The P&L tab and Strategy Portfolio no longer count an unquoted leg as zero: the total says how many legs it leaves
+  out.
+- "Margin Req." shows "--" when a held leg cannot be sent to the broker's margin calculation, instead of the margin
+  of the other legs.
+- A leg closed at a price of 0 is charged as closed.
+- The agent's payoff of open positions draws the quantity held (not rounded to whole lots) and leaves off, and names,
+  a leg with no price.
+
 ### Fixed: the weekly security scan can now fail
 
 - A high-severity bandit finding, a pip-audit advisory or an npm advisory fails the weekly run; all three still upload

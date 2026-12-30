@@ -177,6 +177,7 @@ def transform_order_data(orders):
             "product": order.get("prod", ""),
             "orderid": order.get("nOrdNo", ""),
             "order_status": order.get("ordSt", ""),
+            "filled_quantity": order.get("fldQty"),
             "timestamp": order.get("ordEntTm", ""),
             "order_tag": order.get("GuiOrdId", ""),
         }

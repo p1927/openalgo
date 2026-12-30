@@ -26,6 +26,7 @@ import { PythonEditor } from '@/components/ui/python-editor'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { failedRequest } from '@/lib/basketExecution'
 import { TABLET_UP_QUERY } from '@/lib/breakpoints'
 import { cn } from '@/lib/utils'
 import type { PythonStrategy, PythonStrategyContent } from '@/types/python-strategy'
@@ -172,11 +173,7 @@ export default function EditPythonStrategy() {
         showToast.error(response.message || 'Failed to start strategy', 'pythonStrategy')
       }
     } catch (error: unknown) {
-      const axiosError = error as { response?: { data?: { message?: string } }; message?: string }
-      showToast.error(
-        axiosError.response?.data?.message || axiosError.message || 'Failed to start strategy',
-        'pythonStrategy'
-      )
+      showToast.error(failedRequest(error, 'Failed to start strategy'), 'pythonStrategy')
     } finally {
       setActionLoading(false)
       // Refreshed whatever the answer: a refusal usually means the schedule
@@ -196,11 +193,7 @@ export default function EditPythonStrategy() {
         showToast.error(response.message || 'Failed to stop strategy', 'pythonStrategy')
       }
     } catch (error: unknown) {
-      const axiosError = error as { response?: { data?: { message?: string } } }
-      showToast.error(
-        axiosError.response?.data?.message || 'Failed to stop strategy',
-        'pythonStrategy'
-      )
+      showToast.error(failedRequest(error, 'Failed to stop strategy'), 'pythonStrategy')
     } finally {
       setActionLoading(false)
       void refreshStrategyStatus()

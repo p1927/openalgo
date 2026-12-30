@@ -69,15 +69,15 @@ the sandbox on margin.
 | Product class | Margin | Config key (default) |
 | --- | --- | --- |
 | Long option | premium x quantity / leverage | `option_buy_leverage` (1) |
-| Short option | max(premium, strike x quantity / leverage) | `option_sell_notional_leverage` (16) |
-| Futures, either side | price x quantity / leverage | `futures_leverage` (10) |
+| Short option | max(premium, strike x quantity / leverage, NFO/BFO: premium + floor x (strike x quantity + premium)) | `option_sell_notional_leverage` (16) |
+| Futures, either side | max(price x quantity / leverage, NFO/BFO: floor x price x quantity) | `futures_leverage` (10) |
 | Equity | value / leverage | `equity_mis_leverage` (5), `equity_cnc_leverage` (1) |
 
-Default 16 is 6.25% of the strike notional: one NIFTY lot (75) at strike 24000 blocks 1,12,500
-whatever the premium. Tune it on the sandbox Leverage page or in `sandbox_config`; a higher value
-blocks less. It is an approximation: no SPAN scan risk, no exposure margin, and no offset between
-hedged legs (a spread blocks as two naked shorts). Check the real number with your broker before
-going live. A price that is zero, NaN, infinite or missing, or a short option with no strike, fails
+The NFO/BFO floor is NSE Clearing's published minimum SPAN price scan range plus extreme loss margin:
+index 9.3% + 2% (index option over 9 months: 17.7% + 5%), stock 14.2% + 3.5%. The leverage keys can
+only raise a margin above it. MCX/CDS and the other exchanges have the leverage rule only. It is still
+an approximation: real SPAN widens with volatility, and hedged legs are not offset (a spread blocks as
+two naked shorts). Check the real number with your broker before going live. A price that is zero, NaN, infinite or missing, or a short option with no strike, fails
 loud (HTTP 400 on the estimate, "Margin cannot be priced" on an order) and never reserves zero.
 The earlier `option_sell_leverage` key (premium divided by leverage) is gone; existing installs get
 the new key seeded at startup and the old row is ignored.

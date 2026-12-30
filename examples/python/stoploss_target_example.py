@@ -29,6 +29,18 @@ position_active = False
 client = None
 
 
+def stop_if_queued(response):
+    """Semi-Auto queues an order for your approval: it is NOT placed, so stop here."""
+    if response.get("mode") != "semi_auto":
+        return response
+    message = (
+        f"Order #{response.get('pending_order_id')} waits for approval in the Action Center. "
+        "It is not placed; this script stops. Watch and close what you approve yourself."
+    )
+    print(message)
+    raise SystemExit(message)
+
+
 def place_entry_order():
     """Place market buy order"""
     response = client.placeorder(
@@ -41,6 +53,7 @@ def place_entry_order():
         quantity=QUANTITY,
     )
     print(f"Entry Order Response: {response}")
+    stop_if_queued(response)
     return response
 
 
@@ -72,7 +85,8 @@ def exit_position(reason):
         quantity=QUANTITY,
     )
     print(f"Exit Order Response: {response}")
-    position_active = False
+    position_active = False  # one exit only, queued or sent
+    stop_if_queued(response)
     return response
 
 

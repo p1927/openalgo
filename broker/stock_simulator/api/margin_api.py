@@ -61,8 +61,10 @@ def calculate_margin_api(positions: list[dict[str, Any]], auth: str) -> tuple[An
         "status": "success",
         "data": {
             "total_margin_required": value,
-            "span_margin": value,
-            "exposure_margin": 0.0,
+            # the sandbox's leverage rule, neither SPAN nor exposure margin: not given, never 0
+            "span_margin": None,
+            "exposure_margin": None,
+            "estimate": True,
             "premium": float(premium),
             "simulated": True,
             "source": "stock_simulator",

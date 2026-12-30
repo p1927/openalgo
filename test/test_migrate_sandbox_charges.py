@@ -500,6 +500,7 @@ def test_an_upgraded_database_charges_its_next_fill(old_db, app_on):
     # What startup also does for this database before any order.
     sandbox_db.migrate_add_broker_timestamp()
     sandbox_db.SandboxDayFigures.__table__.create(sandbox_db.engine, checkfirst=True)
+    sandbox_db.SandboxFundsDay.__table__.create(sandbox_db.engine, checkfirst=True)
 
     snapshot = read_funds_snapshot("trader")
     assert snapshot.values["total_charges"] == 0

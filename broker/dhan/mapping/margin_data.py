@@ -93,7 +93,9 @@ def parse_margin_response(response_data):
             )
             return {"status": "error", "message": str(error_message)}
 
-        total_margin = float(response_data.get("totalMargin", 0))
+        if response_data.get("totalMargin") is None:  # unknown, never a free order
+            return {"status": "error", "message": "Dhan returned no totalMargin"}
+        total_margin = float(response_data["totalMargin"])
         span_margin = float(response_data.get("spanMargin", 0))
         exposure_margin = float(response_data.get("exposureMargin", 0))
 

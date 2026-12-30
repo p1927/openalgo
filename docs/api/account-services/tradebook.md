@@ -86,7 +86,7 @@ curl -X POST http://127.0.0.1:5000/api/v1/tradebook \
 | average_price | number | Execution price |
 | product | string | MIS, CNC, NRML |
 | timestamp | string | Trade execution time |
-| trade_value | number | Total trade value (quantity × price) |
+| trade_value | number or null | Total trade value (quantity × price). null when unknown (Paytm: any order that is not fully filled) |
 
 ## Notes
 

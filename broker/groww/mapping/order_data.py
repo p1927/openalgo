@@ -79,6 +79,7 @@ def map_order_data(order_data):
                 "product": order.get("product", ""),
                 "orderid": order.get("groww_order_id", ""),
                 "order_status": map_order_status(order.get("order_status")),
+                "filled_quantity": order.get("filled_quantity"),
                 "timestamp": order.get("created_at", ""),
             }
         )
@@ -130,6 +131,7 @@ def transform_order_data(orders):
         "product",
         "orderid",
         "order_status",
+        "filled_quantity",
         "timestamp",
     )
     rows = []

@@ -193,6 +193,7 @@ def transform_order_data(orders):
             "product": order.get("product_type", ""),  # DefinedGe uses 'product_type'
             "orderid": order.get("order_id", ""),
             "order_status": order_status,
+            "filled_quantity": order.get("filled_qty"),
             "timestamp": order.get("exchange_time", order.get("order_entry_time", "")),
         }
 

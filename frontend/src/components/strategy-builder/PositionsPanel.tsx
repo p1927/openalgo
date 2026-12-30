@@ -5,7 +5,14 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { type KeyValueItem, KeyValueList } from '@/components/ui/key-value-list'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { BELOW_XL_QUERY, LG_UP_QUERY } from '@/lib/breakpoints'
-import { isLegClosed, isLegExecutable, type StrategyLeg, strikeMoneyness } from '@/lib/strategyMath'
+import {
+  expiredOpenLegs,
+  isLegClosed,
+  isLegExecutable,
+  type StrategyLeg,
+  strikeMoneyness,
+  unpricedLegs,
+} from '@/lib/strategyMath'
 import { formatIndian } from '@/lib/trading/format'
 import { cn } from '@/lib/utils'
 import { aggregatePositionGreeks, type LegGreeks } from './GreeksTab'
@@ -34,6 +41,8 @@ export interface PositionsPanelProps {
   estPremium: number
   /** Broker-computed margin requirement. undefined while loading / unavailable. */
   marginRequired?: number | null
+  /** The figure is the paper simulator's rule of thumb, not a broker margin. */
+  marginIsEstimate?: boolean
   isMarginLoading?: boolean
   /**
    * Whether the broker supports the /margin endpoint. `false` hides the row
@@ -59,6 +68,8 @@ export interface PositionsPanelProps {
    * positional totals beside the payoff, so payoff and Greeks read together.
    */
   greeksByLeg?: Record<string, LegGreeks>
+  /** The market's clock, for saying which held legs have expired. */
+  now?: Date
 
   /** Opens the Save Strategy dialog. Button hidden if omitted. */
   onSaveStrategy?: () => void
@@ -94,6 +105,7 @@ export function PositionsPanel({
   netCredit,
   estPremium,
   marginRequired,
+  marginIsEstimate,
   isMarginLoading,
   marginSupported,
   planCharges,
@@ -102,6 +114,7 @@ export function PositionsPanel({
   atmStrike = null,
   strikeStep = 0,
   greeksByLeg,
+  now,
   onSaveStrategy,
   onExecute,
   onExecutePlan,
@@ -126,12 +139,17 @@ export function PositionsPanel({
   const positional = greeksByLeg ? aggregatePositionGreeks(legs, greeksByLeg) : null
   const greekItems: KeyValueItem[] = positional
     ? [
-        { label: 'Delta', value: formatIndian(positional.delta, 2) },
-        { label: 'Theta', value: formatIndian(positional.theta, 2) },
-        { label: 'Gamma', value: formatIndian(positional.gamma, 6) },
-        { label: 'Vega', value: formatIndian(positional.vega, 2) },
+        { label: 'Delta', value: formatIndian(positional.delta, 2) || '--' },
+        { label: 'Theta', value: formatIndian(positional.theta, 2) || '--' },
+        { label: 'Gamma', value: formatIndian(positional.gamma, 6) || '--' },
+        { label: 'Vega', value: formatIndian(positional.vega, 2) || '--' },
       ]
     : []
+
+  // A figure that could not be worked out arrives as NaN.
+  const money = (value: number) => (Number.isFinite(value) ? formatCurrency(value) : '--')
+  const unpriced = unpricedLegs(legs).length
+  const expired = expiredOpenLegs(legs, now ?? new Date()).length
 
   const metricItems: KeyValueItem[] = [
     {
@@ -159,15 +177,15 @@ export function PositionsPanel({
     { label: 'Risk : Reward', value: riskReward },
     {
       label: 'Total P&L',
-      value: formatCurrency(totalPnl),
+      value: money(totalPnl),
       tone: totalPnl > 0 ? 'profit' : totalPnl < 0 ? 'loss' : 'neutral',
     },
     {
       label: 'Net Credit',
-      value: formatCurrency(netCredit),
+      value: money(netCredit),
       tone: netCredit > 0 ? 'profit' : netCredit < 0 ? 'loss' : 'neutral',
     },
-    { label: 'Est. Premium', value: formatCurrency(Math.abs(estPremium)) },
+    { label: 'Est. Premium', value: money(Math.abs(estPremium)) },
   ]
   const entryCharges = planCharges?.total?.total_charges
   if (entryCharges !== undefined) {
@@ -175,7 +193,7 @@ export function PositionsPanel({
     const net = totalPnl - entryCharges - (planCharges?.closed?.total_charges ?? 0)
     metricItems.push({
       label: 'Net P&L (after entry chg.)',
-      value: formatCurrency(net),
+      value: money(net),
       tone: net > 0 ? 'profit' : net < 0 ? 'loss' : 'neutral',
     })
   }
@@ -187,7 +205,7 @@ export function PositionsPanel({
   ] as const
   if (marginSupported === true) {
     metricItems.push({
-      label: 'Margin Req.',
+      label: marginIsEstimate ? 'Margin (paper estimate)' : 'Margin Req.',
       value: isMarginLoading
         ? 'Calculating…'
         : marginRequired !== null && marginRequired !== undefined
@@ -413,6 +431,24 @@ export function PositionsPanel({
               </dl>
             ) : (
               <KeyValueList items={greekItems} columns={2} density={28} wrap />
+            )}
+          </div>
+        )}
+
+        {(unpriced > 0 || expired > 0) && (
+          <div className={cn('shrink-0 space-y-1 border-b px-4 py-2 text-xs text-warning', RULE)}>
+            {unpriced > 0 && (
+              <p>
+                No entry price for {unpriced} {unpriced === 1 ? 'leg' : 'legs'}, so profit, loss and
+                breakevens are not shown. Edit the leg to set its price.
+              </p>
+            )}
+            {expired > 0 && (
+              <p>
+                {expired} {expired === 1 ? 'leg has' : 'legs have'} expired and{' '}
+                {expired === 1 ? 'is' : 'are'} not closed. The figures value it at the spot shown,
+                not at the settlement price: set its exit price.
+              </p>
             )}
           </div>
         )}

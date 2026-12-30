@@ -1,9 +1,11 @@
 import copy
 import importlib
+import math
 from typing import Any
 
 from database.apilog_db import async_log_order, executor
 from database.auth_db import get_auth_token_broker
+from database.token_db import get_symbol_info
 from services.broker_busy import BrokerBusyError, broker_busy_result
 from utils.constants import VALID_ACTIONS, VALID_EXCHANGES, VALID_PRICE_TYPES, VALID_PRODUCT_TYPES
 from utils.logging import get_logger
@@ -170,6 +172,21 @@ def calculate_margin_with_auth(
         - Response data (dict)
         - HTTP status code (int)
     """
+    # Every broker mapper drops a symbol it cannot resolve and prices the rest, which reads as the
+    # basket's margin: one unknown position refuses the whole estimate, before anything is sent.
+    unknown = [
+        f"{p.get('symbol')} ({p.get('exchange')})"
+        for p in positions
+        if get_symbol_info(p.get("symbol"), p.get("exchange")) is None
+    ]
+    if unknown:
+        error_response = {
+            "status": "error",
+            "message": f"No margin: not in the master contract: {', '.join(unknown)}",
+        }
+        executor.submit(async_log_order, "margin", original_data, error_response)
+        return False, error_response, 400
+
     # Import broker-specific module
     broker_module = import_broker_module(broker)
     if broker_module is None:
@@ -217,6 +234,17 @@ def calculate_margin_with_auth(
         status_code = response.status
     else:
         status_code = 500
+
+    if status_code == 200 and response_data.get("status") == "success":
+        total = (response_data.get("data") or {}).get("total_margin_required")
+        try:
+            usable = math.isfinite(float(total)) and float(total) >= 0
+        except (TypeError, ValueError):
+            usable = False
+        if not usable:
+            error_response = {"status": "error", "message": "Broker returned no margin figure"}
+            executor.submit(async_log_order, "margin", original_data, error_response)
+            return False, error_response, 502
 
     if status_code == 200:
         # Log successful margin calculation

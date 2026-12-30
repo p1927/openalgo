@@ -19,6 +19,18 @@ NIFTY_LOT = 75
 LOTS = 1
 
 
+def stop_if_queued(response):
+    """Semi-Auto queues an order for your approval: it is NOT placed, so stop here."""
+    if response.get("mode") != "semi_auto":
+        return response
+    message = (
+        f"Order #{response.get('pending_order_id')} waits for approval in the Action Center. "
+        "It is not placed; this script stops. Watch and close what you approve yourself."
+    )
+    print(message)
+    raise SystemExit(message)
+
+
 # =====================================
 # STOPLOSS USING placeorder
 # =====================================
@@ -42,6 +54,7 @@ def place_stoploss_order(symbol, sl_trigger, quantity):
     )
 
     print("SL ORDER RESPONSE:", response)
+    stop_if_queued(response)
     return response
 
 
@@ -87,6 +100,7 @@ def place_nifty_straddle_with_sl():
     )
 
     print("ENTRY ORDER RESPONSE:", entry)
+    stop_if_queued(entry)
 
     ce_leg = entry["results"][0]
     pe_leg = entry["results"][1]

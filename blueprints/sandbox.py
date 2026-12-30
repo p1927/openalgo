@@ -78,7 +78,9 @@ def sandbox_config():
                     "equity_cnc_leverage": configs.get("equity_cnc_leverage", {}),
                     "futures_leverage": configs.get("futures_leverage", {}),
                     "option_buy_leverage": configs.get("option_buy_leverage", {}),
-                    "option_sell_notional_leverage": configs.get("option_sell_notional_leverage", {}),
+                    "option_sell_notional_leverage": configs.get(
+                        "option_sell_notional_leverage", {}
+                    ),
                 },
             },
             "square_off": {
@@ -131,11 +133,14 @@ def api_get_configs():
                 "value": "1",
                 "description": "Leverage multiplier for equity CNC",
             },
-            "futures_leverage": {"value": "10", "description": "Leverage multiplier for futures"},
+            "futures_leverage": {
+                "value": "10",
+                "description": "Leverage multiplier for futures (NFO/BFO never below the exchange floor)",
+            },
             "option_buy_leverage": {"value": "1", "description": "Leverage for buying options"},
             "option_sell_notional_leverage": {
                 "value": "16",
-                "description": "Short-option margin = strike notional / this (paper approximation, not SPAN)",
+                "description": "Short-option margin = strike notional / this, never below the exchange floor (not SPAN)",
             },
             "nse_bse_square_off_time": {
                 "value": "15:15",
@@ -189,7 +194,9 @@ def api_get_configs():
                     "equity_cnc_leverage": get_config_value("equity_cnc_leverage"),
                     "futures_leverage": get_config_value("futures_leverage"),
                     "option_buy_leverage": get_config_value("option_buy_leverage"),
-                    "option_sell_notional_leverage": get_config_value("option_sell_notional_leverage"),
+                    "option_sell_notional_leverage": get_config_value(
+                        "option_sell_notional_leverage"
+                    ),
                 },
             },
             "square_off": {
@@ -612,7 +619,9 @@ def api_my_pnl_data():
         positions_unrealized = Decimal("0.00")
 
         for pos in positions:
-            today_realized = Decimal(str(0 if of_another_day(pos, day) else pos.today_realized_pnl or 0))
+            today_realized = Decimal(
+                str(0 if of_another_day(pos, day) else pos.today_realized_pnl or 0)
+            )
             all_time_realized = Decimal(str(pos.accumulated_realized_pnl or 0))
             unrealized = Decimal(str(pos.pnl or 0)) if pos.quantity != 0 else Decimal("0.00")
 
@@ -789,7 +798,9 @@ def my_pnl():
         positions_unrealized = Decimal("0.00")
 
         for pos in positions:
-            today_realized = Decimal(str(0 if of_another_day(pos, day) else pos.today_realized_pnl or 0))
+            today_realized = Decimal(
+                str(0 if of_another_day(pos, day) else pos.today_realized_pnl or 0)
+            )
             all_time_realized = Decimal(str(pos.accumulated_realized_pnl or 0))
             unrealized = Decimal(str(pos.pnl or 0)) if pos.quantity != 0 else Decimal("0.00")
 

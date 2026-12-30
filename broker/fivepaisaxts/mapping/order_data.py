@@ -6,6 +6,7 @@ from utils.xts_order_data import (
     exact_order_id,
     position_rows,
     require_success,
+    trade_fill,
     traded_average_price,
 )
 
@@ -175,6 +176,7 @@ def transform_order_data(orders):
             "product": order.get("ProductType", ""),
             "orderid": exact_order_id(order.get("AppOrderID")),
             "order_status": mapped_order_status,
+            "filled_quantity": order.get("CumulativeQuantity"),
             "timestamp": order.get("LastUpdateDateTime", ""),
         }
 
@@ -246,18 +248,7 @@ def transform_tradebook_data(tradebook_data):
         exchange = trade.get("ExchangeSegment", "")
         mapped_exchange = exchange_mapping.get(exchange, exchange)
 
-        # Each trade-book row is one fill: XTS reports that fill's quantity and
-        # price in LastTradedQuantity and LastTradedPrice. OrderQuantity is the
-        # whole order, so a part-filled order counted it on every fill. A row
-        # without the fill fields keeps the order-level ones, as before.
-        fill_qty = trade.get("LastTradedQuantity")
-        fill_price = trade.get("LastTradedPrice")
-        if fill_qty not in (None, "") and fill_price not in (None, ""):
-            quantity = int(float(fill_qty))
-            average_price = float(fill_price)
-        else:
-            quantity = int(float(trade.get("OrderQuantity", 0) or 0))
-            average_price = float(trade.get("OrderAverageTradedPrice", 0.0) or 0.0)
+        quantity, average_price = trade_fill(trade)
 
         transformed_trade = {
             "symbol": trade.get("TradingSymbol", ""),
@@ -270,6 +261,7 @@ def transform_tradebook_data(tradebook_data):
             "orderid": exact_order_id(trade.get("AppOrderID")),
             "timestamp": trade.get("LastExecutionTransactTime")
             or trade.get("OrderGeneratedDateTime", ""),
+            **({} if trade.get("LastExecutionTransactTime") else {"order_time": True}),
         }
         transformed_data.append(transformed_trade)
     return transformed_data

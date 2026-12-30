@@ -50,9 +50,10 @@ export interface DockTrade {
   exchange: string
   action: string
   product: string
-  quantity: number
+  /** null: the broker does not say how much traded. So is trade_value. */
+  quantity: number | null
   average_price: number
-  trade_value: number
+  trade_value: number | null
   timestamp: string
 }
 
@@ -124,9 +125,9 @@ export function parseTrade(raw: Trade): DockTrade {
     exchange: text(raw.exchange),
     action: text(raw.action).toUpperCase(),
     product: text(raw.product).toUpperCase(),
-    quantity: num(raw.quantity),
+    quantity: raw.quantity === null ? null : num(raw.quantity),
     average_price: num(raw.average_price),
-    trade_value: num(raw.trade_value),
+    trade_value: raw.trade_value === null ? null : num(raw.trade_value),
     timestamp: text(raw.timestamp),
   }
 }
@@ -222,9 +223,11 @@ export function realisedFromTrades(trades: readonly DockTrade[]): number | null 
   const open = new Map<string, { side: string; qty: number; price: number }[]>()
   let realised = 0
   let derivable = false
+  // One fill of unknown size leaves what was matched after it unknown.
+  if (trades.some((t) => t.quantity === null)) return null
   for (const t of inFillOrder(trades)) {
     if (t.action !== 'BUY' && t.action !== 'SELL') continue
-    let qty = Math.abs(t.quantity)
+    let qty = Math.abs(t.quantity ?? 0)
     if (qty <= 0) continue
     const key = positionKey(t)
     const lots = open.get(key) ?? []

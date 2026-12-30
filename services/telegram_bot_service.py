@@ -2158,28 +2158,39 @@ Once paired, any other message goes to your bot.
             return
 
         message = "*TRADEBOOK*\n━━━━━━━━━━━━━━━\n\n"
-        total_buy_value = 0
-        total_sell_value = 0
+        # Fork (Trade): a null value is a fill of unknown size, and so is its side's total.
+        totals: dict[str, float | None] = {"BUY": 0.0, "SELL": 0.0}
+        for trade in trades:
+            side = "BUY" if trade.get("action") == "BUY" else "SELL"
+            if "trade_value" in trade and trade["trade_value"] is None:
+                totals[side] = None
+                continue
+            try:
+                if totals[side] is not None:
+                    totals[side] += float(trade.get("trade_value", 0))
+            except (ValueError, TypeError):
+                pass
+
+        def money(value: float | None) -> str:
+            return "unknown" if value is None else f"{cs}{value:,.2f}"
 
         for trade in trades[:10]:  # Limit to 10 trades
             action_emoji = "[BUY]" if trade.get("action") == "BUY" else "[SELL]"
 
             # Handle trade_value (might be string from some brokers)
             try:
-                trade_value = float(trade.get("trade_value", 0))
+                trade_value = trade.get("trade_value", 0)
+                trade_value = None if trade_value is None else float(trade_value)
             except (ValueError, TypeError):
                 trade_value = 0.0
-
-            if trade.get("action") == "BUY":
-                total_buy_value += trade_value
-            else:
-                total_sell_value += trade_value
 
             # Handle quantity and average_price formatting
             try:
                 quantity = int(trade.get("quantity", 0))
             except (ValueError, TypeError):
                 quantity = trade.get("quantity", 0)
+            if quantity is None:
+                quantity = "unknown qty"
 
             try:
                 avg_price = float(trade.get("average_price", 0))
@@ -2191,7 +2202,7 @@ Once paired, any other message goes to your bot.
                 f"{action_emoji} *{trade.get('symbol', 'N/A')}* ({trade.get('exchange', 'N/A')})\n"
                 f"├ {trade.get('action', 'N/A')} {quantity} @ {avg_price_str}\n"
                 f"├ Product: {trade.get('product', 'N/A')}\n"
-                f"├ Value: {cs}{trade_value:,.2f}\n"
+                f"├ Value: {money(trade_value)}\n"
                 f"├ Time: {trade.get('timestamp', 'N/A')}\n"
                 f"└ Order ID: `{trade.get('orderid', 'N/A')}`\n\n"
             )
@@ -2203,8 +2214,8 @@ Once paired, any other message goes to your bot.
         message += (
             "*Summary*\n"
             f"├ Total Trades: {len(trades)}\n"
-            f"├ Buy Value: {cs}{total_buy_value:,.2f}\n"
-            f"└ Sell Value: {cs}{total_sell_value:,.2f}"
+            f"├ Buy Value: {money(totals['BUY'])}\n"
+            f"└ Sell Value: {money(totals['SELL'])}"
         )
 
         await update.message.reply_text(message, parse_mode=ParseMode.MARKDOWN)
@@ -2790,6 +2801,8 @@ Once paired, any other message goes to your bot.
                 quantity = int(trade.get("quantity", 0))
             except Exception:
                 quantity = trade.get("quantity", 0)
+            if quantity is None:
+                quantity = "unknown qty"
             try:
                 avg_price = float(trade.get("average_price", 0))
                 avg_price_str = f"{cs}{avg_price:,.2f}"
@@ -3146,23 +3159,9 @@ Once paired, any other message goes to your bot.
                 await query.edit_message_text("Failed to connect to OpenAlgo")
                 return
 
-            await query.edit_message_text("Closing all positions and stopping strategies...")
+            await query.edit_message_text("Stopping strategies and closing all positions...")
 
-            close_msg = ""
-            try:
-                loop = asyncio.get_event_loop()
-                response = await loop.run_in_executor(None, client.closeposition)
-                if response and response.get("status") == "success":
-                    close_msg = f"{response.get('message', 'All positions closed')}"
-                    if response.get("warning"):  # plain text: a symbol must not break Markdown
-                        await context.bot.send_message(chat_id=chat_id, text=response["warning"])
-                else:
-                    err = response.get("message", "Unknown error") if response else "No response"
-                    close_msg = f"Failed to close positions: {err}"
-            except Exception as e:
-                logger.exception(f"Error in confirm_closeall_with_strategies (close): {e}")
-                close_msg = "Error closing positions. Check server logs."
-
+            # Fork: stopped first, or a strategy that sees the book flat enters again.
             stop_msg = ""
             try:
                 running_ids = [
@@ -3197,6 +3196,21 @@ Once paired, any other message goes to your bot.
             except Exception as e:
                 logger.exception(f"Error in confirm_closeall_with_strategies (stop): {e}")
                 stop_msg = "Error stopping strategies. Check server logs."
+
+            close_msg = ""
+            try:
+                loop = asyncio.get_event_loop()
+                response = await loop.run_in_executor(None, client.closeposition)
+                if response and response.get("status") == "success":
+                    close_msg = f"{response.get('message', 'All positions closed')}"
+                    if response.get("warning"):  # plain text: a symbol must not break Markdown
+                        await context.bot.send_message(chat_id=chat_id, text=response["warning"])
+                else:
+                    err = response.get("message", "Unknown error") if response else "No response"
+                    close_msg = f"Failed to close positions: {err}"
+            except Exception as e:
+                logger.exception(f"Error in confirm_closeall_with_strategies (close): {e}")
+                close_msg = "Error closing positions. Check server logs."
 
             await context.bot.send_message(
                 chat_id=chat_id,

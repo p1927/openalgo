@@ -5,6 +5,7 @@ on the address (Chartink's own stamp, whose body a trader cannot edit). Without 
 every delivery runs as before. The orders and the workflow run are fakes.
 """
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -17,6 +18,7 @@ import restx_api  # noqa: F401 - imported first, as the app does, to settle its 
 import services.flow_executor_service as executor
 from database.engine_factory import create_db_engine
 from limiter import limiter
+from utils.lazy import LazyInit
 
 
 @pytest.fixture
@@ -29,7 +31,7 @@ def world(monkeypatch, tmp_path):
         dedupe = None
     if dedupe:
         url = f"sqlite:///{tmp_path / 'dedupe.db'}"
-        monkeypatch.setattr(dedupe, "_engine", create_db_engine(url))
+        monkeypatch.setattr(dedupe, "_engine", LazyInit(lambda: create_db_engine(url), "test"))
         monkeypatch.setattr(dedupe, "_pending", set())
         monkeypatch.setattr(dedupe.time, "time", lambda: world.now)
     world.dedupe = dedupe
@@ -204,11 +206,49 @@ def test_a_background_run_is_remembered_only_once_it_succeeds(world, monkeypatch
 
 
 def test_an_unreadable_store_never_drops_an_alert(world, monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        world.dedupe, "_engine", create_db_engine(f"sqlite:///{tmp_path / 'no' / 'dir.db'}")
-    )
+    url = f"sqlite:///{tmp_path / 'no' / 'dir.db'}"
+    monkeypatch.setattr(world.dedupe, "_engine", LazyInit(lambda: create_db_engine(url), "test"))
 
     world.client.post(FLOW, json=alert(dedupe_id="a1"))
     world.client.post(FLOW, json=alert(dedupe_id="a1"))
 
     assert len(world.runs) == 2
+
+
+def test_a_failed_run_that_sent_an_order_is_not_run_again(world):
+    """A resend would send the accepted orders a second time."""
+    world.result = {"status": "error", "errors": [{"message": "leg 2"}], "orders_sent": True}
+    first = world.client.post(FLOW, json=alert(dedupe_id="a1"))
+    again = world.client.post(FLOW, json=alert(dedupe_id="a1"))
+
+    assert first.status_code == 502
+    assert again.get_json()["duplicate"] is True
+    assert len(world.runs) == 1
+
+
+def test_two_threads_build_the_store_engine_once(monkeypatch):
+    """The second caller lands while the first is still building it."""
+    import services.webhook_alert_dedupe as dedupe
+
+    built, got, others = [], [], []
+
+    def build(*_args):
+        engine = object()
+        built.append(engine)
+        if len(built) == 1:
+            others.append(threading.Thread(target=lambda: got.append(dedupe._db())))
+            others[0].start()
+            others[0].join(2)  # ends early only if it did not wait for this build
+        return engine
+
+    monkeypatch.setattr(dedupe, "create_db_engine", build)
+    monkeypatch.setattr(dedupe, "_seen", SimpleNamespace(create=lambda *a, **k: None))
+    dedupe._engine.reset()  # the module's own instance, forgotten again below
+
+    mine = dedupe._db()
+    others[0].join(30)
+
+    dedupe._engine.reset()
+
+    assert len(built) == 1
+    assert got == [mine]
