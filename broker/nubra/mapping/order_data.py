@@ -304,7 +304,7 @@ def _order_type(order, trigger_paise):
 
 def _require_read(response):
     """A reply without "orders" ({} for an unparseable one, or an error) was not read."""
-    if isinstance(response, dict) and "orders" not in response and not says_no_positions(response):
+    if isinstance(response, dict) and "orders" not in response and not says_no_positions(response, orders=True):
         raise ValueError(f"Nubra did not return the book: {response.get('message') or response.get('error')}")
 
 

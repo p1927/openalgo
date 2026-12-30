@@ -730,7 +730,7 @@ def cancel_all_orders_api(data, auth):
         logger.info(f"Found {len(pending_order_ids)} pending orders to cancel: {pending_order_ids}")
     elif not (
         is_success_payload(order_book_response)
-        or says_no_positions(order_book_response, ("message",))
+        or says_no_positions(order_book_response, ("message",), orders=True)
     ):
         # "Nothing to cancel" would read as success while the orders stay working.
         raise RuntimeError("mStock did not return the order book")

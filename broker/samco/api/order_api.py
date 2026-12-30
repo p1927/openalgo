@@ -526,7 +526,7 @@ def cancel_all_orders_api(data, auth):
     order_book_response = get_order_book(auth)
 
     if order_book_response.get("status") != "Success":
-        if says_no_positions(order_book_response, ("statusMessage",)):
+        if says_no_positions(order_book_response, ("statusMessage",), orders=True):
             return [], []
         raise RuntimeError(
             f"Samco did not return the order book: {order_book_response.get('statusMessage')}"
