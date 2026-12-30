@@ -194,7 +194,7 @@ def test_a_failure_after_the_claim_still_writes_a_final_status(broker, monkeypat
     ok, _body, code = execution_service.execute_approved_order(order_id)
 
     assert not ok and code == 403
-    # Fork (Trade D928): no session means nothing was sent, so the order waits, not in flight.
+    # Fork (Trade D931): no session means nothing was sent, so the order waits, not in flight.
     row = action_center_db.get_pending_order_by_id(order_id)
     assert (row.status, row.broker_status) == ("pending", None)
     assert broker == []
