@@ -339,6 +339,7 @@ jobs:
             test/test_alerts_formatting.py \
             test/test_alerts_routing.py \
             test/test_alerts_webhooks.py \
+            test/test_webhook_alert_dedupe.py \
             test/test_migrate_agent.py \
             test/test_migrate_agent_usage_source.py \
             test/test_agent_turn_context.py \
@@ -957,6 +958,7 @@ jobs:
           test/test_alerts_formatting.py
           test/test_alerts_routing.py
           test/test_alerts_webhooks.py
+          test/test_webhook_alert_dedupe.py
           test/test_migrate_agent.py
           test/test_migrate_agent_usage_source.py
           test/test_agent_turn_context.py
