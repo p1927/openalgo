@@ -239,7 +239,7 @@ def add_smtp_columns():
             count = result.scalar()
             if count == 0:
                 safe_print("Creating default settings row...")
-                # Fork (Trade D934): Sandbox, as the app's own first row. start.sh runs this first.
+                # Fork (Trade D935): Sandbox, as the app's own first row. start.sh runs this first.
                 conn.execute(text("INSERT INTO settings (analyze_mode) VALUES (1)"))
                 conn.commit()
                 safe_print("Created default settings row")
