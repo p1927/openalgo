@@ -254,7 +254,7 @@ class Stock_simulatorWebSocketAdapter(BaseBrokerWebSocketAdapter):
             market_data.update(
                 {
                     "volume": int(quote.get("volume") or 0),
-                    "oi": int(quote.get("oi") or 0),
+                    "oi": None if quote.get("oi") is None else int(quote["oi"]),
                     "open": float(quote.get("open") or ltp),
                     "high": float(quote.get("high") or ltp),
                     "low": float(quote.get("low") or ltp),

@@ -507,6 +507,7 @@ jobs:
             test/test_live_freeze_slicing.py \
             test/test_multi_order_live_walk.py \
             test/test_max_pain_keeps_simulated_label.py \
+            test/test_unknown_open_interest.py \
             test/test_notify_needs_you.py \
             test/test_portfolio_ledger_money.py \
             test/test_react_app_route_parity.py \

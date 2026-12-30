@@ -111,7 +111,7 @@ def test_depth_carries_the_standard_quote_fields(monkeypatch):
     monkeypatch.setattr(BrokerData, "get_quotes", lambda self, *_a: dict(quote))
     depth = BrokerData.__new__(BrokerData).get_depth("NIFTY", "NSE_INDEX")
     assert [depth[k] for k in ("open", "high", "low", "prev_close", "volume", "oi", "ltq")] == [
-        100.0, 102.0, 99.0, 98.0, 10, 0, 0
+        100.0, 102.0, 99.0, 98.0, 10, None, 0
     ]
     assert (depth["totalbuyqty"], depth["totalsellqty"]) == (100, 100)
 

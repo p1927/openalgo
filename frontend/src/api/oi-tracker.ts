@@ -3,8 +3,8 @@ import { webClient } from './client'
 
 export interface OIChainItem {
   strike: number
-  ce_oi: number
-  pe_oi: number
+  ce_oi: number | null
+  pe_oi: number | null
 }
 
 export interface OIDataResponse {
@@ -18,8 +18,9 @@ export interface OIDataResponse {
   pcr_oi?: number | null
   /** Put volume over call volume; null when there is no call volume */
   pcr_volume?: number | null
-  total_ce_oi?: number
-  total_pe_oi?: number
+  total_ce_oi?: number | null
+  total_pe_oi?: number | null
+  missing_oi_legs?: number
   atm_strike?: number
   expiry_date?: string
   oi_unit?: OpenInterestUnit | null
