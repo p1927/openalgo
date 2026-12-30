@@ -11,7 +11,7 @@ api = Api(
     description="API for OpenAlgo Trading Platform",
     doc=False,
 )
-# Fork (Trade D762): a right key with no broker session is told to log in.
+# Fork (Trade D763): a right key with no broker session is told to log in.
 api_v1_bp.after_request(explain_apikey_response)
 
 # Import namespaces

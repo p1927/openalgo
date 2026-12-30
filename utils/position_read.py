@@ -175,7 +175,7 @@ class PositionReadError(Exception):
         self.broker = broker
         self.detail = detail
         self.reason = reason
-        # Fork (Trade D762): a refused token is fixed by logging in, not by trying again.
+        # Fork (Trade D763): a refused token is fixed by logging in, not by trying again.
         super().__init__(
             f"OpenAlgo could not read your open position from {broker_display_name(broker)}, "
             f"so no order was sent. {session_ended_message(broker)}"
@@ -198,7 +198,7 @@ def broker_display_name(broker: str) -> str:
 
 
 def session_ended_message(broker: str) -> str:
-    """The sentence for a token the broker refused (fork, Trade D762)."""
+    """The sentence for a token the broker refused (fork, Trade D763)."""
     name = broker_display_name(broker)
     return f"Your {name} session has expired. Log in to {name} again in OpenAlgo."
 

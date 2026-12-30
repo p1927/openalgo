@@ -217,7 +217,7 @@ def watch_for_refused_token() -> Iterator[list[str]]:
 
 @contextmanager
 def watch_for_unreadable_replies() -> Iterator[list[bytes]]:
-    """Fork (Trade D762): collect replies in this thread that cannot be a broker's book.
+    """Fork (Trade D763): collect replies in this thread that cannot be a broker's book.
 
     A 403, a 5xx, or a body that is not JSON. A caller that got nothing back
     asks here whether "nothing" was the broker's answer.
