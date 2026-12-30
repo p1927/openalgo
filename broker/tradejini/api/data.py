@@ -43,7 +43,7 @@ def _names_refused_feed(method):
         try:
             return method(self, *args, **kwargs)
         finally:
-            if getattr(self.ws, "unauthorized", False):
+            if getattr(getattr(self, "ws", None), "unauthorized", False):
                 note_refused_token("Tradejini feed: Unauthorized Access")
 
     return wrapper
