@@ -1,6 +1,6 @@
 import { renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { useSimulatorStatus } from './useSimulatorStatus'
+import { type SimulatorClock, useReplayRewinds, useSimulatorStatus } from './useSimulatorStatus'
 
 const ok = (simulator: object) =>
   ({ ok: true, json: async () => ({ status: 'success', simulator }) }) as Response
@@ -30,5 +30,28 @@ describe('useSimulatorStatus', () => {
     await waitFor(() => expect(result.current.error).toBe('no replay'))
     await waitFor(() => expect(result.current.error).toBeNull())
     expect(result.current.status?.mode).toBe('replay')
+  })
+})
+
+describe('useReplayRewinds', () => {
+  it('bumps on another day or a step back, not on the clock running on', () => {
+    const at = (day: string, time: string) => ({
+      replay_date: day,
+      sim_now: `${day}T${time}+05:30`,
+    })
+    const { result, rerender } = renderHook(({ clock }) => useReplayRewinds(clock), {
+      initialProps: { clock: at('2026-07-01', '10:30:00') as SimulatorClock | null },
+    })
+    const after = (day: string, time: string) => {
+      rerender({ clock: at(day, time) })
+      return result.current
+    }
+    expect(result.current).toBe(0)
+    expect(after('2026-07-01', '10:40:00')).toBe(0)
+    expect(after('2026-07-01', '10:39:50')).toBe(0)
+    expect(after('2026-07-01', '10:00:00')).toBe(1)
+    expect(after('2026-06-26', '11:00:00')).toBe(2)
+    rerender({ clock: null })
+    expect(result.current).toBe(2)
   })
 })

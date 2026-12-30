@@ -1,4 +1,4 @@
-"""Trade D745: Scalping's Close All shares live Close All's one-at-a-time guard, and both it and paper keep a
+"""Trade D746: Scalping's Close All shares live Close All's one-at-a-time guard, and both it and paper keep a
 long that covers any short of the account: untracked, under another product, or of an unreadable size."""
 
 from typing import Any
