@@ -84,6 +84,7 @@ from flask_restx import Namespace, Resource
 from marshmallow import ValidationError
 
 from limiter import limiter
+from restx_api.idempotency_key import idempotent
 from restx_api.schemas import OptionsOrderSchema
 from services.place_options_order_service import place_options_order
 from utils.logging import get_logger
@@ -101,6 +102,7 @@ ORDER_RATE_LIMIT = os.getenv("ORDER_RATE_LIMIT", "10 per second")
 @api.route("/", strict_slashes=False)
 class OptionsOrder(Resource):
     @limiter.limit(ORDER_RATE_LIMIT)
+    @idempotent("optionsorder")
     def post(self):
         """
         Place an options order by resolving the symbol based on underlying and offset.

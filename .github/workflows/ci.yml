@@ -154,6 +154,7 @@ jobs:
             test/test_qty_freeze_unknown_default.py \
             test/test_migrate_qty_freeze_dec_2026.py \
             test/test_migrate_muhurat_2026.py \
+            test/test_published_sessions.py \
             test/test_fo_close_dec_2026.py \
             test/test_contract_session.py \
             test/test_migrate_market_holidays.py \
@@ -176,6 +177,8 @@ jobs:
             test/test_flow_scheduler_resilience.py \
             test/test_scheduled_paths.py \
             test/test_latency_groups.py \
+            test/test_traffic_log_purge.py \
+            test/test_latency_health_purge.py \
             test/sandbox/test_charges.py \
             test/test_migrate_sandbox_charges.py \
             test/test_migrate_strategy_book_modes.py \
@@ -518,6 +521,7 @@ jobs:
             test/sandbox/test_account_invariants.py \
             test/sandbox/test_account_random.py \
             test/sandbox/test_account_day_edges.py \
+            test/sandbox/test_option_account_hand_worked.py \
             test/sandbox/test_fill_price_realism.py \
             test/sandbox/test_depth_part_fill.py \
             test/sandbox/test_engine_thread_sessions.py \
@@ -561,6 +565,7 @@ jobs:
             test/test_greeks_replay_clock.py \
             test/test_history_service_alpaca.py \
             test/test_idempotency_key_schema.py \
+            test/test_order_idempotency.py \
             test/test_indmoney_close_all.py \
             test/test_lost_leg_marked_unknown.py \
             test/test_market_calendar_2027.py \
@@ -570,6 +575,9 @@ jobs:
             test/test_option_chain_simulator_fastpath_partial.py \
             test/test_pending_order_expiry.py \
             test/test_pending_order_status.py \
+            test/test_pending_repeat_orders.py \
+            test/test_queued_short_lost_hedge.py \
+            test/test_semi_auto_queued_reply.py \
             test/test_portfolio_ledger_restx.py \
             test/test_portfolio_ledger_routes.py \
             test/test_portfolio_ledger_service.py \

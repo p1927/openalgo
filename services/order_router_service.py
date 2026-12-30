@@ -216,7 +216,8 @@ def queue_order(
             logger.exception("Could not read the Sandbox/Live mode of the order being queued")
             order_data_clean["queued_analyze"] = "unknown"
 
-        # Create pending order
+        # Create pending order. A resend under its idempotency key never gets here: the route
+        # answers it with this reply (restx_api/idempotency_key.py).
         pending_order_id = create_pending_order(user_id, api_type, order_data_clean)
 
         if pending_order_id:

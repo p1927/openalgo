@@ -30,6 +30,18 @@ stoploss_price = None
 ltp_hit = False
 
 
+def stop_if_queued(response):
+    """Semi-Auto queues an order for your approval: it is NOT placed, so stop here."""
+    if response.get("mode") != "semi_auto":
+        return response
+    message = (
+        f"Order #{response.get('pending_order_id')} waits for approval in the Action Center. "
+        "It is not placed; this script stops. Watch and close what you approve yourself."
+    )
+    print(message)
+    raise SystemExit(message)
+
+
 # Step 1: Place a buy order
 def place_entry_order():
     global order_id
@@ -44,6 +56,7 @@ def place_entry_order():
         quantity=QUANTITY,
     )
     print("Place Order Response:", response)
+    stop_if_queued(response)
     if response.get("status") == "success":
         order_id = response.get("orderid")
         return True
@@ -100,6 +113,7 @@ def send_exit_order():
         quantity=QUANTITY,
     )
     print("Exit Order Response:", response)
+    stop_if_queued(response)
 
 
 # === Main Execution ===

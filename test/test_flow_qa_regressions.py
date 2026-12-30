@@ -61,6 +61,9 @@ def price_monitor(monkeypatch):
     assert warm.wait(5)
 
     yield types.SimpleNamespace(monitor=monitor, fired=fired, deactivated=deactivated, done=done)
+    # A run still retiring its alert would call the NEXT test's fake deactivate_workflow.
+    for workflow_id in list(monitor._pending):
+        _run_finished(monitor, workflow_id)
     monitor._alerts.clear()
 
 

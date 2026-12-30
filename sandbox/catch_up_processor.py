@@ -10,6 +10,7 @@ Features:
 
 import os
 import threading
+from collections import Counter
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -85,6 +86,30 @@ def _missed_square_off(position, squareoff_manager):
     except Exception:  # the square-off must still happen
         logger.exception(f"Catch-up: could not read the square-off price of {position.symbol}")
         return due, None
+
+
+def _was_a_held_hedge(position, due) -> bool:
+    """Fork (Trade D743, D746): whether this long option covered a short that was open at its square-off or
+    later. Such a long was kept on purpose, so the price of that square-off is not its price."""
+    from database.sandbox_db import SandboxTrades
+    from sandbox.position_manager import get_contract_expiry
+    from utils.square_off import option_group
+
+    group = option_group(position.symbol, position.exchange)
+    if group is None or position.quantity <= 0:
+        return False
+    trades = SandboxTrades.query.filter_by(user_id=position.user_id, exchange=position.exchange)
+    net = Counter()
+    for trade in trades.order_by(SandboxTrades.trade_timestamp, SandboxTrades.id):
+        if option_group(trade.symbol, trade.exchange) != group:
+            continue
+        # A short of an earlier expiry settled, with or without a trade, before the square-off.
+        if get_contract_expiry(trade.symbol, trade.exchange) < due.date():
+            continue
+        if trade.trade_timestamp > due and any(q < 0 for q in net.values()):
+            return True
+        net[trade.symbol, trade.product] += trade.quantity if trade.action == "BUY" else -trade.quantity
+    return any(q < 0 for q in net.values())
 
 
 def _stage_square_off_fill(position, quantity, price, when):
@@ -183,6 +208,8 @@ def catch_up_mis_squareoff(only_priced=False):
         from sandbox.position_manager import (
             PositionManager,
             claim_position_for_settlement,
+            get_contract_expiry,
+            is_contract_expired_now,
             tell_strategy_book,
         )
         from sandbox.replay_pass import is_explicit
@@ -256,6 +283,17 @@ def catch_up_mis_squareoff(only_priced=False):
             try:
                 # Read before the claim: no broker call while the write lock is held.
                 when, missed_price = _missed_square_off(position, squareoff_manager)
+                expired = is_contract_expired_now(
+                    position.symbol, position.exchange, get_contract_expiry(position.symbol, position.exchange)
+                )
+                if not expired and _was_a_held_hedge(position, when):
+                    # Released only now: sold as an order at today's price (D853)
+                    ok, response, _code = PositionManager(position.user_id).close_position(
+                        position.symbol, position.exchange, position.product
+                    )
+                    if not ok:
+                        logger.error(f"Catch-up: {position.symbol} not closed: {response.get('message')}")
+                    continue
                 if only_priced and not missed_price:
                     continue
 
