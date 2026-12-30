@@ -152,9 +152,22 @@ def send_exit_order():
     stop_if_queued(response)
 
 
+def refuse_if_held():
+    """/python starts a running script again after a server restart: never buy on top."""
+    held = held_quantity(client, STRATEGY_NAME, SYMBOL, EXCHANGE, PRODUCT)
+    if held != 0:
+        message = (
+            f"No entry: {SYMBOL} already shows a position, or it could not be read. "
+            "No stop loss is being watched by this script: check the position yourself."
+        )
+        print(message)
+        raise SystemExit(message)
+
+
 # === Main Execution ===
 if __name__ == "__main__":
     print("OpenAlgo Python Bot is running.")
+    refuse_if_held()
 
     if place_entry_order() and wait_for_execution():
         try:
