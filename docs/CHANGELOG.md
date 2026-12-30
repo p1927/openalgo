@@ -8,6 +8,21 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Close All: one at a time, and no long sold over any short
+
+- **Scalping's Close All and Close All no longer run beside each other** in
+  Live mode: the second says one is already under way and sends nothing.
+- **A long option stays while any short it may cover is open**: Scalping's
+  Close All counts every short of the account, tracked or not, and one whose
+  quantity cannot be read; the sandbox counts shorts under every product.
+
+### Paper: price of a closed position
+
+- **A flat paper position keeps a live LTP.** It stayed at the price of the
+  closing moment; its realized P&L is unchanged.
+- **A contract traded this session stays in the position book** when it netted
+  to zero with no profit or loss. It was left out.
+
 ### Paper: trade book charges
 
 - **Each paper trade book row states `total_charges`**, what the funds were

@@ -217,8 +217,8 @@ export function useLivePrice<T extends PriceableItem>(
       const qty = item.quantity || 0
       const avgPrice = item.average_price || 0
 
-      // Check if market is open for this exchange
-      const exchangeMarketOpen = isMarketOpen(item.exchange)
+      // A replay tick is current even when the real market is closed
+      const exchangeMarketOpen = wsData?.data?.simulated || isMarketOpen(item.exchange)
 
       // Check if WebSocket LTP is fresh AND market is open
       const hasWsData =
