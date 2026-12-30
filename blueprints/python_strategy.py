@@ -298,7 +298,7 @@ def _run_market_hours_enforcer():
 @releases_scoped_sessions
 def _run_dead_process_reaper():
     cleanup_dead_processes()
-    # Fork (Trade D986): an OpenScript run that died is otherwise noticed only when asked about.
+    # Fork (Trade D987): an OpenScript run that died is otherwise noticed only when asked about.
     from services.openscript_runner_service import reap_finished_runs
 
     reap_finished_runs()
@@ -1416,7 +1416,7 @@ def cleanup_dead_processes():
                     is_dead = True
 
             if is_dead:
-                # Fork (Trade D986): it ended without being stopped. An adopted process
+                # Fork (Trade D987): it ended without being stopped. An adopted process
                 # leaves no exit code, so that counts as a failure.
                 code = getattr(process, "returncode", None)
                 if code != 0:
@@ -3828,7 +3828,7 @@ def _mark_restart_failed(strategy_id: str, config: dict, error_message: str) -> 
         config["error_message"] = redact_text(error_message)
         config["error_time"] = get_ist_time().isoformat()
         config["pid"] = None
-    # Fork (Trade D986): what it held before the restart is no longer watched.
+    # Fork (Trade D987): what it held before the restart is no longer watched.
     strategy_died(
         config.get("user_id"), str(config.get("name") or strategy_id), "could not be restarted"
     )

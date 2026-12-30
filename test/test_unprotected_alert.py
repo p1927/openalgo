@@ -1,4 +1,4 @@
-"""Trade D986: a script's refused, failed or unknown exit, and a strategy that dies holding a
+"""Trade D987: a script's refused, failed or unknown exit, and a strategy that dies holding a
 position, reach the "Needs you" alert. Fakes only; nothing is sent to a broker."""
 
 import subprocess
