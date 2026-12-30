@@ -14,7 +14,7 @@ class _Client:
 def test_a_stale_quote_fires_no_price_alert(monkeypatch):
     monitor = monitor_mod.FlowPriceMonitor()
     fired = []
-    monkeypatch.setattr(monitor, "_trigger_workflow", lambda alert, price: fired.append(price))
+    monkeypatch.setattr(monitor, "_trigger_workflow", lambda alert, price, *_: fired.append(price))
     alert = monitor_mod.PriceAlert(
         workflow_id=1,
         symbol="SBIN",
@@ -25,11 +25,11 @@ def test_a_stale_quote_fires_no_price_alert(monkeypatch):
     )
 
     monkeypatch.setattr(
-        monitor_mod, "get_flow_client", lambda key, *_: _Client({"ltp": 120.0, "stale": True})
+        monitor_mod, "get_flow_client", lambda key: _Client({"ltp": 120.0, "stale": True})
     )
     monitor._check_alert(alert)
     assert fired == [] and alert.last_price is None
 
-    monkeypatch.setattr(monitor_mod, "get_flow_client", lambda key, *_: _Client({"ltp": 120.0}))
+    monkeypatch.setattr(monitor_mod, "get_flow_client", lambda key: _Client({"ltp": 120.0}))
     monitor._check_alert(alert)
     assert fired == [120.0]
