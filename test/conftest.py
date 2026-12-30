@@ -559,6 +559,17 @@ def _rate_limits_start_empty():
     limiter.enabled = enabled
 
 
+@pytest.fixture(autouse=True)
+def _queued_reports_dropped():
+    """No report a test queued is sent into the next test's chat apps or webhooks."""
+    yield
+    import sys
+
+    module = sys.modules.get("services.agent.report_delivery")
+    if module is not None:
+        module.forget_waiting()
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "market_clock: paper fills obey the real exchange session")
 
