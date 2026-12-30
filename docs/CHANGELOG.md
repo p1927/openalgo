@@ -8,6 +8,13 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Paper: price of a closed position
+
+- **A flat paper position keeps a live LTP.** It stayed at the price of the
+  closing moment; its realized P&L is unchanged.
+- **A contract traded this session stays in the position book** when it netted
+  to zero with no profit or loss. It was left out.
+
 ### Paper: trade book charges
 
 - **Each paper trade book row states `total_charges`**, what the funds were
