@@ -12,13 +12,14 @@ Daily OI change is computed from daily history (parallel execution).
 """
 
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import pytz
 
 from database.token_db_enhanced import fno_search_symbols
 from services.history_service import get_history
+from services.oi_units import known_oi
 from services.option_chain_service import get_option_chain
 from services.option_symbol_service import NO_SPOT_EXCHANGES, find_option_contract_futures
 from services.strategy_chart_service import (
@@ -139,12 +140,24 @@ def _find_futures_symbol(
         return None
 
 
+def _previous_day_oi(rows: list[dict], today: date) -> float | None:
+    """The open interest of the last daily bar before `today`, None when there is no such bar or figure.
+
+    By the bar's own date: before today's bar exists, the newest one is the previous day's.
+    """
+    ist = pytz.timezone("Asia/Kolkata")
+    for row in reversed(rows):
+        if datetime.fromtimestamp(row["timestamp"], ist).date() < today:
+            return known_oi(row.get("oi"))
+    return None
+
+
 def _fetch_daily_oi_changes(
     option_symbols: list[dict],
     options_exchange: str,
     api_key: str,
     deadline: float | None = None,
-) -> dict[str, float]:
+) -> dict[str, float | None]:
     """
     Fetch daily history for options and return previous day's OI.
 
@@ -162,7 +175,7 @@ def _fetch_daily_oi_changes(
             a previous OI of zero.
 
     Returns:
-        Dict mapping symbol -> previous_day_oi
+        Dict mapping symbol -> previous day's OI, None where the history holds no figure
     """
     today = _today(pytz.timezone("Asia/Kolkata"))  # the simulator's day under a replay
     end = today.strftime("%Y-%m-%d")
@@ -184,7 +197,7 @@ def _fetch_daily_oi_changes(
     def out_of_time(wait: float = 0.0) -> bool:
         return deadline is not None and time.monotonic() + wait >= deadline
 
-    def fetch_one_with_retry(symbol: str) -> tuple[str, float | None]:
+    def fetch_one_with_retry(symbol: str) -> tuple[str, float | None, bool]:
         for attempt in range(MAX_RETRIES + 1):
             try:
                 success, resp, status_code = get_history(
@@ -196,36 +209,32 @@ def _fetch_daily_oi_changes(
                     api_key=api_key,
                 )
                 if success and resp.get("data"):
-                    data = resp["data"]
-                    if len(data) >= 2:
-                        prev_oi = data[-2].get("oi", 0) or 0
-                        return symbol, float(prev_oi)
-                    return symbol, 0.0
+                    return symbol, _previous_day_oi(resp["data"], today), True
 
                 # Rate limited - retry with backoff
                 if status_code == 429 and attempt < MAX_RETRIES:
                     delay = RETRY_BASE_DELAY * (2**attempt)
                     if out_of_time(delay):
-                        return symbol, None
+                        return symbol, None, False
                     logger.warning(
                         f"Rate limited fetching {symbol}, retry {attempt + 1} after {delay}s"
                     )
                     time.sleep(delay)
                     continue
 
-                return symbol, 0.0
+                return symbol, None, True
             except Exception as e:
                 if attempt < MAX_RETRIES and "429" in str(e):
                     delay = RETRY_BASE_DELAY * (2**attempt)
                     if out_of_time(delay):
-                        return symbol, None
+                        return symbol, None, False
                     logger.warning(
                         f"Rate limited fetching {symbol}, retry {attempt + 1} after {delay}s"
                     )
                     time.sleep(delay)
                     continue
-                return symbol, 0.0
-        return symbol, 0.0
+                return symbol, None, True
+        return symbol, None, True
 
     # Process in batches to respect rate limits
     for i in range(0, len(symbols_to_fetch), BATCH_SIZE):
@@ -233,8 +242,8 @@ def _fetch_daily_oi_changes(
         for symbol in batch:
             if out_of_time():
                 break
-            sym, prev_oi = fetch_one_with_retry(symbol)
-            if prev_oi is not None:
+            sym, prev_oi, answered = fetch_one_with_retry(symbol)
+            if answered:  # an answer with no figure is kept as None: fetched, and unknown
                 results[sym] = prev_oi
 
         # Delay between batches (skip after last batch)
@@ -309,29 +318,25 @@ def get_oi_profile_data(
             ce = item.get("ce")
             pe = item.get("pe")
 
-            ce_oi = 0
-            pe_oi = 0
+            # A listed contract with no figure is unknown (None); a side not listed holds none.
+            ce_oi = ce.get("oi") if ce else 0
+            pe_oi = pe.get("oi") if pe else 0
             ce_symbol = None
             pe_symbol = None
 
-            if ce:
-                ce_oi = ce.get("oi", 0) or 0
-                ce_symbol = ce.get("symbol")
-                if lot_size is None and ce.get("lotsize"):
-                    lot_size = ce["lotsize"]
-                if ce_symbol and ce_oi > 0:
+            for side, leg, leg_oi in (("CE", ce, ce_oi), ("PE", pe, pe_oi)):
+                if not leg:
+                    continue
+                symbol = leg.get("symbol")
+                if side == "CE":
+                    ce_symbol = symbol
+                else:
+                    pe_symbol = symbol
+                if lot_size is None and leg.get("lotsize"):
+                    lot_size = leg["lotsize"]
+                if symbol and leg_oi:
                     option_symbols_for_history.append(
-                        {"symbol": ce_symbol, "type": "CE", "strike": strike, "oi": ce_oi}
-                    )
-
-            if pe:
-                pe_oi = pe.get("oi", 0) or 0
-                pe_symbol = pe.get("symbol")
-                if lot_size is None and pe.get("lotsize"):
-                    lot_size = pe["lotsize"]
-                if pe_symbol and pe_oi > 0:
-                    option_symbols_for_history.append(
-                        {"symbol": pe_symbol, "type": "PE", "strike": strike, "oi": pe_oi}
+                        {"symbol": symbol, "type": side, "strike": strike, "oi": leg_oi}
                     )
 
             oi_chain.append(
@@ -341,8 +346,9 @@ def get_oi_profile_data(
                     "pe_oi": pe_oi,
                     "ce_symbol": ce_symbol,
                     "pe_symbol": pe_symbol,
-                    "ce_oi_change": 0,
-                    "pe_oi_change": 0,
+                    # Unknown until both days' figures are; no contract or none open changed by 0.
+                    "ce_oi_change": 0 if ce_oi == 0 else None,
+                    "pe_oi_change": 0 if pe_oi == 0 else None,
                 }
             )
 
@@ -401,9 +407,9 @@ def get_oi_profile_data(
             ce_sym = item.get("ce_symbol")
             pe_sym = item.get("pe_symbol")
 
-            if ce_sym and ce_sym in prev_oi_map:
+            if ce_sym and item["ce_oi"] and prev_oi_map.get(ce_sym) is not None:
                 item["ce_oi_change"] = item["ce_oi"] - prev_oi_map[ce_sym]
-            if pe_sym and pe_sym in prev_oi_map:
+            if pe_sym and item["pe_oi"] and prev_oi_map.get(pe_sym) is not None:
                 item["pe_oi_change"] = item["pe_oi"] - prev_oi_map[pe_sym]
 
         # Remove internal symbol fields from response
@@ -423,6 +429,13 @@ def get_oi_profile_data(
             "candles": candles,
             "oi_chain": oi_chain,
         }
+        missing_oi_legs = sum(
+            bool(item.get(side)) and item[side].get("oi") is None
+            for item in full_chain
+            for side in ("ce", "pe")
+        )
+        if missing_oi_legs:
+            response["missing_oi_legs"] = missing_oi_legs
         if oi_change_loaded < oi_change_requested:
             # Reachable only when the gthread time budget cut the fetch short.
             response["message"] = _oi_change_note(oi_change_loaded, oi_change_requested)

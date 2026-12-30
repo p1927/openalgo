@@ -106,7 +106,8 @@ class BrokerData:
             "ltp": ltp,
             "ltq": 0,
             # OpenAlgo's depth contract repeats the quote's day fields; an unknown one reads 0, as from a broker.
-            **{k: quote.get(k) or 0 for k in ("open", "high", "low", "prev_close", "volume", "oi")},
+            **{k: quote.get(k) or 0 for k in ("open", "high", "low", "prev_close", "volume")},
+            "oi": quote.get("oi"),  # unknown stays unknown
             "simulated": quote.get("mode") != "live",
             "source": quote.get("source", "stock_simulator"),
             "mode": quote.get("mode"),
@@ -186,7 +187,7 @@ class BrokerData:
                     df = pd.DataFrame(rows)
                     df["timestamp"] = df["timestamp"].map(_epoch_seconds)
                     if "oi" not in df.columns:
-                        df["oi"] = 0
+                        df["oi"] = None
                     return df
             except Exception:
                 live_fetch_failed = True
@@ -250,7 +251,7 @@ class BrokerData:
         df = pd.DataFrame(rows)
         df["timestamp"] = df["timestamp"].map(_epoch_seconds)
         if "oi" not in df.columns:
-            df["oi"] = 0
+            df["oi"] = None
         return df
 
     def _history_options(
@@ -329,7 +330,7 @@ class BrokerData:
                 "low": float(row["low"]),
                 "close": float(row["close"]),
                 "volume": int(row["volume"]) if pd.notna(row["volume"]) else None,
-                "oi": 0,
+                "oi": None,  # these tapes record no open interest
             }
             for day, row in daily.iterrows()
         ]
@@ -390,7 +391,7 @@ class BrokerData:
                     "low": float(hit["low"]),
                     "close": float(hit["close"]),
                     "volume": int(vol) if vol is not None and pd.notna(vol) else None,
-                    "oi": 0,
+                    "oi": None,  # these tapes record no open interest
                 }
             )
         return rows

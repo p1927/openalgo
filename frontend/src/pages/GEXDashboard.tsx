@@ -368,7 +368,7 @@ export default function GEXDashboard() {
 
     // Color bars based on positive/negative
     const barColors = netGexValues.map((v) =>
-      v >= 0 ? themeColors.positiveGex : themeColors.negativeGex
+      (v ?? 0) >= 0 ? themeColors.positiveGex : themeColors.negativeGex
     )
 
     const tickStep = Math.max(1, Math.floor(chain.length / 15))
@@ -469,22 +469,25 @@ export default function GEXDashboard() {
     if (!gexData?.chain) return { topCallOI: [], topPutOI: [], topNetGex: [] }
 
     const chain = [...gexData.chain]
-    const inLots = (oi: number) => openInterestInLots(oi, gexData.lot_size, gexData.oi_unit)
+    const inLots = (oi: number | null) => openInterestInLots(oi, gexData.lot_size, gexData.oi_unit)
 
-    const topCallOI = [...chain]
-      .sort((a, b) => b.ce_oi - a.ce_oi)
+    const topCallOI = chain
+      .filter((item) => item.ce_oi !== null)
+      .sort((a, b) => (b.ce_oi ?? 0) - (a.ce_oi ?? 0))
       .slice(0, 5)
-      .map((item) => ({ strike: item.strike, value: inLots(item.ce_oi) }))
+      .map((item) => ({ strike: item.strike, value: inLots(item.ce_oi) as number })) // unknown filtered out
 
-    const topPutOI = [...chain]
-      .sort((a, b) => b.pe_oi - a.pe_oi)
+    const topPutOI = chain
+      .filter((item) => item.pe_oi !== null)
+      .sort((a, b) => (b.pe_oi ?? 0) - (a.pe_oi ?? 0))
       .slice(0, 5)
-      .map((item) => ({ strike: item.strike, value: inLots(item.pe_oi) }))
+      .map((item) => ({ strike: item.strike, value: inLots(item.pe_oi) as number })) // unknown filtered out
 
-    const topNetGex = [...chain]
-      .sort((a, b) => Math.abs(b.net_gex) - Math.abs(a.net_gex))
+    const topNetGex = chain
+      .filter((item) => item.net_gex !== null)
+      .sort((a, b) => Math.abs(b.net_gex ?? 0) - Math.abs(a.net_gex ?? 0))
       .slice(0, 5)
-      .map((item) => ({ strike: item.strike, value: item.net_gex }))
+      .map((item) => ({ strike: item.strike, value: item.net_gex as number }))
 
     return { topCallOI, topPutOI, topNetGex }
   }, [gexData])
@@ -597,7 +600,7 @@ export default function GEXDashboard() {
             { label: 'ATM', value: formatStrike(gexData.atm_strike) },
             {
               label: 'Net GEX',
-              value: compactIndian(gexData.total_net_gex || 0),
+              value: gexData.total_net_gex == null ? '—' : compactIndian(gexData.total_net_gex),
               tone: netTone(gexData.total_net_gex || 0),
             },
           ]}
@@ -739,11 +742,11 @@ export default function GEXDashboard() {
                           <span className="ml-2 font-sans text-xs font-medium text-brand">ATM</span>
                         )}
                       </td>
-                      <td className="text-right">{formatIndian(item.ce_gex, 2)}</td>
-                      <td className="text-right">{formatIndian(item.pe_gex, 2)}</td>
-                      <td className={`text-right ${netTone(item.net_gex)}`}>
-                        {item.net_gex >= 0 ? '+' : ''}
-                        {formatIndian(item.net_gex, 2)}
+                      <td className="text-right">{formatIndian(item.ce_gex, 2) || '—'}</td>
+                      <td className="text-right">{formatIndian(item.pe_gex, 2) || '—'}</td>
+                      <td className={`text-right ${netTone(item.net_gex ?? 0)}`}>
+                        {item.net_gex !== null && item.net_gex >= 0 ? '+' : ''}
+                        {formatIndian(item.net_gex, 2) || '—'}
                       </td>
                     </tr>
                   )
@@ -752,11 +755,11 @@ export default function GEXDashboard() {
               <tfoot className={`sticky bottom-0 border-t border-line bg-raised ${RULE}`}>
                 <tr className={`${BODY_ROW} border-b-0 font-mono font-semibold`}>
                   <td className="font-sans">Total</td>
-                  <td className="text-right">{formatIndian(gexData.total_ce_gex || 0, 2)}</td>
-                  <td className="text-right">{formatIndian(gexData.total_pe_gex || 0, 2)}</td>
+                  <td className="text-right">{formatIndian(gexData.total_ce_gex, 2) || '—'}</td>
+                  <td className="text-right">{formatIndian(gexData.total_pe_gex, 2) || '—'}</td>
                   <td className={`text-right ${netTone(gexData.total_net_gex || 0)}`}>
-                    {(gexData.total_net_gex || 0) >= 0 ? '+' : ''}
-                    {formatIndian(gexData.total_net_gex || 0, 2)}
+                    {gexData.total_net_gex != null && gexData.total_net_gex >= 0 ? '+' : ''}
+                    {formatIndian(gexData.total_net_gex, 2) || '—'}
                   </td>
                 </tr>
               </tfoot>
