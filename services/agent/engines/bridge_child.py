@@ -364,12 +364,17 @@ def main() -> int:
     server = Server(link, sys.stdout.buffer)
     reader = threading.Thread(target=server.read_host, name="bridge-host", daemon=True)
     reader.start()
-    threading.Thread(target=server.report_progress, name="bridge-progress", daemon=True).start()
+    progress = threading.Thread(target=server.report_progress, name="bridge-progress", daemon=True)
+    progress.start()
     try:
         serve(sys.stdin.buffer, server)
     finally:
         server.stop()
         link.close()
+        # A daemon thread still running while the interpreter shuts down can abort
+        # the process (SIGABRT). Stop and close above end both, so wait for them.
+        reader.join()
+        progress.join()
     return 0
 
 
