@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -260,7 +261,10 @@ def _straddle(monkeypatch, client):
     sdk = types.ModuleType("openalgo")
     sdk.api = lambda **_: client
     monkeypatch.setitem(sys.modules, "openalgo", sdk)
-    monkeypatch.setattr("time.sleep", lambda _s: None)
+    # The script's own ``import time`` gets a copy that does not wait; other threads keep the real sleep.
+    clock = types.ModuleType("time")
+    clock.__dict__.update(time.__dict__, sleep=lambda _s: None)
+    monkeypatch.setitem(sys.modules, "time", clock)
     script = runpy.run_path(str(ROOT / "examples/python/straddle_with_stops.py"), run_name="ex")
     return script["place_nifty_straddle_with_sl"]
 
