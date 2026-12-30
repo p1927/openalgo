@@ -17,6 +17,7 @@ from broker.upstox.mapping.transform_data import (
     transform_data,
     transform_modify_order_data,
 )
+from broker.upstox.mapping.order_data import normalize_order_status
 from database.auth_db import get_auth_token
 from database.token_db import get_br_symbol, get_symbol, get_token
 from utils.broker_backpressure import (
@@ -645,47 +646,39 @@ def cancel_all_orders_api(data, auth):
     Cancels all open and trigger-pending orders.
     """
     logger.debug("Attempting to cancel all open orders.")
-    try:
-        order_book_response = get_order_book(auth)
-        if order_book_response.get("status") != "success":
-            logger.error(
-                f"Failed to retrieve order book to cancel orders: {order_book_response.get('message')}"
-            )
-            return [], []
-
-        orders_to_cancel = [
-            order
-            for order in order_book_response.get("data", [])
-            if order.get("status") in ["open", "trigger pending"]
-        ]
-
-        if not orders_to_cancel:
-            logger.debug("No open orders to cancel.")
-            return [], []
-
-        logger.debug(
-            f"Found {len(orders_to_cancel)} orders to cancel: {[o['order_id'] for o in orders_to_cancel]}"
+    order_book_response = get_order_book(auth)
+    if order_book_response.get("status") != "success":
+        logger.error(
+            f"Failed to retrieve order book to cancel orders: {order_book_response.get('message')}"
         )
-        canceled_orders, failed_cancellations = [], []
-
-        for order in orders_to_cancel:
-            orderid = order["order_id"]
-            cancel_response, status_code = cancel_order(orderid, auth)
-            if status_code == 200:
-                canceled_orders.append(orderid)
-            else:
-                failed_cancellations.append(orderid)
-
-        logger.debug(
-            f"Canceled {len(canceled_orders)} orders. Failed to cancel {len(failed_cancellations)} orders."
+        raise RuntimeError(
+            f"Upstox did not return the order book: {order_book_response.get('message')}"
         )
-        return canceled_orders, failed_cancellations
 
-    except BrokerBusyError:
-        # The order book read was refused (gthread only), so nothing was
-        # cancelled. Returning two empty lists would report a successful
-        # cancel-all while every open order is still working.
-        raise
-    except Exception:
-        logger.exception("An error occurred while canceling all orders.")
+    orders_to_cancel = [
+        order
+        for order in order_book_response.get("data", [])
+        if normalize_order_status(order.get("status")) == "open"
+    ]
+
+    if not orders_to_cancel:
+        logger.debug("No open orders to cancel.")
         return [], []
+
+    logger.debug(
+        f"Found {len(orders_to_cancel)} orders to cancel: {[o['order_id'] for o in orders_to_cancel]}"
+    )
+    canceled_orders, failed_cancellations = [], []
+
+    for order in orders_to_cancel:
+        orderid = order["order_id"]
+        cancel_response, status_code = cancel_order(orderid, auth)
+        if status_code == 200:
+            canceled_orders.append(orderid)
+        else:
+            failed_cancellations.append(orderid)
+
+    logger.debug(
+        f"Canceled {len(canceled_orders)} orders. Failed to cancel {len(failed_cancellations)} orders."
+    )
+    return canceled_orders, failed_cancellations

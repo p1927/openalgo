@@ -14,6 +14,7 @@ from broker.samco.mapping.transform_data import (
 from database.token_db import get_br_symbol, get_oa_symbol, get_symbol, get_token
 from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
+from broker.samco.mapping.order_data import map_order_status
 from utils.logging import get_logger
 from utils.position_read import (
     EMPTY_BOOK_MESSAGE_FIELDS,
@@ -469,7 +470,7 @@ def cancel_order(orderid, auth):
         return {
             "status": "error",
             "message": data.get("statusMessage", "Failed to cancel order"),
-        }, response.status
+        }, response.status if response.status != 200 else 400
 
 
 def modify_order(data, auth):
@@ -515,7 +516,7 @@ def modify_order(data, auth):
         return {
             "status": "error",
             "message": response_data.get("statusMessage", "Failed to modify order"),
-        }, response.status
+        }, response.status if response.status != 200 else 400
 
 
 def cancel_all_orders_api(data, auth):
@@ -525,13 +526,17 @@ def cancel_all_orders_api(data, auth):
     order_book_response = get_order_book(auth)
 
     if order_book_response.get("status") != "Success":
-        return [], []
+        if says_no_positions(order_book_response, ("statusMessage",)):
+            return [], []
+        raise RuntimeError(
+            f"Samco did not return the order book: {order_book_response.get('statusMessage')}"
+        )
 
     # Filter orders that are in open or pending state (handle different casing)
     orders_to_cancel = [
         order
         for order in order_book_response.get("orderBookDetails", [])
-        if order.get("orderStatus", "").lower() in ["open", "pending", "trigger pending"]
+        if map_order_status(order.get("orderStatus", "")) == "open"
     ]
 
     logger.debug(f"Orders to cancel: {[order['orderNumber'] for order in orders_to_cancel]}")
