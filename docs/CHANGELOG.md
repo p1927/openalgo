@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: a Flow stop with no clear answer is not sent a second time
+
+- When a stop order's reply is lost, or it waits for approval, a later stop of the same run goes out only for
+  what the entries hold beyond it. The run log says to check the order book.
+
 ### Fixed: an order update that states no filled quantity no longer says 0
 
 - `order_update` messages (WebSocket and Socket.IO) leave `filled_quantity`, and a `pending_quantity` that

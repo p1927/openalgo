@@ -439,6 +439,8 @@ class WorkflowContext:
         # Fork (Trade D828): node id -> legs the proof placed, and legs it refused
         self.proved_stops: dict[str, set[tuple]] = {}
         self.refused_stops: dict[str, set[tuple]] = {}
+        # Fork (Trade D828): (symbol or None, action, size) of stops with no clear answer
+        self.unanswered_stops: list[tuple] = []
         # Which workflow this run belongs to, so a subscription it opens can be
         # released when that workflow is deactivated or deleted.
         self.workflow_id = workflow_id
