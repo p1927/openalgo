@@ -23,6 +23,7 @@ from sqlalchemy import or_
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from database.sandbox_db import SandboxHoldings, SandboxPositions, db_session
+from sandbox.corporate_actions import apply_corporate_actions
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.logging import get_logger
 
@@ -56,6 +57,7 @@ class HoldingsManager:
             from sandbox.replay_pass import end_previous_pass, of_this_pass
 
             run_id = end_previous_pass()
+            unadjusted = apply_corporate_actions(self.user_id)
 
             # Get all holdings, excluding zero-quantity holdings
             holdings = (
@@ -65,7 +67,14 @@ class HoldingsManager:
             )
 
             if update_mtm:  # a replay reprices only what it made
-                self._update_holdings_mtm([h for h in holdings if of_this_pass(h, run_id)])
+                # one whose split is unresolved keeps its last price: today's is in other share terms
+                self._update_holdings_mtm(
+                    [
+                        h
+                        for h in holdings
+                        if of_this_pass(h, run_id) and (h.symbol, h.exchange) not in unadjusted
+                    ]
+                )
 
             holdings_list = []
             total_pnl = Decimal("0.00")
@@ -97,6 +106,11 @@ class HoldingsManager:
                         "current_value": float(current_value),
                         "settlement_date": holding.settlement_date.strftime("%Y-%m-%d"),
                         **({"stale": True} if getattr(holding, "price_stale", False) else {}),
+                        **(
+                            {"corporate_action": unadjusted[(holding.symbol, holding.exchange)]}
+                            if (holding.symbol, holding.exchange) in unadjusted
+                            else {}
+                        ),
                     }
                 )
 
@@ -183,9 +197,16 @@ class HoldingsManager:
                 logger.debug(f"No CNC positions to settle for user {self.user_id}")
                 return True, "No positions to settle"
 
+            # Holdings take every split/bonus up to each waiting position's buy date first, so
+            # both sides of a merge count shares the same way. Commits before anything is staged.
+            unadjusted = apply_corporate_actions(self.user_id)
             settled_count = 0
 
             for position in cnc_positions:
+                if position.quantity and (position.symbol, position.exchange) in unadjusted:
+                    logger.warning(f"T+1: {unadjusted[(position.symbol, position.exchange)]}")
+                    continue
+
                 # Claim the row before folding it in. A run that loses the
                 # claim (another run settled it, or a fill changed it since
                 # the query) leaves it alone; the claim also re-reads it.
@@ -215,8 +236,14 @@ class HoldingsManager:
                     user_id=self.user_id, symbol=position.symbol, exchange=position.exchange
                 ).first()
 
+                bought_on = position.created_at.date()
+
                 if holding:
                     # Update existing holding
+                    if position.replay_run_id is None or holding.split_adjusted_through:
+                        holding.split_adjusted_through = max(
+                            holding.split_adjusted_through or bought_on, bought_on
+                        )
 
                     if position.quantity > 0:
                         # Adding to holding (BUY)
@@ -270,6 +297,7 @@ class HoldingsManager:
                         pnl_percent=Decimal("0.00"),
                         settlement_date=today,
                         replay_run_id=position.replay_run_id,
+                        split_adjusted_through=bought_on,
                         created_at=datetime.now(ist),
                     )
                     db_session.add(holding)
