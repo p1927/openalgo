@@ -11,7 +11,12 @@ from typing import Any
 
 from services.oi_tracker_service import _get_nearest_futures_price
 from services.oi_units import contract_expiry, oi_unit, oi_units
-from services.option_chain_service import _forward_from_chain, chain_warnings, get_option_chain, priced_ltp
+from services.option_chain_service import (
+    _forward_from_chain,
+    chain_warnings,
+    get_option_chain,
+    priced_ltp,
+)
 from services.option_greeks_service import calculate_greeks
 from utils.logging import get_logger
 

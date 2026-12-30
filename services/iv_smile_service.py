@@ -8,7 +8,12 @@ Plots Call IV and Put IV across strikes, calculates ATM IV and Skew.
 
 from typing import Any
 
-from services.option_chain_service import _checked_forward_from_chain, chain_warnings, get_option_chain, priced_ltp
+from services.option_chain_service import (
+    _checked_forward_from_chain,
+    chain_warnings,
+    get_option_chain,
+    priced_ltp,
+)
 from services.option_greeks_service import calculate_greeks, get_expiry_datetime
 from services.parity_forward import UNDERLYING
 from utils.logging import get_logger
