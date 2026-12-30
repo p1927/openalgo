@@ -9,6 +9,9 @@ def test_2027_is_seeded_into_an_already_seeded_database():
     cal.init_db()
     cal.HolidayExchange.query.delete()  # conftest points DATABASE_URL at a per-process tmp dir
     cal.Holiday.query.delete()
+    # Another module's boot may have marked 2027 as added, which keeps deleted holidays deleted.
+    cal.AddedYear.__table__.create(cal.engine, checkfirst=True)
+    cal.AddedYear.query.delete()
     cal.db_session.commit()
     cal.seed_holidays_2026()
     cal.ensure_market_calendar_tables_exists()
