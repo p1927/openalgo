@@ -509,7 +509,13 @@ def test_a_fill_for_a_finished_runs_order_leaves_every_live_run_alone(broker):
     dead_sid = _make(_config(name="Finished"))
     dead_run = _start(dead_sid).run_id
     dead_order = store.list_orders(dead_run)[0]["broker_order_id"]
+    order_events._apply_update(dead_order, _event(dead_order, avg=100.0))
     engine.stop_run(dead_run, USER, reason="manual")
+    exit_order = next(
+        o["broker_order_id"] for o in store.list_orders(dead_run) if o["broker_order_id"] != dead_order
+    )
+    order_events._apply_update(exit_order, _event(exit_order, avg=90.0))
+    assert store.get_run(dead_run).stopped_at is not None, "the first run is not finished"
     broker.clear()
 
     live_sid = _make(_config(name="Still trading"))

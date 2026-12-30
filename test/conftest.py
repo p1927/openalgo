@@ -116,6 +116,11 @@ def _stop_background_threads():
     if feeds and feeds._feed is not None:
         feeds._feed.stop()
         feeds._feed = None  # it keeps the API key and subscriptions it was given
+    events = sys.modules.get("services.strategy_module.order_events")
+    if events:
+        # A fill held for a row not written yet is keyed by order id, which the next
+        # test's fake broker reuses: it would fill that test's order by itself.
+        events._pending_updates.clear()
 
 
 @pytest.hookimpl(trylast=True)
