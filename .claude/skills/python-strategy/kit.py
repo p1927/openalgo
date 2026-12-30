@@ -1,5 +1,5 @@
 # =============================================================================
-# openalgo-strategy-kit 1.0.1 BEGIN
+# openalgo-strategy-kit 1.0.2 BEGIN
 #
 # The engine that runs the settings and signals above. Every strategy the
 # python-strategy skill builds carries this same block, so change the strategy
@@ -29,11 +29,12 @@ import numpy as np  # noqa: F811 (a strategy may import it above too)
 import pandas as pd  # noqa: F811 (a strategy may import it above too)
 from openalgo import api as _OpenAlgoClient
 
-KIT_VERSION = "1.0.1"
+KIT_VERSION = "1.0.2"
 IST = ZoneInfo("Asia/Kolkata")
 SIGNAL_COLUMNS = ("long_entry", "long_exit", "short_entry", "short_exit")
 log = logging.getLogger("strategy")
 STOP = threading.Event()
+HELD = threading.Event()  # an order is waiting for approval: this run sends nothing more
 _S = globals()
 
 
@@ -466,7 +467,7 @@ class Prices:
 
 @dataclass(frozen=True)
 class Fill:
-    status: str  # complete, rejected, cancelled, unconfirmed, matched, refused, sent
+    status: str  # complete, rejected, cancelled, unconfirmed, matched, refused, sent, queued
     price: float | None = None
     order_id: str | None = None
 
@@ -502,11 +503,29 @@ def confirm(client, name, order_id, timeout=15.0):
     return Fill("unconfirmed", None, order_id)
 
 
+def held_for_approval(reply):
+    """Whether Semi-Auto queued the order instead of sending it (Trade D842). It is
+    not placed and this run cannot follow it, so the strategy stops."""
+    if reply.get("mode") != "semi_auto" and not reply.get("pending_order_id"):
+        return False
+    HELD.set()
+    STOP.set()
+    log.error(
+        "Order #%s waits for your approval in the Action Center. It is NOT placed. This "
+        "account is in Semi-Auto mode, so the strategy stops and sends nothing further. If "
+        "you approve it, watch and close what it opens or closes yourself.",
+        reply.get("pending_order_id", "?"),
+    )
+    return True
+
+
 def smart_order(client, name, symbol, exchange, product, action, quantity, position_size, why_):
     """Move the broker position in this symbol to `position_size` (an entry).
 
     A smart order compares with what the broker holds, so repeating it never
     doubles a position. Exits go through flatten(), never through here."""
+    if HELD.is_set():
+        return Fill("queued")
     reply = client.placesmartorder(
         strategy=name,
         symbol=symbol,
@@ -520,6 +539,8 @@ def smart_order(client, name, symbol, exchange, product, action, quantity, posit
     if not ok(reply):
         log.error("%s order for %s was refused: %s", why_, symbol, why(reply))
         return Fill("refused")
+    if held_for_approval(reply):
+        return Fill("queued")
     order_id = reply.get("orderid")
     if not order_id:
         log.info("%s for %s: the broker position already matches, nothing was sent.", why_, symbol)
@@ -537,6 +558,8 @@ def flatten(client, name, symbol, exchange, product, why_, held_side="BUY", wait
     the position was already closed elsewhere (a manual exit, the broker's own
     square-off), because a smart order for size 0 on a flat account places the
     requested quantity as a new trade."""
+    if HELD.is_set():
+        return Fill("queued")
     reply = client.placesmartorder(
         strategy=name,
         symbol=symbol,
@@ -550,6 +573,8 @@ def flatten(client, name, symbol, exchange, product, why_, held_side="BUY", wait
     if not ok(reply):
         log.error("%s order for %s was refused: %s", why_, symbol, why(reply))
         return Fill("refused")
+    if held_for_approval(reply):
+        return Fill("queued")
     order_id = reply.get("orderid")
     if not order_id:
         log.info("%s for %s: nothing is open at the broker, nothing was sent.", why_, symbol)
@@ -1112,6 +1137,6 @@ def main():
         raise SystemExit(1) from None
 
 
-# openalgo-strategy-kit 1.0.1 END
+# openalgo-strategy-kit 1.0.2 END
 if __name__ == "__main__":
     main()

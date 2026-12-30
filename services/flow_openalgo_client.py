@@ -22,7 +22,9 @@ def _in_the_runs_mode(send):
         refused = mode_change_refusal(self.analyze)
         if refused:
             return {"status": "error", "error": refused, "code": 409}
-        with analyze_mode_pinned(self.analyze):
+        from services.order_router_service import queue_once_while_waiting
+
+        with analyze_mode_pinned(self.analyze), queue_once_while_waiting():
             return send(self, *args, **kwargs)
 
     return checked

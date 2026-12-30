@@ -4396,6 +4396,22 @@ class NodeExecutor:
         return {"status": "success", "condition": condition_met}
 
 
+def _refuse_queued(result: dict) -> None:
+    """Fork (Trade D842): an order queued for approval is not placed, so its node did not do its
+    work. Changed in place: the node's output variable is this same answer."""
+    rows = [result, *(result.get("results") or [])]
+    queued = [str(row.get("pending_order_id", "?")) for row in rows if row.get("mode") == "semi_auto"]
+    if queued:
+        result.update(
+            status="error",
+            code=409,
+            message=(
+                f"Order #{', #'.join(queued)} waits for your approval in the Action Center: it is "
+                "NOT placed, so nothing wired after this node ran."
+            ),
+        )
+
+
 def execute_node_chain(
     node_id: str,
     nodes: list,
@@ -4628,6 +4644,9 @@ def execute_node_chain(
             result = executor.execute_not_gate(node_data, input_results)
     else:
         executor.log(f"Unknown node type: {node_type}", "warning")
+
+    if node_type in ORDER_NODE_TYPES and isinstance(result, dict):
+        _refuse_queued(result)
 
     # A node that reported failure must not silently feed its children. Without
     # this, a rejected entry order still let the hedge leg place and the "trade

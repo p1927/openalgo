@@ -1,7 +1,9 @@
 # services/order_router_service.py
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -12,6 +14,7 @@ from database.order_mode import OrderMode
 from database.settings_db import get_analyze_mode
 from events.agent_events import NeedsYouEvent
 from extensions import emit_from_any_thread
+from services.pending_order_expiry import expire_if_due
 from utils.event_bus import bus
 from utils.logging import get_logger
 
@@ -179,6 +182,30 @@ def _ping_approval(
         logger.exception(f"Pending order {pending_order_id} was queued, but its alert failed")
 
 
+#: Fork (Trade D842): set while a Flow run sends, so a workflow that runs again while its order
+#: still waits does not queue a second copy. Other callers queue every request as before.
+_once_while_waiting: ContextVar[bool] = ContextVar("once_while_waiting", default=False)
+
+
+@contextmanager
+def queue_once_while_waiting() -> Iterator[None]:
+    token = _once_while_waiting.set(True)
+    try:
+        yield
+    finally:
+        _once_while_waiting.reset(token)
+
+
+def _already_waiting(user_id: str, api_type: str, order: dict[str, Any]) -> int | None:
+    """The id of an identical order still waiting for approval (and not expired), or None."""
+    wanted = json.loads(json.dumps(order))
+    rows = PendingOrder.query.filter_by(user_id=user_id, api_type=api_type, status="pending")
+    for row in rows.all():
+        if json.loads(row.order_data) == wanted and expire_if_due(row.id, user_id) is None:
+            return row.id
+    return None
+
+
 def queue_order(
     api_key: str, order_data: dict[str, Any], api_type: str
 ) -> tuple[bool, dict[str, Any], int]:
@@ -215,6 +242,20 @@ def queue_order(
             # Queuing sends nothing; an order of unknown destination is refused at approval.
             logger.exception("Could not read the Sandbox/Live mode of the order being queued")
             order_data_clean["queued_analyze"] = "unknown"
+
+        if _once_while_waiting.get():
+            waiting = _already_waiting(user_id, api_type, order_data_clean)
+            if waiting is not None:
+                return (
+                    True,
+                    {
+                        "status": "success",
+                        "message": "The same order is already waiting for approval",
+                        "mode": "semi_auto",
+                        "pending_order_id": waiting,
+                    },
+                    200,
+                )
 
         # Create pending order
         pending_order_id = create_pending_order(user_id, api_type, order_data_clean)
