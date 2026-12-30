@@ -8,6 +8,7 @@ from importlib import import_module
 from flask import Blueprint, Response, jsonify, redirect, render_template, request, session, url_for
 from marshmallow import ValidationError
 
+from database.action_center_db import PendingOrder
 from database.auth_db import (
     ApiKeyUnreadable,
     get_api_key_for_tradingview,
@@ -26,6 +27,8 @@ from services.holdings_service import get_holdings
 from services.orderbook_service import get_orderbook
 from services.pending_order_expiry import expire_if_due
 from services.pending_order_expiry import underlying as _underlying
+from services.pending_order_hedge import derivative_legs as _derivative_legs
+from services.pending_order_hedge import keeps_lost_hedge, lost_hedge
 from services.place_smart_order_service import place_smart_order
 from services.position_strategies_service import strategy_positions
 from services.positionbook_service import get_positionbook
@@ -1225,6 +1228,9 @@ def approve_pending_order_route(order_id):
     if expired:
         return jsonify({"status": "error", "message": expired}), 409
 
+    # Fork (Trade D854): read before the send changes what the books show.
+    hedge_warning = _hedge_warning(order_id, login_username)
+
     # Approve the order
     success = approve_pending_order(order_id, login_username, login_username)
 
@@ -1269,14 +1275,15 @@ def approve_pending_order_route(order_id):
             not_placed = response_data.get("not_placed")
             return jsonify(
                 {
-                    "status": "warning" if not_placed else "success",
+                    "status": "warning" if not_placed or hedge_warning else "success",
                     "message": (
                         f"Order approved, but not all of it was placed. {not_placed}. "
                         + _CHECK_WHAT_IS_OPEN
                         if not_placed
                         else "Order approved and executed successfully"
                     )
-                    + (f". {response_data['warning']}" if response_data.get("warning") else ""),
+                    + (f". {response_data['warning']}" if response_data.get("warning") else "")
+                    + (f". {hedge_warning}" if hedge_warning else ""),
                     "broker_order_id": response_data.get("broker_order_id")
                     or response_data.get("orderid")
                     or response_data.get("trigger_id"),
@@ -1333,6 +1340,16 @@ def delete_pending_order_route(order_id):
     from database.action_center_db import delete_pending_order
     from extensions import socketio
 
+    # Fork (Trade D854): the record of a lost hedge stays while its sell waits.
+    if keeps_lost_hedge(order_id, login_username):
+        return jsonify(
+            {
+                "status": "error",
+                "message": "Not deleted: a sell is still waiting beside this buy. Approve or "
+                "reject that sell first.",
+            }
+        ), 409
+
     success = delete_pending_order(order_id, login_username)
 
     if success:
@@ -1371,21 +1388,6 @@ def _derivative_sides(order) -> set[str]:
     return {str(leg.get("action") or "").upper() for leg in _derivative_legs(order)[1]}
 
 
-def _derivative_legs(order) -> tuple[dict, list[dict]]:
-    """A queued order's data and its legs on derivative contracts."""
-    try:
-        data = json.loads(order.order_data)
-        legs = data.get("orders") or data.get("legs") or [data]
-        return data, [
-            leg
-            for leg in legs
-            if order.api_type in ("optionsorder", "optionsmultiorder")
-            or leg.get("exchange") in _DERIVATIVE_EXCHANGES
-        ]
-    except (TypeError, ValueError, AttributeError):
-        return {}, []
-
-
 def _unfilled_earlier_buys(user_id: str) -> list[tuple[str, int]]:
     """Derivative BUYs approved today that the order book does not show filled, as
     ``(underlying, pending order id)``. An unreadable book shows nothing filled."""
@@ -1416,6 +1418,34 @@ def _unfilled_earlier_buys(user_id: str) -> list[tuple[str, int]]:
             ):
                 unfilled.append((_underlying(leg, data), row.id))
     return unfilled
+
+
+def _missing_hedge(order: PendingOrder, user_id: str, unfilled_earlier: list[tuple[str, int]]) -> str | None:
+    """Why a queued sell-only derivative order may go out without its hedge, or None."""
+    if _derivative_sides(order) != {"SELL"}:
+        return None
+    data, legs = _derivative_legs(order)
+    sold = {_underlying(leg, data) for leg in legs}
+    for bought, row_id in unfilled_earlier:
+        if sold and (not bought or "" in sold or bought in sold):
+            return f"a buy approved earlier today (order {row_id}) is not shown filled"
+    return lost_hedge(order, user_id)  # Fork (Trade D854)
+
+
+def _hedge_warning(order_id: int, user_id: str) -> str:
+    """What to tell a trader who approves one sell by itself (their choice, D714(4)). Never
+    raises and never blocks."""
+    from database.action_center_db import get_pending_order_by_id
+
+    try:
+        order = get_pending_order_by_id(order_id)
+        if order is None or order.user_id != user_id or _derivative_sides(order) != {"SELL"}:
+            return ""
+        why = _missing_hedge(order, user_id, _unfilled_earlier_buys(user_id))
+    except Exception:
+        logger.exception(f"Could not check the hedge of pending order {order_id}")
+        why = "its hedge could not be checked"
+    return f"Warning: {why}. Check your positions for an uncovered short" if why else ""
 
 
 def _order_book_by_id(user_id: str) -> dict:
@@ -1542,22 +1572,14 @@ def approve_all_pending_orders():
     # Approve and execute each order
     for order in sorted(pending_orders, key=_approval_key):
         sides = _derivative_sides(order)
-        if sides == {"SELL"}:
-            data, legs = _derivative_legs(order)
-            sold = {_underlying(leg, data) for leg in legs}
-            waiting = [
-                row_id
-                for bought, row_id in unfilled_earlier
-                if sold and (not bought or "" in sold or bought in sold)
-            ]
-            if waiting:
-                message = (
-                    f"Left pending: a buy approved earlier today (order {waiting[0]}) is not shown "
-                    "filled, so selling could leave an uncovered short. Check that buy, then "
-                    "approve this sell by itself if you still want it."
-                )
-                failed_executions.append({"order_id": order.id, "error": message})
-                continue
+        missing = _missing_hedge(order, login_username, unfilled_earlier)
+        if missing:
+            message = (
+                f"Left pending: {missing}, so selling could leave an uncovered short. Check it, "
+                "then approve this sell by itself if you still want it."
+            )
+            failed_executions.append({"order_id": order.id, "error": message})
+            continue
         if sides == {"SELL"} and buy_ids and not buy_failed:
             buy_failed = not _buys_filled(buy_ids, login_username)
             buy_ids = []

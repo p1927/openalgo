@@ -89,6 +89,7 @@ class ConfigurableEMABot:
 
         # Position tracking
         self.position = None
+        self.held_for_approval = False
         self.entry_price = 0
         self.stoploss_price = 0
         self.target_price = 0
@@ -347,6 +348,20 @@ class ConfigurableEMABot:
 
         return None
 
+    def stop_if_queued(self, response):
+        """Semi-Auto queues an order for your approval: it is NOT placed. The bot
+        keeps its position as it was, sends nothing further and stops."""
+        if response.get("mode") != "semi_auto":
+            return False
+        self.held_for_approval = True
+        self.running = False
+        self.stop_event.set()
+        print(
+            f"[STOP] Order #{response.get('pending_order_id')} waits for approval in the Action "
+            "Center. It is not placed. Watch and close what you approve yourself."
+        )
+        return True
+
     def get_executed_price(self, order_id):
         """Get actual executed price from order status"""
         max_attempts = 5
@@ -382,6 +397,9 @@ class ConfigurableEMABot:
 
     def place_entry_order(self, signal):
         """Place entry order based on direction filter"""
+        if self.held_for_approval:
+            return False
+
         if signal == "BUY" and TRADE_DIRECTION == "SHORT":
             print("[INFO] BUY signal ignored - SHORT only mode")
             return False
@@ -402,6 +420,9 @@ class ConfigurableEMABot:
                 price_type="MARKET",
                 product=PRODUCT,
             )
+
+            if self.stop_if_queued(response):
+                return False
 
             if response.get("status") == "success":
                 order_id = response.get("orderid")
@@ -446,7 +467,7 @@ class ConfigurableEMABot:
 
     def place_exit_order(self, reason="Manual"):
         """Place exit order - called immediately from WebSocket handler"""
-        if not self.position:
+        if not self.position or self.held_for_approval:
             self.exit_in_progress = False
             return
 
@@ -463,6 +484,9 @@ class ConfigurableEMABot:
                 price_type="MARKET",
                 product=PRODUCT,
             )
+
+            if self.stop_if_queued(response):
+                return
 
             if response.get("status") == "success":
                 order_id = response.get("orderid")

@@ -5,6 +5,7 @@ Provides SDK-like interface using internal OpenAlgo services
 """
 
 import functools
+import inspect
 import logging
 from typing import Any
 
@@ -46,8 +47,14 @@ def _may_be_sent(result: dict[str, Any]) -> bool:
 def _notes_a_send(send):
     """Set ``sent_orders`` once an order of this run is, or may be, at the broker."""
 
+    signature = inspect.signature(send)
+
     @functools.wraps(send)
     def noted(self, *args, **kwargs):
+        # Fork (Trade D851): what was asked, for the legs queued behind it
+        asked = dict(signature.bind(self, *args, **kwargs).arguments)
+        del asked["self"]
+        self.last_send = (send.__name__, asked)
         try:
             result = send(self, *args, **kwargs)
         except Exception:

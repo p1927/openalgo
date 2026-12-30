@@ -94,6 +94,9 @@ class SquareOffManager:
         self._run_id = None  # the pass running at the current check
         # Per pass too: ids of positions whose close failed, due again at that pass's next check
         self._overdue = {}
+        # Longs kept as hedges (D743): told to the trader once a day each, not at every 5 s check
+        self._told_held = set()
+        self._newly_held = []
         self._caught_up_at = None  # monotonic time of the last missed square-off look
 
     def cutoff(self, exchange, day) -> time | None:
@@ -233,6 +236,7 @@ class SquareOffManager:
                 logger.debug("No MIS positions to square-off")
 
             failed = None
+            self._newly_held = []
             if positions_to_close:
                 logger.info(f"Found {len(positions_to_close)} MIS positions to square-off")
                 failed = self._square_off_positions(positions_to_close)
@@ -249,7 +253,8 @@ class SquareOffManager:
             # Positions/OrderBook will refresh per-fill. But the auto-cancel
             # path bypasses the service layer entirely, so without this emit
             # OrderBook would miss the cancellations until manual refresh.
-            if cancelled_count or positions_to_close:
+            closed = len(positions_to_close) - len(failed or ())
+            if cancelled_count or closed or unfilled or self._newly_held:
                 try:
                     from events import SandboxAutoSquareOffEvent
                     from utils.event_bus import bus
@@ -259,8 +264,9 @@ class SquareOffManager:
                             mode="analyze",
                             api_type="sandbox.auto_squareoff",
                             cancelled_orders=cancelled_count,
-                            closed_positions=len(positions_to_close) - len(failed or ()),
+                            closed_positions=closed,
                             unfilled=unfilled,
+                            held=self._newly_held,
                         )
                     )
                 except Exception as pub_err:
@@ -414,7 +420,11 @@ class SquareOffManager:
             try:
                 pm = PositionManager(position.user_id)
                 if pm.short_covered_by(position.symbol, position.exchange, position.product):
-                    logger.warning(f"Auto square-off: {hedge_held_message(position.symbol)}")
+                    key = (position.id, expiry_reference_now().date())
+                    if key not in self._told_held:
+                        self._told_held.add(key)
+                        self._newly_held.append(position.symbol)
+                        logger.warning(f"Auto square-off: {hedge_held_message(position.symbol)}")
                     failed.add(position.id)
                     continue
                 success, response, status_code = pm.close_position(
