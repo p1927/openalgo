@@ -93,7 +93,8 @@ export interface Trade {
   action: 'BUY' | 'SELL'
   quantity: number
   average_price: number
-  trade_value: number
+  /** null when the broker does not say how much of the order traded. */
+  trade_value: number | null
   product: string
   orderid: string
   timestamp: string

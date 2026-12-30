@@ -183,6 +183,11 @@ def transform_tradebook_data(tradebook_data):
         elif exchange == "BSE" and ("OPT" in instrument or "FUT" in instrument):
             exchange = "BFO"
 
+        # These rows are order-book rows and state no filled quantity this plugin knows, so
+        # only a completed order's value is known: its whole quantity traded.
+        price = trade.get("avg_traded_price")
+        full = trade.get("display_status") == "Successful" and price is not None
+
         transformed_trade = {
             "symbol": trade.get("symbol"),
             "exchange": exchange,  # Use the mapped exchange
@@ -190,7 +195,7 @@ def transform_tradebook_data(tradebook_data):
             "action": mapped_tnx,
             "quantity": trade.get("quantity", 0),
             "average_price": trade.get("avg_traded_price", 0.0),
-            "trade_value": trade.get("remaining_quantity", 0) * trade.get("avg_traded_price", 0.0),
+            "trade_value": trade.get("quantity", 0) * price if full else None,
             "orderid": trade.get("order_no", ""),
             "timestamp": trade.get("order_date_time", ""),
             "order_time": True,  # the order's time, not the fill's
