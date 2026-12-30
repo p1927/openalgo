@@ -35,7 +35,7 @@ def test_writer_purges_old_rows_once_the_day_is_up(monkeypatch) -> None:
     traffic_logger._write_traffic_log(payload)
     assert rows("/purge-me") == 1  # not due yet
 
-    monkeypatch.setattr(traffic_logger, "_next_purge", 0.0, raising=False)
+    monkeypatch.setattr(traffic_logger._daily_purge, "due_at", 0.0)
     traffic_logger._write_traffic_log(payload)
     assert rows("/purge-me") == 0
     assert rows("/fresh") >= 2

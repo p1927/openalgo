@@ -130,7 +130,7 @@ def test_a_long_option_pays_exercise_stt_of_its_expiry_day(
     monkeypatch.setattr(
         expiry_reference, "expiry_reference_date", lambda key: date.fromisoformat(settled_on)
     )
-    monkeypatch.setattr(pm, "get_expiry_settlement_price", lambda position: Decimal("200"))
+    monkeypatch.setattr(pm, "get_expiry_settlement_price", lambda position, close: Decimal("200"))
     position = _expired_option(75)
     position.symbol = symbol
     db_session.commit()
