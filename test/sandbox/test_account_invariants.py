@@ -181,7 +181,7 @@ def test_a_missed_day_reset_neither_shows_nor_grows_yesterdays_figures(om):
 
 
 def test_a_missed_snapshot_takes_that_days_figures_not_all_time(om):
-    from sandbox.catch_up_processor import catch_up_daily_pnl_snapshot, is_pnl_snapshot_day
+    from sandbox.catch_up_processor import catch_up_daily_pnl_snapshot
 
     yesterday = datetime.now().date() - timedelta(days=1)
     funds = _funds()

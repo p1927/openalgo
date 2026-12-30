@@ -74,7 +74,9 @@ def mark_account(funds, live=True) -> tuple[Decimal, Decimal, Decimal, Decimal]:
     ``live``: leave an explicit replay's positions out, as the live day's history does (D749).
     """
     mine = {"user_id": funds.user_id}
-    positions = SandboxPositions.query.filter_by(**mine).filter(SandboxPositions.quantity != 0).all()
+    positions = (
+        SandboxPositions.query.filter_by(**mine).filter(SandboxPositions.quantity != 0).all()
+    )
     if live:
         positions = [p for p in positions if not is_explicit(p.replay_run_id)]
     holdings = {
@@ -99,7 +101,13 @@ def mark_account(funds, live=True) -> tuple[Decimal, Decimal, Decimal, Decimal]:
         else:
             sold_earlier += profit
     value = (
-        funds.available_balance + funds.used_margin + cost + unrealized + held + sold_today + sold_earlier
+        funds.available_balance
+        + funds.used_margin
+        + cost
+        + unrealized
+        + held
+        + sold_today
+        + sold_earlier
     ).quantize(ZERO)
     return unrealized, held, sold_today, value
 

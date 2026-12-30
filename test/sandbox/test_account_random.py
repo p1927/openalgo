@@ -197,7 +197,7 @@ def _concurrently(market, rng):
     def run(work, *args):
         try:
             work(*args)
-        except Exception as e:  # pragma: no cover - reported below
+        except Exception as e:  # noqa: BLE001 - reported after the join
             errors.append(e)
         finally:
             db_session.remove()
@@ -274,7 +274,7 @@ def _check(where, earlier=(ZERO, ZERO)):
 
 
 @pytest.mark.parametrize("seed", range(SEEDS))
-def test_a_random_run_leaves_the_account_adding_up(om, monkeypatch, seed):
+def test_a_random_run_leaves_the_account_adding_up(om, monkeypatch, seed):  # noqa: C901, PLR0912
     rng = random.Random(seed)
     market = Market(rng)
     monkeypatch.setattr(ee.ExecutionEngine, "_fetch_quote", lambda self, s, e: market.quote(s))
