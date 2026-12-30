@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: success with no order id
+
+- **A live order the broker calls a success but gives no order id is treated as a
+  lost reply**: it stays pending, is not re-sent, and can be resolved.
+
 ### Strategies: an order rejected after the broker accepted it
 
 - **A rejected or cancelled exit or entry now raises a critical event with the

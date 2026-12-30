@@ -644,6 +644,14 @@ def _dispatch_live(
         return DispatchResult(ok=False, error="Live order placement failed", unknown=True)
 
     result = _normalise(ok, response)
+    if ok and not result.broker_order_id:
+        # Success with no order id can never be matched, cancelled or resolved as accepted.
+        return replace(
+            result,
+            ok=False,
+            unknown=True,
+            error="The broker reported success but gave no order id; it may be at the broker",
+        )
     if not ok and not refused_by(_status):
         return replace(result, unknown=True)
     return result
