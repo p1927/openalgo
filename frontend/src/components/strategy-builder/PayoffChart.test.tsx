@@ -774,3 +774,27 @@ describe('PayoffChart exact geometry', () => {
     expect(range[1] - 100).toBeCloseTo(100 - range[0], 6)
   })
 })
+
+describe('PayoffChart with no figures', () => {
+  it('shows a dash, not an unlimited loss, when nothing could be worked out', () => {
+    render(
+      <PayoffChart
+        title="Unpriced"
+        scenario={BASE_SCENARIO}
+        remainingYears={7 / 365}
+        payoff={{
+          samples: [],
+          maxProfit: Number.NaN,
+          maxLoss: Number.NaN,
+          breakevens: [],
+          zeroCrossings: [],
+        }}
+        formatCurrency={formatCurrency}
+      />
+    )
+
+    expect(screen.getAllByText('--')).toHaveLength(3)
+    expect(screen.queryByText('Unlimited loss')).toBeNull()
+    expect(screen.queryByText('None in range')).toBeNull()
+  })
+})

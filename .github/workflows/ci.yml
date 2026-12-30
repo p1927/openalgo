@@ -440,6 +440,8 @@ jobs:
             test/test_signal_and_account_hedge_holds.py \
             test/test_tradebook_order_time.py \
             test/test_replay_mis_booking_instant.py \
+            test/test_flow_partly_sent_exit.py \
+            test/test_noren_trade_book_fill.py \
             test/sandbox/test_expiry_reference_cache.py \
             test/sandbox/test_carried_expiry_day_margin.py \
             test/test_eval_gate_fork_fixes.py \
@@ -492,6 +494,9 @@ jobs:
             test/sandbox/test_stale_book_flag.py \
             test/sandbox/test_fill_margin.py \
             test/sandbox/test_margin_open_loss.py \
+            test/sandbox/test_account_invariants.py \
+            test/sandbox/test_account_random.py \
+            test/sandbox/test_account_day_edges.py \
             test/sandbox/test_fill_price_realism.py \
             test/sandbox/test_depth_part_fill.py \
             test/sandbox/test_engine_thread_sessions.py \
