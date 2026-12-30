@@ -11,10 +11,9 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from cachetools import TTLCache
-
 from utils.httpx_client import watch_for_refused_token, watch_for_unreadable_replies
 from utils.position_read import broker_display_name, says_no_positions, session_ended_message
+from utils.thread_safe_cache import LockedTTLCache
 
 #: The key that holds the rows in each book's answer; the others are the data itself.
 _ROW_KEYS = ("holdings", "orders")
@@ -177,7 +176,7 @@ _ORDER_ENDPOINTS = frozenset(
     cancelgttorder""".split()
 )
 #: One ping a quarter hour: a strategy resends, the trader needs telling once.
-_ALERTED: TTLCache = TTLCache(maxsize=256, ttl=900)
+_ALERTED = LockedTTLCache(maxsize=256, ttl=900)
 
 
 def alert_unsent_order(message: Any, api_key: Any, order: Any) -> None:
