@@ -826,3 +826,58 @@ def test_strategy_without_schedule_days_field(ps_module, tmp_path):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+# ---------------------------------------------------------------------------
+# A calendar that cannot be read is not a holiday: nothing running is stopped
+# ---------------------------------------------------------------------------
+
+
+def test_unread_calendar_leaves_running_strategies_alone(ps_module, calendar_db):
+    """Stopping on an unread calendar would leave what the strategy holds unwatched."""
+    ps = ps_module
+    ps.STRATEGY_CONFIGS["held"] = {"is_scheduled": True, "exchange": "NSE"}
+    p = _patch_now(date(2026, 4, 7), 11, 0)  # an ordinary Tuesday
+    try:
+        with (
+            patch.object(calendar_db, "_session_window_from_db", side_effect=RuntimeError("db")),
+            patch.object(ps, "_is_strategy_running", return_value=True),
+            patch.object(ps, "stop_strategy_process") as stop,
+            patch.object(ps, "save_configs"),
+        ):
+            assert ps.get_market_status("NSE")["reason"] == "error"
+            ps.daily_trading_day_check()
+            ps.market_hours_enforcer()
+        stop.assert_not_called()
+        assert "paused_reason" not in ps.STRATEGY_CONFIGS["held"]
+    finally:
+        p.stop()
+
+
+def test_start_blocked_by_an_unread_calendar_resumes_once_it_reads(ps_module, calendar_db):
+    ps = ps_module
+    ps.STRATEGY_CONFIGS["late"] = {
+        "is_scheduled": True,
+        "exchange": "NSE",
+        "schedule_days": ["tue"],
+        "schedule_start": "09:15",
+        "schedule_stop": "15:00",
+    }
+    p = _patch_now(date(2026, 4, 7), 11, 0)
+    try:
+        with (
+            patch.object(ps, "_is_strategy_running", return_value=False),
+            patch.object(ps, "start_strategy_process", return_value=(True, "ok")) as start,
+            patch.object(ps, "save_configs"),
+        ):
+            with patch.object(calendar_db, "_session_window_from_db", side_effect=RuntimeError("db")):
+                ps.scheduled_start_strategy("late")
+                ps.market_hours_enforcer()  # still unread: neither started nor forgotten
+            start.assert_not_called()
+            assert ps.STRATEGY_CONFIGS["late"]["paused_reason"] == "error"
+            assert ps.get_schedule_status(ps.STRATEGY_CONFIGS["late"])[0] == "paused"
+            calendar_db.clear_market_calendar_cache()
+            ps.market_hours_enforcer()
+        start.assert_called_once_with("late")
+    finally:
+        p.stop()

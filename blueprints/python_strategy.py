@@ -1515,7 +1515,8 @@ def get_market_status(exchange: str = DEFAULT_STRATEGY_EXCHANGE) -> dict:
         - is_open:    bool — currently within the effective trading window
         - is_trading: bool — exchange has any session today (regular or special)
         - reason:     str  — None when open; else 'weekend' | 'holiday' |
-                       'before_market' | 'after_market'
+                       'before_market' | 'after_market' | 'error' (calendar
+                       unread: starts wait, nothing running is stopped)
         - message:    str  — human-readable
         - is_special: bool — today's window comes from a SPECIAL_SESSION /
                        partial-holiday row (e.g., MCX evening, Sunday Muhurat)
@@ -1548,7 +1549,8 @@ def get_market_status(exchange: str = DEFAULT_STRATEGY_EXCHANGE) -> dict:
         today = now.date()
         now_ms = int(now.timestamp() * 1000)
 
-        window = get_effective_session_window(today, exch)
+        # strict: an unread calendar is reason "error", never "holiday" (the stop paths act on a holiday)
+        window = get_effective_session_window(today, exch, strict=True)
 
         if not window:
             # Closed for this exchange today
@@ -1757,6 +1759,10 @@ def daily_trading_day_check():
             if status.get("is_trading"):
                 continue
 
+            if status.get("reason") == "error":
+                append_log(job_id, f"left {strategy_id} ({exch}) as it is: {status.get('message')}")
+                continue
+
             if not _is_strategy_running(strategy_id, config):
                 continue
 
@@ -1916,6 +1922,7 @@ def market_hours_enforcer():
                     "holiday",
                     "before_market",
                     "after_market",
+                    "error",
                 ):
                     paused_reason = config.get("paused_reason")
                     is_running = _is_strategy_running(strategy_id, config)
@@ -1947,6 +1954,10 @@ def market_hours_enforcer():
                     if "paused_message" in config:
                         del config["paused_message"]
                         cleared_any = True
+                continue
+
+            # Calendar unread: not known to be closed. Stopping would leave holdings unwatched.
+            if status.get("reason") == "error":
                 continue
 
             # Exchange closed today — stop the strategy if it's running
@@ -2943,7 +2954,7 @@ def get_schedule_status(config):
 
     # Exchange-aware pause: any non-trading day for the strategy's exchange
     paused_reason = config.get("paused_reason")
-    if paused_reason in ("holiday", "weekend"):
+    if paused_reason in ("holiday", "weekend", "error"):
         return "paused", config.get("paused_message", "Exchange closed today")
 
     # Strategy is armed (not manually stopped) - show "Scheduled" with context

@@ -451,7 +451,8 @@ export default function PythonStrategyGuide() {
           <div className="bg-raised p-3 rounded-md">
             <strong>2. Daily check (00:01 IST)</strong> &mdash; For each scheduled strategy, looks
             up <code>get_market_status(config["exchange"])</code>. If the exchange has no session
-            today, the strategy is stopped and marked <code>paused_reason=holiday|weekend</code>.
+            today, the strategy is stopped and marked <code>paused_reason=holiday|weekend</code>. If the calendar cannot
+            be read, nothing running is stopped and no start is made.
           </div>
           <div className="bg-raised p-3 rounded-md">
             <strong>3. Per-minute enforcer</strong> &mdash; Same per-strategy check. When the

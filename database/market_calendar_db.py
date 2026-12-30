@@ -1088,7 +1088,7 @@ def get_holiday_exchange_window(
 
 
 def get_effective_session_window(
-    query_date: date, exchange: str
+    query_date: date, exchange: str, strict: bool = False
 ) -> Optional[Dict[str, Any]]:
     """
     Single source of truth for "what is the trading window for <exchange> on
@@ -1108,7 +1108,8 @@ def get_effective_session_window(
 
     Steps 2 to 6 are cached per (date, exchange) for a minute, and dropped with
     the calendar's other caches when an admin edits timings or holidays. A read
-    that fails answers None and is not cached.
+    that fails answers None and is not cached; with `strict` it raises instead,
+    for a caller that must not take "cannot read" for "closed".
     """
     if not exchange:
         return None
@@ -1133,6 +1134,8 @@ def get_effective_session_window(
             key, lambda: _session_window_from_db(query_date, exch, midnight_ms)
         )
     except Exception as e:
+        if strict:
+            raise
         logger.debug(f"get_effective_session_window failed for {query_date} {exch}: {e}")
         return None
     return None if window is None else dict(window)
