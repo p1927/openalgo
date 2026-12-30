@@ -12,6 +12,7 @@ from database.order_mode import OrderMode
 from database.settings_db import get_analyze_mode
 from events.agent_events import NeedsYouEvent
 from extensions import emit_from_any_thread
+from services.order_price_check import warning_for_api_key
 from utils.event_bus import bus
 from utils.logging import get_logger
 
@@ -216,7 +217,13 @@ def queue_order(
             logger.exception("Could not read the Sandbox/Live mode of the order being queued")
             order_data_clean["queued_analyze"] = "unknown"
 
-        # Create pending order
+        price_note = warning_for_api_key(order_data_clean, api_key)
+        warning = " ".join(filter(None, (order_data_clean.get("warning"), price_note))) or None
+        if warning:
+            order_data_clean["warning"] = warning  # shown on the Action Center row
+
+        # Create pending order. A resend under its idempotency key never gets here: the route
+        # answers it with this reply (restx_api/idempotency_key.py).
         pending_order_id = create_pending_order(user_id, api_type, order_data_clean)
 
         if pending_order_id:
@@ -253,6 +260,7 @@ def queue_order(
                     "message": "Order queued for approval in Action Center",
                     "mode": "semi_auto",
                     "pending_order_id": pending_order_id,
+                    **({"warning": warning} if warning else {}),
                 },
                 200,
             )

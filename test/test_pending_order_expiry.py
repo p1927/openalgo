@@ -349,3 +349,27 @@ def test_a_stopped_agent_never_blocks_a_close_or_a_hedge(book, held, legs, data)
     with patch.object(expiry, "_agent_refusal", return_value="the agent is stopped"):
         data = json.loads(db.get_pending_order_by_id(pid).order_data)
         assert expiry.refuse_if_barred(pid, data, USER) is None
+
+
+@pytest.mark.parametrize("failing", ["_agent_refusal", "_positions_of"])
+@pytest.mark.parametrize(
+    ("held", "legs", "sent"),
+    [
+        (None, [_leg(CE, "SELL"), _leg(WING, "BUY")], False),
+        (None, [_leg(CE, "BUY")], False),
+        ((CE, -75), [_leg(CE, "BUY")], True),  # buys the held short back
+        ((CE, 75), [_leg(CE, "SELL")], True),  # sells the held long
+    ],
+)
+def test_an_unreadable_state_sends_only_a_proven_close(book, failing, held, legs, sent):
+    """Trade's reading or the position book raising must not send an order that may add risk."""
+    if held:
+        book.append((held[0], "NFO", held[1]))
+    pid = _approved(*legs)
+    data = json.loads(db.get_pending_order_by_id(pid).order_data)
+    broken = RuntimeError("unreadable")
+    with patch.object(expiry, "_agent_refusal", return_value="the agent is stopped"):
+        with patch.object(expiry, failing, side_effect=broken):
+            reason = expiry.refuse_if_barred(pid, data, USER)
+    sent = sent and failing != "_positions_of"  # without the position book nothing is proven a close
+    assert (reason is None) is sent, reason

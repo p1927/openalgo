@@ -260,3 +260,63 @@ def test_a_tick_with_one_side_missing_does_not_fill_the_other(action, sides):
 
     db_session.expire_all()
     assert SandboxOrders.query.filter_by(id=order.id).one().order_status == "open"
+
+
+def _modify(monkeypatch, order, quote, **change):
+    from sandbox.execution_engine import ExecutionEngine
+
+    monkeypatch.setattr(ExecutionEngine, "_fetch_quote", lambda *a: quote)
+    ok, response, _ = OrderManager(USER).modify_order(order.orderid, change)
+    assert ok, response
+    db_session.expire_all()
+    order = SandboxOrders.query.filter_by(id=order.id).one()
+    return order.order_status, order.average_price
+
+
+@pytest.mark.parametrize("action,resting,new,got", [("BUY", 95, 105, 101), ("SELL", 105, 95, 99)])
+def test_a_limit_modified_to_marketable_takes_the_other_side(monkeypatch, action, resting, new, got):
+    order = _place(action, "LIMIT", QUOTE, price=resting)
+    assert order.order_status == "open"
+
+    assert _modify(monkeypatch, order, QUOTE, price=new) == ("complete", Decimal(got))
+
+
+@pytest.mark.parametrize("quote", [None, {**QUOTE, "stale": True}, {**QUOTE, "ask": 0},
+                                   {**QUOTE, "bid": 104.0, "ask": 106.0}])
+def test_a_modify_with_nothing_to_take_rests(monkeypatch, quote):
+    order = _place("BUY", "LIMIT", QUOTE, price=95)
+
+    assert _modify(monkeypatch, order, quote, price=105) == ("open", None)
+
+
+def test_a_modify_of_a_limit_the_offer_had_already_reached_does_not_take_the_offer(monkeypatch):
+    """Live would have filled it at or near 102 before the change: 101 could better that."""
+    order = _place("BUY", "LIMIT", {**QUOTE, "ltp": 103.0, "ask": 104.0, "high": 104.0}, price=102)
+
+    assert _modify(monkeypatch, order, QUOTE, price=105) == ("open", None)
+
+
+def test_only_a_triggered_stop_limit_takes_the_offer_on_modify(monkeypatch):
+    from sandbox.execution_engine import ExecutionEngine
+
+    order = _place("BUY", "SL", QUOTE, trigger_price=101, price=101.5)
+    assert _modify(monkeypatch, order, QUOTE, price=105) == ("trigger pending", None)
+    _modify(monkeypatch, order, QUOTE, price=101.5)
+
+    ExecutionEngine()._process_order(_order(order.orderid), {**QUOTE, "ltp": 101.0, "bid": 101.0, "ask": 103.0})
+    assert _order(order.orderid).order_status == "open"
+
+    later = {**QUOTE, "bid": 100.0, "ask": 102.0}
+    assert _modify(monkeypatch, order, later, price=105) == ("complete", Decimal(102))
+
+
+@pytest.mark.parametrize("action,limit,ltp,got", [("BUY", 101, 101.5, 101), ("SELL", 99, 98.5, 99)])
+def test_a_new_limit_the_other_side_reaches_fills_though_the_last_price_does_not(action, limit, ltp, got):
+    order = _place(action, "LIMIT", {**QUOTE, "ltp": ltp}, price=limit)
+
+    assert (order.order_status, order.average_price) == ("complete", Decimal(got))
+
+
+def _order(orderid):
+    db_session.expire_all()
+    return SandboxOrders.query.filter_by(orderid=orderid).one()

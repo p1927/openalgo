@@ -448,6 +448,13 @@ def start_master_contract_for_login(broker: str) -> str:
         try_start_master_contract_download(broker, reset_status=True)
         return "download"
 
+    # A simulator contract kept from before the market opens must still be rebuilt at the open.
+    if broker == "stock_simulator":
+        try:
+            schedule_cutoff_refresh(broker)
+        except Exception:
+            logger.exception(f"Could not schedule the market-open refresh for {broker}")
+
     if symbols_already_loaded(broker):
         logger.info(f"Skipping download for {broker}: {reason}; its symbols are already loaded")
         Thread(target=_run_catch_up_tasks_quietly, daemon=True, name="login-catch-up").start()
@@ -488,6 +495,9 @@ def cutoff_refresh_due_at(broker: str, now: datetime | None = None) -> datetime 
     Due when the broker's last download was today, before the cutoff, and the
     cutoff has not yet passed. Times are read in the broker's reference
     timezone, as should_download_master_contract reads them.
+
+    stock_simulator has no daily list: its contract changes when the market
+    opens, so it is always due at the next open.
     """
     last_download = get_last_download_time(broker)
     if last_download is None:
@@ -495,6 +505,10 @@ def cutoff_refresh_due_at(broker: str, now: datetime | None = None) -> datetime 
 
     cutoff_hour, cutoff_minute, tz = get_master_contract_cutoff(broker)
     now_tz = now.astimezone(tz) if now is not None else datetime.now(tz)
+    if broker == "stock_simulator":
+        from broker.stock_simulator.api.mc_freshness import next_refresh_at
+
+        return next_refresh_at(now_tz)
     if last_download.tzinfo is None:
         last_download_tz = IST.localize(last_download).astimezone(tz)
     else:
@@ -540,10 +554,12 @@ def _await_cutoff_refresh(broker: str, due_at: datetime) -> None:
                 break
             # In steps, so a clock change or a suspended host is noticed.
             time.sleep(min(remaining, 60))
+        outcome = None
         for attempt in range(_CUTOFF_REFRESH_ATTEMPTS):
             if attempt:
                 time.sleep(_CUTOFF_REFRESH_RETRY_SECONDS)
-            if run_cutoff_refresh(broker) != "busy":
+            outcome = run_cutoff_refresh(broker)
+            if outcome != "busy":
                 break
         else:
             logger.warning(
@@ -556,6 +572,12 @@ def _await_cutoff_refresh(broker: str, due_at: datetime) -> None:
         with _cutoff_refresh_lock:
             if _cutoff_refresh_pending.get(broker) == due_at:
                 del _cutoff_refresh_pending[broker]
+        # The simulator's refresh recurs every session, also when this one found nothing to do or failed.
+        if broker == "stock_simulator" and outcome != "not logged in":
+            try:
+                schedule_cutoff_refresh(broker)
+            except Exception:
+                logger.exception(f"Could not schedule the next refresh for {broker}")
 
 
 def schedule_cutoff_refresh(broker: str, now: datetime | None = None) -> datetime | None:
@@ -589,8 +611,7 @@ def schedule_cutoff_refresh(broker: str, now: datetime | None = None) -> datetim
                 del _cutoff_refresh_pending[broker]
         raise
     logger.info(
-        f"Master contract for {broker} was downloaded before the cutoff; "
-        f"refreshing it at {due_at.strftime('%H:%M %Z')}"
+        f"Master contract for {broker} refreshes at {due_at.strftime('%a %H:%M %Z')}"
     )
     return due_at
 

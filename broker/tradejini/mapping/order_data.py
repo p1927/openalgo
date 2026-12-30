@@ -6,6 +6,7 @@ from broker.tradejini.mapping.transform_data import (
 )
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
+from utils.position_read import PositionBookUnreadable
 
 logger = get_logger(__name__)
 
@@ -95,6 +96,7 @@ def map_order_data(order_data):
                 "canceled": "cancelled",
             }
             order["order_status"] = status_map.get(raw_status, raw_status)
+            order["filled_quantity"] = order_info.get("fill_quantity")
             order["orderid"] = str(order_info.get("order_id", ""))
             order["price"] = float(order_info.get("limit_price", 0) or 0)
             # Tradejini price types are limit/market/stoplimit/stopmarket - map
@@ -184,6 +186,7 @@ def transform_order_data(orders):
             "action": order.get("action", ""),
             "exchange": order.get("exchange", ""),
             "order_status": order.get("order_status", ""),
+            "filled_quantity": order.get("filled_quantity"),
             "orderid": str(order.get("orderid", "")),
             "price": float(order.get("price", 0)),
             "pricetype": order.get("pricetype", "").upper(),
@@ -383,6 +386,7 @@ def transform_tradebook_data(trades):
             "quantity": int(trade.get("fillQty", trade.get("quantity", 0))),
             "symbol": openalgo_symbol or trading_symbol,
             "timestamp": trade.get("time", trade.get("timestamp", "")),
+            "order_time": True,  # not known to be the fill's time
             "trade_value": float(trade.get("fillValue", trade.get("trade_value", 0.0))),
         }
 
@@ -506,7 +510,9 @@ def map_position_data(position_data):
             mapped_positions.append(mapped_position)
 
         except Exception as e:
+            # Fork (Trade): a book short of a row is not the book.
             logger.error(f"Error mapping position: {e}", exc_info=True)
+            raise PositionBookUnreadable(f"A Tradejini position could not be read: {e}") from e
 
     return mapped_positions
 
@@ -562,6 +568,7 @@ def transform_positions_data(positions_data):
 
         except Exception as e:
             logger.error(f"Error transforming position: {e}", exc_info=True)
+            raise PositionBookUnreadable(f"A Tradejini position could not be read: {e}") from e
 
     return transformed_data
 
@@ -622,14 +629,8 @@ def calculate_portfolio_statistics(holdings_data):
         }
 
     for holding in holdings_data:
-        if not isinstance(holding, dict):
-            continue
-
-        try:
-            quantity, avg_price, ltp, realized_pnl = _holding_values(holding)
-        except (TypeError, ValueError) as e:
-            logger.warning(f"Skipping holding with unparseable values: {e}")
-            continue
+        # Fork (Trade): a total short of a holding is not the total.
+        quantity, avg_price, ltp, realized_pnl = _holding_values(holding)
 
         inv_value = quantity * avg_price
         holding_value = quantity * ltp
@@ -710,8 +711,7 @@ def transform_holdings_data(holdings_data):
         for holding in holdings_data:
             try:
                 if not isinstance(holding, dict):
-                    logger.warning("Non-dict item in holdings list")
-                    continue
+                    raise ValueError("a Tradejini holding is not a record")
 
                 # Get symbol details from the sym object
                 sym = holding.get("sym", {}) or {}
@@ -720,8 +720,7 @@ def transform_holdings_data(holdings_data):
                 trade_symbol = sym_trading_symbol(sym) or sym_base_symbol(sym)
                 exchange = sym_exchange(sym)
                 if not sym or not trade_symbol:
-                    logger.warning(f"Missing symbol data in holding: {holding}")
-                    continue
+                    raise ValueError("a Tradejini holding names no symbol")
 
                 # Resolve to the OpenAlgo symbol so holdings line up with the
                 # rest of the platform; fall back to the broker symbol.
@@ -776,11 +775,10 @@ def transform_holdings_data(holdings_data):
 
                 transformed_holdings.append(transformed_holding)
 
-            except Exception as e:
-                logger.error(
-                    f"Error transforming holding: {str(e)}\nHolding data: {holding}", exc_info=True
-                )
-                continue
+            except Exception:
+                # Fork (Trade): a list short of a holding is not the holdings.
+                logger.exception("Error transforming holding")
+                raise
 
         # Calculate final statistics
         if statistics["totalinvvalue"] > 0:
@@ -795,7 +793,6 @@ def transform_holdings_data(holdings_data):
         # Return just the holdings list - service layer handles statistics separately
         return transformed_holdings
 
-    except Exception as e:
-        logger.error(f"Error in transform_holdings_data: {str(e)}", exc_info=True)
-        # Return empty list on error for consistency
-        return []
+    except Exception:
+        logger.exception("Error in transform_holdings_data")
+        raise

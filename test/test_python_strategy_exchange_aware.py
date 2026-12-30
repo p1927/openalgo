@@ -308,3 +308,14 @@ def test_load_configs_backfills_exchange(ps_module, tmp_path):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+@pytest.mark.parametrize("exchange", ["NSE", "MCX"])
+def test_an_unreadable_calendar_is_not_a_trading_day(ps_module, calendar_db, exchange):
+    """Fork (Trade): no start on a weekday holiday just because the calendar cannot be read."""
+    broken = patch.object(calendar_db, "Holiday")
+    with broken as holiday, patch("blueprints.python_strategy.datetime") as clock:
+        holiday.query.filter.side_effect = OSError("database is locked")
+        clock.now.return_value = IST.localize(datetime(2026, 4, 15, 10, 0))  # a Wednesday
+        assert ps_module.is_trading_day(exchange) is False
+        assert ps_module.is_trading_day("CRYPTO") is True

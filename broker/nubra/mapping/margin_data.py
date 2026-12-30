@@ -11,6 +11,7 @@ from broker.nubra.mapping.transform_data import (
 )
 from database.token_db import get_token
 from utils.logging import get_logger
+from utils.margin_amounts import known_amount
 
 logger = get_logger(__name__)
 
@@ -157,8 +158,9 @@ def parse_margin_response(response_data):
         # Nubra states money in paise, as it does for prices: a 65 lot NIFTY future
         # (notional Rs 16.9 lakh) came back as totalMargin 19157814, which is Rs 1.92
         # lakh (11% of notional) once divided, and charges of 8421.68 are Rs 84.22.
-        total_margin = float(margin_info.get("totalMargin", 0) or 0) / 100
-        total_funds_required = float(response_data.get("totalFundsRequired", 0) or 0) / 100
+        blocked = known_amount(margin_info.get("totalMargin"))
+        total_margin = None if blocked is None else blocked / 100
+        total_funds_required = (known_amount(response_data.get("totalFundsRequired")) or 0) / 100
         total_charges = float(brokerage_info.get("totalChargesFloat", 0) or 0) / 100
 
         # Return standardized format matching the OpenAlgo API specification.

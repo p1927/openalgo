@@ -43,6 +43,7 @@ import time
 from broker.kotak.mapping.transform_data import map_exchange
 from database.auth_db import get_auth_token
 from utils.logging import get_logger
+from utils.order_status import push_fill
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter, to_openalgo_symbol
 
 logger = get_logger(__name__)
@@ -252,8 +253,7 @@ class KotakOrderUpdateAdapter(BaseOrderUpdateAdapter):
         )
 
         quantity = _num(data.get("qty"), int)
-        filled = _num(data.get("fldQty"), int)
-        pending = _num(data.get("unFldSz"), int, default=max(quantity - filled, 0))
+        fill = push_fill(data.get("fldQty"), quantity, data.get("unFldSz"))
 
         raw_pricetype = str(data.get("prcTp", "")).upper()
         action = _ACTION_MAP.get(data.get("trnsTp", ""), str(data.get("trnsTp", "")).upper())
@@ -262,7 +262,7 @@ class KotakOrderUpdateAdapter(BaseOrderUpdateAdapter):
         # complete), so the log shows an order's full progression.
         self.logger.info(
             f"Kotak order update: {data.get('nOrdNo')} {action} {symbol} [{exchange}] "
-            f"{order_status} qty={quantity} filled={filled} avg={_num(data.get('avgPrc'))}"
+            f"{order_status} qty={quantity} filled={fill['filled_quantity']} avg={_num(data.get('avgPrc'))}"
             + (f" reason={data.get('rejRsn')}" if order_status == "rejected" else "")
         )
 
@@ -277,8 +277,7 @@ class KotakOrderUpdateAdapter(BaseOrderUpdateAdapter):
             "pricetype": _PRICETYPE_MAP.get(raw_pricetype, raw_pricetype),
             "product": data.get("prod", ""),  # NRML/MIS/CNC already match OpenAlgo
             "order_status": order_status,
-            "filled_quantity": filled,
-            "pending_quantity": pending,
+            **fill,
             "average_price": _num(data.get("avgPrc")),
             "rejection_reason": data.get("rejRsn", "") if order_status == "rejected" else "",
         }

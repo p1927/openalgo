@@ -22,6 +22,7 @@ from sandbox.execution_engine import ExecutionEngine
 from sandbox.fund_manager import FundManager
 from sandbox.gtt_manager import GTTManager, expire_due_gtts
 from sandbox.order_manager import OrderManager
+from sandbox.squareoff_manager import SquareOffManager
 from sandbox.websocket_execution_engine import WebSocketExecutionEngine
 
 USER = "replay-range-user"
@@ -125,9 +126,37 @@ def test_a_level_crossed_inside_a_bar_fills(market, action, price_type, levels, 
     assert _order(orderid).average_price == Decimal(filled_at)
 
 
-def test_a_bar_that_started_before_the_order_does_not_fill_it(market):
-    orderid = market.place("SELL", "SL-M", trigger_price=90)
+def test_a_limit_is_not_filled_by_the_bar_it_was_placed_in(market):
+    orderid = market.place("BUY", "LIMIT", price=90)
     market.bars = [market.bar(PLACED - 30, low=80), market.bar(PLACED + 60)]
+
+    market.look()
+
+    assert _order(orderid).order_status == "open"
+
+
+@pytest.mark.parametrize(
+    "action, trigger, bar, filled_at",
+    [
+        ("SELL", 90, {"low": 80}, "89.5"),
+        ("BUY", 110, {"high": 120}, "110.5"),
+        # an open already past the trigger is the worse price, never a better one
+        ("SELL", 90, {"open_": 85, "low": 80}, "84.5"),
+    ],
+)
+def test_a_stop_is_judged_on_the_bar_it_was_placed_in(market, action, trigger, bar, filled_at):
+    """Trade: when in the minute the range traded is unknown, so a stop takes it as after placement."""
+    orderid = market.place(action, "SL-M", trigger_price=trigger)
+    market.bars = [market.bar(PLACED - 30, **bar)]
+
+    market.look()
+
+    assert _order(orderid).average_price == Decimal(filled_at)
+
+
+def test_a_stop_is_not_judged_on_the_bar_before_the_one_it_was_placed_in(market):
+    orderid = market.place("SELL", "SL-M", trigger_price=90)
+    market.bars = [market.bar(PLACED - 60, low=80)]
 
     market.look()
 
@@ -279,6 +308,17 @@ def test_a_gtt_crossed_inside_a_bar_fires_at_the_touched_price(market):
     [(order, _level)] = _fired(gtt_id)
     assert order.order_status == "complete"
     assert order.average_price <= Decimal("95")
+
+
+def test_a_gtt_stop_is_judged_on_the_bar_it_was_placed_in(market):
+    # SINGLE BUY above the market: a stop
+    gtt_id = _gtt(market, triggerprice_sl=110, price=115)
+    market.bars = [market.bar(PLACED - 30, high=120)]
+
+    market.look()
+
+    [(order, _level)] = _fired(gtt_id)
+    assert order.order_status == "complete"
 
 
 def test_a_gtt_crossed_while_the_app_was_down_fires_after_a_restart(market):
@@ -433,3 +473,105 @@ def test_a_bar_of_an_untraded_strike_fills_nothing(market, monkeypatch):
     market.look()
     statuses = {o.order_status for o in SandboxOrders.query.filter(SandboxOrders.orderid.in_(orderids))}
     assert statuses == {"open", "trigger pending"}
+
+
+@pytest.mark.parametrize("action, levels", [("SELL", (110, 90)), ("BUY", (90, 110))])
+def test_a_bar_holding_both_exits_judges_the_stop_first(market, monkeypatch, action, levels):
+    """One bar reaches a target and a stop: which traded first is unknown, so the stop (the worse fill) goes
+    first, whichever was placed first. The GTT OCO rule, for two plain orders."""
+    target_price, stop_trigger = levels
+    target = market.place(action, "LIMIT", price=target_price)
+    stop = market.place(action, "SL-M", trigger_price=stop_trigger)
+    market.look()
+    seen = []
+    real = ExecutionEngine._process_order
+    monkeypatch.setattr(
+        ExecutionEngine, "_process_order",
+        lambda self, order, quote: (seen.append(order.orderid), real(self, order, quote))[1],
+    )
+    market.bars = [market.bar(market.now + 60, high=111, low=89)]
+    market.look()
+
+    assert [o for o in seen if o in (stop, target)][:2] == [stop, target]
+
+
+def test_a_bar_holding_both_exits_of_held_shares_takes_the_stop(market):
+    """Only one of them can sell the shares: it was the target (placed first), a profit no tape showed."""
+    market.place("BUY", "MARKET", product="CNC")
+    target = market.place("SELL", "LIMIT", price=110, product="CNC")
+    stop = market.place("SELL", "SL-M", trigger_price=90, product="CNC")
+    market.look()
+    market.bars = [market.bar(market.now + 60, high=111, low=89)]
+    market.look()
+
+    assert _order(stop).average_price == Decimal("89.5")
+    assert _order(target).order_status == "rejected"
+
+
+def test_an_exit_the_bar_opened_past_goes_before_the_stop(market):
+    target = market.place("SELL", "LIMIT", price=110)
+    stop = market.place("SELL", "SL-M", trigger_price=90)
+    market.look()
+    seen = []
+    real = ExecutionEngine._execute_order
+    market.bars = [market.bar(market.now + 60, open_=112, high=113, low=89)]
+    ExecutionEngine._execute_order = lambda self, o, p: (seen.append(o.orderid), real(self, o, p))[1]
+    try:
+        market.look()
+    finally:
+        ExecutionEngine._execute_order = real
+
+    assert seen[:2] == [target, stop]
+
+
+def test_a_released_stop_limit_still_goes_before_the_target(market):
+    """Its trigger traded, its limit (89) rests: a bar rising to 111 reaches 89 first, and it is the stop."""
+    market.place("BUY", "MARKET", product="CNC")
+    target = market.place("SELL", "LIMIT", price=110, product="CNC")
+    stop = market.place("SELL", "SL", trigger_price=90, price=89, product="CNC")
+    market.look()
+    market.bars = [market.bar(market.now + 60, open_=88, high=88, low=85)]
+    market.ltp = 86
+    market.look()
+    assert _order(stop).order_status == "open"  # triggered, limit not reached
+    market.bars.append(market.bar(market.now + 60, open_=86, high=111, low=86))
+    market.look()
+
+    assert _order(stop).order_status == "complete"
+    assert _order(target).order_status == "rejected"
+
+
+def test_a_bars_fill_is_stamped_at_the_bar_however_late_the_engine_looks(market):
+    """Trade: the books of one replayed day must not depend on how often the engine looked."""
+    orderid = market.place("BUY", "LIMIT", price=90)
+    market.bars = [market.bar(PLACED + 60, low=80)]
+    market.now = PLACED + 3000
+
+    market.look()
+
+    fill = SandboxTrades.query.filter_by(orderid=orderid).one()
+    assert fill.broker_timestamp == datetime.fromtimestamp(PLACED + 60, replay_range.IST).replace(tzinfo=None)
+
+
+def test_a_late_square_off_is_priced_at_the_cut_off(market):
+    """Trade: a step or a jump past 15:15 closes as of 15:15, at the price that minute opened with."""
+    market.place("BUY", "MARKET")
+    position = SandboxPositions.query.filter_by(user_id=USER).one()
+    SandboxTrades.query.filter_by(user_id=USER).update({"broker_timestamp": datetime(2026, 8, 18, 11, 0)})
+    db_session.commit()
+    due = replay_range.IST.localize(datetime(2026, 8, 18, 15, 15))
+    at = int(due.timestamp())
+    market.bars = [market.bar(at - 60, open_=101), market.bar(at, open_=107), market.bar(at + 60, open_=130)]
+
+    when, quote = SquareOffManager()._replay_cutoff_close(position, due.replace(hour=15, minute=25))
+
+    assert (when, quote["ltp"]) == (due, 107)
+
+
+@pytest.mark.parametrize("placed, over", [((15, 10), True), ((15, 20), False)])
+def test_a_resting_mis_order_is_over_at_the_cut_off(placed, over):
+    """Trade: whichever engine looks first after 15:15, an order resting since before it does not fill."""
+    order = SimpleNamespace(exchange="NSE", broker_timestamp=datetime(2026, 8, 18, *placed))
+    now = replay_range.IST.localize(datetime(2026, 8, 18, 15, 30))
+
+    assert SquareOffManager().resting_past_cutoff(order, now) is over

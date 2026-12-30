@@ -32,7 +32,7 @@
    "message": "Insufficient funds",
    "mode": "analyze"
   },
-  "message": "*Order Placed*\n*ANALYZE MODE - No Real Order*\n---------------------\nSymbol: SBIN\nAction: SELL\nQuantity: 5\nPrice Type: LIMIT\nExchange: NSE\nProduct: CNC\nError: Insufficient funds\nTime: 09:15:30"
+  "message": "*Order Request Failed*\n*ANALYZE MODE - No Real Order*\n---------------------\nSymbol: SBIN\nAction: SELL\nQuantity: 5\nPrice Type: LIMIT\nExchange: NSE\nProduct: CNC\nError: Insufficient funds\nTime: 09:15:30"
  },
  {
   "api_type": "placesmartorder",
@@ -64,7 +64,7 @@
    "message": "No action needed",
    "mode": "live"
   },
-  "message": "*Smart Order Placed*\n*LIVE MODE - Real Order*\n---------------------\nSymbol: INFY\nAction: BUY\nQuantity: 0\nPosition Size: 0\nExchange: NSE\nOrder ID: N/A\nTime: 09:15:30"
+  "message": "*Smart Order Not Needed*\n*LIVE MODE - Real Order*\n---------------------\nSymbol: INFY\nAction: BUY\nQuantity: 0\nPosition Size: 0\nExchange: NSE\nNo action needed\nTime: 09:15:30"
  },
  {
   "api_type": "basketorder",
@@ -97,7 +97,7 @@
     }
    ]
   },
-  "message": "*Basket Order Executed*\nStrategy: Basket\n*LIVE MODE - Real Order*\n---------------------\nTotal Orders: 4\nSuccessful: 3\nFailed: 1\n[OK] A: 1\n[X] B: rejected\n[OK] C: 3\n... and 1 more\nTime: 09:15:30"
+  "message": "*Basket Order Sent*\nStrategy: Basket\n*LIVE MODE - Real Order*\n---------------------\nTotal Orders: 4\nSuccessful: 3\nFailed: 1\n[OK] A: 1\n[X] B: rejected\n[OK] C: 3\n... and 1 more\nTime: 09:15:30"
  },
  {
   "api_type": "basketorder",
@@ -107,7 +107,7 @@
    "message": "bad",
    "mode": "live"
   },
-  "message": "*Basket Order Executed*\n*LIVE MODE - Real Order*\n---------------------\nTime: 09:15:30"
+  "message": "*Order Request Failed*\n*LIVE MODE - Real Order*\n---------------------\nTime: 09:15:30"
  },
  {
   "api_type": "splitorder",
@@ -133,7 +133,7 @@
     }
    ]
   },
-  "message": "*Split Order Executed*\nStrategy: Split\n*ANALYZE MODE - No Real Order*\n---------------------\nSymbol: NIFTY\nTotal Quantity: 300\nSplit Size: 100\nTotal Orders: 3\nSuccessful: 2\nFailed: 1\nPartial fill\nReason: Freeze limit\nTime: 09:15:30"
+  "message": "*Split Order Sent*\nStrategy: Split\n*ANALYZE MODE - No Real Order*\n---------------------\nSymbol: NIFTY\nTotal Quantity: 300\nSplit Size: 100\nTotal Orders: 3\nSuccessful: 2\nFailed: 1\nPartly placed\nReason: Freeze limit\nTime: 09:15:30"
  },
  {
   "api_type": "splitorder",
@@ -155,7 +155,7 @@
     }
    ]
   },
-  "message": "*Split Order Executed*\n*LIVE MODE - Real Order*\n---------------------\nSymbol: NIFTY\nTotal Quantity: 200\nSplit Size: 100\nTotal Orders: 2\nSuccessful: 0\nFailed: 2\nAll orders rejected\nTime: 09:15:30"
+  "message": "*Split Order Not Placed*\n*LIVE MODE - Real Order*\n---------------------\nSymbol: NIFTY\nTotal Quantity: 200\nSplit Size: 100\nTotal Orders: 2\nSuccessful: 0\nFailed: 2\nAll orders rejected\nTime: 09:15:30"
  },
  {
   "api_type": "modifyorder",
@@ -184,7 +184,7 @@
    "message": "Order not found",
    "mode": "live"
   },
-  "message": "*Order Modified*\n*LIVE MODE - Real Order*\n---------------------\nOrder ID: 9\nSymbol: TCS\nNew Quantity: 2\nNew Price: 3500\nError: Order not found\nTime: 09:15:30"
+  "message": "*Order Request Failed*\n*LIVE MODE - Real Order*\n---------------------\nOrder ID: 9\nSymbol: TCS\nNew Quantity: 2\nNew Price: 3500\nError: Order not found\nTime: 09:15:30"
  },
  {
   "api_type": "cancelorder",
@@ -206,7 +206,7 @@
    "status": "error",
    "mode": "analyze"
   },
-  "message": "*Order Cancelled*\n*ANALYZE MODE - No Real Order*\n---------------------\nOrder ID: 9\nError: Failed\nTime: 09:15:30"
+  "message": "*Order Request Failed*\n*ANALYZE MODE - No Real Order*\n---------------------\nOrder ID: 9\nError: Failed\nTime: 09:15:30"
  },
  {
   "api_type": "cancelallorder",
@@ -240,7 +240,7 @@
     "7"
    ]
   },
-  "message": "*All Orders Cancelled*\n*LIVE MODE - Real Order*\n---------------------\nCancelled: 6 orders\nFailed: 1 orders\nTime: 09:15:30"
+  "message": "*Cancel All Incomplete*\n*LIVE MODE - Real Order*\n---------------------\nCancelled: 6 orders\nFailed: 1 orders\nTime: 09:15:30"
  },
  {
   "api_type": "closeposition",
@@ -254,7 +254,7 @@
    "orderid": "5",
    "mode": "live"
   },
-  "message": "*Position Closed*\n*LIVE MODE - Real Order*\n---------------------\nSymbol: SBIN\nExchange: NSE\nProduct: MIS\nOrder ID: 5\nTime: 09:15:30"
+  "message": "*Position Close Sent*\n*LIVE MODE - Real Order*\n---------------------\nSymbol: SBIN\nExchange: NSE\nProduct: MIS\nOrder ID: 5\nTime: 09:15:30"
  },
  {
   "api_type": "closeposition",
@@ -265,7 +265,7 @@
    "closed_positions": 3,
    "failed_closures": 1
   },
-  "message": "*Position Closed*\n*LIVE MODE - Real Order*\n---------------------\nClosed: 3 positions\nFailed: 1 positions\nTime: 09:15:30"
+  "message": "*Position Close Incomplete*\n*LIVE MODE - Real Order*\n---------------------\nClosed: 3 positions\nFailed: 1 positions\nTime: 09:15:30"
  },
  {
   "api_type": "closeposition",
@@ -274,7 +274,7 @@
    "status": "success",
    "mode": "live"
   },
-  "message": "*Position Closed*\n*LIVE MODE - Real Order*\n---------------------\nAll positions closed successfully\nTime: 09:15:30"
+  "message": "*Position Close Sent*\n*LIVE MODE - Real Order*\n---------------------\nClose orders sent for all positions\nTime: 09:15:30"
  },
  {
   "api_type": "closeposition",
@@ -284,7 +284,7 @@
    "message": "No open positions",
    "mode": "live"
   },
-  "message": "*Position Closed*\n*LIVE MODE - Real Order*\n---------------------\nError: No open positions\nTime: 09:15:30"
+  "message": "*Order Request Failed*\n*LIVE MODE - Real Order*\n---------------------\nError: No open positions\nTime: 09:15:30"
  },
  {
   "api_type": "optionsorder",
@@ -304,7 +304,7 @@
     }
    ]
   },
-  "message": "*Options Order Executed*\n*LIVE MODE - Real Order*\n---------------------\nUnderlying: NIFTY\nTotal Legs: 1\nSuccessful: 1\nFailed: 0\n[OK] NIFTY25NOV2624000CE BUY -> 11\nUnderlying LTP: 24050.5\nTime: 09:15:30"
+  "message": "*Options Order Sent*\n*LIVE MODE - Real Order*\n---------------------\nUnderlying: NIFTY\nTotal Legs: 1\nSuccessful: 1\nFailed: 0\n[OK] NIFTY25NOV2624000CE BUY -> 11\nUnderlying LTP: 24050.5\nTime: 09:15:30"
  },
  {
   "api_type": "optionsmultiorder",
@@ -354,7 +354,7 @@
     }
    ]
   },
-  "message": "*Options Multi-Order Executed*\nStrategy: Iron\n*LIVE MODE - Real Order*\n---------------------\nUnderlying: BANKNIFTY\nTotal Legs: 6\nSuccessful: 6\nFailed: 0\n[OK] L0 SELL -> 0\n[OK] L1 SELL -> 1\n[OK] L2 SELL -> 2\n[OK] L3 SELL -> 3\n[OK] L4 SELL -> 4\nTime: 09:15:30"
+  "message": "*Options Multi-Order Sent*\nStrategy: Iron\n*LIVE MODE - Real Order*\n---------------------\nUnderlying: BANKNIFTY\nTotal Legs: 6\nSuccessful: 6\nFailed: 0\n[OK] L0 SELL -> 0\n[OK] L1 SELL -> 1\n[OK] L2 SELL -> 2\n[OK] L3 SELL -> 3\n[OK] L4 SELL -> 4\nTime: 09:15:30"
  },
  {
   "api_type": "optionsorder",
@@ -366,7 +366,7 @@
    "message": "Expiry not found",
    "mode": "live"
   },
-  "message": "*Options Order Executed*\n*LIVE MODE - Real Order*\n---------------------\nUnderlying: NIFTY\nError: Expiry not found\nTime: 09:15:30"
+  "message": "*Order Request Failed*\n*LIVE MODE - Real Order*\n---------------------\nUnderlying: NIFTY\nError: Expiry not found\nTime: 09:15:30"
  },
  {
   "api_type": "placegttorder",

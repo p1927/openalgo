@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 import pandas as pd
 import pytz
 
+from database.market_calendar_db import is_market_open
 from database.token_db_enhanced import fno_search_symbols
 from services.history_service import get_history
 from services.option_symbol_service import (
@@ -54,7 +55,7 @@ def get_custom_straddle_simulation(
     api_key,
     days=1,
     adjustment_points=50,
-    lot_size=65,
+    lot_size=None,
     lots=1,
 ):
     """
@@ -64,6 +65,13 @@ def get_custom_straddle_simulation(
         Tuple of (success, response_dict, status_code)
     """
     try:
+        if lot_size is None:  # the exchange circular's, never a number typed here
+            try:
+                from trade_integrations.stock_simulator.lot_sizes import lot_size as dated_lot_size
+
+                lot_size = dated_lot_size(underlying)
+            except (ImportError, LookupError):
+                lot_size = 1  # per unit, and the response says so (Trade D678): never a guessed lot
         ist = pytz.timezone("Asia/Kolkata")
         # Generous calendar window; pnl_series is post-filtered to the last
         # N distinct trading dates that actually returned candles.
@@ -202,6 +210,9 @@ def get_custom_straddle_simulation(
         # today. Keeps cumulative P&L, trade log, and summary consistent
         # with the chart range.
         all_trading_days = sorted(daily_candles.keys())
+        # Today's latest candle is not a day's end while the market is still trading: no exit has happened.
+        today = datetime.now(pytz.timezone("Asia/Kolkata")).date()
+        open_day = today if is_market_open(options_exchange) else None
         trading_days = all_trading_days[-max(1, days):]
         for day in trading_days:
             candles = daily_candles[day]
@@ -301,10 +312,10 @@ def get_custom_straddle_simulation(
                 total_pnl = cumulative_realized + day_realized + unrealized
 
                 # Current ATM straddle for display
-                atm_ce = strike_data[atm]["ce"].get(ts, 0) or 0
-                atm_pe = strike_data[atm]["pe"].get(ts, 0) or 0
-
-                synthetic_future = round(atm + atm_ce - atm_pe, 2) if atm_ce and atm_pe else round(spot, 2)
+                # A candle a leg does not have is no price (never 0, never the spot in its place).
+                atm_ce = strike_data[atm]["ce"].get(ts)
+                atm_pe = strike_data[atm]["pe"].get(ts)
+                both = atm_ce is not None and atm_pe is not None
 
                 pnl_series.append({
                     "time": int(ts.timestamp()),
@@ -312,15 +323,17 @@ def get_custom_straddle_simulation(
                     "spot": round(spot, 2),
                     "atm_strike": atm,
                     "entry_strike": entry_strike,
-                    "ce_price": round(atm_ce, 2),
-                    "pe_price": round(atm_pe, 2),
-                    "straddle": round(atm_ce + atm_pe, 2),
-                    "synthetic_future": synthetic_future,
+                    "ce_price": None if atm_ce is None else round(atm_ce, 2),
+                    "pe_price": None if atm_pe is None else round(atm_pe, 2),
+                    "straddle": round(atm_ce + atm_pe, 2) if both else None,
+                    "synthetic_future": round(atm + atm_ce - atm_pe, 2) if both else None,
                     "adjustments": total_adjustments + day_adjustments,
+                    # A held leg has no candle here: the P&L is the last one both legs priced.
+                    **({"pnl_carried": True} if cur_ce is None or cur_pe is None else {}),
                 })
 
                 # ── EXIT at last candle ──
-                if is_last and entry_strike is not None:
+                if is_last and entry_strike is not None and day != open_day:
                     exit_ce = strike_data.get(entry_strike, {}).get("ce", {}).get(ts)
                     exit_pe = strike_data.get(entry_strike, {}).get("pe", {}).get(ts)
 
@@ -335,9 +348,9 @@ def get_custom_straddle_simulation(
                         "time": int(ts.timestamp()),
                         "type": "EXIT",
                         "strike": entry_strike,
-                        "ce_price": round(exit_ce or 0, 2),
-                        "pe_price": round(exit_pe or 0, 2),
-                        "straddle": round((exit_ce or 0) + (exit_pe or 0), 2),
+                        "ce_price": None if exit_ce is None else round(exit_ce, 2),
+                        "pe_price": None if exit_pe is None else round(exit_pe, 2),
+                        "straddle": None if exit_ce is None or exit_pe is None else round(exit_ce + exit_pe, 2),
                         "spot": round(spot, 2),
                         "leg_pnl": round(leg_pnl, 2),
                         "cumulative_pnl": round(

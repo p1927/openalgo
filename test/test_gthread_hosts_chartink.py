@@ -159,6 +159,7 @@ class FakeScheduler:
 def _strategy(sid, intraday=True, squareoff="15:12", active=True):
     return SimpleNamespace(
         id=sid,
+        name=f"s{sid}",
         is_intraday=intraday,
         squareoff_time=squareoff if intraday else None,
         is_active=active,

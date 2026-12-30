@@ -113,9 +113,11 @@ _PRESET_KEYS = {
 }
 
 
-def rates_in_force(segment_key: str, exchange: str, symbol: str) -> Segment:
-    """The segment at the STT and exchange rates of the market's day, so a replayed
-    day is charged what it cost then (Trade's presets.json rate_history).
+def rates_in_force(
+    segment_key: str, exchange: str, symbol: str, as_of: date | None = None
+) -> Segment:
+    """The segment at the STT and exchange rates of ``as_of``, else the market's day, so a
+    replayed day is charged what it cost then (Trade's presets.json rate_history).
 
     Falls back to the schedule in sandbox/charges.py where there is no dated rate:
     another segment, or a standalone install without trade_integrations.
@@ -133,6 +135,7 @@ def rates_in_force(segment_key: str, exchange: str, symbol: str) -> Segment:
             exchange=exchange,
             # The calculator names no contract: price its BSE card as the Sensex.
             symbol=symbol or ("SENSEX" if exchange == "BFO" else ""),
+            as_of=as_of,
         )
     except Exception:
         logger.warning(
@@ -147,7 +150,7 @@ def rates_in_force(segment_key: str, exchange: str, symbol: str) -> Segment:
     txn = percent("exchange_rate")
     changes = {"exchange_txn": {**segment.exchange_txn, exchange: txn}}
     if txn != segment.exchange_txn.get(exchange):
-        changes["ipft"] = {}  # the levy split is only known for the current rate
+        changes["ipft"] = changes["rounded_apart"] = {}  # the split is only known for the current rate
     if preset_key != "nse_equity":  # delivery and intraday STT have not moved
         changes["stt_sell"] = percent("stt_sell_rate")
     if preset_key == "nse_options":
@@ -163,6 +166,8 @@ def stage_close_trade(position, quantity: int, price: Decimal, *, expiry: bool) 
     recorded on this row, which is where the tradebook and the cost report read charges from. No
     brokerage is taken on either kind of close.
 
+    Exercise STT is the rate of the contract's expiry day, whenever the settlement runs.
+
     ``quantity`` is the position's signed quantity before the close. The trade id and order id
     carry ``EXPIRY-`` or ``REPLAYEND-``, which Trade's books read as "no order was placed".
 
@@ -170,6 +175,7 @@ def stage_close_trade(position, quantity: int, price: Decimal, *, expiry: bool) 
     its last LTP just out of the money rounds to no STT at any real size.
     """
     from broker.stock_simulator.api.expiry_reference import expiry_reference_now
+    from sandbox.position_manager import get_contract_expiry
 
     if not quantity:
         return
@@ -182,7 +188,12 @@ def stage_close_trade(position, quantity: int, price: Decimal, *, expiry: bool) 
         and brokerage_plan("fno_options")[0]
     ):
         charges = exercise_charges(
-            rates_in_force("fno_options", position.exchange, position.symbol),
+            rates_in_force(
+                "fno_options",
+                position.exchange,
+                position.symbol,
+                as_of=get_contract_expiry(position.symbol, position.exchange),
+            ),
             _trade_value(position.symbol, position.exchange, quantity, price),
         )
     if charges.total:

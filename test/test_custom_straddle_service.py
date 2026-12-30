@@ -72,3 +72,28 @@ def test_a_simulation_answers_with_the_days_to_the_contract_s_own_cut_off(
     assert (ok, status) == (True, 200), answer
     assert answer["data"]["days_to_expiry"] == days
     assert len(answer["data"]["pnl_series"]) == len(CANDLES)
+
+
+def test_a_candle_a_leg_does_not_have_is_no_price_not_zero(market):
+    """Replay holes: a strike with no bar that minute is missing, never a 0 premium or the spot as the future."""
+    market.setattr(custom_straddle_service, "_get_quote_exchange", lambda symbol, exch: exch)
+    market.setattr(custom_straddle_service, "get_option_exchange", lambda _quote: "NFO")
+
+    def history(symbol: str, **_: Any):
+        if symbol.endswith(("CE", "PE")):
+            candles = _history(100.0)["data"]
+            return True, {"data": candles[:1] if symbol.endswith("PE") else candles}, 200
+        return True, _history(24010.0), 200
+
+    market.setattr(custom_straddle_service, "get_history", history)
+
+    ok, answer, _ = custom_straddle_service.get_custom_straddle_simulation(
+        "NIFTY", "NFO", "29DEC26", "1m", "key", days=1, lot_size=1
+    )
+
+    assert ok, answer
+    last = answer["data"]["pnl_series"][-1]
+    assert (last["pe_price"], last["straddle"], last["synthetic_future"]) == (None, None, None)
+    assert last["ce_price"] == 100.0 and last["pnl_carried"]
+    exit_trade = answer["data"]["trades"][-1]
+    assert (exit_trade["type"], exit_trade["pe_price"], exit_trade["straddle"]) == ("EXIT", None, None)

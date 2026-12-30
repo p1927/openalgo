@@ -30,7 +30,7 @@ import { ChromeIcon } from '@/lib/trading/glyphs'
 import { currencySign } from '@/lib/trading/quoteCurrency'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
-import { useThemeStore } from '@/stores/themeStore'
+import { useModeName } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
 import { CloseButton } from './dialogs/DialogParts'
 import { MarketDepthPanel } from './MarketDepthPanel'
@@ -269,6 +269,8 @@ export interface PlaceOrderDialogProps {
    * open unseen and take focus. Null or absent means body, as before.
    */
   container?: HTMLElement | null
+  /** The ticket was opened to close `quantity` of a holding, on the `action` side. */
+  closes?: boolean
   onSuccess?: (orderId: string) => void
   onError?: (error: string) => void
 }
@@ -335,11 +337,12 @@ export function PlaceOrderDialog({
   strategy = 'OptionChain',
   place,
   container,
+  closes = false,
   onSuccess,
   onError,
 }: PlaceOrderDialogProps) {
+  const modeName = useModeName()
   const { apiKey } = useAuthStore()
-  const appMode = useThemeStore((s) => s.appMode)
   const fieldId = useId()
 
   // Form state
@@ -595,11 +598,18 @@ export function PlaceOrderDialog({
           }
         }
         // Note: orderid is at root level, not in data field
-        return (await tradingApi.placeOrder({
-          apikey: apiKey as string,
-          strategy,
-          ...order,
-        })) as { status: string; mode?: string; message?: string; orderid?: string }
+        const body = { apikey: apiKey as string, strategy, ...order }
+        // A ticket turned to the other side, or raised past the holding, no longer only closes.
+        const stillCloses =
+          closes && order.action === initialAction && order.quantity <= (initialQuantity ?? 0)
+        return (await (stillCloses
+          ? tradingApi.placeOrder(body, true)
+          : tradingApi.placeOrder(body))) as {
+          status: string
+          mode?: string
+          message?: string
+          orderid?: string
+        }
       },
       'Order placement failed',
       report
@@ -810,9 +820,7 @@ export function PlaceOrderDialog({
               {symbol}
             </span>
           </DialogTitle>
-          <span className={cn(MODE_PLATE, 'h-5 px-1.5')}>
-            {appMode === 'live' ? 'Live' : 'Analyze'}
-          </span>
+          <span className={cn(MODE_PLATE, 'h-5 px-1.5')}>{modeName}</span>
           <DialogClose asChild>
             <CloseButton />
           </DialogClose>

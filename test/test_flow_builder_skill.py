@@ -138,3 +138,17 @@ def test_a_legacy_export_the_importer_migrates_passes(
 
     assert validate.main() == 0
     assert "MIGRATED" in capsys.readouterr().out
+
+
+def test_the_committed_node_reference_is_current() -> None:
+    """reference/nodes.md is generated from the code; a change there must regenerate it."""
+    spec = importlib.util.spec_from_file_location(
+        "flow_builder_reference", SKILL / "generate_reference.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    assert module.OUT.read_text(encoding="utf-8") == module.render(), (
+        "run: uv run python .claude/skills/flow-builder/generate_reference.py"
+    )

@@ -198,6 +198,13 @@ class TestPendingOrdersDatabase:
         success = delete_pending_order(order_id, user_id="test_user")
         assert success is False, "Should not delete order in pending status"
 
+    def test_a_part_placed_row_keeps_what_was_not_placed(self):
+        order_id = create_pending_order("test_user", "basketorder", {"strategy": "s"})
+
+        update_broker_status(order_id, "B1", "partial", not_placed="SELL X: not placed")
+
+        assert get_pending_order_by_id(order_id).rejected_reason == "SELL X: not placed"
+
     def test_update_broker_status(self):
         """Test updating broker status after execution"""
         order_data = {"symbol": "TCS", "action": "BUY"}
@@ -312,6 +319,17 @@ class TestActionCenterService:
         assert "total_pending" in stats, "Should have pending count"
         assert "total_buy_orders" in stats, "Should have buy orders count"
         assert "total_sell_orders" in stats, "Should have sell orders count"
+
+    def test_approved_counts_only_what_was_placed(self):
+        from services.action_center_service import calculate_action_center_stats
+
+        words = ["open", "complete", "trigger pending", "partial", "blocked", "no_orders",
+                 "rejected", "cancelled", "submitting", "weird", None, "no_action"]
+        stats = calculate_action_center_stats(
+            [{"status": "approved", "broker_status": word} for word in words]
+        )
+
+        assert (stats["total_approved"], stats["total_unconfirmed"]) == (3, 8)
 
 
 class TestISTTimestamps:

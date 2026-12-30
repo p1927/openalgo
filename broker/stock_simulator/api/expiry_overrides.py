@@ -143,7 +143,10 @@ def _live_expiries_override(underlying: str) -> dict[str, Any]:
 
         ensure_trade_integrations_path()
 
+        from datetime import date
+
         from trade_integrations.stock_simulator.live_quotes import get_live_quote_service
+        from trade_integrations.stock_simulator.master_contract import format_expiry_column
     except Exception:
         logger.exception(
             "simulator expiry override: live import/setup failed; "
@@ -152,7 +155,10 @@ def _live_expiries_override(underlying: str) -> dict[str, Any]:
         return dict(_LIVE_EXPIRIES_UNAVAILABLE)
 
     try:
-        expiries = get_live_quote_service().list_expiries(underlying)
+        # the vendor's YYYY-MM-DD in OpenAlgo's DD-MMM-YY, as the replayed list and every broker
+        expiries = [
+            format_expiry_column(date.fromisoformat(e)) for e in get_live_quote_service().list_expiries(underlying)
+        ]
     except Exception:
         logger.exception(
             "simulator expiry override: live expiry fetch failed; "

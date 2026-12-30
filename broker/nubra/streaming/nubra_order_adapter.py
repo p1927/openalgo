@@ -24,6 +24,7 @@ from broker.nubra.mapping.order_data import resolve_instrument
 from broker.nubra.mapping.transform_data import map_exchange
 from database.auth_db import get_auth_token
 from utils.logging import get_logger
+from utils.order_status import push_fill
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter
 
 logger = get_logger(__name__)
@@ -200,7 +201,6 @@ class NubraOrderUpdateAdapter(BaseOrderUpdateAdapter):
                 pass
 
         order_qty = int(_first(resp, 13, 0))
-        filled_qty = int(_first(resp, 14, 0))
 
         # Prefer the trade-fill price for average when a fill event is present.
         average_paise = int(_first(resp, 18, 0))
@@ -224,8 +224,7 @@ class NubraOrderUpdateAdapter(BaseOrderUpdateAdapter):
             "pricetype": _PRICETYPE_MAP.get(int(_first(resp, 8, 0)), ""),
             "product": _PRODUCT_MAP.get(int(_first(resp, 7, 0)), ""),
             "order_status": order_status,
-            "filled_quantity": filled_qty,
-            "pending_quantity": max(order_qty - filled_qty, 0),
+            **push_fill(_first(resp, 14, None), order_qty),
             "average_price": average_paise / 100.0,
             "rejection_reason": _first_str(resp, 31) if order_status == "rejected" else "",
         }

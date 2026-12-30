@@ -916,6 +916,13 @@ def _book(
         figures.today_realized_pnl = 0.0
         figures.trade_date = today
     figures.quantity, figures.average_price, realized = net_fill(quantity, average, signed, price)
+    # Fork (Trade): with an unknown price on either side there is no P&L to book, and a
+    # position added to at an unknown price has an unknown (0) average.
+    unpriced, cost_unknown = not (price or priced), bool(quantity) and not average
+    if unpriced or cost_unknown:
+        known = 0.0
+        if quantity * signed > 0:
+            figures.average_price = 0.0
     figures.realized_pnl = float(figures.realized_pnl or 0) + realized * known
     figures.today_realized_pnl = float(figures.today_realized_pnl or 0) + realized * known
     # reassigned, not mutated: the ORM sees a JSON change only so
@@ -925,7 +932,7 @@ def _book(
     by_day[day] = by_day.get(day, 0.0) + realized * known
     figures.day_realized = by_day
     closing = min(abs(signed), abs(quantity))
-    if not (price or priced) or quantity * signed >= 0 or not closing * known:
+    if quantity * signed >= 0 or not closing * known:
         return None
     return {
         "user_id": leg.user_id,
@@ -1405,6 +1412,33 @@ def get_open_book(user_id: str, mode: BookMode) -> OpenBook:
                 _as_leg(row, row, today, day) for row in rows if row.mode != mode and _held(row, row)[0]
             ],
         }
+
+
+def get_strategy_orders(user_id: str, strategy: str, mode: BookMode) -> list[dict[str, Any]]:
+    """Every order one strategy placed in one mode that the book still has a tag for.
+
+    Filled, resting or refused alike: a caller asks the order book which. Raises
+    StrategyBookUnavailable, as `get_strategy_legs`.
+    """
+    owners = owners_of(user_id)
+    with _reading():
+        tags: list[Any] = (
+            db_session.query(StrategyOrderTag)
+            .filter_by(mode=mode, strategy=strategy, closes_position=False)
+            .filter(StrategyOrderTag.user_id.in_(owners))
+            .all()
+        )
+        return [
+            {
+                "orderid": tag.orderid,
+                "symbol": tag.symbol,
+                "exchange": tag.exchange,
+                "product": tag.product,
+                "booked_quantity": float(tag.applied_quantity or 0),
+                "placed_today": _exchange_day_of(tag.created_at) == get_exchange_date(),
+            }
+            for tag in tags
+        ]
 
 
 def get_filled_orders(

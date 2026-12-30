@@ -1348,6 +1348,25 @@ describe('strategy exit action toasts describe proven state only', () => {
     expect(toast.success).toHaveBeenCalledWith(contract.expected)
   })
 
+  it('does not call a stop with a lost reply a failure, and re-reads the strategy', async () => {
+    mockRunningDetailReads()
+    rest.post.mockRejectedValue(new Error('Network Error'))
+    const user = userEvent.setup()
+
+    renderDetail()
+    await screen.findByText('Broker truth')
+    const reads = () =>
+      rest.get.mock.calls.filter(([url]) => url === '/strategy/api/strategies/7').length
+    const before = reads()
+    await user.click(screen.getByRole('button', { name: 'Stop & Close Positions' }))
+    await user.click(screen.getByRole('button', { name: 'Stop & close positions' }))
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('No clear answer'))
+    )
+    await waitFor(() => expect(reads()).toBeGreaterThan(before))
+  })
+
   it('offers to resolve a lost reply and sends nothing but the answer', async () => {
     mockRunningDetailReads([localOrder({ status: 'pending', broker_order_id: null })])
     rest.post.mockResolvedValue({ data: { order_status: 'rejected' } })

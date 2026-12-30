@@ -315,6 +315,17 @@ class TestGetStrategyPerformance:
         assert result["gross_profit"] == pytest.approx(500.0)
         assert result["gross_loss"] == pytest.approx(-100.0)
 
+    def test_a_win_rate_states_its_days_range_and_breakeven(self, user_id):
+        from services.portfolio_ledger_service import get_strategy_performance
+
+        for pnl in (100.0, 100.0, -300.0):
+            _add_closed_trade(user_id, "s", realized_pnl=pnl)
+
+        result = get_strategy_performance(user_id, strategy="s")
+        assert result["trading_days"] == 1  # three closes, one day of market
+        assert result["win_rate_ci_low"] < 0.5 < result["win_rate_ci_high"]
+        assert result["breakeven_win_rate"] == 0.75  # 67% wins still loses money
+
     def test_all_losing_trades_gives_zero_win_rate(self, user_id):
         from services.portfolio_ledger_service import get_strategy_performance
 

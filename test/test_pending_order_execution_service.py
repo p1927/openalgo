@@ -1,3 +1,4 @@
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -9,6 +10,7 @@ import database.auth_db as auth_db
 import services.order_router_service as order_router_service
 import services.pending_order_execution_service as execution_service
 from services.action_center_service import parse_pending_order
+from utils.httpx_client import UNANSWERED_ORDER_MESSAGE
 
 
 def _configure_execution(monkeypatch, api_type, order_data, broker):
@@ -46,7 +48,7 @@ def _configure_execution(monkeypatch, api_type, order_data, broker):
     monkeypatch.setattr(
         execution_service,
         "update_broker_status",
-        lambda pending_order_id, broker_order_id, broker_status: updates.append(
+        lambda pending_order_id, broker_order_id, broker_status, not_placed=None: updates.append(
             (pending_order_id, broker_order_id, broker_status)
         ),
     )
@@ -60,6 +62,8 @@ def _configure_execution(monkeypatch, api_type, order_data, broker):
             return SimpleNamespace(broker=broker)
 
     monkeypatch.setattr(auth_db, "Auth", SimpleNamespace(query=AuthQuery()))
+    # The token check asks the real broker plugin: these tests have a token that works.
+    monkeypatch.setattr(execution_service, "check_token", lambda broker, token: ("valid", ""))
     return updates
 
 
@@ -381,3 +385,153 @@ def test_action_center_parses_gtt_summary():
     assert parsed["action"] == "SELL"
     assert parsed["trigger_price"] == "95 / 110"
     assert parsed["product_type"] == "CNC"
+
+
+def test_approving_a_part_placed_basket_says_what_was_not_placed(monkeypatch):
+    """BUY2 is refused, so the SELL is held back: neither approval may read as success."""
+    from flask import Flask
+
+    import blueprints.orders as orders
+    import database.action_center_db as action_center_db
+    import extensions
+    import services.basket_order_service as basket
+
+    legs = [
+        {"symbol": symbol, "exchange": "NFO", "action": action, "quantity": "65",
+         "product": "NRML", "pricetype": "MARKET"}
+        for symbol, action in (("BUY1", "BUY"), ("BUY2", "BUY"), ("SHORT", "SELL"))
+    ]
+    order_data = {"strategy": "s", "apikey": "test-api-key", "orders": legs}
+    monkeypatch.setattr(action_center_db, "find_earlier_twin", lambda order: None)  # fake rows
+    _configure_execution(monkeypatch, "basketorder", order_data, "zerodha")
+    kept = []
+    monkeypatch.setattr(
+        execution_service,
+        "update_broker_status",
+        lambda *args, **kwargs: kept.append(kwargs.get("not_placed")),
+    )
+
+    def place(order, auth):
+        if order["symbol"] == "BUY2":
+            return SimpleNamespace(status=400), {"status": "error", "message": "RMS: margin"}, None
+        return SimpleNamespace(status=200), {"status": "success"}, "id1"
+
+    for module in (execution_service, basket):
+        monkeypatch.setattr(module, "get_analyze_mode", lambda: False)
+    monkeypatch.setattr(
+        basket, "import_broker_module", lambda name: SimpleNamespace(place_order_api=place)
+    )
+    monkeypatch.setattr(basket.bus, "publish", lambda event: None)
+    monkeypatch.setattr(extensions.socketio, "emit", lambda *a, **k: None)
+    monkeypatch.setattr(orders, "expire_if_due", lambda *a: None)
+    monkeypatch.setattr(action_center_db, "approve_pending_order", lambda *a: True)
+    monkeypatch.setattr(
+        action_center_db,
+        "get_pending_orders",
+        lambda user, status=None: [_pending_for_display("basketorder", order_data)],
+    )
+
+    app = Flask(__name__)
+    app.secret_key = "test"
+    for route, args in (
+        (orders.approve_pending_order_route, (42,)),
+        (orders.approve_all_pending_orders, ()),
+    ):
+        with app.test_request_context(method="POST"):
+            orders.session["user"] = "test-user"
+            response = inspect.unwrap(route)(*args)
+        body = (response[0] if isinstance(response, tuple) else response).get_json()
+
+        assert body["status"] == "warning", body
+        assert "BUY2: not placed (RMS: margin)" in body["message"]
+        assert "SHORT: not sent (Not sent" in body["message"]
+    assert "BUY2: not placed (RMS: margin)" in kept[0]
+
+
+def test_a_direct_part_placed_basket_toast_names_the_leg_and_reason(monkeypatch):
+    from subscribers import socketio_subscriber
+
+    sent = []
+    monkeypatch.setattr(socketio_subscriber.socketio, "emit", lambda *args: sent.append(args))
+
+    socketio_subscriber.on_basket_completed(
+        SimpleNamespace(
+            mode="live",
+            strategy="s",
+            results=[{"symbol": "SHORT", "status": "error", "message": "RMS: margin"}],
+            successful=0,
+            total=1,
+        )
+    )
+
+    assert sent[0][1]["not_placed"] == "SHORT: not placed (RMS: margin)"
+    assert (sent[0][1]["successful"], sent[0][1]["total"]) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    "word, ok", [("rejected", False), ("cancelled", False), ("complete", True), ("open", True)]
+)
+def test_an_order_the_broker_then_rejects_is_not_reported_as_placed(monkeypatch, word, ok):
+    """Both order-status replies (live book and sandbox) name the status ``order_status``."""
+    order_data = {"strategy": "s", "symbol": "SBIN", "exchange": "NSE", "action": "BUY"}
+    updates = _configure_execution(monkeypatch, "placeorder", order_data, "zerodha")
+    monkeypatch.setattr(
+        order_router_service,
+        "place_order",
+        lambda **kwargs: (True, {"status": "success", "orderid": "OID-1"}, 200),
+        raising=False,
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "services.place_order_service",
+        SimpleNamespace(
+            place_order=lambda **kwargs: (True, {"status": "success", "orderid": "OID-1"}, 200)
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "services.orderstatus_service",
+        SimpleNamespace(
+            get_order_status=lambda **kwargs: (True, {"data": {"order_status": word}}, 200)
+        ),
+    )
+
+    success, response, _ = execution_service.execute_approved_order(1)
+
+    assert updates == [(1, "OID-1", word)]
+    assert success is ok
+    assert response["status"] == ("success" if ok else "error")
+
+
+@pytest.mark.parametrize(
+    "answer, kept",
+    [
+        ((False, {"message": UNANSWERED_ORDER_MESSAGE}, 500), True),
+        (TimeoutError("no answer"), True),
+        ((False, {"message": "Insufficient funds"}, 400), False),
+    ],
+    ids=["no answer", "raised", "refused"],
+)
+def test_an_approval_with_no_clear_answer_says_so_on_its_row(monkeypatch, answer, kept):
+    order_data = {"strategy": "s", "symbol": "SBIN", "exchange": "NSE", "action": "SELL"}
+    _configure_execution(monkeypatch, "placeorder", order_data, "zerodha")
+    said = []
+    monkeypatch.setattr(
+        execution_service,
+        "update_broker_status",
+        lambda *_args, not_placed=None: said.append(not_placed),
+    )
+    monkeypatch.setattr(execution_service, "find_sent_twin", lambda _order: None)
+
+    def place_order(**_kwargs):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setitem(
+        sys.modules, "services.place_order_service", SimpleNamespace(place_order=place_order)
+    )
+
+    execution_service.execute_approved_order(42)
+
+    assert [str(text or "").startswith("Outcome unknown") for text in said] == [kept]

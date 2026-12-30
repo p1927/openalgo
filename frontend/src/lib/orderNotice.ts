@@ -23,6 +23,8 @@ export interface OrderEventData {
   /** How many orders of a split order were placed, of `total`. */
   successful?: number
   total?: number
+  /** Which legs of a basket were not placed, and why. */
+  not_placed?: string
   /** Whoever ordered it tells the trader when fewer were placed than wanted. */
   caller_tells?: boolean
 }
@@ -56,7 +58,8 @@ export function placedNotice(data: OrderEventData): { type: NoticeType; message:
   }
   const wentOut = data.successful === data.total
   if (!wentOut && data.caller_tells) return null
-  const message = `${data.successful} of ${data.total} ${action} orders placed for ${data.symbol}`
+  const placed = `${data.successful} of ${data.total} ${action} orders placed for ${data.symbol}`
+  const message = data.not_placed ? `${placed}. ${data.not_placed}` : placed
   return { type: wentOut ? 'success' : 'error', message }
 }
 

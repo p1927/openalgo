@@ -9,6 +9,9 @@ A trader on WhatsApp must receive exactly the same text.
 GTT orders are the one deliberate change: the old code had no template for
 them and sent a bare "Order Update" with the mode and the time and nothing
 else. They are checked separately below.
+
+Titles and a few words were later changed on purpose so no alert says more than
+happened ("sent", not "executed"); the fixture holds the new text.
 """
 
 from __future__ import annotations
@@ -129,7 +132,7 @@ def test_an_unreadable_event_still_raises_an_alert():
     message = build_message("basketorder", {}, {"status": "success", "results": [None]})
 
     assert message == AlertMessage(
-        title="Basket Order Executed", lines=("Order Type: basketorder", "Status: success")
+        title="Basket Order", lines=("Order Type: basketorder", "Status: success")
     )
 
 
@@ -147,3 +150,62 @@ def test_the_time_is_the_last_line():
     message = build_message("cancelorder", {"orderid": "1"}, {"status": "success"}, now=RECORDED_AT)
 
     assert message.lines[-1] == "Time: 09:15:30"
+
+
+@pytest.mark.parametrize(
+    "api_type, response, title",
+    [
+        ("basketorder", {"results": [{"status": "success"}]}, "Basket Order Sent"),
+        ("basketorder", {"results": [{"status": "error"}]}, "Basket Order Not Placed"),
+        (
+            "basketorder",
+            {"results": [{"status": "error", "unclear": True}]},
+            "Basket Order Needs You",
+        ),
+        ("optionsorder", {"orderid": "1"}, "Options Order Sent"),
+        ("cancelallorder", {"failed_cancellations": ["1"]}, "Cancel All Incomplete"),
+        ("closeposition", {"failed_closures": 1}, "Position Close Incomplete"),
+        ("closeposition", {}, "Position Close Sent"),
+        ("placesmartorder", {"message": "Positions Already Matched"}, "Smart Order Not Needed"),
+        ("placesmartorder", {"orderid": "1"}, "Smart Order Placed"),
+    ],
+)
+def test_a_title_never_says_more_than_happened(api_type, response, title):
+    assert build_message(api_type, {}, {"status": "success", **response}).title == title
+
+
+def test_telegram_renders_the_shared_alert():
+    """One formatter: Telegram adds only markup, and keeps every field it used to say."""
+    from services.telegram_alert_service import render_message
+
+    def telegram(api_type, request, response):
+        return render_message(
+            build_message(api_type, request, response, now=RECORDED_AT, every_leg=True)
+        )
+
+    single = telegram(
+        "optionsorder",
+        {"underlying": "NIFTY", "action": "BUY", "quantity": 75, "strategy": "my_bot"},
+        {"status": "success", "symbol": "NIFTY30DEC24000CE", "orderid": "7", "mode": "analyze"},
+    )
+    assert single.split("\n")[:4] == [
+        "*Options Order Sent*",
+        "Strategy: *my_bot*",
+        "*ANALYZE MODE - No Real Order*",
+        "---------------------",
+    ]
+    for line in ("Symbol: `NIFTY30DEC24000CE`", "Action: BUY", "Quantity: 75", "Order ID: `7`"):
+        assert line in single
+
+    legs = [
+        {"status": "success", "symbol": f"S{n}", "action": "BUY", "orderid": str(n)}
+        for n in range(8)
+    ]
+    multi = telegram(
+        "optionsmultiorder", {"underlying": "NIFTY"}, {"status": "success", "results": legs}
+    )
+    assert "\\[OK] `S7` BUY -> 7" in multi
+    failed = telegram(
+        "placeorder", {"symbol": "X"}, {"status": "error", "message": "bad_value *here*"}
+    )
+    assert "Error: bad\\_value \\*here\\*" in failed

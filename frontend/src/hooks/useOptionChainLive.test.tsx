@@ -1,6 +1,11 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mergeOptionChainMarketData, useOptionChainLive } from './useOptionChainLive'
+import {
+  currentWebSocketMarketData,
+  mergeOptionChainMarketData,
+  TICK_BEHIND_POLL_MS,
+  useOptionChainLive,
+} from './useOptionChainLive'
 
 const marketDataCapture = vi.hoisted(() => ({
   symbols: [] as Array<{ symbol: string; exchange: string }>,
@@ -164,7 +169,7 @@ describe('useOptionChainLive', () => {
       'fetch',
       vi.fn(async () => new Response(JSON.stringify(response), { status: 200 }))
     )
-    const now = 1_796_000_000_100
+    const now = 1_996_000_000_100
     const { result, rerender } = renderHook(
       ({ enabled }) =>
         useOptionChainLive('key', 'BTC', 'CRYPTO', 'CRYPTO', '28AUG26', 20, { enabled }),
@@ -218,7 +223,7 @@ describe('useOptionChainLive', () => {
         {
           updateSource: 'websocket',
           connectionEpoch: 1,
-          lastUpdate: 1_796_000_000_900,
+          lastUpdate: 1_996_000_000_900,
           data: { ltp: 999 },
         },
       ],
@@ -227,7 +232,7 @@ describe('useOptionChainLive', () => {
         {
           updateSource: 'websocket',
           connectionEpoch: 1,
-          lastUpdate: 1_796_000_000_100,
+          lastUpdate: 1_996_000_000_100,
           data: { ltp: 2_600 },
         },
       ],
@@ -237,11 +242,11 @@ describe('useOptionChainLive', () => {
       useOptionChainLive('key', 'BTC', 'CRYPTO', 'CRYPTO', '28AUG26', 20, { enabled: true })
     )
 
-    await waitFor(() => expect(result.current.lastStreamUpdate?.getTime()).toBe(1_796_000_000_100))
+    await waitFor(() => expect(result.current.lastStreamUpdate?.getTime()).toBe(1_996_000_000_100))
   })
 
   it('recalculates two different strikes independently from their WebSocket ticks', async () => {
-    vi.spyOn(Date, 'now').mockReturnValue(1_796_000_000_000)
+    vi.spyOn(Date, 'now').mockReturnValue(1_996_000_000_000)
     const response = {
       ...optionChainResponse(),
       chain: [
@@ -283,7 +288,7 @@ describe('useOptionChainLive', () => {
         {
           exchange: 'CRYPTO',
           symbol: 'BTC28AUG26101000CE',
-          lastUpdate: 1_796_000_000_100,
+          lastUpdate: 1_996_000_000_100,
           updateSource: 'websocket',
           connectionEpoch: 1,
           data: { ltp: 2_250, depth: { buy: [{ price: 2_240 }], sell: [{ price: 2_260 }] } },
@@ -317,7 +322,7 @@ describe('useOptionChainLive', () => {
         {
           exchange: 'CRYPTO',
           symbol: 'BTC28AUG26100000CE',
-          lastUpdate: 1_796_000_000_101,
+          lastUpdate: 1_996_000_000_101,
           updateSource: 'websocket' as const,
           connectionEpoch: 1,
           data: { ltp: 2_700, depth: { buy: [{ price: 2_690 }], sell: [{ price: 2_710 }] } },
@@ -328,7 +333,7 @@ describe('useOptionChainLive', () => {
         {
           exchange: 'CRYPTO',
           symbol: 'BTC28AUG26100000PE',
-          lastUpdate: 1_796_000_000_101,
+          lastUpdate: 1_996_000_000_101,
           updateSource: 'websocket' as const,
           connectionEpoch: 1,
           data: { ltp: 2_300, depth: { buy: [{ price: 2_290 }], sell: [{ price: 2_310 }] } },
@@ -382,7 +387,7 @@ describe('useOptionChainLive', () => {
         {
           exchange: 'CRYPTO',
           symbol: 'BTCUSD',
-          lastUpdate: 1_796_000_000_000,
+          lastUpdate: 1_996_000_000_000,
           updateSource: 'rest',
           data: { ltp: 100_050 },
         },
@@ -404,7 +409,7 @@ describe('useOptionChainLive', () => {
         {
           exchange: 'CRYPTO',
           symbol: 'BTCUSD',
-          lastUpdate: 1_796_000_000_001,
+          lastUpdate: 1_996_000_000_001,
           updateSource: 'websocket',
           connectionEpoch: 1,
           data: { ltp: 100_075 },
@@ -413,7 +418,7 @@ describe('useOptionChainLive', () => {
     ])
     rerender()
 
-    await waitFor(() => expect(result.current.lastStreamUpdate?.getTime()).toBe(1_796_000_000_001))
+    await waitFor(() => expect(result.current.lastStreamUpdate?.getTime()).toBe(1_996_000_000_001))
     expect(result.current.data?.underlying_ltp).toBe(100_075)
   })
 
@@ -427,7 +432,7 @@ describe('useOptionChainLive', () => {
         {
           exchange: 'CRYPTO',
           symbol: 'BTCUSD',
-          lastUpdate: 1_796_000_000_010,
+          lastUpdate: 1_996_000_000_010,
           updateSource: 'websocket',
           connectionEpoch: 1,
           data: { ltp: 100_080 },
@@ -438,7 +443,7 @@ describe('useOptionChainLive', () => {
     const { result, rerender } = renderHook(() =>
       useOptionChainLive('key', 'BTC', 'CRYPTO', 'CRYPTO', '28AUG26', 20, { enabled: true })
     )
-    await waitFor(() => expect(result.current.lastStreamUpdate?.getTime()).toBe(1_796_000_000_010))
+    await waitFor(() => expect(result.current.lastStreamUpdate?.getTime()).toBe(1_996_000_000_010))
 
     marketDataCapture.isConnected = false
     marketDataCapture.isAuthenticated = false
@@ -458,7 +463,7 @@ describe('useOptionChainLive', () => {
         {
           exchange: 'CRYPTO',
           symbol: 'BTCUSD',
-          lastUpdate: 1_796_000_000_020,
+          lastUpdate: 1_996_000_000_020,
           updateSource: 'websocket',
           connectionEpoch: 2,
           data: { ltp: 100_090 },
@@ -466,7 +471,7 @@ describe('useOptionChainLive', () => {
       ],
     ])
     rerender()
-    await waitFor(() => expect(result.current.lastStreamUpdate?.getTime()).toBe(1_796_000_000_020))
+    await waitFor(() => expect(result.current.lastStreamUpdate?.getTime()).toBe(1_996_000_000_020))
   })
 
   it('resyncs the server clock immediately after visibility is restored', async () => {
@@ -568,5 +573,26 @@ describe('mergeOptionChainMarketData', () => {
 
     expect(merged.forward_price).toBe(24990)
     expect(merged.forward_source).toBe('atm_pair_unconfirmed')
+  })
+})
+
+describe('currentWebSocketMarketData', () => {
+  it('drops a tick from well before the last poll, so a silent feed does not overwrite it', () => {
+    const tick = (lastUpdate: number) => ({
+      symbol: 'X',
+      exchange: 'NFO',
+      data: { ltp: 1 },
+      lastUpdate,
+      updateSource: 'websocket' as const,
+      connectionEpoch: 1,
+    })
+    const ticks = new Map([
+      ['NFO:OLD', tick(1_000)],
+      ['NFO:NEW', tick(1_000 + TICK_BEHIND_POLL_MS)],
+    ])
+    const polledAt = 1_001 + TICK_BEHIND_POLL_MS
+    expect([...currentWebSocketMarketData(ticks, true, 1, undefined, polledAt).keys()]).toEqual([
+      'NFO:NEW',
+    ])
   })
 })

@@ -34,6 +34,7 @@ import functools
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
+from database.sandbox_db import SandboxPositions, db_session
 from utils.keyed_locks import KeyedLocks, LockBusy
 from utils.logging import get_logger
 from utils.runtime import gthread_active
@@ -61,6 +62,17 @@ def position_wait_seconds() -> float | None:
     return POSITION_LOCK_WAIT_SECONDS if gthread_active() else None
 
 
+def forget_loaded_positions() -> None:
+    """Make this thread's session read position rows again (Trade).
+
+    Called once a lock is taken: a row loaded before it, with no commit since, is handed back by
+    the next query as it then was, and a fill netted into that copy loses the fill made meanwhile.
+    """
+    for row in list(db_session.identity_map.values()):
+        if isinstance(row, SandboxPositions):
+            db_session.expire(row)
+
+
 @contextmanager
 def position_lock(user_id, exchange, symbol, product) -> Iterator[None]:
     """Hold the lock for one sandbox position for the body of a ``with`` block.
@@ -78,6 +90,7 @@ def position_lock(user_id, exchange, symbol, product) -> Iterator[None]:
     with _position_locks.hold(
         position_key(user_id, exchange, symbol, product), timeout=position_wait_seconds()
     ):
+        forget_loaded_positions()
         yield
 
 

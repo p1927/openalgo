@@ -111,6 +111,58 @@ def test_depth_carries_the_standard_quote_fields(monkeypatch):
     monkeypatch.setattr(BrokerData, "get_quotes", lambda self, *_a: dict(quote))
     depth = BrokerData.__new__(BrokerData).get_depth("NIFTY", "NSE_INDEX")
     assert [depth[k] for k in ("open", "high", "low", "prev_close", "volume", "oi", "ltq")] == [
-        100.0, 102.0, 99.0, 98.0, 10, 0, 0
+        100.0, 102.0, 99.0, 98.0, 10, None, 0
     ]
     assert (depth["totalbuyqty"], depth["totalsellqty"]) == (100, 100)
+
+
+@pytest.mark.unit
+def test_a_simulator_restart_is_followed_by_a_resubscribe(monkeypatch):
+    """The service restarting closes the stream; the adapter reconnects, asks for the same symbols again and
+    publishes the restored replay's ticks. Its clients do nothing."""
+    import json
+
+    from websockets.sync.server import serve
+
+    from trade_integrations.stock_simulator import client as sim_client
+
+    asked: list[dict] = []
+
+    def handler(ws):
+        asked.append(json.loads(ws.recv(timeout=5)))
+        n = len(asked)
+        ws.send(json.dumps({"mode": {"mode": "replay"}, "quotes": [
+            {"symbol": "NIFTY", "exchange": "NSE_INDEX", "data": {"ltp": 100.0 + n, "sim_ts": f"t{n}"}}]}))
+        if n == 1:
+            return  # the first process goes away mid-replay
+        ws.recv(timeout=10)
+
+    with serve(handler, "127.0.0.1", 0) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"ws://127.0.0.1:{server.socket.getsockname()[1]}/stream"
+        monkeypatch.setattr(sim_client.StockSimulatorClient, "is_configured", property(lambda self: True))
+        monkeypatch.setattr(sim_client.StockSimulatorClient, "stream_url", property(lambda self: url))
+        adapter = Stock_simulatorWebSocketAdapter.__new__(Stock_simulatorWebSocketAdapter)
+        adapter.running, adapter._generation, adapter.lock = True, 1, threading.Lock()
+        adapter.subscriptions, adapter._last_ltp, adapter._last_sim_ts = {}, {}, {}
+        adapter.broker_name, published = "stock_simulator", []
+        seen = threading.Event()
+
+        def publish(topic, data):
+            published.append(data["ltp"])
+            if len(published) == 2:
+                seen.set()
+
+        adapter.publish_market_data = publish
+        adapter.subscribe("NIFTY", "NSE_INDEX", mode=1)
+        loop = threading.Thread(target=adapter._stream_loop, args=(1,), daemon=True)
+        loop.start()
+        try:
+            assert seen.wait(15), (asked, published)
+        finally:
+            adapter.running = False
+            loop.join(timeout=10)
+            server.shutdown()
+
+    assert published == [101.0, 102.0]
+    assert asked == [{"action": "subscribe", "symbol": "NIFTY", "exchange": "NSE_INDEX"}] * 2

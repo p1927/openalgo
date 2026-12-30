@@ -118,7 +118,7 @@ class AliceblueWebSocketAdapter(BaseBrokerWebSocketAdapter):
                 self.client_id = api_key  # This should be the BROKER_API_KEY value like '1412368'
                 # Store session_id (JWT) for WebSocket authentication
                 self.session_id = session_id
-                self.logger.info(f"Using api_key as client_id: {self.client_id}")
+                self.logger.info("Using api_key as client_id")
                 self.logger.info(f"Session ID (JWT) available for auth: {bool(session_id)}")
             else:
                 # Fetch authentication tokens from database
@@ -164,7 +164,7 @@ class AliceblueWebSocketAdapter(BaseBrokerWebSocketAdapter):
                 # - session_id = JWT auth token for susertoken generation
                 self.client_id = stored_user_id
                 self.session_id = auth_token
-                self.logger.info(f"Using client_id (UCC): {self.client_id}")
+                self.logger.info(f"Using UCC: {self.client_id}")
                 self.logger.info("Using auth_token as session_id for WS auth")
 
             self.logger.info(

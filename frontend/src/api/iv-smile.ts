@@ -8,6 +8,7 @@ export interface IVSmileChainItem {
 }
 
 export interface IVSmileDataResponse {
+  warnings?: string[]
   status: 'success' | 'error'
   message?: string
   underlying?: string

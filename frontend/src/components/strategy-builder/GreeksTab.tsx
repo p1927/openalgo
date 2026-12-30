@@ -10,7 +10,7 @@ import {
 } from '@/components/ui/table'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { PHONE_QUERY } from '@/lib/breakpoints'
-import type { StrategyLeg } from '@/lib/strategyMath'
+import { openLegs, type StrategyLeg } from '@/lib/strategyMath'
 import { formatIndian } from '@/lib/trading/format'
 import { cn } from '@/lib/utils'
 import { MICRO_LABEL, RULE } from './tags'
@@ -31,33 +31,32 @@ export interface GreeksTabProps {
 }
 
 /** Aggregate signed position sensitivities at each leg's actual contract quantity. */
+const GREEK_NAMES = ['delta', 'theta', 'gamma', 'vega'] as const
+type GreekName = (typeof GREEK_NAMES)[number]
+
 export function aggregatePositionGreeks(
   legs: StrategyLeg[],
   greeksByLeg: Record<string, LegGreeks>
-): { delta: number; theta: number; gamma: number; vega: number } {
-  let delta = 0
-  let theta = 0
-  let gamma = 0
-  let vega = 0
-
-  for (const leg of legs) {
-    if (!leg.active) continue
-    const sign = leg.side === 'BUY' ? 1 : -1
-    const scale = sign * leg.lots * leg.lotSize
-    if (leg.segment === 'FUTURE') {
-      delta += scale
-      continue
-    }
-
-    const greeks = greeksByLeg[leg.id]
-    if (!greeks) continue
-    delta += scale * (greeks.delta ?? 0)
-    theta += scale * (greeks.theta ?? 0)
-    gamma += scale * (greeks.gamma ?? 0)
-    vega += scale * (greeks.vega ?? 0)
+): Record<GreekName, number | null> {
+  // A total is null when any held leg lacks that Greek: a partial sum reads as the exposure.
+  const totals: Record<GreekName, number | null> = { delta: 0, theta: 0, gamma: 0, vega: 0 }
+  const add = (name: GreekName, value: number | null | undefined, scale: number) => {
+    const total = totals[name]
+    totals[name] =
+      total === null || value === null || value === undefined ? null : total + scale * value
   }
 
-  return { delta, theta, gamma, vega }
+  for (const leg of openLegs(legs)) {
+    const scale = (leg.side === 'BUY' ? 1 : -1) * leg.lots * leg.lotSize
+    if (leg.segment === 'FUTURE') {
+      add('delta', 1, scale)
+      continue
+    }
+    const greeks = greeksByLeg[leg.id]
+    for (const name of GREEK_NAMES) add(name, greeks?.[name], scale)
+  }
+
+  return totals
 }
 
 function formatDecimal(value: number | null, digits: number): string {
@@ -100,53 +99,52 @@ export function GreeksTab({ legs, greeksByLeg, formatCurrency }: GreeksTabProps)
     return currencyValues ? formatCurrency(value) : formatIndian(value, 2)
   }
 
-  const rows: GreeksRow[] = legs
-    .filter((leg) => leg.active)
-    .map((leg) => {
-      const greeks = greeksByLeg[leg.id]
-      const sign = leg.side === 'BUY' ? 1 : -1
-      const scale = sign * leg.lots * leg.lotSize
-      const isFuture = leg.segment === 'FUTURE'
-      const descriptor =
-        leg.segment === 'OPTION' && leg.strike !== undefined && leg.optionType
-          ? `${leg.strike}${leg.optionType}`
-          : 'FUT'
-      return {
-        leg,
-        position: `${sign > 0 ? '+' : '-'}${leg.lots}x ${leg.expiry} ${descriptor}`,
-        iv: formatDecimal(greeks?.iv ?? null, 2),
-        delta: isFuture
-          ? scale.toFixed(2)
-          : formatDecimal(
-              greeks?.delta !== undefined && greeks.delta !== null ? scale * greeks.delta : null,
-              2
-            ),
-        theta: formatThetaOrVega(
-          isFuture
-            ? 0
-            : greeks?.theta !== undefined && greeks.theta !== null
-              ? scale * greeks.theta
-              : null
-        ),
-        gamma: isFuture
-          ? (0).toFixed(6)
-          : formatDecimal(
-              greeks?.gamma !== undefined && greeks.gamma !== null ? scale * greeks.gamma : null,
-              6
-            ),
-        vega: formatThetaOrVega(
-          isFuture
-            ? 0
-            : greeks?.vega !== undefined && greeks.vega !== null
-              ? scale * greeks.vega
-              : null
-        ),
-      }
-    })
+  // A closed leg is not held, so it has no Greeks.
+  const rows: GreeksRow[] = openLegs(legs).map((leg) => {
+    const greeks = greeksByLeg[leg.id]
+    const sign = leg.side === 'BUY' ? 1 : -1
+    const scale = sign * leg.lots * leg.lotSize
+    const isFuture = leg.segment === 'FUTURE'
+    const descriptor =
+      leg.segment === 'OPTION' && leg.strike !== undefined && leg.optionType
+        ? `${leg.strike}${leg.optionType}`
+        : 'FUT'
+    return {
+      leg,
+      position: `${sign > 0 ? '+' : '-'}${leg.lots}x ${leg.expiry} ${descriptor}`,
+      iv: formatDecimal(greeks?.iv ?? null, 2),
+      delta: isFuture
+        ? scale.toFixed(2)
+        : formatDecimal(
+            greeks?.delta !== undefined && greeks.delta !== null ? scale * greeks.delta : null,
+            2
+          ),
+      theta: formatThetaOrVega(
+        isFuture
+          ? 0
+          : greeks?.theta !== undefined && greeks.theta !== null
+            ? scale * greeks.theta
+            : null
+      ),
+      gamma: isFuture
+        ? (0).toFixed(6)
+        : formatDecimal(
+            greeks?.gamma !== undefined && greeks.gamma !== null ? scale * greeks.gamma : null,
+            6
+          ),
+      vega: formatThetaOrVega(
+        isFuture
+          ? 0
+          : greeks?.vega !== undefined && greeks.vega !== null
+            ? scale * greeks.vega
+            : null
+      ),
+    }
+  })
   const emptyMessage =
     legs.length === 0
       ? 'No legs yet.'
-      : 'All legs are excluded. Re-include at least one from the Positions panel.'
+      : 'No open leg is included. Re-include one from the Positions panel.'
 
   const toggles = (
     <div className="flex min-h-9 flex-wrap items-center gap-x-6 gap-y-1 px-4 py-2">
@@ -217,7 +215,7 @@ export function GreeksTab({ legs, greeksByLeg, formatCurrency }: GreeksTabProps)
               <p className="col-span-full text-sm text-foreground">Positional Greeks</p>
               <span className={PHONE_FIGURE} data-testid="net-delta">
                 <span className="sr-only">Delta </span>
-                {formatIndian(positional.delta, 2)}
+                {formatIndian(positional.delta, 2) || '--'}
               </span>
               <span className={PHONE_FIGURE} data-testid="net-theta">
                 <span className="sr-only">Theta </span>
@@ -225,7 +223,7 @@ export function GreeksTab({ legs, greeksByLeg, formatCurrency }: GreeksTabProps)
               </span>
               <span className={PHONE_FIGURE} data-testid="net-gamma">
                 <span className="sr-only">Gamma </span>
-                {formatIndian(positional.gamma, 6)}
+                {formatIndian(positional.gamma, 6) || '--'}
               </span>
               <span className={PHONE_FIGURE} data-testid="net-vega">
                 <span className="sr-only">Vega </span>
@@ -289,13 +287,13 @@ export function GreeksTab({ legs, greeksByLeg, formatCurrency }: GreeksTabProps)
               <TableCell className="py-2 pl-4 text-sm">Positional Greeks</TableCell>
               <TableCell className={cn(CELL, 'text-text-3')}>--</TableCell>
               <TableCell className={CELL} data-testid="net-delta">
-                {formatIndian(positional.delta, 2)}
+                {formatIndian(positional.delta, 2) || '--'}
               </TableCell>
               <TableCell className={CELL} data-testid="net-theta">
                 {formatThetaOrVega(positional.theta)}
               </TableCell>
               <TableCell className={CELL} data-testid="net-gamma">
-                {formatIndian(positional.gamma, 6)}
+                {formatIndian(positional.gamma, 6) || '--'}
               </TableCell>
               <TableCell className={cn(CELL, 'pr-4')} data-testid="net-vega">
                 {formatThetaOrVega(positional.vega)}

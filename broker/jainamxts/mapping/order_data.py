@@ -6,6 +6,7 @@ from utils.xts_order_data import (
     exact_order_id,
     position_rows,
     require_success,
+    trade_fill,
     traded_average_price,
 )
 
@@ -171,6 +172,7 @@ def transform_order_data(orders):
             "product": order.get("ProductType", ""),
             "orderid": exact_order_id(order.get("AppOrderID")),
             "order_status": mapped_order_status,
+            "filled_quantity": order.get("CumulativeQuantity"),
             "timestamp": order.get("LastUpdateDateTime", ""),
         }
         logger.debug(f"Transformed order: {transformed_order}")
@@ -242,9 +244,7 @@ def transform_tradebook_data(tradebook_data):
         exchange = trade.get("ExchangeSegment", "")
         mapped_exchange = exchange_mapping.get(exchange, exchange)
 
-        # Ensure quantity and average price are converted to the correct types
-        quantity = int(trade.get("OrderQuantity", 0))
-        average_price = float(trade.get("OrderAverageTradedPrice", 0.0))
+        quantity, average_price = trade_fill(trade)
 
         transformed_trade = {
             "symbol": trade.get("TradingSymbol", ""),

@@ -32,3 +32,22 @@ def parse_exact_trade_time(value: Any) -> tuple[Any, datetime] | None:
         except ValueError:
             continue
     return None
+
+
+def noren_trade_time(row: dict[str, Any]) -> tuple[str, bool]:
+    """A Noren trade row's time, as "HH:MM:SS dd-mm-YYYY", and whether it may only be the order's.
+    ``fltm`` is the documented fill time (its placeholder year 1980 is none); ``norentm`` is not."""
+    found = parse_exact_trade_time(row.get("fltm"))
+    if found and found[0] not in ("%H:%M:%S",) and found[1].year > 1980:
+        return found[1].strftime("%H:%M:%S %d-%m-%Y"), False
+    return str(row.get("norentm") or ""), True
+
+
+def noren_fill(row: dict[str, Any]) -> tuple[Any, Any]:
+    """A Noren trade row's (quantity, price) as sent. Each row is one fill (``flqty``/``flprc``);
+    ``qty``/``avgprc`` are the whole order's, read only when a row has no fill field (#2464)."""
+    quantity, price = row.get("flqty"), row.get("flprc")
+    return (
+        row.get("qty", 0) if quantity is None else quantity,
+        row.get("avgprc", 0) if price is None else price,
+    )

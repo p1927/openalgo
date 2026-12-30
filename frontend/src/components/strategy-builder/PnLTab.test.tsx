@@ -195,3 +195,28 @@ describe('PnLTab stale price (replay)', () => {
     expect(screen.getAllByText('₹250.00').length).toBeGreaterThan(0)
   })
 })
+
+describe('PnLTab leg with no price', () => {
+  it('does not mark an unquoted leg at its entry price', () => {
+    mocks.useMarketData.mockReturnValue({
+      data: new Map(),
+      isConnected: false,
+      isPaused: false,
+      isFallbackMode: false,
+    })
+
+    render(
+      <PnLTab
+        legs={[activeLeg('a', 'BUY', 100), { ...activeLeg('b', 'SELL', 80), exitPrice: 60 }]}
+        fnoExchange="NFO"
+        fallbackPrices={{ a: 0 }}
+        formatCurrency={makeFormatCurrency(null)}
+      />
+    )
+
+    expect(screen.getByText('Total P&L, without 1 unpriced leg')).toBeVisible()
+    const open = screen.getAllByRole('row')[1]
+    expect(open).not.toHaveTextContent('₹0.00')
+    expect(open).toHaveTextContent('--')
+  })
+})

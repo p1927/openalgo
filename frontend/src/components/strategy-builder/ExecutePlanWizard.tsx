@@ -96,6 +96,7 @@ export function ExecutePlanWizard({
 
   const [idx, setIdx] = useState(0)
   const [marginRequired, setMarginRequired] = useState<number | null>(null)
+  const [marginIsEstimate, setMarginIsEstimate] = useState(false)
   const [marginLoading, setMarginLoading] = useState(false)
   const [marginChecked, setMarginChecked] = useState(false)
   const [availableCash, setAvailableCash] = useState<number | null>(null)
@@ -188,10 +189,12 @@ export function ExecutePlanWizard({
     try {
       const res = await apiClient.post<{
         status: string
-        data?: { total_margin_required?: number }
+        data?: { total_margin_required?: number; estimate?: boolean }
       }>('/margin', { apikey: apiKey, positions })
       const total = res.data?.data?.total_margin_required
-      setMarginRequired(typeof total === 'number' ? total : null)
+      // A new basket never needs none: 0 is a figure the broker did not give.
+      setMarginRequired(typeof total === 'number' && total > 0 ? total : null)
+      setMarginIsEstimate(res.data?.data?.estimate === true)
     } catch {
       setMarginRequired(null)
       showToast.error('Margin check failed — you may proceed after reviewing legs manually')
@@ -363,7 +366,8 @@ export function ExecutePlanWizard({
                 <ul className="mt-2 space-y-1 text-xs">
                   {activeLegs.map((l) => (
                     <li key={l.id}>
-                      {l.side} {l.lots}×{l.lotSize} {l.symbol} @ ₹{l.price}
+                      {l.side} {l.lots}×{l.lotSize} {l.symbol} @ ₹
+                      {rowFromLeg(l).price || 'no current price'}
                     </li>
                   ))}
                 </ul>
@@ -387,7 +391,8 @@ export function ExecutePlanWizard({
                     {charges.total?.total_charges ?? '—'}
                   </span>
                   <span>
-                    Net debit/credit: {chargeCurrencySymbol(charges.currency)}
+                    Net debit/credit at the plan&apos;s prices:{' '}
+                    {chargeCurrencySymbol(charges.currency)}
                     {charges.net_debit_credit ?? '—'}
                   </span>
                   <span>
@@ -397,7 +402,9 @@ export function ExecutePlanWizard({
                   {netPnl && (
                     <>
                       <span>Net max profit: ₹{netPnl.net_max_profit ?? '—'}</span>
-                      <span>Net max loss: ₹{netPnl.net_max_loss ?? '—'}</span>
+                      <span>
+                        Net max loss at the plan&apos;s prices: ₹{netPnl.net_max_loss ?? '—'}
+                      </span>
                     </>
                   )}
                 </div>
@@ -409,7 +416,9 @@ export function ExecutePlanWizard({
             <div className="flex items-center gap-3 rounded-lg border p-4">
               <ShieldCheck className="h-8 w-8 text-violet-500" />
               <div>
-                <div className="font-semibold">Margin required</div>
+                <div className="font-semibold">
+                  {marginIsEstimate ? 'Margin (paper simulator estimate)' : 'Margin required'}
+                </div>
                 {marginLoading ? (
                   <div className="flex items-center gap-2 text-muted-foreground">
                     <Loader2 className="h-4 w-4 animate-spin" /> Checking…

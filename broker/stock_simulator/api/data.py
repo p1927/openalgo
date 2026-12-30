@@ -97,7 +97,7 @@ class BrokerData:
         return chain
 
     def get_depth(self, symbol: str, exchange: str) -> dict[str, Any]:
-        """The book recorded at the quote's instant; where none was, a one-level book marked synthetic."""
+        """The book recorded when the quote's price was known; where none was, a one-level book marked synthetic."""
         quote = self.get_quotes(symbol, exchange)
         ltp = float(quote.get("ltp") or 0)
         depth = {
@@ -106,7 +106,8 @@ class BrokerData:
             "ltp": ltp,
             "ltq": 0,
             # OpenAlgo's depth contract repeats the quote's day fields; an unknown one reads 0, as from a broker.
-            **{k: quote.get(k) or 0 for k in ("open", "high", "low", "prev_close", "volume", "oi")},
+            **{k: quote.get(k) or 0 for k in ("open", "high", "low", "prev_close", "volume")},
+            "oi": quote.get("oi"),  # unknown stays unknown
             "simulated": quote.get("mode") != "live",
             "source": quote.get("source", "stock_simulator"),
             "mode": quote.get("mode"),
@@ -114,7 +115,8 @@ class BrokerData:
         }
         if quote.get("stale"):  # an earlier session's close: nobody to trade with (D671)
             return {**depth, "stale": True, "totalbuyqty": 0, "totalsellqty": 0, "bids": [], "asks": []}
-        rows = self._recorded_book(symbol, exchange, quote.get("sim_ts"))
+        # A replayed bar holds its open (`price_ts`), so a later book of that minute would show where it went (D798).
+        rows = self._recorded_book(symbol, exchange, quote.get("price_ts") or quote.get("sim_ts"))
         sides = {
             side: [
                 {"price": row["price"], "quantity": int(row["quantity"])}
@@ -185,7 +187,7 @@ class BrokerData:
                     df = pd.DataFrame(rows)
                     df["timestamp"] = df["timestamp"].map(_epoch_seconds)
                     if "oi" not in df.columns:
-                        df["oi"] = 0
+                        df["oi"] = None
                     return df
             except Exception:
                 live_fetch_failed = True
@@ -246,10 +248,24 @@ class BrokerData:
 
         if not rows:
             return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume", "oi"])
+        partial = [
+            {"timestamp": _epoch_seconds(row["timestamp"]), "missing_minutes": row.pop("missing_minutes")}
+            for row in rows
+            if "missing_minutes" in row
+        ]
         df = pd.DataFrame(rows)
         df["timestamp"] = df["timestamp"].map(_epoch_seconds)
         if "oi" not in df.columns:
-            df["oi"] = 0
+            df["oi"] = None
+        if partial:
+            # A candle over unrecorded minutes says so: its high, low, volume are of the minutes recorded.
+            df.attrs["partial_candles"] = partial
+            last = pd.Timestamp(partial[-1]["timestamp"], unit="s", tz="Asia/Kolkata")
+            df.attrs["warnings"] = [
+                f"{len(partial)} candle(s) are missing minutes that were never recorded, so their high, low and "
+                f"volume are of the recorded minutes only (latest: {last:%Y-%m-%d %H:%M}, "
+                f"{partial[-1]['missing_minutes']} minute(s))"
+            ]
         return df
 
     def _history_options(
@@ -290,14 +306,14 @@ class BrokerData:
         # A day's candle is the aggregate of that day's minute bars, clipped to the sim clock like the
         # intraday path. It used to be the single 15:25 minute bar (open ~ close, one minute of volume)
         # and ignored the clock, so a replay at 10:00 drew the finished close of its own day.
-        from trade_integrations.stock_simulator.quotes import bar_tick, clip_forming_bars
+        from trade_integrations.stock_simulator.quotes import clip_forming_bars, unrecorded_minutes
 
         frame = catalog.frame(symbol, exchange, through=end)
         if frame.empty:
             return []
         day_frame = frame[(frame["day"] >= start) & (frame["day"] <= end)]
         if until is not None:
-            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until, tick=bar_tick(exchange))
+            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until)
         if day_frame.empty:
             return []
         day_frame = day_frame.sort_values("ts_ist")
@@ -320,6 +336,7 @@ class BrokerData:
         for day, total in totals.items():
             if pd.notna(total):
                 daily.loc[day, "volume"] = total
+        missing = unrecorded_minutes(day_frame, exchange, ts_column="ts_ist", bar_minutes=1440, until=until)
         return [
             {
                 "timestamp": day,
@@ -328,7 +345,8 @@ class BrokerData:
                 "low": float(row["low"]),
                 "close": float(row["close"]),
                 "volume": int(row["volume"]) if pd.notna(row["volume"]) else None,
-                "oi": 0,
+                "oi": None,  # these tapes record no open interest
+                **({"missing_minutes": missing[day]} if day in missing else {}),
             }
             for day, row in daily.iterrows()
         ]
@@ -354,13 +372,14 @@ class BrokerData:
         # not-yet-reached minutes (the catalog may hold a full day even
         # though sim_now is only partway through it) never render as
         # "future" candles ahead of where the simulator actually is.
-        from trade_integrations.stock_simulator.quotes import bar_tick, clip_forming_bars
+        from trade_integrations.stock_simulator.quotes import clip_forming_bars, unrecorded_minutes
 
         if until is not None:
-            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until, tick=bar_tick(exchange))
+            day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until)
         if day_frame.empty:
             return []
 
+        missing = unrecorded_minutes(day_frame, exchange, ts_column="ts_ist", bar_minutes=bar_minutes, until=until)
         if bar_minutes > 1:
             from trade_integrations.stock_simulator.options.replay_store import session_bucket
 
@@ -389,7 +408,9 @@ class BrokerData:
                     "low": float(hit["low"]),
                     "close": float(hit["close"]),
                     "volume": int(vol) if vol is not None and pd.notna(vol) else None,
-                    "oi": 0,
+                    "oi": None,  # these tapes record no open interest
                 }
             )
+            if missing.get(hit["ts_ist"]):
+                rows[-1]["missing_minutes"] = missing[hit["ts_ist"]]
         return rows

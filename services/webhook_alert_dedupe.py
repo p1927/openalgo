@@ -6,27 +6,28 @@ Without either nothing here applies. The key covers the whole alert, so two aler
 that differ in anything are two signals, whatever id they carry.
 
 A delivery is claimed while it runs (in memory, so a crash leaves nothing behind)
-and remembered on disk for ``WINDOW_SECONDS`` only if it succeeded. Any failure
-forgets it, and an unreadable store lets the alert run: an alert is never dropped
-for one that did nothing.
+and remembered on disk for ``WINDOW_SECONDS`` if it succeeded, or if it failed
+after sending orders (a resend would send them again). Any other failure forgets
+it, and an unreadable store lets the alert run: an alert is never dropped for one
+that did nothing.
 """
 
 import hashlib
 import json
-import os
 import threading
 import time
 
 from sqlalchemy import Column, Float, MetaData, String, Table, delete, select
 
 from database.engine_factory import create_db_engine
+from utils.lazy import LazyInit
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
 
 WINDOW_SECONDS = 300
 
-_engine = None
+_engine = LazyInit(lambda: create_db_engine(), "webhook alert dedupe engine")
 _lock = threading.Lock()
 _pending: set[str] = set()
 _seen = Table(
@@ -38,11 +39,9 @@ _seen = Table(
 
 
 def _db():
-    global _engine
-    if _engine is None:
-        _engine = create_db_engine(os.getenv("DATABASE_URL"))
-    _seen.create(_engine, checkfirst=True)
-    return _engine
+    engine = _engine.get()
+    _seen.create(engine, checkfirst=True)
+    return engine
 
 
 def key_of(scope: str, alert, args) -> str | None:

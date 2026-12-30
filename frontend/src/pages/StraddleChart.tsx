@@ -495,6 +495,11 @@ export default function StraddleChart() {
   const loadData = useCallback(async () => {
     if (!selectedExpiry) return
     setIsLoading(true)
+    // What is on screen belongs to the last selection: it must not stand under this one if the load fails.
+    setChartData(null)
+    spotSeriesRef.current?.setData([])
+    straddleSeriesRef.current?.setData([])
+    syntheticSeriesRef.current?.setData([])
     try {
       const res = await straddleChartApi.getStraddleData({
         underlying: selectedUnderlying,

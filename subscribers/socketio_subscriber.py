@@ -8,6 +8,7 @@ with async_mode="threading" and avoids greenlet errors under eventlet.
 
 from extensions import socketio
 from utils.logging import get_logger
+from utils.order_outcome import missed_legs
 
 logger = get_logger(__name__)
 
@@ -140,7 +141,10 @@ def on_basket_completed(event):
             "order_event",
             {
                 "symbol": event.strategy or "Basket",
-                "action": f"{event.successful}/{event.total} orders",
+                "action": "BASKET",
+                "successful": event.successful,
+                "total": event.total,
+                "not_placed": missed_legs(event.results),
                 "orderid": f"basket_{event.successful}",
                 "exchange": "MULTI",
                 "price_type": "BASKET",
@@ -236,8 +240,22 @@ def on_sandbox_order_filled(event):
 def on_sandbox_auto_squareoff(event):
     """Emit analyzer_update after the sandbox auto-square-off cycle so
     OrderBook (cancelled MIS orders) and Positions (closed MIS) refresh. An exit
-    that found no price is said out loud: the position is still open."""
+    that found no price is said out loud: the position is still open. So is a long
+    kept because it covers an open short (Trade D743)."""
+    from utils.square_off import hedge_held_message
+
     _emit_analyzer_update(event)
+    for symbol in event.held:
+        socketio.emit(
+            "order_notification",
+            {
+                "symbol": symbol,
+                "status": "warning",
+                "id": f"squareoff-held:{symbol}",
+                "stays": True,
+                "message": hedge_held_message(symbol),
+            },
+        )
     for symbol in event.unfilled:
         socketio.emit(
             "order_notification",
@@ -278,8 +296,7 @@ def on_order_update(event):
             "pricetype": event.pricetype,
             "product": event.product,
             "order_status": event.order_status,
-            "filled_quantity": event.filled_quantity,
-            "pending_quantity": event.pending_quantity,
+            **event.stated_fill(),
             "average_price": event.average_price,
             "rejection_reason": event.rejection_reason,
         },

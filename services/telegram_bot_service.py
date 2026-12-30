@@ -54,6 +54,7 @@ from services.telegram_bot_reconnect import (
 from utils import real_threading
 from utils.constants import CRYPTO_BROKERS
 from utils.logging import get_logger, redact_outbound
+from utils.order_reply import UNCLEAR_MESSAGE, may_be_placed
 
 if TYPE_CHECKING:
     from threading import Event, Thread
@@ -137,10 +138,11 @@ MODE_CHANGE_SLOW_MESSAGE = (
 def _write_analyze_mode_only(requested: bool, warnings: list[str] | None = None) -> bool:
     """The Telegram mode buttons outside gthread: write the mode and nothing else."""
     from database.settings_db import set_analyze_mode
-    from services.analyzer_service import warn_left_behind, was_analyze_mode
+    from services.analyzer_service import tell_screens, warn_left_behind, was_analyze_mode
 
     was_analyze = was_analyze_mode()
     set_analyze_mode(requested)
+    tell_screens(requested)
     if warning := warn_left_behind(was_analyze, requested):
         if warnings is not None:
             warnings.append(warning)
@@ -2158,28 +2160,39 @@ Once paired, any other message goes to your bot.
             return
 
         message = "*TRADEBOOK*\n━━━━━━━━━━━━━━━\n\n"
-        total_buy_value = 0
-        total_sell_value = 0
+        # Fork (Trade): a null value is a fill of unknown size, and so is its side's total.
+        totals: dict[str, float | None] = {"BUY": 0.0, "SELL": 0.0}
+        for trade in trades:
+            side = "BUY" if trade.get("action") == "BUY" else "SELL"
+            if "trade_value" in trade and trade["trade_value"] is None:
+                totals[side] = None
+                continue
+            try:
+                if totals[side] is not None:
+                    totals[side] += float(trade.get("trade_value", 0))
+            except (ValueError, TypeError):
+                pass
+
+        def money(value: float | None) -> str:
+            return "unknown" if value is None else f"{cs}{value:,.2f}"
 
         for trade in trades[:10]:  # Limit to 10 trades
             action_emoji = "[BUY]" if trade.get("action") == "BUY" else "[SELL]"
 
             # Handle trade_value (might be string from some brokers)
             try:
-                trade_value = float(trade.get("trade_value", 0))
+                trade_value = trade.get("trade_value", 0)
+                trade_value = None if trade_value is None else float(trade_value)
             except (ValueError, TypeError):
                 trade_value = 0.0
-
-            if trade.get("action") == "BUY":
-                total_buy_value += trade_value
-            else:
-                total_sell_value += trade_value
 
             # Handle quantity and average_price formatting
             try:
                 quantity = int(trade.get("quantity", 0))
             except (ValueError, TypeError):
                 quantity = trade.get("quantity", 0)
+            if quantity is None:
+                quantity = "unknown qty"
 
             try:
                 avg_price = float(trade.get("average_price", 0))
@@ -2191,7 +2204,7 @@ Once paired, any other message goes to your bot.
                 f"{action_emoji} *{trade.get('symbol', 'N/A')}* ({trade.get('exchange', 'N/A')})\n"
                 f"├ {trade.get('action', 'N/A')} {quantity} @ {avg_price_str}\n"
                 f"├ Product: {trade.get('product', 'N/A')}\n"
-                f"├ Value: {cs}{trade_value:,.2f}\n"
+                f"├ Value: {money(trade_value)}\n"
                 f"├ Time: {trade.get('timestamp', 'N/A')}\n"
                 f"└ Order ID: `{trade.get('orderid', 'N/A')}`\n\n"
             )
@@ -2203,8 +2216,8 @@ Once paired, any other message goes to your bot.
         message += (
             "*Summary*\n"
             f"├ Total Trades: {len(trades)}\n"
-            f"├ Buy Value: {cs}{total_buy_value:,.2f}\n"
-            f"└ Sell Value: {cs}{total_sell_value:,.2f}"
+            f"├ Buy Value: {money(totals['BUY'])}\n"
+            f"└ Sell Value: {money(totals['SELL'])}"
         )
 
         await update.message.reply_text(message, parse_mode=ParseMode.MARKDOWN)
@@ -2790,6 +2803,8 @@ Once paired, any other message goes to your bot.
                 quantity = int(trade.get("quantity", 0))
             except Exception:
                 quantity = trade.get("quantity", 0)
+            if quantity is None:
+                quantity = "unknown qty"
             try:
                 avg_price = float(trade.get("average_price", 0))
                 avg_price_str = f"{cs}{avg_price:,.2f}"
@@ -2929,7 +2944,7 @@ Once paired, any other message goes to your bot.
             return
 
         # Fork (Trade D710): the buttons carry the mode they were offered in.
-        from database.settings_db import get_analyze_mode
+        from database.settings_db import get_analyze_mode, mode_label
 
         is_analyze = await asyncio.get_event_loop().run_in_executor(None, get_analyze_mode)
         asked = ":analyze" if is_analyze else ":live"
@@ -2953,7 +2968,8 @@ Once paired, any other message goes to your bot.
         await update.message.reply_text(
             "*Close All Positions*\n"
             "━━━━━━━━━━━━━━━\n\n"
-            "This will close ALL open positions across all strategies.\n\n"
+            f"This will close ALL open positions across all strategies, in {mode_label(is_analyze)}."
+            "\n\n"
             "Choose *Close all + Stop strategies* to also stop every running "
             "Python strategy after closing positions.\n\n"
             "Are you sure?",
@@ -3092,6 +3108,22 @@ Once paired, any other message goes to your bot.
                 await query.edit_message_text(refused)
                 return
 
+        # Fork: one confirm message closes once, however often its buttons are
+        # pressed or the press is delivered. A new /closeall is a new message.
+        if callback_data.startswith("confirm_closeall"):
+            from restx_api.idempotency_key import first_delivery
+
+            message_id = getattr(query.message, "message_id", None)
+            if message_id is not None and not await asyncio.get_event_loop().run_in_executor(
+                None, first_delivery, f"telegram_closeall:{chat_id}", str(message_id)
+            ):
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text="That Close All was already pressed, so nothing more was sent. Check your "
+                    "positions, then send /closeall to run it again.",
+                )
+                return
+
         # Handle close all positions confirmation
         if callback_data == "confirm_closeall":
             telegram_user = get_telegram_user(user.id)
@@ -3121,9 +3153,12 @@ Once paired, any other message goes to your bot.
                         await context.bot.send_message(chat_id=chat_id, text=response["warning"])
                 else:
                     error = response.get("message", "Unknown error") if response else "No response"
+                    heading = "Failed to close positions"
+                    if may_be_placed(response):
+                        heading, error = "Close all not confirmed", UNCLEAR_MESSAGE
                     await context.bot.send_message(
                         chat_id=chat_id,
-                        text=f"*Failed to close positions*\n\n{error}",
+                        text=f"*{heading}*\n\n{error}",
                         parse_mode=ParseMode.MARKDOWN,
                     )
             except Exception as e:
@@ -3146,23 +3181,9 @@ Once paired, any other message goes to your bot.
                 await query.edit_message_text("Failed to connect to OpenAlgo")
                 return
 
-            await query.edit_message_text("Closing all positions and stopping strategies...")
+            await query.edit_message_text("Stopping strategies and closing all positions...")
 
-            close_msg = ""
-            try:
-                loop = asyncio.get_event_loop()
-                response = await loop.run_in_executor(None, client.closeposition)
-                if response and response.get("status") == "success":
-                    close_msg = f"{response.get('message', 'All positions closed')}"
-                    if response.get("warning"):  # plain text: a symbol must not break Markdown
-                        await context.bot.send_message(chat_id=chat_id, text=response["warning"])
-                else:
-                    err = response.get("message", "Unknown error") if response else "No response"
-                    close_msg = f"Failed to close positions: {err}"
-            except Exception as e:
-                logger.exception(f"Error in confirm_closeall_with_strategies (close): {e}")
-                close_msg = "Error closing positions. Check server logs."
-
+            # Fork: stopped first, or a strategy that sees the book flat enters again.
             stop_msg = ""
             try:
                 running_ids = [
@@ -3197,6 +3218,25 @@ Once paired, any other message goes to your bot.
             except Exception as e:
                 logger.exception(f"Error in confirm_closeall_with_strategies (stop): {e}")
                 stop_msg = "Error stopping strategies. Check server logs."
+
+            close_msg = ""
+            try:
+                loop = asyncio.get_event_loop()
+                response = await loop.run_in_executor(None, client.closeposition)
+                if response and response.get("status") == "success":
+                    close_msg = f"{response.get('message', 'All positions closed')}"
+                    if response.get("warning"):  # plain text: a symbol must not break Markdown
+                        await context.bot.send_message(chat_id=chat_id, text=response["warning"])
+                else:
+                    err = response.get("message", "Unknown error") if response else "No response"
+                    close_msg = (
+                        UNCLEAR_MESSAGE
+                        if may_be_placed(response)
+                        else f"Failed to close positions: {err}"
+                    )
+            except Exception as e:
+                logger.exception(f"Error in confirm_closeall_with_strategies (close): {e}")
+                close_msg = "Error closing positions. Check server logs."
 
             await context.bot.send_message(
                 chat_id=chat_id,
@@ -3376,16 +3416,6 @@ Once paired, any other message goes to your bot.
                     await query.edit_message_text(MODE_CHANGE_SLOW_MESSAGE)
                     log_command(user.id, callback_data, chat_id)
                     return
-
-                # Sync mode to frontend via SocketIO. This runs on the bot's real
-                # thread, so the emit goes through the helper that hands it to
-                # the hub under eventlet instead of touching green queues here.
-                try:
-                    from extensions import emit_from_any_thread
-
-                    emit_from_any_thread("app_mode_changed", {"analyze_mode": new_mode})
-                except Exception:
-                    pass
 
                 mode_label = "Analyze Mode" if new_mode else "Live Mode"
                 if warnings:

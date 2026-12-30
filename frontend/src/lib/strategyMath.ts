@@ -116,6 +116,16 @@ export function isLegClosed<T extends { exitPrice?: number }>(
   return leg.exitPrice !== undefined && Number.isFinite(leg.exitPrice) && leg.exitPrice >= 0
 }
 
+/** The legs still held and included in the analysis. */
+export function openLegs(legs: StrategyLeg[]): StrategyLeg[] {
+  return legs.filter((leg) => leg.active && !isLegClosed(leg))
+}
+
+/** Held legs with no entry price yet: any figure built on one would treat it as free. */
+export function unpricedLegs(legs: StrategyLeg[]): StrategyLeg[] {
+  return openLegs(legs).filter((leg) => !(leg.price > 0))
+}
+
 export type ExecutableStrategyLeg = StrategyLeg & { contractValid: true; tickSize: number }
 
 /** A leg may be sent to the broker only after its exact contract was resolved. */
@@ -1124,6 +1134,11 @@ export function hasMultipleActiveExpiries(legs: StrategyLeg[]): boolean {
   return expiries.size > 1
 }
 
+/** Held legs past their expiry instant: their value is the settlement's, not this model's. */
+export function expiredOpenLegs(legs: StrategyLeg[], now: ValuationTime): StrategyLeg[] {
+  return openLegs(legs).filter((leg) => remainingDays(leg, 0, now) <= 0)
+}
+
 /**
  * Days to the nearest leg's expiry among a set of legs. Used by the payoff
  * chart's "At Expiry" curve for calendar / diagonal strategies where
@@ -1194,4 +1209,13 @@ export function bsGreeks(
       q * inp.spot * Math.exp(-q * t) * normCdf(-d1)
   }
   return { delta, gamma, theta: theta / 365, vega }
+}
+
+/** What a plan's max profit and loss were worked out for: change any of it and they no longer apply. */
+export function legsShape(legs: StrategyLeg[]): string {
+  return legs
+    .filter((l) => l.active && !isLegClosed(l))
+    .map((l) => `${l.side}|${l.lots}x${l.lotSize}|${l.expiry}|${l.strike}|${l.optionType}`)
+    .sort()
+    .join(',')
 }

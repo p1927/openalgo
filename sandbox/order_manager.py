@@ -28,8 +28,7 @@ from database.sandbox_db import SandboxOrders, SandboxPositions, SandboxTrades, 
 from database.symbol import SymToken
 from database.token_db import get_symbol_info
 from sandbox import price_bands
-from sandbox.book_day import booking_instant
-from sandbox.book_day import replay_day, stamped_on
+from sandbox.book_day import booking_instant, replay_day, stamped_on
 from sandbox.fund_manager import FundManager
 from sandbox.position_locks import holds_position_lock
 from sandbox.position_manager import expired_contract_refusal
@@ -370,42 +369,18 @@ class OrderManager:
                 margin_calculation_price = price
                 logger.debug(f"Using LIMIT price {margin_calculation_price} for margin calculation")
 
-                # Fetch current LTP to check if this LIMIT order is marketable
-                # Marketable = can be executed immediately at market price
-                # Use pre-fetched quote if available, otherwise REST API with retry
-                marketability_checked = False
-
+                # The quote a LIMIT arrives on: fill_on_arrival decides what it can take from the other
+                # side (not the last price). Pre-fetched (basket, GTT) if given, else REST with retry
                 if prefetched_quote and prefetched_quote.get("ltp"):
-                    try:
-                        current_ltp = Decimal(str(prefetched_quote["ltp"]))
-                        if current_ltp > 0:
-                            if (action == "BUY" and current_ltp <= price) or (
-                                action == "SELL" and current_ltp >= price
-                            ):
-                                cached_quote = prefetched_quote
-                                logger.info(
-                                    f"LIMIT order is marketable (pre-fetched): {action} limit={price}, LTP={current_ltp}"
-                                )
-                            marketability_checked = True
-                    except Exception as e:
-                        logger.debug(f"Pre-fetched marketability check failed: {e}")
-
-                if not marketability_checked:
+                    cached_quote = prefetched_quote
+                else:
                     for attempt in range(3):
                         try:
                             from sandbox.execution_engine import ExecutionEngine
 
-                            engine = ExecutionEngine()
-                            quote = engine._fetch_quote(symbol, exchange)
+                            quote = ExecutionEngine()._fetch_quote(symbol, exchange)
                             if quote and quote.get("ltp") and Decimal(str(quote["ltp"])) > 0:
-                                current_ltp = Decimal(str(quote["ltp"]))
-                                if (action == "BUY" and current_ltp <= price) or (
-                                    action == "SELL" and current_ltp >= price
-                                ):
-                                    cached_quote = quote
-                                    logger.info(
-                                        f"LIMIT order is marketable: {action} limit={price}, LTP={current_ltp}"
-                                    )
+                                cached_quote = quote
                                 break
                         except Exception as e:
                             logger.debug(f"Marketability check attempt {attempt + 1} failed: {e}")
@@ -584,40 +559,11 @@ class OrderManager:
             self._publish_order_update_event(order, order_status=initial_order_status)
 
             # Execute orders immediately when conditions are already met
-            # MARKET: always immediate, LIMIT: if marketable
+            # MARKET: always immediate, LIMIT: if the other side is within its limit
             # This must happen BEFORE notifying the WebSocket engine to prevent
             # duplicate execution (WebSocket tick arriving before immediate execution completes)
-            if price_type == "MARKET" or (cached_quote and price_type == "LIMIT"):
-                try:
-                    from sandbox.execution_engine import ExecutionEngine
-
-                    exec_engine = ExecutionEngine()
-
-                    # Stale-quote guard (issue #1638): if the quote's LTP
-                    # contradicts its own day OHLC, skip the immediate fill and
-                    # leave the order open -- the WebSocket/polling engines will
-                    # fill it once a coherent quote arrives. MARKET orders get
-                    # the same guard inside _process_order; this covers the
-                    # marketable LIMIT / SL / SL-M branches below, which call
-                    # _execute_order directly.
-                    if cached_quote and quote_looks_stale(cached_quote):
-                        logger.warning(
-                            f"Deferring immediate execution of {orderid} ({symbol}): quote LTP "
-                            f"{cached_quote.get('ltp')} is stale (no recent print, or outside its day range "
-                            f"[{cached_quote.get('low')}, {cached_quote.get('high')}], issue #1638)"
-                        )
-                        cached_quote = None
-
-                    # Use cached quote from earlier check (already fetched above)
-                    if cached_quote:
-                        exec_engine.fill_on_arrival(order, cached_quote)
-                    else:
-                        logger.warning(
-                            f"Could not fetch quote for {symbol} on {exchange}, order remains open"
-                        )
-                except Exception as e:
-                    logger.exception(f"Error executing order immediately: {e}")
-                    # Order remains in 'open' status if execution fails
+            if price_type in ("MARKET", "LIMIT"):
+                self._fill_arriving(order, cached_quote)
 
             # Only notify WebSocket execution engine for orders that are STILL
             # pending (open or trigger pending - not already executed
@@ -655,6 +601,19 @@ class OrderManager:
                 500,
             )
 
+    def _fill_arriving(self, order, quote):
+        """An order reaching the book, newly placed or repriced, takes what it can right now."""
+        if not quote:
+            logger.warning(f"No quote for {order.symbol} on {order.exchange}, order remains open")
+            return
+        try:
+            from sandbox.execution_engine import ExecutionEngine
+
+            ExecutionEngine().fill_on_arrival(order, quote)
+        except Exception as e:
+            # Order remains in 'open' status if execution fails
+            logger.exception(f"Error executing order immediately: {e}")
+
     def _waiting_quantity(self, symbol, exchange, action, product, exclude_orderid=None):
         """Quantity of `action` MARKET orders accepted but not filled: already on its way to the position."""
         from sandbox.position_manager import resting_market_orders
@@ -679,11 +638,11 @@ class OrderManager:
         from sandbox.session_boundary import day_order_lapsed
         from sandbox.squareoff_manager import SquareOffManager
 
-        square_off_time = SquareOffManager().square_off_times.get(exchange)
+        # The replay clock under stock_simulator, else the wall clock.
+        now = booking_instant() or expiry_reference_now()
+        square_off_time = SquareOffManager().cutoff(exchange, now.date())
         if not square_off_time:
             return None
-        # The replay clock under stock_simulator, else the wall clock.
-        now = expiry_reference_now()
         if dt_time(9, 0) <= now.time() < square_off_time:  # the market's open to the square-off
             return None
 
@@ -720,6 +679,11 @@ class OrderManager:
 
     def _cnc_sell_rejection(self, symbol, exchange, product, quantity, exclude_orderid=None):
         """Why a CNC SELL of `quantity` cannot be accepted (nothing / not enough to sell), else None."""
+        from sandbox.corporate_actions import apply_corporate_actions
+
+        unadjusted = apply_corporate_actions(self.user_id, symbol, exchange)
+        if unadjusted:
+            return f"Cannot sell {unadjusted[(symbol, exchange)]}"
         existing_position = SandboxPositions.query.filter_by(
             user_id=self.user_id, symbol=symbol, exchange=exchange, product=product
         ).first()
@@ -948,6 +912,20 @@ class OrderManager:
                 if reason:
                     return False, {"status": "error", "message": reason, "mode": "analyze"}, 400
 
+            # A new price reaches the book like a new order: it takes the other side now (Trade D685).
+            # Not when the old limit already reached it: live would have filled that one on its
+            # own terms, so the offer could better what a live order got. That one rests.
+            arrival_quote = None
+            if "price" in values and order.order_status == "open":
+                try:
+                    from sandbox.execution_engine import ExecutionEngine, taker_price, within_limit
+
+                    quote = ExecutionEngine()._fetch_quote(order.symbol, order.exchange)
+                    if quote and not within_limit(order, taker_price(order.action, quote)):
+                        arrival_quote = quote
+                except Exception:
+                    logger.exception(f"No quote to judge modified order {orderid}; it rests")
+
             # Re-reserve margin for the new size / price, on the basis placement used: trigger
             # for SL/SL-M, else the order's price. A row with no recorded margin keeps the legacy
             # path (0.00; NULL is an explicit zero reservation). Staged: the funds move commits
@@ -1015,6 +993,10 @@ class OrderManager:
             db_session.commit()
 
             logger.info(f"Order modified: {orderid}")
+
+            if arrival_quote:
+                db_session.refresh(order)
+                self._fill_arriving(order, arrival_quote)
 
             return (
                 True,

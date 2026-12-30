@@ -38,7 +38,7 @@ def normalize_order(order):
         "transactionType": order.get("transactionType", ""),
         # Quantities
         "Qty": str(order.get("quantity", 0)),
-        "Fillshares": str(order.get("filledQuantity", 0)),
+        "Fillshares": order.get("filledQuantity"),
         "cancelledQuantity": str(order.get("cancelledQuantity", 0)),
         "pendingQuantity": str(order.get("pendingQuantity", 0)),
         # Prices
@@ -269,6 +269,7 @@ def transform_order_data(orders):
             "product": order.get("Pcode", ""),
             "orderid": order.get("Nstordno", ""),
             "order_status": order.get("Status", ""),
+            "filled_quantity": order.get("Fillshares"),
             "timestamp": order.get("orderentrytime", ""),
         }
 

@@ -35,6 +35,7 @@ from broker.sahi.api.baseurl import USER_AGENT, WS_BASE_URL
 from broker.sahi.mapping.order_data import map_order_data
 from database.auth_db import get_auth_token
 from utils.logging import get_logger
+from utils.order_status import push_fill
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter
 
 logger = get_logger(__name__)
@@ -51,7 +52,7 @@ def normalize_order(row: dict) -> dict | None:
         return None
     order = mapped[0]
     quantity = order["quantity"]
-    filled = order["filled_quantity"]
+    fill = push_fill(order["filled_quantity"], quantity)
     status = order["order_status"]
     return {
         "orderid": order["orderid"],
@@ -64,10 +65,10 @@ def normalize_order(row: dict) -> dict | None:
         "pricetype": order["pricetype"],
         "product": order["product"],
         "order_status": status,
-        "filled_quantity": filled,
+        "filled_quantity": fill["filled_quantity"],
         # Only a working order has quantity left at the exchange; a cancelled,
         # rejected or completed one has none, whatever was unfilled.
-        "pending_quantity": max(quantity - filled, 0)
+        "pending_quantity": fill["pending_quantity"]
         if status in ("open", "trigger pending")
         else 0,
         "average_price": order["average_price"],

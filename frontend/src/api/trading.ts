@@ -1,3 +1,12 @@
+import {
+  intentOf,
+  postKeyed,
+  sayIfReplayed,
+  screenMode,
+  sendKeyed,
+  unclearReply,
+} from '@/lib/orderIdempotency'
+import { refuseWhileServerLost } from '@/stores/serverStore'
 import { useThemeStore } from '@/stores/themeStore'
 import type {
   ApiResponse,
@@ -97,6 +106,19 @@ export interface BasketOrderResponse {
   mode?: 'live' | 'analyze' | 'semi_auto'
 }
 
+/** How long an unanswered Close of one position holds the next press of it back. */
+const CLOSE_REPLY_WAIT_MS = 30_000
+/** Closes still waiting for a reply, each with when it was sent. */
+const closing = new Map<string, number>()
+
+/** The new-order routes that take an `idempotency_key`. */
+const KEYED_PATHS = new Set([
+  '/placeorder',
+  '/basketorder',
+  '/placegttorder',
+  '/scalping/api/order',
+])
+
 /**
  * The one send of a new order. A screen in Analyze mode says so to the server, which then refuses
  * (409) rather than send it live if the mode was switched on another tab or device meanwhile.
@@ -104,11 +126,21 @@ export interface BasketOrderResponse {
 export async function sendConfirmedOrder<T>(
   path: string,
   body: object,
-  client: typeof apiClient = apiClient
+  client: typeof apiClient = apiClient,
+  /** The order closes what is held, so it is tried even while the server is not answering. */
+  closes = false
 ): Promise<T> {
+  if (!closes) refuseWhileServerLost()
   const paper = useThemeStore.getState().appMode === 'analyzer'
+  const order = paper ? { ...body, require_analyze: true } : body
   try {
-    const response = await client.post<T>(path, paper ? { ...body, require_analyze: true } : body)
+    if (!KEYED_PATHS.has(path)) return (await client.post<T>(path, order)).data
+    const response = await sendKeyed(
+      intentOf(path, order),
+      (key) => client.post<T>(path, { ...order, idempotency_key: key }),
+      (reply) => unclearReply(reply.data)
+    )
+    sayIfReplayed(response.data)
     return response.data
   } catch (err) {
     // The screen still says Analyze: bring it up to date so the next confirm is for what it shows.
@@ -256,11 +288,15 @@ export const tradingApi = {
    */
   // placeorder answers with the orderid at the top level, not under `data`.
   placeOrder: async (
-    order: PlaceOrderRequest
+    order: PlaceOrderRequest,
+    closes = false
   ): Promise<ApiResponse<{ orderid: string }> & { orderid?: string }> =>
-    sendConfirmedOrder<ApiResponse<{ orderid: string }> & { orderid?: string }>('/placeorder', {
-      ...order,
-    }),
+    sendConfirmedOrder<ApiResponse<{ orderid: string }> & { orderid?: string }>(
+      '/placeorder',
+      { ...order },
+      apiClient,
+      closes
+    ),
 
   /**
    * Place a basket of orders in one call. Each item is independent — the
@@ -289,23 +325,14 @@ export const tradingApi = {
       trigger_price?: number
       disclosed_quantity?: number
     }
-  ): Promise<ApiResponse<{ orderid: string }>> => {
-    const response = await webClient.post<ApiResponse<{ orderid: string }>>('/modify_order', {
-      orderid,
-      ...orderData,
-    })
-    return response.data
-  },
+  ): Promise<ApiResponse<{ orderid: string }>> =>
+    postKeyed('/modify_order', { orderid, ...orderData }),
 
   /**
    * Cancel order (uses session auth with CSRF)
    */
-  cancelOrder: async (orderid: string): Promise<ApiResponse<{ orderid: string }>> => {
-    const response = await webClient.post<ApiResponse<{ orderid: string }>>('/cancel_order', {
-      orderid,
-    })
-    return response.data
-  },
+  cancelOrder: async (orderid: string): Promise<ApiResponse<{ orderid: string }>> =>
+    postKeyed('/cancel_order', { orderid }),
 
   /**
    * Close a specific position (uses session auth with CSRF). With `mode`, the
@@ -317,31 +344,36 @@ export const tradingApi = {
     product: string,
     mode?: BookMode
   ): Promise<ApiResponse<void>> => {
-    // Uses the web route which handles session-based auth with CSRF
-    const response = await webClient.post<ApiResponse<void>>('/close_position', {
-      symbol,
-      exchange,
-      product,
-      mode,
-    })
-    return response.data
+    // A second press before the first is answered can send the exit again while the book is
+    // still to move (Trade). Time-boxed, so a reply that never comes cannot hold an exit back.
+    const position = [mode ?? screenMode(), symbol, exchange, product].join('|')
+    const since = closing.get(position)
+    if (since !== undefined && Date.now() - since < CLOSE_REPLY_WAIT_MS) {
+      return {
+        status: 'error',
+        message: `The first Close of ${symbol} has no reply yet, so it was not sent again. Wait for it, or check your positions.`,
+      }
+    }
+    const sentAt = Date.now()
+    closing.set(position, sentAt)
+    try {
+      // Uses the web route which handles session-based auth with CSRF
+      return await postKeyed('/close_position', { symbol, exchange, product, mode })
+    } finally {
+      if (closing.get(position) === sentAt) closing.delete(position)
+    }
   },
 
   /**
    * Close all positions (uses session auth with CSRF). `mode` as in closePosition.
    */
-  closeAllPositions: async (mode?: BookMode): Promise<ApiResponse<void>> => {
-    const response = await webClient.post<ApiResponse<void>>('/close_all_positions', { mode })
-    return response.data
-  },
+  closeAllPositions: async (mode?: BookMode): Promise<ApiResponse<void>> =>
+    postKeyed('/close_all_positions', { mode }),
 
   /**
    * Cancel all orders (uses session auth with CSRF)
    */
-  cancelAllOrders: async (): Promise<ApiResponse<void>> => {
-    const response = await webClient.post<ApiResponse<void>>('/cancel_all_orders', {})
-    return response.data
-  },
+  cancelAllOrders: async (): Promise<ApiResponse<void>> => postKeyed('/cancel_all_orders', {}),
 
   /**
    * Get the GTT (Good Till Triggered) order book — active triggers + recent history.
@@ -369,13 +401,8 @@ export const tradingApi = {
   /**
    * Cancel an active GTT trigger (uses session auth with CSRF).
    */
-  cancelGttOrder: async (triggerId: string): Promise<ApiResponse<{ trigger_id: string }>> => {
-    const response = await webClient.post<ApiResponse<{ trigger_id: string }>>(
-      '/cancel_gtt_order',
-      { trigger_id: triggerId }
-    )
-    return response.data
-  },
+  cancelGttOrder: async (triggerId: string): Promise<ApiResponse<{ trigger_id: string }>> =>
+    postKeyed('/cancel_gtt_order', { trigger_id: triggerId }),
 
   /**
    * Modify an active GTT trigger (uses session auth with CSRF).
@@ -399,11 +426,6 @@ export const tradingApi = {
       target?: number | null
       strategy?: string
     }
-  ): Promise<ApiResponse<{ trigger_id: string }>> => {
-    const response = await webClient.post<ApiResponse<{ trigger_id: string }>>(
-      '/modify_gtt_order',
-      { trigger_id: triggerId, ...payload }
-    )
-    return response.data
-  },
+  ): Promise<ApiResponse<{ trigger_id: string }>> =>
+    postKeyed('/modify_gtt_order', { trigger_id: triggerId, ...payload }),
 }

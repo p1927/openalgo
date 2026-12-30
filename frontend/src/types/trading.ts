@@ -76,6 +76,8 @@ export interface Order {
   action: 'BUY' | 'SELL'
   quantity: number
   price: number
+  /** The price the order filled at; 0 or absent while nothing has. */
+  average_price?: number
   trigger_price: number
   pricetype: 'MARKET' | 'LIMIT' | 'SL' | 'SL-M'
   product: 'MIS' | 'NRML' | 'CNC'
@@ -91,9 +93,11 @@ export interface Trade {
   symbol: string
   exchange: string
   action: 'BUY' | 'SELL'
-  quantity: number
+  /** null when the broker does not say how much of the order traded. */
+  quantity: number | null
   average_price: number
-  trade_value: number
+  /** null when the broker does not say how much of the order traded. */
+  trade_value: number | null
   product: string
   orderid: string
   timestamp: string

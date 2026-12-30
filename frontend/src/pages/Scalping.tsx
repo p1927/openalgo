@@ -32,6 +32,9 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { useFeedQuiet } from '@/hooks/useFeedQuiet'
+import { useFeedWord } from '@/hooks/useFeedWord'
+import { markStale } from '@/hooks/useLivePrice'
 import { useMarketData } from '@/hooks/useMarketData'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useOrderEventRefresh } from '@/hooks/useOrderEventRefresh'
@@ -40,6 +43,7 @@ import { findLegSL, type SLState, slKey, useTrailingSL } from '@/hooks/useTraili
 import { useUnderWay } from '@/hooks/useUnderWay'
 import { unsetStopNotice } from '@/lib/basketExecution'
 import { PHONE_QUERY, XL_UP_QUERY } from '@/lib/breakpoints'
+import { MISSING } from '@/lib/classes'
 import { clearStopNotice } from '@/lib/orderNotice'
 import { priceDecimals } from '@/lib/scalpingPrice'
 import { buildPositionRows, readPositions } from '@/lib/scalpingRows'
@@ -215,6 +219,7 @@ function buildLeg(
 }
 
 export default function Scalping() {
+  const feedWord = useFeedWord()
   const apiKey = useAuthStore((s) => s.apiKey)
   const appMode = useThemeStore((s) => s.appMode) // 'live' | 'analyzer'
   const queryClient = useQueryClient()
@@ -590,14 +595,18 @@ export default function Scalping() {
       tradingApi
         .getMultiQuotes(apiKey, symbols)
         .then((resp) => {
-          if (cancelled || resp.status !== 'success' || !resp.results) return
+          if (cancelled) return
+          if (resp.status !== 'success' || !resp.results) return setMqMap(markStale)
           const next = new Map<string, QuotesData>()
           for (const r of resp.results) {
             if (r.data) next.set(`${r.exchange}:${r.symbol}`, r.data)
           }
           setMqMap(next)
         })
-        .catch(() => {})
+        // The kept prices are no longer being read: say they are old.
+        .catch(() => {
+          if (!cancelled) setMqMap(markStale)
+        })
     }
     fetchMq()
     const id = window.setInterval(fetchMq, 30_000)
@@ -672,7 +681,11 @@ export default function Scalping() {
   )
   // Summary reflects the displayed rows (scalping book), not raw account totals.
   const netQty = positionRows.reduce((a, r) => a + r.netQty, 0)
-  const mtm = positionRows.reduce((a, r) => a + r.totalPnl, 0)
+  // null when any leg's P&L is unknown: a part sum would read as the day's total
+  const mtm = positionRows.reduce<number | null>(
+    (a, r) => (a === null || r.totalPnl === null ? null : a + r.totalPnl),
+    0
+  )
 
   // Set-SL dialog targets one (symbol, exchange, product) leg at a time. The
   // product is carried on the target so a per-row SL edits the correct MIS/NRML SL.
@@ -1022,10 +1035,13 @@ export default function Scalping() {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [handleKeyDown])
 
+  const feedQuiet = useFeedQuiet(marketData)
   const wsBadge = isFallbackMode
     ? { label: 'Polling (REST)', variant: 'secondary' as const }
     : isAuthenticated
-      ? { label: 'Live', variant: 'default' as const }
+      ? feedQuiet
+        ? { label: 'No new prices', variant: 'secondary' as const }
+        : { label: feedWord, variant: 'default' as const }
       : isConnected
         ? { label: 'Connecting…', variant: 'secondary' as const }
         : { label: 'Disconnected', variant: 'destructive' as const }
@@ -1522,8 +1538,8 @@ export default function Scalping() {
       </span>
       <span className="text-xs whitespace-nowrap text-text-2">
         MTM:{' '}
-        <span className={cn('font-mono text-lg font-semibold tabular-nums', signTone(mtm))}>
-          {mtm.toFixed(2)}
+        <span className={cn('font-mono text-lg font-semibold tabular-nums', signTone(mtm ?? 0))}>
+          {mtm?.toFixed(2) ?? MISSING}
         </span>
       </span>
     </div>

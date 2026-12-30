@@ -107,7 +107,7 @@ MIGRATIONS = [
     ),
     ("migrate_alert_log.py", "Chart Alert Log (/trading alerts history)"),
     ("migrate_qty_freeze_dec_2026.py", "NSE Index Freeze Limits (30 November 2026)"),
-    ("migrate_muhurat_2026.py", "Diwali Muhurat 2026 Published Timings"),
+    ("migrate_muhurat_2026.py", "Diwali Muhurat 2025 and 2026 Published Timings"),
     ("migrate_broker_keys.py", "Broker Keys, Session Sign-out, Broker Login State and API Plans"),
     ("migrate_alert_channels.py", "Alert Channels (/alerts, Slack and Discord webhooks)"),
     ("migrate_agent_needs_you.py", "Agent Inbox as Needs You, Routine Results in the Bot's Chat"),
@@ -125,6 +125,9 @@ MIGRATIONS = [
     ("migrate_replay_run_id.py", "Sandbox Replay Ownership Columns"),
     ("migrate_sandbox_average_price.py", "Sandbox Average Price Precision"),
     ("migrate_broker_timestamp.py", "Sandbox DAY Order Session Column"),
+    ("migrate_split_adjusted_through.py", "Sandbox Holdings Split/Bonus Watermark"),
+    ("migrate_order_idempotency.py", "Order Idempotency Keys"),
+    ("migrate_mode_switch_time.py", "Analyze/Live Switch Time"),
     ("migrate_chart_sync.py", "Chart Sync (web chart setup for devices)"),
 ]
 
@@ -155,6 +158,8 @@ REQUIRED_MIGRATIONS = frozenset(
         "migrate_replay_run_id.py",
         # Without its column every sandbox order is refused.
         "migrate_broker_timestamp.py",
+        # Without its column every sandbox holdings read is refused.
+        "migrate_split_adjusted_through.py",
         # Not migrate_chart_sync.py: the app creates its tables at startup, and
         # a feature traders without a device never use must not stop an
         # upgrade or a Docker start when its script fails.

@@ -4,6 +4,7 @@
 from broker.firstock.mapping.transform_data import map_order_type, map_product_type
 from database.token_db import get_br_symbol, get_symbol_info
 from utils.logging import get_logger
+from utils.margin_amounts import known_amount
 from utils.mpp_slab import calculate_protected_price, get_instrument_type_from_symbol
 
 logger = get_logger(__name__)
@@ -143,7 +144,8 @@ def transform_margin_positions(positions, userid, auth_token=None):
             logger.error(f"Error transforming position: {position}, Error: {e}")
             continue
 
-    if not orders:
+    # a leg that could not be mapped is not left out: the rest is not the basket's margin
+    if not orders or len(orders) != len(positions):
         return {"userId": userid, "BasketList_Params": []}
 
     first = orders[0]
@@ -200,7 +202,7 @@ def parse_margin_response(response_data):
             return {"status": "error", "message": error_message}
 
         data = response_data.get("data") or {}
-        margin_used = float(data.get("TradedMargin", 0) or 0)
+        margin_used = known_amount(data.get("TradedMargin"))
 
         return {
             "status": "success",

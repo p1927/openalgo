@@ -46,13 +46,16 @@ WS_URL = os.getenv("WEBSOCKET_URL", "ws://127.0.0.1:8765")
 # EXCHANGE prefers OPENALGO_STRATEGY_EXCHANGE (set by /python runner from the
 # strategy's config) so the script trades on whichever exchange the host is
 # gating its calendar against. Falls back to EXCHANGE env var, then NSE.
-SYMBOL = os.getenv("SYMBOL", "NHPC")              # Stock to trade
+SYMBOL = os.getenv("SYMBOL", "NHPC")  # Stock to trade
 EXCHANGE = os.getenv(
     "OPENALGO_STRATEGY_EXCHANGE",
     os.getenv("EXCHANGE", "NSE"),
-)                                                 # NSE, BSE, NFO, BFO, MCX, BCD, CDS, CRYPTO
-QUANTITY = int(os.getenv("QUANTITY", "1"))        # Number of shares
-PRODUCT = os.getenv("PRODUCT", "MIS")             # MIS (Intraday) or CNC (Delivery)
+)  # NSE, BSE, NFO, BFO, MCX, BCD, CDS, CRYPTO
+QUANTITY = int(os.getenv("QUANTITY", "1"))  # Number of shares
+PRODUCT = os.getenv("PRODUCT", "MIS")  # MIS or NRML
+if PRODUCT.upper() == "CNC":
+    # openposition never reads delivery holdings, so an exit could not be sized.
+    raise SystemExit("PRODUCT CNC is not supported by this example. Use MIS, or NRML for F&O.")
 
 # Strategy Parameters
 FAST_EMA_PERIOD = int(os.getenv("FAST_EMA_PERIOD", "2"))
@@ -76,6 +79,24 @@ SIGNAL_CHECK_INTERVAL = int(os.getenv("SIGNAL_CHECK_INTERVAL", "5"))
 # TRADING BOT WITH FIXED DATETIME
 # ===============================================================================
 
+# The position book can trail a fill by this long: until then "flat" may only mean "not shown
+# yet", and a sale already made may not be in it.
+BOOK_LAG_SECONDS = 60
+
+
+def held_quantity(client, strategy, symbol, exchange, product):
+    """The account's signed position, or None when it cannot be read."""
+    try:
+        reply = client.openposition(
+            strategy=strategy, symbol=symbol, exchange=exchange, product=product
+        )
+        if reply.get("status") == "success":
+            return int(float(reply["quantity"]))
+        print(f"[ERROR] Position not read: {reply.get('message')}")
+    except Exception as e:
+        print(f"[ERROR] Position not read: {e}")
+    return None
+
 
 class ConfigurableEMABot:
     def __init__(self):
@@ -89,9 +110,16 @@ class ConfigurableEMABot:
 
         # Position tracking
         self.position = None
+        self.held_for_approval = False
+        # The last closed bar already dealt with: one bar gives at most one entry. The bar
+        # closed before the start counts as dealt with, so a restart does not send it again.
+        self.seen_bar = None
         self.entry_price = 0
         self.stoploss_price = 0
         self.target_price = 0
+        self.filled_at = 0  # when the entry was seen filled
+        self.closed = 0  # how much of the entry has been closed
+        self.not_before = 0
 
         # Real-time price tracking
         self.ltp = None
@@ -347,6 +375,47 @@ class ConfigurableEMABot:
 
         return None
 
+    def act_on(self, data):
+        """Enter on the last closed bar's signal, once."""
+        if len(data) < 2:
+            return
+        column = next((c for c in ("datetime", "date", "timestamp") if c in data.columns), None)
+        bar = str(data[column].iloc[-2] if column else data.index[-2])
+        first_read = self.seen_bar is None
+        new_bar = bar != self.seen_bar
+        self.seen_bar = bar
+        if first_read or not new_bar:
+            return
+        signal = self.check_for_signal(data)
+        if signal:
+            self.place_entry_order(signal)
+
+    def stop_if_queued(self, response):
+        """An order queued for approval (Semi-Auto) is NOT placed, and one with no clear
+        answer may be. Either way the bot keeps its position as it was, sends nothing further
+        and stops."""
+        code = response.get("code") or 0
+        if response.get("status") != "success" and (
+            response.get("outcome_unknown")
+            or code >= 500
+            or response.get("error_type") in ("timeout_error", "json_error", "unknown_error")
+            or (response.get("error_type") == "http_error" and not code)
+        ):
+            return self.halt("No clear answer: the order may have been sent.")
+        if response.get("mode") != "semi_auto":
+            return False
+        return self.halt(
+            f"Order #{response.get('pending_order_id')} waits for approval in the Action "
+            "Center. It is not placed."
+        )
+
+    def halt(self, why):
+        self.held_for_approval = True
+        self.running = False
+        self.stop_event.set()
+        print(f"[STOP] {why} Check the order book and positions, and manage them yourself.")
+        return True
+
     def get_executed_price(self, order_id):
         """Get actual executed price from order status"""
         max_attempts = 5
@@ -380,8 +449,20 @@ class ConfigurableEMABot:
 
         return None
 
+    def rejected(self, order_id):
+        """Whether the broker says the order is over with nothing filled."""
+        try:
+            data = self.client.orderstatus(order_id=order_id, strategy=self.strategy_name)
+            return data.get("data", {}).get("order_status") in ("rejected", "cancelled")
+        except Exception as e:
+            print(f"[ERROR] Failed to get order status: {e}")
+            return False
+
     def place_entry_order(self, signal):
         """Place entry order based on direction filter"""
+        if self.held_for_approval:
+            return False
+
         if signal == "BUY" and TRADE_DIRECTION == "SHORT":
             print("[INFO] BUY signal ignored - SHORT only mode")
             return False
@@ -403,6 +484,9 @@ class ConfigurableEMABot:
                 product=PRODUCT,
             )
 
+            if self.stop_if_queued(response):
+                return False
+
             if response.get("status") == "success":
                 order_id = response.get("orderid")
                 print(f"[ORDER] Order placed. ID: {order_id}")
@@ -412,6 +496,9 @@ class ConfigurableEMABot:
                 if executed_price:
                     self.position = signal
                     self.entry_price = executed_price
+                    self.filled_at = time.time()
+                    self.closed = 0
+                    self.not_before = 0
 
                     if signal == "BUY":
                         self.stoploss_price = round(self.entry_price - STOPLOSS, 2)
@@ -435,7 +522,8 @@ class ConfigurableEMABot:
                     self.exit_in_progress = False
                     return True
 
-                print("[ERROR] Could not get executed price")
+                if not self.rejected(order_id):
+                    self.halt(f"Order {order_id} was accepted but not seen filled.")
             else:
                 print(f"[ERROR] Order failed: {response}")
 
@@ -446,12 +534,28 @@ class ConfigurableEMABot:
 
     def place_exit_order(self, reason="Manual"):
         """Place exit order - called immediately from WebSocket handler"""
-        if not self.position:
+        if not self.position or self.held_for_approval or time.time() < self.not_before:
             self.exit_in_progress = False
             return
 
         exit_action = "SELL" if self.position == "BUY" else "BUY"
         print(f"\n[EXIT] Closing {self.position} position - {reason}")
+
+        # Never more than the account still holds: a trade closed by hand or squared off
+        # must not become a new one the other way.
+        held = held_quantity(self.client, self.strategy_name, SYMBOL, EXCHANGE, PRODUCT)
+        if held is None:
+            self.exit_in_progress = False  # retried on the next tick
+            return
+        signed = held if self.position == "BUY" else -held
+        quantity = min(QUANTITY - self.closed, max(signed, 0))
+        if not quantity:
+            if time.time() - self.filled_at < BOOK_LAG_SECONDS:
+                print("[EXIT] The position book does not show the fill yet: still watching.")
+                self.exit_in_progress = False
+                return
+            self.halt(f"No {self.position} position in {SYMBOL} to close: nothing was sent.")
+            return
 
         try:
             response = self.client.placeorder(
@@ -459,10 +563,13 @@ class ConfigurableEMABot:
                 symbol=SYMBOL,
                 exchange=EXCHANGE,
                 action=exit_action,
-                quantity=QUANTITY,
+                quantity=quantity,
                 price_type="MARKET",
                 product=PRODUCT,
             )
+
+            if self.stop_if_queued(response):
+                return
 
             if response.get("status") == "success":
                 order_id = response.get("orderid")
@@ -472,9 +579,9 @@ class ConfigurableEMABot:
 
                 if exit_price:
                     if self.position == "BUY":
-                        pnl = (exit_price - self.entry_price) * QUANTITY
+                        pnl = (exit_price - self.entry_price) * quantity
                     else:
-                        pnl = (self.entry_price - exit_price) * QUANTITY
+                        pnl = (self.entry_price - exit_price) * quantity
 
                     print("\n" + "=" * 60)
                     print(" POSITION CLOSED")
@@ -484,10 +591,22 @@ class ConfigurableEMABot:
                     print(f" Entry Price: Rs.{self.entry_price:.2f}")
                     print(f" P&L: Rs.{pnl:.2f} [{'PROFIT' if pnl > 0 else 'LOSS'}]")
                     print("=" * 60)
+                elif self.rejected(order_id):
+                    print("[ERROR] The exit was rejected, so the position is still open")
+                    self.exit_in_progress = False
+                    return
                 else:
-                    print("[WARNING] Exit order placed but could not confirm price")
+                    self.halt(f"Exit order {order_id} was accepted but not seen filled.")
+                    return
 
-                # Reset position regardless
+                self.closed += quantity
+                if self.closed < QUANTITY:
+                    # The rest of the entry is not in the book yet: watch on, after this exit
+                    # has had time to be.
+                    self.not_before = time.time() + BOOK_LAG_SECONDS
+                    self.exit_in_progress = False
+                    return
+
                 self.position = None
                 self.entry_price = 0
                 self.stoploss_price = 0
@@ -525,9 +644,7 @@ class ConfigurableEMABot:
                             print(f"[STRATEGY] Initial data loaded: {len(data)} candles")
                             initial_data_fetched = True
 
-                        signal = self.check_for_signal(data)
-                        if signal:
-                            self.place_entry_order(signal)
+                        self.act_on(data)
                     else:
                         if not initial_data_fetched:
                             print("[WARNING] Waiting for historical data...")

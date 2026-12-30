@@ -54,6 +54,7 @@ import { failedChange } from '@/lib/basketExecution'
 import { PHONE_QUERY } from '@/lib/breakpoints'
 import { cn } from '@/lib/utils'
 import { useAlertStore } from '@/stores/alertStore'
+import { refuseWhileServerLost, useOnServerRecovered, useServerLost } from '@/stores/serverStore'
 import { showToast } from '@/utils/toast'
 
 interface PendingOrder {
@@ -73,6 +74,8 @@ interface PendingOrder {
   /** What the broker said once the order was sent, e.g. open, complete, rejected. */
   broker_status?: string | null
   broker_order_id?: string | null
+  /** Why it was rejected; on an approved row, which legs were not placed. */
+  rejected_reason?: string | null
   /**
    * Seconds since the order was approved, measured by the server when this
    * list was read. Null while it is pending. Approval age alone cannot tell
@@ -92,6 +95,15 @@ interface PendingOrder {
  * proof that sending stopped.
  */
 const SENDING_NOT_CONFIRMED = 'submitting'
+
+/** broker_status of an approved row that needs no warning (submitting has its own). */
+const SENT_STATUSES = new Set([
+  'open',
+  'complete',
+  'trigger pending',
+  'no_action',
+  SENDING_NOT_CONFIRMED,
+])
 
 /**
  * When to show a longer-wait notice. This is a prompt to investigate an order
@@ -121,9 +133,39 @@ function isSendNotConfirmed(order: PendingOrder, readAt: number, now: number): b
   return isClaimed(order) && !isSending(order, readAt, now)
 }
 
+/** What an approved row says when the broker did not take all of it, or null. */
+function sendProblem(order: PendingOrder): { badge: string; title: string } | null {
+  if (order.status !== 'approved') return null
+  if (order.broker_status === 'partial') {
+    return { badge: 'Part placed', title: 'Only part of this order was placed' }
+  }
+  if (order.broker_status === 'no_orders') {
+    return { badge: 'Not placed', title: 'Nothing of this order was placed' }
+  }
+  // Fork (Trade): refused at send time (kill switch or halt, an exit that no longer reduces, a
+  // Sandbox/Live change), so nothing reached the broker.
+  if (order.broker_status === 'blocked') {
+    return { badge: 'Not placed', title: 'This order was not sent' }
+  }
+  if (order.broker_status === 'rejected') {
+    return { badge: 'Check order book', title: 'This order was not confirmed as placed' }
+  }
+  if (order.broker_status === 'cancelled') {
+    return { badge: 'Cancelled', title: 'The broker cancelled this order' }
+  }
+  // Fork (Trade): a word nobody knows is never shown as a clean approval.
+  if (order.broker_status && !SENT_STATUSES.has(order.broker_status)) {
+    return { badge: 'Status unclear', title: 'The broker status of this order is not known' }
+  }
+  return null
+}
+
 interface OrderStats {
   total_pending: number
+  /** Approved and known to be placed. */
   total_approved: number
+  /** Approved but not known to be (fully) placed. */
+  total_unconfirmed: number
   total_rejected: number
   total_buy_orders: number
   total_sell_orders: number
@@ -202,6 +244,7 @@ export default function ActionCenterPage() {
   const [stats, setStats] = useState<OrderStats>({
     total_pending: 0,
     total_approved: 0,
+    total_unconfirmed: 0,
     total_rejected: 0,
     total_buy_orders: 0,
     total_sell_orders: 0,
@@ -224,6 +267,8 @@ export default function ActionCenterPage() {
   const [isApproving, setIsApproving] = useState<number | null>(null)
   const [isRejecting, setIsRejecting] = useState<number | null>(null)
   const [isApprovingAll, setIsApprovingAll] = useState(false)
+  // Approving sends an order: not from a list the server no longer answers for. Reject stays.
+  const serverLost = useServerLost()
 
   // The app-wide Socket.IO connection, for realtime updates
   const { socket } = useSocketContext()
@@ -252,6 +297,7 @@ export default function ActionCenterPage() {
           response.data.data.statistics || {
             total_pending: 0,
             total_approved: 0,
+            total_unconfirmed: 0,
             total_rejected: 0,
             total_buy_orders: 0,
             total_sell_orders: 0,
@@ -273,6 +319,7 @@ export default function ActionCenterPage() {
   useEffect(() => {
     fetchData()
   }, [fetchData])
+  useOnServerRecovered(fetchData)
 
   // A send may finish, which refreshes this page through pending_order_updated,
   // or outlive SEND_SETTLE_MS. Look again then and show the longer-wait notice
@@ -361,13 +408,14 @@ export default function ActionCenterPage() {
   const handleApprove = async (orderId: number) => {
     setIsApproving(orderId)
     try {
+      refuseWhileServerLost()
       const response = await webClient.post<{ status: string; message: string }>(
         `/action-center/approve/${orderId}`,
         {}
       )
 
       if (response.data.status === 'success') {
-        showToast.success(response.data.message || 'Order approved and executed', 'actionCenter')
+        showToast.success(response.data.message || 'Order approved and sent', 'actionCenter')
         fetchData()
       } else if (response.data.status === 'warning') {
         showToast.warning(response.data.message, 'actionCenter')
@@ -440,6 +488,7 @@ export default function ActionCenterPage() {
   const handleApproveAll = async () => {
     setIsApprovingAll(true)
     try {
+      refuseWhileServerLost()
       const response = await webClient.post<{ status: string; message: string }>(
         '/action-center/approve-all',
         {}
@@ -525,7 +574,7 @@ export default function ActionCenterPage() {
       <Button
         className={cn('w-full max-md:h-11 md:w-auto', TABLET_TOOL)}
         onClick={handleApproveAll}
-        disabled={isApprovingAll}
+        disabled={isApprovingAll || serverLost}
       >
         {isApprovingAll ? <RefreshCw className="animate-spin" /> : <Check />}
         Approve All ({stats.total_pending})
@@ -605,6 +654,12 @@ export default function ActionCenterPage() {
               {!unknown && stats.total_approved > 0 && (
                 <Badge variant="count">{stats.total_approved}</Badge>
               )}
+              {!unknown && stats.total_unconfirmed > 0 && (
+                <Badge variant="count" className="bg-warning-soft text-warning">
+                  {stats.total_unconfirmed}
+                  <span className="sr-only"> not confirmed</span>
+                </Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger value="rejected" disabled={isLoading} className={TAB}>
               Rejected
@@ -623,7 +678,7 @@ export default function ActionCenterPage() {
 
       {/* Stats Grid: every record, whatever the tab. */}
       <SummaryStrip
-        columns="grid-cols-5"
+        columns="grid-cols-3"
         items={[
           {
             label: 'Pending Approval',
@@ -633,6 +688,11 @@ export default function ActionCenterPage() {
           { label: 'Buy Orders', value: count(stats.total_buy_orders) },
           { label: 'Sell Orders', value: count(stats.total_sell_orders) },
           { label: 'Approved', value: count(stats.total_approved) },
+          {
+            label: 'Not confirmed',
+            value: count(stats.total_unconfirmed),
+            warn: !unknown && stats.total_unconfirmed > 0,
+          },
           { label: 'Rejected', value: count(stats.total_rejected) },
         ]}
       />
@@ -721,246 +781,289 @@ export default function ActionCenterPage() {
                 </TableCell>
               </TableRow>
             ) : (
-              orders.map((order) => (
-                <Fragment key={order.id}>
-                  <TableRow className={ROW}>
-                    <TableCell className="max-xl:order-[9] max-xl:flex max-xl:items-center max-xl:gap-2 max-md:basis-full">
-                      <Badge variant="outline">{order.strategy}</Badge>
-                      <div className="text-text-2 mt-0.5 text-xs leading-4 max-xl:mt-0">
-                        {order.api_type}
-                      </div>
-                    </TableCell>
-                    <TableCell className="font-mono font-medium max-xl:order-[1]">
-                      {order.symbol}
-                      {typeof order.raw_order_data.warning === 'string' && (
-                        <p className="mt-1 max-w-xs whitespace-normal text-xs text-amber-600 dark:text-amber-400">
-                          {order.raw_order_data.warning}
-                        </p>
-                      )}
-                    </TableCell>
-                    <TableCell className="max-xl:order-[3]">
-                      <Badge variant="secondary" className={codeFont(order.exchange)}>
-                        {order.exchange}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="max-xl:order-[2]">
-                      <Badge variant={sideVariant(order.action)} className={codeFont(order.action)}>
-                        {order.action}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums max-xl:order-[6] max-xl:ml-auto max-md:order-[4]">
-                      <ReflowLabel>Quantity</ReflowLabel>
-                      <QuantityText value={order.quantity} />
-                    </TableCell>
-                    <TableCell
-                      className={cn(
-                        'text-right tabular-nums max-xl:order-[7] max-md:order-[8] max-md:ml-auto',
-                        isWord(order.price) ? 'text-text-2' : 'font-mono'
-                      )}
-                    >
-                      <ReflowLabel>Price</ReflowLabel>
-                      {priceText(order.price)}
-                    </TableCell>
-                    <TableCell className="max-xl:order-[4] max-md:order-[6]">
-                      <Badge variant="secondary" className={codeFont(order.price_type)}>
-                        {order.price_type}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="max-xl:order-[5] max-md:order-[7]">
-                      <Badge variant="secondary" className={codeFont(order.product_type)}>
-                        {order.product_type}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="max-xl:order-[10] md:max-xl:flex md:max-xl:items-baseline md:max-xl:gap-2">
-                      <div className="font-mono text-xs leading-4">{order.created_at_ist}</div>
-                      <div className="text-text-2 text-xs">
-                        {getRelativeTime(order.created_at_ist)}
-                      </div>
-                    </TableCell>
-                    <TableCell className="max-xl:order-[11] max-xl:ml-auto">
-                      <div className="flex items-center gap-1 max-xl:gap-2">
-                        <Button
-                          size="icon-sm"
-                          variant="ghost"
-                          className={ROW_ACTION}
-                          onClick={() => toggleExpanded(order.id)}
-                          aria-label={
-                            expandedOrders.has(order.id)
-                              ? 'Collapse order details'
-                              : 'Expand order details'
-                          }
-                        >
-                          {expandedOrders.has(order.id) ? <ChevronUp /> : <ChevronDown />}
-                        </Button>
-
-                        {isSending(order, readAt, now) && <Badge variant="info">Sending</Badge>}
-
-                        {isSendNotConfirmed(order, readAt, now) && (
-                          <Badge variant="warning">Status unclear</Badge>
+              orders.map((order) => {
+                const problem = sendProblem(order)
+                return (
+                  <Fragment key={order.id}>
+                    <TableRow className={ROW}>
+                      <TableCell className="max-xl:order-[9] max-xl:flex max-xl:items-center max-xl:gap-2 max-md:basis-full">
+                        <Badge variant="outline">{order.strategy}</Badge>
+                        <div className="text-text-2 mt-0.5 text-xs leading-4 max-xl:mt-0">
+                          {order.api_type}
+                        </div>
+                      </TableCell>
+                      <TableCell className="font-mono font-medium max-xl:order-[1]">
+                        {order.symbol}
+                        {order.status === 'rejected' && order.rejected_reason && (
+                          <p className="text-text-2 mt-1 max-w-xs font-sans text-xs whitespace-normal">
+                            {order.rejected_reason}
+                          </p>
                         )}
+                        {typeof order.raw_order_data.warning === 'string' && (
+                          <p className="mt-1 max-w-xs whitespace-normal text-xs text-amber-600 dark:text-amber-400">
+                            {order.raw_order_data.warning}
+                          </p>
+                        )}
+                      </TableCell>
+                      <TableCell className="max-xl:order-[3]">
+                        <Badge variant="secondary" className={codeFont(order.exchange)}>
+                          {order.exchange}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="max-xl:order-[2]">
+                        <Badge
+                          variant={sideVariant(order.action)}
+                          className={codeFont(order.action)}
+                        >
+                          {order.action}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-right font-mono tabular-nums max-xl:order-[6] max-xl:ml-auto max-md:order-[4]">
+                        <ReflowLabel>Quantity</ReflowLabel>
+                        <QuantityText value={order.quantity} />
+                      </TableCell>
+                      <TableCell
+                        className={cn(
+                          'text-right tabular-nums max-xl:order-[7] max-md:order-[8] max-md:ml-auto',
+                          isWord(order.price) ? 'text-text-2' : 'font-mono'
+                        )}
+                      >
+                        <ReflowLabel>Price</ReflowLabel>
+                        {priceText(order.price)}
+                      </TableCell>
+                      <TableCell className="max-xl:order-[4] max-md:order-[6]">
+                        <Badge variant="secondary" className={codeFont(order.price_type)}>
+                          {order.price_type}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="max-xl:order-[5] max-md:order-[7]">
+                        <Badge variant="secondary" className={codeFont(order.product_type)}>
+                          {order.product_type}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="max-xl:order-[10] md:max-xl:flex md:max-xl:items-baseline md:max-xl:gap-2">
+                        <div className="font-mono text-xs leading-4">{order.created_at_ist}</div>
+                        <div className="text-text-2 text-xs">
+                          {getRelativeTime(order.created_at_ist)}
+                        </div>
+                      </TableCell>
+                      <TableCell className="max-xl:order-[11] max-xl:ml-auto">
+                        <div className="flex items-center gap-1 max-xl:gap-2">
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            className={ROW_ACTION}
+                            onClick={() => toggleExpanded(order.id)}
+                            aria-label={
+                              expandedOrders.has(order.id)
+                                ? 'Collapse order details'
+                                : 'Expand order details'
+                            }
+                          >
+                            {expandedOrders.has(order.id) ? <ChevronUp /> : <ChevronDown />}
+                          </Button>
 
-                        {/* The decisions sit together at the cell's right edge. */}
-                        <div className="ml-auto flex items-center gap-1 pl-1 max-xl:gap-2">
-                          {order.status === 'pending' ? (
-                            <>
-                              <Button
-                                size="icon-sm"
-                                variant="outline"
-                                className={ROW_ACTION}
-                                onClick={() => handleApprove(order.id)}
-                                disabled={isApproving === order.id}
-                              >
-                                {isApproving === order.id ? (
-                                  <RefreshCw className="animate-spin" />
-                                ) : (
-                                  <Check />
-                                )}
-                                <ActionName>Approve</ActionName>
-                              </Button>
+                          {isSending(order, readAt, now) && <Badge variant="info">Sending</Badge>}
+
+                          {isSendNotConfirmed(order, readAt, now) && (
+                            <Badge variant="warning">Status unclear</Badge>
+                          )}
+
+                          {problem && <Badge variant="warning">{problem.badge}</Badge>}
+
+                          {/* Every decided row says which way: they share the All Orders tab. */}
+                          {order.status === 'rejected' && (
+                            <Badge variant="status-failed">Rejected</Badge>
+                          )}
+                          {order.status === 'approved' && !problem && !isClaimed(order) && (
+                            <Badge variant="secondary">
+                              {order.broker_status === 'no_action' ? 'No order needed' : 'Approved'}
+                            </Badge>
+                          )}
+
+                          {/* The decisions sit together at the cell's right edge. */}
+                          <div className="ml-auto flex items-center gap-1 pl-1 max-xl:gap-2">
+                            {order.status === 'pending' ? (
+                              <>
+                                <Button
+                                  size="icon-sm"
+                                  variant="outline"
+                                  className={ROW_ACTION}
+                                  onClick={() => handleApprove(order.id)}
+                                  disabled={isApproving === order.id || serverLost}
+                                >
+                                  {isApproving === order.id ? (
+                                    <RefreshCw className="animate-spin" />
+                                  ) : (
+                                    <Check />
+                                  )}
+                                  <ActionName>Approve</ActionName>
+                                </Button>
+                                <Button
+                                  size="icon-sm"
+                                  variant="danger-outline"
+                                  className={ROW_ACTION}
+                                  onClick={() => handleReject(order.id)}
+                                  disabled={isRejecting === order.id}
+                                >
+                                  {isRejecting === order.id ? (
+                                    <RefreshCw className="animate-spin" />
+                                  ) : (
+                                    <X />
+                                  )}
+                                  <ActionName>Reject</ActionName>
+                                </Button>
+                              </>
+                            ) : (
                               <Button
                                 size="icon-sm"
                                 variant="danger-outline"
                                 className={ROW_ACTION}
-                                onClick={() => handleReject(order.id)}
-                                disabled={isRejecting === order.id}
+                                onClick={() => setOrderToDelete(order)}
                               >
-                                {isRejecting === order.id ? (
-                                  <RefreshCw className="animate-spin" />
-                                ) : (
-                                  <X />
-                                )}
-                                <ActionName>Reject</ActionName>
+                                <Trash2 />
+                                <ActionName>Delete</ActionName>
                               </Button>
-                            </>
-                          ) : (
-                            <Button
-                              size="icon-sm"
-                              variant="danger-outline"
-                              className={ROW_ACTION}
-                              onClick={() => setOrderToDelete(order)}
-                            >
-                              <Trash2 />
-                              <ActionName>Delete</ActionName>
-                            </Button>
-                          )}
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-
-                  {/* A long send may still be running or have been interrupted. */}
-                  {isSendNotConfirmed(order, readAt, now) && (
-                    <TableRow className="hover:bg-transparent max-xl:block">
-                      <TableCell
-                        colSpan={10}
-                        className="px-3 pt-0 pb-3 whitespace-normal max-xl:block xl:px-4"
-                      >
-                        <Alert variant="warning">
-                          <AlertTriangle className="h-4 w-4" />
-                          <AlertTitle>This order may still be sending</AlertTitle>
-                          <AlertDescription>
-                            OpenAlgo has no broker answer recorded. A split or basket order can take
-                            longer than two minutes. Sending may still be in progress, or an
-                            interruption may have left its outcome unknown. Check your broker's
-                            order book and refresh this page. Do not place this order again while
-                            its status is unclear.
-                          </AlertDescription>
-                        </Alert>
                       </TableCell>
                     </TableRow>
-                  )}
 
-                  {/* Expanded Details Row */}
-                  {expandedOrders.has(order.id) && (
-                    <TableRow className="hover:bg-transparent max-xl:block">
-                      <TableCell
-                        colSpan={10}
-                        className="bg-raised p-3 whitespace-normal max-xl:block xl:p-4"
-                      >
-                        <Collapsible open={true}>
-                          <CollapsibleContent>
-                            <div className="space-y-3">
-                              <h4 className="text-sm leading-5 font-semibold">Order Details</h4>
+                    {problem && (
+                      <TableRow className="hover:bg-transparent max-xl:block">
+                        <TableCell
+                          colSpan={10}
+                          className="px-3 pt-0 pb-3 whitespace-normal max-xl:block xl:px-4"
+                        >
+                          <Alert variant="warning">
+                            <AlertTriangle className="h-4 w-4" />
+                            <AlertTitle>{problem.title}</AlertTitle>
+                            <AlertDescription>
+                              {order.rejected_reason ? `${order.rejected_reason}. ` : ''}
+                              Check your broker's order book before placing it again.
+                            </AlertDescription>
+                          </Alert>
+                        </TableCell>
+                      </TableRow>
+                    )}
 
-                              {/* Order Type Specific Details */}
-                              {order.api_type === 'basketorder' && order.raw_order_data.orders ? (
-                                <div className="space-y-3">
-                                  <p className="text-text-2 text-xs">
-                                    Basket Order with{' '}
-                                    {Array.isArray(order.raw_order_data.orders)
-                                      ? order.raw_order_data.orders.length
-                                      : 0}{' '}
-                                    orders
-                                  </p>
-                                  {Array.isArray(order.raw_order_data.orders) &&
-                                    order.raw_order_data.orders.map(
-                                      (basketOrder: Record<string, unknown>, idx: number) => (
-                                        // react-doctor-disable-next-line react-doctor/no-array-index-as-key -- the basket's orders are shown in their stored order and labelled by position (Order 1, 2, ...), never reordered or edited here
-                                        <div
-                                          key={idx}
-                                          className="bg-surface rounded-md border border-line p-3"
-                                        >
-                                          <div className="mb-2 flex items-center gap-2">
-                                            <Badge variant="outline">Order {idx + 1}</Badge>
-                                            <span className="font-mono font-medium">
-                                              {String(basketOrder.symbol || '')}
-                                            </span>
-                                            <Badge
-                                              variant={sideVariant(basketOrder.action)}
-                                              className="font-mono"
-                                            >
-                                              {String(basketOrder.action || '')}
-                                            </Badge>
+                    {/* A long send may still be running or have been interrupted. */}
+                    {isSendNotConfirmed(order, readAt, now) && (
+                      <TableRow className="hover:bg-transparent max-xl:block">
+                        <TableCell
+                          colSpan={10}
+                          className="px-3 pt-0 pb-3 whitespace-normal max-xl:block xl:px-4"
+                        >
+                          <Alert variant="warning">
+                            <AlertTriangle className="h-4 w-4" />
+                            <AlertTitle>This order may still be sending</AlertTitle>
+                            <AlertDescription>
+                              OpenAlgo has no broker answer recorded. A split or basket order can
+                              take longer than two minutes. Sending may still be in progress, or an
+                              interruption may have left its outcome unknown. Check your broker's
+                              order book and refresh this page. Do not place this order again while
+                              its status is unclear.
+                            </AlertDescription>
+                          </Alert>
+                        </TableCell>
+                      </TableRow>
+                    )}
+
+                    {/* Expanded Details Row */}
+                    {expandedOrders.has(order.id) && (
+                      <TableRow className="hover:bg-transparent max-xl:block">
+                        <TableCell
+                          colSpan={10}
+                          className="bg-raised p-3 whitespace-normal max-xl:block xl:p-4"
+                        >
+                          <Collapsible open={true}>
+                            <CollapsibleContent>
+                              <div className="space-y-3">
+                                <h4 className="text-sm leading-5 font-semibold">Order Details</h4>
+
+                                {/* Order Type Specific Details */}
+                                {order.api_type === 'basketorder' && order.raw_order_data.orders ? (
+                                  <div className="space-y-3">
+                                    <p className="text-text-2 text-xs">
+                                      Basket Order with{' '}
+                                      {Array.isArray(order.raw_order_data.orders)
+                                        ? order.raw_order_data.orders.length
+                                        : 0}{' '}
+                                      orders
+                                    </p>
+                                    {Array.isArray(order.raw_order_data.orders) &&
+                                      order.raw_order_data.orders.map(
+                                        (basketOrder: Record<string, unknown>, idx: number) => (
+                                          // react-doctor-disable-next-line react-doctor/no-array-index-as-key -- the basket's orders are shown in their stored order and labelled by position (Order 1, 2, ...), never reordered or edited here
+                                          <div
+                                            key={idx}
+                                            className="bg-surface rounded-md border border-line p-3"
+                                          >
+                                            <div className="mb-2 flex items-center gap-2">
+                                              <Badge variant="outline">Order {idx + 1}</Badge>
+                                              <span className="font-mono font-medium">
+                                                {String(basketOrder.symbol || '')}
+                                              </span>
+                                              <Badge
+                                                variant={sideVariant(basketOrder.action)}
+                                                className="font-mono"
+                                              >
+                                                {String(basketOrder.action || '')}
+                                              </Badge>
+                                            </div>
+                                            <div className="grid grid-cols-2 gap-2 text-sm md:grid-cols-4">
+                                              {Object.entries(basketOrder).map(([key, value]) => (
+                                                <div key={key} className="min-w-0 break-all">
+                                                  <span className="text-text-2 text-xs">
+                                                    {key}:
+                                                  </span>{' '}
+                                                  <span className="font-mono font-medium">
+                                                    {String(value)}
+                                                  </span>
+                                                </div>
+                                              ))}
+                                            </div>
                                           </div>
-                                          <div className="grid grid-cols-2 gap-2 text-sm md:grid-cols-4">
-                                            {Object.entries(basketOrder).map(([key, value]) => (
-                                              <div key={key} className="min-w-0 break-all">
-                                                <span className="text-text-2 text-xs">{key}:</span>{' '}
-                                                <span className="font-mono font-medium">
-                                                  {String(value)}
-                                                </span>
-                                              </div>
-                                            ))}
-                                          </div>
-                                        </div>
-                                      )
-                                    )}
-                                </div>
-                              ) : (
-                                <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-                                  {Object.entries(order.raw_order_data).map(([key, value]) => (
-                                    <div
-                                      key={key}
-                                      className={cn(
-                                        'bg-surface min-w-0 rounded-md border border-line p-3',
-                                        typeof value === 'object' && 'col-span-full'
+                                        )
                                       )}
-                                    >
-                                      <p className={MICRO}>{key}</p>
-                                      <p
+                                  </div>
+                                ) : (
+                                  <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                                    {Object.entries(order.raw_order_data).map(([key, value]) => (
+                                      <div
+                                        key={key}
                                         className={cn(
-                                          'pt-1 font-mono font-medium break-all',
-                                          typeof value === 'object'
-                                            ? 'text-xs leading-4 whitespace-pre-wrap'
-                                            : 'text-sm leading-5'
+                                          'bg-surface min-w-0 rounded-md border border-line p-3',
+                                          typeof value === 'object' && 'col-span-full'
                                         )}
                                       >
-                                        {typeof value === 'object'
-                                          ? JSON.stringify(value, null, 2)
-                                          : String(value)}
-                                      </p>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          </CollapsibleContent>
-                        </Collapsible>
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </Fragment>
-              ))
+                                        <p className={MICRO}>{key}</p>
+                                        <p
+                                          className={cn(
+                                            'pt-1 font-mono font-medium break-all',
+                                            typeof value === 'object'
+                                              ? 'text-xs leading-4 whitespace-pre-wrap'
+                                              : 'text-sm leading-5'
+                                          )}
+                                        >
+                                          {typeof value === 'object'
+                                            ? JSON.stringify(value, null, 2)
+                                            : String(value)}
+                                        </p>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </CollapsibleContent>
+                          </Collapsible>
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </Fragment>
+                )
+              })
             )}
           </TableBody>
         </Table>

@@ -7,6 +7,7 @@ import { optionChainApi } from '@/api/option-chain'
 import { scalpingApi } from '@/api/scalping'
 import { type PortfolioEntry, strategyPortfolioApi, type Watchlist } from '@/api/strategy-portfolio'
 import { tradingApi } from '@/api/trading'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import { CheeseTab } from '@/components/strategy-builder/CheeseTab'
 import DrawTargetPayoff from '@/components/strategy-builder/DrawTargetPayoff'
 import { EditLegDialog } from '@/components/strategy-builder/EditLegDialog'
@@ -96,14 +97,17 @@ import {
   hasMultipleActiveExpiries,
   isLegClosed,
   isLegExecutable,
+  legsShape,
   nearestLegDays,
   netCredit,
+  openLegs,
   payoffPriceRange,
   probabilityOfProfit,
   type ScenarioState,
   type StrategyLeg,
   totalPnlAt,
   totalPremium,
+  unpricedLegs,
 } from '@/lib/strategyMath'
 import type { Direction, StrategyTemplate } from '@/lib/strategyTemplates'
 import { normalizeExpiryCode } from '@/lib/templateResolution'
@@ -212,6 +216,7 @@ export default function StrategyBuilder() {
 
   const [editLegId, setEditLegId] = useState<string | null>(null)
   const [marginRequired, setMarginRequired] = useState<number | null>(null)
+  const [marginIsEstimate, setMarginIsEstimate] = useState(false)
   const [isMarginLoading, setIsMarginLoading] = useState(false)
   // null = unknown yet; true/false once we've probed the broker.
   const [marginSupported, setMarginSupported] = useState<boolean | null>(null)
@@ -255,6 +260,7 @@ export default function StrategyBuilder() {
     executePlanOpen,
     setExecutePlanOpen,
   } = usePlanState()
+  const [planLegsKey, setPlanLegsKey] = useState('')
   const [activeTab, setActiveTab] = useState('payoff')
   // Within the Payoff tab: 'adjust' shows the read-only chart + strike
   // sliders (fine-tuning an existing strategy); 'draw' shows the
@@ -1164,6 +1170,11 @@ export default function StrategyBuilder() {
     return contracts
   }, [activeChain, liveSupplementalChains, requestIdentity, requiredSupplementalChainKeys])
 
+  const shownPlanNetPnl = useMemo(
+    () => (legsShape(legs) === planLegsKey ? planNetPnl : null),
+    [legs, planLegsKey, planNetPnl]
+  )
+
   const greeksByLeg = useMemo<Record<string, LegGreeks>>(() => {
     const greeks: Record<string, LegGreeks> = {}
     for (const leg of legs) {
@@ -1232,8 +1243,9 @@ export default function StrategyBuilder() {
         action: leg.side,
         quantity: String(leg.lots * leg.lotSize),
         product: 'NRML',
-        pricetype: leg.price > 0 ? 'LIMIT' : 'MARKET',
-        price: leg.price > 0 ? String(leg.price) : '0',
+        // At market, as the plan wizard asks: a saved or entry premium would misprice the margin.
+        pricetype: 'MARKET',
+        price: '0',
       }))
     )
   }, [legs, selectedExchange])
@@ -1288,6 +1300,7 @@ export default function StrategyBuilder() {
               total_margin_required?: number
               total_margin?: number
               margin_required?: number
+              estimate?: boolean
             }
             message?: string
           }>(
@@ -1305,8 +1318,15 @@ export default function StrategyBuilder() {
           res.data?.data?.total_margin ??
           res.data?.data?.margin_required ??
           null
-        if (res.status === 200 && res.data.status === 'success' && typeof total === 'number') {
+        // A new basket never needs none: 0 is a figure the broker did not give.
+        if (
+          res.status === 200 &&
+          res.data.status === 'success' &&
+          typeof total === 'number' &&
+          total > 0
+        ) {
           setMarginRequired(total)
+          setMarginIsEstimate(res.data.data?.estimate === true)
           marginSupportedRef.current = true
           setMarginSupported(true)
         } else {
@@ -1347,11 +1367,9 @@ export default function StrategyBuilder() {
 
   // What the charge answer depends on; live greeks and ticks replace `legs` without changing it.
   const chargeRequestKey = useMemo(() => {
-    const active = legs.filter(
-      (l) => l.active && l.price > 0 && !(l.exitPrice !== undefined && l.exitPrice > 0)
-    )
+    const active = legs.filter((l) => l.active && l.price > 0 && !isLegClosed(l))
     const spot = spotPrice ?? 0
-    const closed = legs.filter((l) => l.active && l.price > 0 && (l.exitPrice ?? 0) > 0)
+    const closed = legs.filter((l) => l.active && l.price > 0 && isLegClosed(l))
     return JSON.stringify({
       closed: legsToChargeInput(closed).map((leg, i) => ({
         ...leg,
@@ -1728,7 +1746,19 @@ export default function StrategyBuilder() {
     return Object.keys(out).length > 0 ? out : undefined
   }, [planCharges, legs])
 
+  // A held leg with no entry price makes every profit figure wrong by its premium.
+  const hasUnpricedLeg = useMemo(() => unpricedLegs(legs).length > 0, [legs])
+
   const payoff = useMemo(() => {
+    if (hasUnpricedLeg) {
+      return {
+        samples: [],
+        maxProfit: Number.NaN,
+        maxLoss: Number.NaN,
+        breakevens: [],
+        zeroCrossings: [],
+      }
+    }
     if (scenario.spot <= 0) {
       return {
         samples: [],
@@ -1757,19 +1787,30 @@ export default function StrategyBuilder() {
       scenario.valuationTime,
       perLegCharges ? { perLegCharges } : {}
     )
-  }, [legs, scenario, nearestDays, ivShiftPct, atmIv, simulatedYearsToNearExpiry, perLegCharges])
+  }, [
+    legs,
+    scenario,
+    nearestDays,
+    ivShiftPct,
+    atmIv,
+    simulatedYearsToNearExpiry,
+    perLegCharges,
+    hasUnpricedLeg,
+  ])
 
   const pop = useMemo(() => {
-    if (scenario.spot <= 0 || scenario.iv <= 0 || simulatedYearsToNearExpiry <= 0) return null
+    if (hasUnpricedLeg || scenario.spot <= 0 || scenario.iv <= 0 || simulatedYearsToNearExpiry <= 0)
+      return null
     return probabilityOfProfit(
       payoff.samples,
       scenario.spot,
       scenario.iv,
       simulatedYearsToNearExpiry
     )
-  }, [payoff.samples, scenario.spot, scenario.iv, simulatedYearsToNearExpiry])
+  }, [payoff.samples, scenario.spot, scenario.iv, simulatedYearsToNearExpiry, hasUnpricedLeg])
 
   const totalPnlNow = useMemo(() => {
+    if (hasUnpricedLeg) return Number.NaN
     if (scenario.spot <= 0) return 0
     return totalPnlAt(
       legs,
@@ -1779,10 +1820,19 @@ export default function StrategyBuilder() {
       atmIv ?? 0,
       scenario.valuationTime
     )
-  }, [legs, scenario, ivShiftPct, atmIv])
+  }, [legs, scenario, ivShiftPct, atmIv, hasUnpricedLeg])
 
-  const credit = useMemo(() => netCredit(legs), [legs])
-  const premium = useMemo(() => totalPremium(legs), [legs])
+  const credit = useMemo(
+    () => (hasUnpricedLeg ? Number.NaN : netCredit(legs)),
+    [legs, hasUnpricedLeg]
+  )
+  const premium = useMemo(
+    () => (hasUnpricedLeg ? Number.NaN : totalPremium(legs)),
+    [legs, hasUnpricedLeg]
+  )
+  // The margin request holds only executable legs: with a held leg left out of it, the answer is
+  // for another position.
+  const marginIsPartial = openLegs(legs).some((leg) => !isLegExecutable(leg))
 
   // Handlers
   const toggleLeg = useCallback((id: string) => {
@@ -1975,6 +2025,7 @@ export default function StrategyBuilder() {
           }
         })
         setLegs(restored)
+        setPlanLegsKey(legsShape(restored))
         setStrikeAdjustBaseline(cloneLegs(restored))
         setLoadedEntry(null)
         setLoadedPlanName(String(rec.name || 'trade_plan'))
@@ -1993,6 +2044,8 @@ export default function StrategyBuilder() {
             score: s.score,
             pop: s.pop,
             rationale: s.rationale,
+            iv_assumed: s.iv_assumed,
+            carry_source: s.carry_source,
           }))
         )
         setPlanScenarios(((plan.scenarios || []) as PlanScenario[]).slice(0, 6))
@@ -2152,6 +2205,8 @@ export default function StrategyBuilder() {
         )}
       </div>
 
+      <DataWarnings warnings={activeChain?.warnings} />
+
       {/* Symbol header */}
       <SymbolHeader
         exchanges={fnoExchanges}
@@ -2280,11 +2335,13 @@ export default function StrategyBuilder() {
               totalPnl={totalPnlNow}
               netCredit={credit}
               estPremium={premium}
-              marginRequired={marginRequired}
+              marginRequired={marginIsPartial ? null : marginRequired}
+              marginIsEstimate={marginIsEstimate}
+              now={new Date(marketClock)}
               isMarginLoading={isMarginLoading}
               marginSupported={marginSupported}
               planCharges={planCharges}
-              planNetPnl={planNetPnl}
+              planNetPnl={shownPlanNetPnl}
               isChargesLoading={isChargesLoading}
               atmStrike={atmStrike}
               strikeStep={strikeStep}
@@ -2589,7 +2646,7 @@ export default function StrategyBuilder() {
         planKind={planKind}
         stockOrder={stockOrder}
         charges={planCharges}
-        netPnl={planNetPnl}
+        netPnl={shownPlanNetPnl}
         apiKey={apiKey ?? ''}
       />
     </div>

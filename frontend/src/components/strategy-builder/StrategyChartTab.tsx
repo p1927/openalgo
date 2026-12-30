@@ -26,6 +26,7 @@ import {
 import { Notice } from '@/components/ui/alert'
 import { StaleMark } from '@/components/ui/stale-mark'
 import { useMarketData } from '@/hooks/useMarketData'
+import { replayTickMs } from '@/hooks/useSimulatorStatus'
 import { createStrategyChartFeed, type StrategyFeedRequest } from '@/lib/chart/feeds/strategyFeed'
 import type { StrategyLeg } from '@/lib/strategyMath'
 import { cn } from '@/lib/utils'
@@ -270,16 +271,21 @@ export default function StrategyChartTab({
     const fold = live.current
     if (!data || !fold || payloadLegs.length === 0) return
     let net = 0
+    let replayMs = 0
     for (const leg of payloadLegs) {
       const tick = marketData.get(`${leg.exchange}:${leg.symbol}`)
       const ltp = tick?.data?.ltp
       if (tick?.updateSource !== 'websocket' || typeof ltp !== 'number' || !(ltp > 0)) return
       net += (leg.side === 'SELL' ? 1 : -1) * ltp
+      replayMs = Math.max(replayMs, replayTickMs(tick.data) ?? 0)
     }
     const value = Math.abs(net)
     if (value === lastFold.current) return
     lastFold.current = value
-    const update = fold.candle.onTick({ time: Math.floor(Date.now() / 1000), price: value })
+    const update = fold.candle.onTick({
+      time: Math.floor((replayMs || Date.now()) / 1000),
+      price: value,
+    })
     if (!update) return
     if (update.provisional) data.pushBar(update.bar, { provisional: true })
     else data.pushBar(update.bar)

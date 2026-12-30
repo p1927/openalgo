@@ -31,12 +31,21 @@ type Row = {
   api_type?: string
   /** Seconds since approval, as the server measures it when the list is read. */
   approved_age_seconds?: number | null | (() => number)
+  rejected_reason?: string
 }
 
 /** Old enough to investigate, while a large split order may still be sending. */
 const LONG_AGO = 600
 
-function order({ id, symbol, status, broker_status, api_type, approved_age_seconds }: Row) {
+function order({
+  id,
+  symbol,
+  status,
+  broker_status,
+  api_type,
+  approved_age_seconds,
+  rejected_reason,
+}: Row) {
   const age =
     typeof approved_age_seconds === 'function'
       ? approved_age_seconds()
@@ -60,6 +69,7 @@ function order({ id, symbol, status, broker_status, api_type, approved_age_secon
     created_at_ist: '2026-09-23 10:15:00 IST',
     raw_order_data: { symbol, exchange: 'NSE', action: 'BUY', quantity: 10 },
     broker_order_id: null,
+    rejected_reason,
     broker_status,
     approved_age_seconds: age,
   }
@@ -76,6 +86,7 @@ function respondWith(rows: Row[]) {
         statistics: {
           total_pending: rows.filter((r) => r.status === 'pending').length,
           total_approved: rows.filter((r) => r.status === 'approved').length,
+          total_unconfirmed: 0,
           total_rejected: 0,
           total_buy_orders: rows.length,
           total_sell_orders: 0,
@@ -302,5 +313,75 @@ describe('Action Center: a read that failed', () => {
     await screen.findByText('Failed to load action center data')
     expect(screen.queryByText('INFY')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Approve All/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('Action Center, part placed', () => {
+  it('says on the row that only part was placed, and which leg was not', async () => {
+    respondWith([
+      {
+        id: 1,
+        symbol: 'BASKET',
+        status: 'approved',
+        broker_status: 'partial',
+        api_type: 'basketorder',
+        rejected_reason: 'SELL NIFTY24500CE: not placed (margin short)',
+      },
+    ])
+    render(<ActionCenterPage />)
+
+    expect(await screen.findByText('Part placed')).toBeInTheDocument()
+    expect(screen.getByText(/SELL NIFTY24500CE: not placed \(margin short\)/)).toBeInTheDocument()
+  })
+})
+
+describe('Action Center, an approval that was not sent', () => {
+  it('says on the row that a blocked order was not placed', async () => {
+    respondWith([{ id: 1, symbol: 'SBIN', status: 'approved', broker_status: 'blocked' }])
+    render(<ActionCenterPage />)
+
+    expect(await screen.findByText('Not placed')).toBeInTheDocument()
+  })
+})
+
+describe('Action Center: an approved order the broker did not keep', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+
+  it('flags a cancelled and an unknown broker status, never a plain approval', async () => {
+    respondWith([
+      { id: 1, symbol: 'SBIN', status: 'approved', broker_status: 'cancelled' },
+      { id: 2, symbol: 'TCS', status: 'approved', broker_status: 'frozen' },
+      { id: 3, symbol: 'INFY', status: 'approved', broker_status: 'open' },
+    ])
+    render(<ActionCenterPage />)
+    await screen.findByText('The broker cancelled this order')
+
+    expect(within(rowOf('SBIN')).getByText('Cancelled')).toBeInTheDocument()
+    expect(within(rowOf('TCS')).getByText('Status unclear')).toBeInTheDocument()
+    expect(within(rowOf('INFY')).queryByText(/Cancelled|unclear/)).not.toBeInTheDocument()
+  })
+})
+
+describe('Action Center: All Orders tells the decisions apart', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+
+  it('names a rejected row and its reason, and an approved one', async () => {
+    respondWith([
+      { id: 1, symbol: 'SBIN', status: 'rejected', broker_status: null, rejected_reason: 'Expired' },
+      { id: 2, symbol: 'TCS', status: 'approved', broker_status: 'open' },
+    ])
+    render(<ActionCenterPage />)
+    await screen.findByText('SBIN')
+
+    expect(within(rowOf('SBIN')).getByText('Rejected')).toBeInTheDocument()
+    expect(within(rowOf('SBIN')).getByText('Expired')).toBeInTheDocument()
+    expect(within(rowOf('SBIN')).queryByText('Approved')).not.toBeInTheDocument()
+    expect(within(rowOf('TCS')).getByText('Approved')).toBeInTheDocument()
   })
 })

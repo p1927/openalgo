@@ -393,10 +393,12 @@ export default function MultiStrikeOITab({
             <div>
               <span className="text-text-3">Spot </span>
               <span className="font-mono font-medium" style={{ color: underlyingColor }}>
-                {chartData.underlying_ltp?.toLocaleString('en-IN', {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                }) || '--'}
+                {chartData.underlying_ltp // 0: the quote failed
+                  ? chartData.underlying_ltp.toLocaleString('en-IN', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })
+                  : '--'}
               </span>
             </div>
             <div>

@@ -110,25 +110,38 @@ def _expired_option(quantity):
     return position
 
 
-@pytest.mark.parametrize("day, stt", [("2026-03-30", 19), ("2026-04-01", 23)])
-def test_a_long_option_pays_exercise_stt_of_its_day(monkeypatch, day, stt):
+@pytest.mark.parametrize(
+    "symbol, settled_on, stt, sell_rate",
+    [
+        # 75 x 200 = 15000 at 0.125% for an expiry up to 2026-03-31, 0.15% from 2026-04-01,
+        # whatever day the settlement is processed on
+        ("NIFTY30MAR2624000CE", "2026-03-30", 19, "0.1"),
+        ("NIFTY30MAR2624000CE", "2026-04-01", 19, "0.15"),
+        ("NIFTY07APR2624000CE", "2026-04-07", 23, "0.15"),
+    ],
+)
+def test_a_long_option_pays_exercise_stt_of_its_expiry_day(
+    monkeypatch, symbol, settled_on, stt, sell_rate
+):
     from datetime import date
 
     from broker.stock_simulator.api import expiry_reference
 
     monkeypatch.setattr(
-        expiry_reference, "expiry_reference_date", lambda key: date.fromisoformat(day)
+        expiry_reference, "expiry_reference_date", lambda key: date.fromisoformat(settled_on)
     )
-    monkeypatch.setattr(pm, "get_expiry_settlement_price", lambda position: Decimal("200"))
-    assert pm.settle_expired_position(_expired_option(75))
+    monkeypatch.setattr(pm, "get_expiry_settlement_price", lambda position, close: Decimal("200"))
+    position = _expired_option(75)
+    position.symbol = symbol
+    db_session.commit()
+    assert pm.settle_expired_position(position)
 
     funds = SandboxFunds.query.filter_by(user_id=USER).one()
     trade = SandboxTrades.query.filter_by(user_id=USER).one()
-    # 75 x 200 = 15000 at 0.125% until 2026-03-31, 0.15% from 2026-04-01
     assert (trade.stt, trade.total_charges, funds.total_charges) == (stt, stt, stt)
     assert funds.unrealized_pnl == 0
-    day_rates = cm.rates_in_force("fno_options", "NFO", OPTION)
-    assert day_rates.stt_sell == (Decimal("0.1") if day < "2026-04-01" else Decimal("0.15"))
+    # without a day, the card is still the market day's
+    assert cm.rates_in_force("fno_options", "NFO", symbol).stt_sell == Decimal(sell_rate)
 
 
 @pytest.mark.parametrize(

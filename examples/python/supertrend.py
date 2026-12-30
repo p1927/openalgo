@@ -24,6 +24,31 @@ atr_multiplier = 1.0
 client = api(api_key=api_key, host="http://127.0.0.1:5000")
 
 
+def stop_if_queued(response):
+    """An order queued for approval (Semi-Auto) is NOT placed, and one with no clear answer
+    may be: stop here either way, so nothing is built on it or sent twice."""
+    code = response.get("code") or 0
+    if response.get("status") != "success" and (
+        response.get("outcome_unknown")
+        or code >= 500
+        or response.get("error_type") in ("timeout_error", "json_error", "unknown_error")
+        or (response.get("error_type") == "http_error" and not code)
+    ):
+        message = (
+            "No clear answer: the order may have been sent. Check the order book and positions."
+        )
+        print(message)
+        raise SystemExit(message)
+    if response.get("mode") != "semi_auto":
+        return response
+    message = (
+        f"Order #{response.get('pending_order_id')} waits for approval in the Action Center. "
+        "It is not placed; this script stops. Watch and close what you approve yourself."
+    )
+    print(message)
+    raise SystemExit(message)
+
+
 def Supertrend(df, atr_period, multiplier):
     """
     Calculate the Supertrend indicator.
@@ -135,6 +160,7 @@ def supertrend_strategy():
                     quantity=quantity,
                     position_size=position,
                 )
+                stop_if_queued(response)
                 print("Buy Order Response:", response)
 
             # Execute Sell Order
@@ -150,6 +176,7 @@ def supertrend_strategy():
                     quantity=quantity,
                     position_size=position,
                 )
+                stop_if_queued(response)
                 print("Sell Order Response:", response)
 
             # Log strategy information

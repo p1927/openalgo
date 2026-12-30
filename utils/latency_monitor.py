@@ -9,6 +9,7 @@ from database.auth_db import db_session as auth_db_session
 from database.auth_db import get_broker_name
 from database.latency_db import OrderLatency, init_latency_db, latency_session, purge_old_data_logs
 from database.latency_groups import ORDER_TAGS, RETENTION_DAYS, TAG_FOR_NAMESPACE
+from utils.daily_purge import DailyPurge
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -18,6 +19,9 @@ logger = get_logger(__name__)
 # keeps writes serialized and bounds the scoped sessions to a single
 # long-lived thread.
 _latency_log_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="latency-log")
+
+# Retention is RETENTION_DAYS, as at startup; order records are kept forever.
+_daily_purge = DailyPurge(purge_old_data_logs)
 
 #: Latency records with these tags are kept forever; every other record is a
 #: data query and is removed after a week. The list itself is
@@ -42,6 +46,7 @@ def _log_latency_async(
     readable from this thread.
     """
     try:
+        _daily_purge.run_if_due()
         broker_name = broker or (get_broker_name(api_key) if api_key else None)
         OrderLatency.log_latency(
             order_id=order_id,

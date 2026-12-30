@@ -38,8 +38,15 @@ export interface CheeseCombo {
     pop: number | null
     /** True when `pop` was priced on an assumed 18% IV (D531); shown beside it. */
     iv_assumed?: boolean | null
+    carry_source?: string | null
     max_profit: number | null
     max_loss: number | null
+    /** After charges; the gross pair above is not shown. */
+    net_max_profit?: number | null
+    net_max_loss?: number | null
+    /** True: that side has no bound, so its figure is only the chart window's edge. */
+    unlimited_profit?: boolean
+    unlimited_loss?: boolean
     net_debit_credit: number | null
     round_trip_charges: number | null
     breakevens: number[] | null
@@ -83,7 +90,7 @@ interface CheeseLegQuote {
   delta: number | null
   bid: number
   ask: number
-  oi: number
+  oi: number | null
   lotsize: number
 }
 

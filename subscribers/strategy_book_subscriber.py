@@ -122,15 +122,21 @@ def on_order_placed(event) -> None:
     if _is_close_button(event, strategy):
         _record_close(event, strategy)
         return
-    record_order_tag(
-        orderid=orderid,
-        user_id=_user_id(event),
-        strategy=strategy,
-        symbol=getattr(event, "symbol", "") or "",
-        exchange=getattr(event, "exchange", "") or "",
-        product=getattr(event, "product", "") or "",
-        mode=_book_mode(event.mode),
-    )
+    # A freeze-sliced order has one event and several ids: tag every one of them.
+    response = getattr(event, "response_data", None)
+    sliced = response.get("orderids") if isinstance(response, dict) else None
+    for each in dict.fromkeys([orderid, *(sliced or [])]):
+        if not each:
+            continue
+        record_order_tag(
+            orderid=str(each),
+            user_id=_user_id(event),
+            strategy=strategy,
+            symbol=getattr(event, "symbol", "") or "",
+            exchange=getattr(event, "exchange", "") or "",
+            product=getattr(event, "product", "") or "",
+            mode=_book_mode(event.mode),
+        )
 
 
 def on_gtt_triggered(event) -> None:
@@ -273,8 +279,9 @@ def on_order_update(event) -> None:
         return
 
     ordered = getattr(event, "quantity", 0) or 0
-    # Some adapters report a completed order without restating quantity.
-    filled = getattr(event, "filled_quantity", 0) or ordered
+    # Some adapters report a completed order without restating quantity. Only a
+    # completed one says all of it traded; a part fill of unknown size books nothing.
+    filled = getattr(event, "filled_quantity", 0) or (ordered if status in _COMPLETE else 0)
     if not filled:
         return
     completes = status in _COMPLETE and filled >= ordered and not getattr(event, "fill_only", False)

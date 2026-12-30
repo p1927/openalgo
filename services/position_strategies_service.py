@@ -203,7 +203,9 @@ _Contract = tuple[str, str, str]
 _Settled = tuple[UnfilledOrder, _Fill | None]
 
 
-def strategy_positions(user_id: str, mode: BookMode, broker: str | None) -> StrategyPositions:
+def strategy_positions(
+    user_id: str, mode: BookMode, broker: str | None, settle: bool = False
+) -> StrategyPositions:
     """What each of a user's strategies holds in one mode, by contract.
 
     It adds up to the position book, so delivery shares count on the day that
@@ -214,6 +216,8 @@ def strategy_positions(user_id: str, mode: BookMode, broker: str | None) -> Stra
         mode: The book to read.
         broker: The broker they are logged in to, whose order book settles the
             orders it sends no updates for.
+        settle: Ask the order book even while updates arrive, for a caller that acts on the
+            answer.
 
     Raises:
         StrategyBookUnavailable: The book cannot be read. An empty answer would
@@ -224,7 +228,7 @@ def strategy_positions(user_id: str, mode: BookMode, broker: str | None) -> Stra
     for leg in book["legs"]:
         shares.setdefault(_holder(leg), _Share()).add(leg)
     unconfirmed = [_holder(leg) for leg in book["unknown_legs"]]
-    if mode == LIVE and book["unfilled_orders"] and not _feed_is_up(user_id):
+    if mode == LIVE and book["unfilled_orders"] and (settle or not _feed_is_up(user_id)):
         unconfirmed += _settle(shares, book["unfilled_orders"], user_id, broker)
 
     # An order without a product, which the sandbox's Close left in books before
@@ -627,6 +631,9 @@ def _fill_of(row: dict[str, Any] | None) -> _Fill | None:
         return None
     status = str(row.get("order_status") or "").strip().lower()
     complete = status == "complete"
+    # Fork (Trade): a cancel may follow a part fill, so one that states no figure says nothing.
+    if status in ("cancelled", "canceled") and row.get("filled_quantity") in (None, ""):
+        return None
     filled = _number(row.get("filled_quantity")) or (
         _number(row.get("quantity")) if complete else 0.0
     )

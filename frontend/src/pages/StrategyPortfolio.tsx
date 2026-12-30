@@ -32,6 +32,7 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/page-loader'
 import { StaleMark } from '@/components/ui/stale-mark'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useFeedWord } from '@/hooks/useFeedWord'
 import { useMarketData } from '@/hooks/useMarketData'
 import { isLegClosed } from '@/lib/strategyMath'
 import { cn } from '@/lib/utils'
@@ -91,13 +92,14 @@ function isExpired(leg: PortfolioLeg, now: Date): boolean {
 }
 
 /** P&L for a single leg given a current LTP. Open legs MTM, closed legs realised. */
-function legPnl(leg: PortfolioLeg, currentLtp: number | undefined): number {
+function legPnl(leg: PortfolioLeg, currentLtp: number | undefined): number | null {
   const sign = leg.side === 'BUY' ? 1 : -1
   const qty = leg.lots * leg.lotSize
   if (isLegClosed(leg)) {
     return sign * (leg.exitPrice - leg.price) * qty
   }
-  if (currentLtp === undefined) return 0
+  // No quote (an expired contract has none) or no entry price: unknown, not zero.
+  if (currentLtp === undefined || !(leg.price > 0)) return null
   return sign * (currentLtp - leg.price) * qty
 }
 
@@ -243,7 +245,7 @@ function LegListItem({ leg, currentLtp, stale, clockOffsetMs }: LegRowProps) {
           </Badge>
         </span>
         <span className="shrink-0 text-sm">
-          <PnlCell value={pnl} showDash={pnl === 0 && !isClosed && currentLtp === undefined} />
+          <PnlCell value={pnl ?? 0} showDash={pnl === null} />
         </span>
       </div>
       <div className="flex flex-wrap gap-x-4">
@@ -327,7 +329,7 @@ function LegTableRow({ leg, currentLtp, stale, clockOffsetMs }: LegRowProps) {
         {isClosed ? `₹${(leg.exitPrice ?? 0).toFixed(2)}` : '--'}
       </td>
       <td className="px-3 py-2 text-right">
-        <PnlCell value={pnl} showDash={pnl === 0 && !isClosed && currentLtp === undefined} />
+        <PnlCell value={pnl ?? 0} showDash={pnl === null} />
       </td>
       <td className="py-2 pr-4 pl-3 md:pr-6">
         <LegStatus isClosed={isClosed} legExpired={legExpired} />
@@ -373,6 +375,7 @@ function legCount(entry: PortfolioEntry): { long: number; short: number } {
 }
 
 export default function StrategyPortfolio() {
+  const feedWord = useFeedWord()
   const navigate = useNavigate()
   const { apiKey } = useAuthStore()
   const [tab, setTab] = useState<Watchlist>('mytrades')
@@ -539,8 +542,11 @@ export default function StrategyPortfolio() {
     return (entry: PortfolioEntry) => {
       let pnl = 0
       let closedCount = 0
+      let unpriced = 0
       for (const leg of entry.legs) {
-        pnl += legPnl(leg, pricesBySymbol[leg.symbol])
+        const legValue = legPnl(leg, pricesBySymbol[leg.symbol])
+        if (legValue === null) unpriced++
+        else pnl += legValue
         if (isLegClosed(leg)) closedCount++
       }
       const status: 'open' | 'partial' | 'closed' =
@@ -551,7 +557,7 @@ export default function StrategyPortfolio() {
             : closedCount > 0
               ? 'partial'
               : 'open'
-      return { pnl, status }
+      return { pnl, status, unpriced, known: unpriced < entry.legs.length }
     }
   }, [pricesBySymbol])
 
@@ -636,7 +642,7 @@ export default function StrategyPortfolio() {
         {streamingState === 'streaming' && (
           <span className={FEED_TAG}>
             <span aria-hidden="true" className="size-1.5 rounded-full bg-profit" />
-            Live
+            {feedWord}
           </span>
         )}
         {streamingState === 'paused' && (
@@ -703,7 +709,12 @@ export default function StrategyPortfolio() {
                     {(() => {
                       // Cumulative P&L across every strategy in this watchlist.
                       let cum = 0
-                      for (const e of cfg.items) cum += getEntryMetrics(e).pnl
+                      let unpriced = 0
+                      for (const e of cfg.items) {
+                        const metrics = getEntryMetrics(e)
+                        cum += metrics.pnl
+                        unpriced += metrics.unpriced
+                      }
                       const tone = cum > 0 ? 'text-profit' : cum < 0 ? 'text-loss' : 'text-text-2'
                       const sign = cum > 0 ? '+' : cum < 0 ? '-' : ''
                       return (
@@ -718,6 +729,12 @@ export default function StrategyPortfolio() {
                             {sign}₹
                             {Math.abs(cum).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
                           </span>
+                          {unpriced > 0 && (
+                            <span className="text-xs text-warning">
+                              Without {unpriced} open{' '}
+                              {unpriced === 1 ? 'leg that has' : 'legs that have'} no price
+                            </span>
+                          )}
                         </div>
                       )
                     })()}
@@ -761,8 +778,7 @@ export default function StrategyPortfolio() {
                     {cfg.items.map((entry) => {
                       const counts = legCount(entry)
                       const expanded = expandedIds.has(entry.id)
-                      const { pnl, status } = getEntryMetrics(entry)
-                      const pnlKnown = Object.keys(pricesBySymbol).length > 0 || status === 'closed'
+                      const { pnl, status, unpriced, known } = getEntryMetrics(entry)
                       const legsLine = `${entry.legs.length} leg${entry.legs.length === 1 ? '' : 's'}${counts.long > 0 ? ` · ${counts.long} long` : ''}${counts.short > 0 ? ` · ${counts.short} short` : ''}`
                       return (
                         <li
@@ -851,11 +867,16 @@ export default function StrategyPortfolio() {
                                 pnl === 0 && 'text-text-2'
                               )}
                             >
-                              {pnlKnown
+                              {known
                                 ? `${pnl >= 0 ? '+' : '-'}₹${Math.abs(pnl).toLocaleString('en-IN', {
                                     maximumFractionDigits: 0,
                                   })}`
                                 : '--'}
+                              {unpriced > 0 && (
+                                <span className="block font-sans text-xs font-normal text-warning">
+                                  {unpriced} unpriced
+                                </span>
+                              )}
                             </span>
 
                             <div className="col-span-2 col-start-2 row-start-3 flex items-center justify-end gap-1 lg:col-span-1 lg:col-start-5 lg:row-start-1 xl:col-start-7">

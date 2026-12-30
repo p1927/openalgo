@@ -1,7 +1,9 @@
 import { useEffect, useInsertionEffect, useRef } from 'react'
+import { simNowEpochSec, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
 import type { BottomBarPane, TradingBottomBar } from '@/lib/trading/bottomBar'
 import { applyChartDialogMetrics, buildChartTheme, isLightTheme } from '@/lib/trading/chartTheme'
 import { cn } from '@/lib/utils'
+import { useBrokerStore } from '@/stores/brokerStore'
 import { useThemeStore } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
 
@@ -49,6 +51,13 @@ export function ChartBottomBar({
     panesRef.current = panes
   })
   const { mode, appMode } = useThemeStore()
+  // The bar's clock and market state follow the replay, as the panes' do (ChartPane).
+  const isSimulator = useBrokerStore((s) => s.capabilities?.broker_name === 'stock_simulator')
+  const { status } = useSimulatorStatus({ pollMs: 1000, enabled: isSimulator })
+  const simNowRef = useRef<number | null>(null)
+  useEffect(() => {
+    simNowRef.current = status?.mode === 'replay' ? simNowEpochSec(status.clock ?? null) : null
+  }, [status])
 
   useEffect(() => {
     let alive = true
@@ -59,6 +68,7 @@ export function ChartBottomBar({
         if (!alive) return
         const bar = mountTradingBottomBar(root, {
           pane: () => paneRef.current(),
+          now: () => (simNowRef.current === null ? Date.now() : simNowRef.current * 1000),
           notify: (text, kind) => (kind === 'error' ? showToast.error(text) : showToast.info(text)),
         })
         const { mode: m, appMode: a } = useThemeStore.getState()

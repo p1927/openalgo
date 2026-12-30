@@ -358,7 +358,7 @@ def _approve(monkeypatch, data, reply=None, api_type="basketorder"):
     monkeypatch.setattr(execution, "claim_pending_order_for_execution", lambda _id: True)
     monkeypatch.setattr(execution, "get_api_key_for_tradingview", lambda _u: "k")
     monkeypatch.setattr(execution, "get_auth_token", lambda _u: "token")
-    monkeypatch.setattr(execution, "update_broker_status", lambda *args: updates.append(args))
+    monkeypatch.setattr(execution, "update_broker_status", lambda *args, **kwargs: updates.append(args))
 
     class AuthQuery:
         def filter_by(self, **_):

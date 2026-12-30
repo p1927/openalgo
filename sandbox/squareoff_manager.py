@@ -13,18 +13,20 @@ Features:
 import os
 import sys
 import threading
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from decimal import Decimal
+from time import monotonic
 
 # Add parent directory to path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from broker.stock_simulator.api.expiry_reference import expiry_reference_now
+from database.market_calendar_db import get_effective_session_window
 from database.sandbox_db import SandboxPositions, db_session, get_config
-from sandbox.book_day import last_fill_at
+from sandbox.book_day import booking_at, last_fill_at
 from sandbox.position_manager import PositionManager, resting_market_orders
 from sandbox.replay_pass import of_this_pass
-from sandbox.session_boundary import LAPSED_REASON, day_order_lapsed
+from sandbox.session_boundary import IST, LAPSED_REASON, day_order_lapsed
 from utils.logging import get_logger
 from utils.runtime import gthread_active
 from utils.square_off import SquareOff, hedge_held_message
@@ -35,6 +37,12 @@ logger = get_logger(__name__)
 #: gthread worker only. The backup job runs every minute, so a sweep skipped
 #: here is retried within one.
 SWEEP_WAIT_SECONDS = 120.0
+
+#: How long before the close a session too short or late for the configured time is squared off (Trade).
+SHORT_SESSION_LEAD = timedelta(minutes=15)
+
+#: How often the sweep tries again to price a square-off it missed (Trade).
+CATCH_UP_EVERY_SECONDS = 60
 
 #: One square-off sweep at a time in this process. The exchange's own job and
 #: the one-minute backup both fire at the square-off minute on two scheduler
@@ -86,15 +94,65 @@ class SquareOffManager:
         self._run_id = None  # the pass running at the current check
         # Per pass too: ids of positions whose close failed, due again at that pass's next check
         self._overdue = {}
+        # Longs kept as hedges (D743): told to the trader once a day each, not at every 5 s check
+        self._told_held = set()
+        self._newly_held = []
+        self._caught_up_at = None  # monotonic time of the last missed square-off look
+        self._replay_clock: datetime | None = None  # set by the sweep while a replay runs
+
+    def cutoff(self, exchange, day) -> time | None:
+        """The square-off time of ``exchange`` on ``day``: the configured one, unless ``day`` has a
+        special session it is not inside (short or evening), then shortly before that close (Trade).
+        None: no square-off on this exchange."""
+        configured = self.square_off_times.get(exchange)
+        if not configured:
+            return None
+        window = get_effective_session_window(day, exchange)
+        if not window or not window.get("is_special"):
+            return configured
+        start, end = (datetime.fromtimestamp(window[k] / 1000, IST) for k in ("start_ms", "end_ms"))
+        if start.date() == day == end.date() and not start.time() < configured < end.time():
+            return (end - SHORT_SESSION_LEAD).time()
+        return configured
+
+    def resting_past_cutoff(self, order, now: datetime) -> bool:
+        """Was this MIS order already resting when the square-off time of ``now``'s day passed?"""
+        cut = self.cutoff(order.exchange, now.astimezone(IST).date())
+        if not cut:
+            return False
+        due = datetime.combine(now.astimezone(IST).date(), cut)
+        return order.broker_timestamp < due <= now.astimezone(IST).replace(tzinfo=None)
+
+    def _replay_cutoff_close(self, position, now: datetime) -> tuple[datetime | None, dict | None]:
+        """The instant and book of this position's square-off under a replay: the cut-off of the day it was
+        last filled, at the price the tape opened that minute with, however late the sweep looks. (None, None)
+        when that is still ahead, or the tape has no print there."""
+        from sandbox import replay_range
+
+        last = last_fill_at(position)
+        cut = last and self.cutoff(position.exchange, last.date())
+        if not cut:
+            return None, None
+        due = datetime.combine(last.date(), cut)
+        if not last < due <= now.astimezone(IST).replace(tzinfo=None):
+            return None, None
+        due = IST.localize(due)
+        for bar in replay_range._bars(position.symbol, position.exchange, due.date()):
+            if bar["timestamp"] >= due.timestamp():
+                if datetime.fromtimestamp(bar["timestamp"], IST).date() != due.date():
+                    break
+                bid, ask = replay_range._book(Decimal(str(bar["open"])))
+                return due, {"ltp": bar["open"], "bid": bid, "ask": ask}
+        return None, None
 
     def _due(self, exchange, now):
         """Is `exchange`'s MIS due at `now`: past today's square-off time, or an earlier day's passed unchecked."""
-        square_off_time = self.square_off_times.get(exchange)
+        square_off_time = self.cutoff(exchange, now.date())
         if not square_off_time:
             return False
         last = self._last_checked.get(self._run_id)
         return now.time() >= square_off_time or (
-            last is not None and last.date() < now.date() and last.time() < square_off_time
+            last is not None and last.date() < now.date() and last.time() < self.cutoff(exchange, last.date())
         )
 
     def _parse_time(self, time_str):
@@ -170,6 +228,14 @@ class SquareOffManager:
             except Exception as e:
                 logger.exception(f"Error settling expired positions: {e}")
 
+            # An earlier session's square-off that nothing has done (restarted, and no login ran the
+            # catch-up): the same catch-up, once its price can be read (Trade)
+            if self._caught_up_at is None or monotonic() - self._caught_up_at >= CATCH_UP_EVERY_SECONDS:
+                self._caught_up_at = monotonic()
+                from sandbox.catch_up_processor import catch_up_mis_squareoff
+
+                catch_up_mis_squareoff(only_priced=True)
+
             # Step 2: Get all open MIS positions (quantity != 0)
             mis_positions = (
                 SandboxPositions.query.filter_by(product="MIS")
@@ -179,6 +245,7 @@ class SquareOffManager:
 
             positions_to_close = []
             if mis_positions:
+                mis_positions.sort(key=lambda p: p.id)  # never the database's row order
                 # Check each position against its exchange's square-off time
                 for position in mis_positions:
                     exchange = position.exchange
@@ -201,9 +268,12 @@ class SquareOffManager:
                 logger.debug("No MIS positions to square-off")
 
             failed = None
+            self._newly_held = []
             if positions_to_close:
                 logger.info(f"Found {len(positions_to_close)} MIS positions to square-off")
+                self._replay_clock = None if run_id is None else now
                 failed = self._square_off_positions(positions_to_close)
+                self._replay_clock = None  # a forced square-off closes as of now
             else:
                 logger.debug(f"No positions due for square-off at {now.strftime('%H:%M')}")
             self._overdue[run_id] = failed or set()
@@ -217,7 +287,8 @@ class SquareOffManager:
             # Positions/OrderBook will refresh per-fill. But the auto-cancel
             # path bypasses the service layer entirely, so without this emit
             # OrderBook would miss the cancellations until manual refresh.
-            if cancelled_count or positions_to_close:
+            closed = len(positions_to_close) - len(failed or ())
+            if cancelled_count or closed or unfilled or self._newly_held:
                 try:
                     from events import SandboxAutoSquareOffEvent
                     from utils.event_bus import bus
@@ -227,8 +298,9 @@ class SquareOffManager:
                             mode="analyze",
                             api_type="sandbox.auto_squareoff",
                             cancelled_orders=cancelled_count,
-                            closed_positions=len(positions_to_close) - len(failed or ()),
+                            closed_positions=closed,
                             unfilled=unfilled,
+                            held=self._newly_held,
                         )
                     )
                 except Exception as pub_err:
@@ -372,7 +444,9 @@ class SquareOffManager:
         return cancelled_count
 
     def _square_off_positions(self, positions):
-        """Square-off a list of positions; returns the ids of the ones that failed"""
+        """Square-off a list of positions; returns the ids of the ones that failed.
+
+        Under a replay (``_replay_clock``) each is closed as of its cut-off, not as of this look."""
         success_count = 0
         failed = set()
 
@@ -382,12 +456,23 @@ class SquareOffManager:
             try:
                 pm = PositionManager(position.user_id)
                 if pm.short_covered_by(position.symbol, position.exchange, position.product):
-                    logger.warning(f"Auto square-off: {hedge_held_message(position.symbol)}")
+                    key = (position.id, expiry_reference_now().date())
+                    if key not in self._told_held:
+                        self._told_held.add(key)
+                        self._newly_held.append(position.symbol)
+                        logger.warning(f"Auto square-off: {hedge_held_message(position.symbol)}")
                     failed.add(position.id)
                     continue
-                success, response, status_code = pm.close_position(
-                    position.symbol, position.exchange, position.product
+                at, quote = (
+                    (None, None)
+                    if self._replay_clock is None
+                    else self._replay_cutoff_close(position, self._replay_clock)
                 )
+                with booking_at(at):
+                    success, response, status_code = pm.close_position(
+                        position.symbol, position.exchange, position.product,
+                        **({"quote": quote} if quote else {}),
+                    )
 
                 if success:
                     logger.info(
