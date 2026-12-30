@@ -144,6 +144,14 @@ def test_a_toggle_during_a_cache_fill_is_not_undone(monkeypatch):
         stale=lambda: SimpleNamespace(analyze_mode=False),
     )
     monkeypatch.setattr(settings_db.Settings, "query", staged)
+    # The reader must be the one that misses: a thread an earlier test left running
+    # (a stop monitor) reads the mode too, and can fill the cache first.
+    cache_get = settings_db._settings_cache.get
+    monkeypatch.setattr(
+        settings_db._settings_cache,
+        "get",
+        lambda key, default=None: default if staged._is_reader() else cache_get(key, default),
+    )
     try:
         thread, result = _run_reader(staged, settings_db.get_analyze_mode, settings_db.db_session)
 
