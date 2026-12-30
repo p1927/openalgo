@@ -54,7 +54,7 @@ export interface HistorifyCandle {
   high: number
   low: number
   close: number
-  volume: number
+  volume: number | null
   oi: number
 }
 

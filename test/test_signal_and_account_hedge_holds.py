@@ -134,6 +134,7 @@ def broker(monkeypatch, module_sleep):
         store.clear_strategy_module_cache()
         engine._held_hedges.clear()
         engine._account_holds.clear()
+        engine._sent_exits.clear()
         signals._held_shorts.clear()
 
     purge()
@@ -466,6 +467,49 @@ def test_two_runs_shorts_with_one_bought_back_by_hand_exit_only_one(broker):
         broker.push()
 
     assert broker.sent == [("BUY", SHORT)]
+
+
+@pytest.mark.parametrize("filled", [False, True])
+@pytest.mark.parametrize("hand_closed", [False, True])
+def test_a_lagging_book_does_not_let_two_exits_close_the_same_quantity(
+    broker, monkeypatch, hand_closed, filled
+):
+    """Trade D771: two runs short one contract. With one bought back by hand the book has room for one
+    exit only, however long it takes to show the first; with none, both still go."""
+    broker.fill_at_once = True
+    runs = []
+    for name in ("first", "second"):
+        sid = _make(name)
+        assert _signal(sid, "short_entry", 2).ok
+        broker.push()
+        runs.append((sid, _run_id(sid)))
+    broker.sent.clear()
+    if hand_closed:
+        broker.others = [_other(SHORT, 65)]
+    broker.fill_at_once = False
+    _, stale = broker.positions("sandbox", "k")
+    monkeypatch.setattr(order_dispatch, "fetch_positions", lambda *a: (True, stale))  # never catches up
+
+    for sid, run_id in runs:
+        strategy = store.strategy_to_dict(store.get_strategy(sid, USER))
+        engine._exit_legs(run_id, strategy, [2], "exit_sl", "sandbox", "k", USER)
+        if filled:
+            broker.fill(list(broker.orders)[-1])
+            broker.push()
+
+    assert broker.sent == [("BUY", SHORT)] * (1 if hand_closed else 2)
+
+
+def test_an_exit_already_sent_does_not_hold_a_position_entered_after_it(broker):
+    broker.fill_at_once = True
+    sid = _make()
+    for _ in range(2):
+        assert _signal(sid, "short_entry", 2).ok
+        broker.push()
+        strategy = store.strategy_to_dict(store.get_strategy(sid, USER))
+        [out] = engine._exit_legs(_run_id(sid), strategy, [2], "exit_sl", "sandbox", "k", USER)
+        assert out["ok"], out
+        broker.push()
 
 
 @pytest.mark.parametrize("product", ["NRML", "CNC"])
