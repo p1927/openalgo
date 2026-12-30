@@ -170,11 +170,12 @@ def test_a_crypto_broker_is_never_due(monkeypatch):
     ("now", "due"),
     [
         (ist(7, 0), ist(9, 15)),  # built before the open: its market-closed window must not reach the session
-        (ist(10, 0), IST.localize(datetime(2026, 12, 2, 9, 15))),
+        (ist(10, 0), ist(15, 30)),  # at the close today's live contracts give way to the closed-market window
+        (ist(16, 0), IST.localize(datetime(2026, 12, 2, 9, 15))),
         (IST.localize(datetime(2026, 12, 4, 16, 0)), IST.localize(datetime(2026, 12, 7, 9, 15))),  # over a weekend
     ],
 )
-def test_the_simulator_contract_is_due_at_the_next_market_open(monkeypatch, now, due):
+def test_the_simulator_contract_is_due_at_the_next_market_open_or_close(monkeypatch, now, due):
     last_download_at(monkeypatch, IST.localize(datetime(2026, 11, 30, 20, 0)))
     got = auth_utils.cutoff_refresh_due_at("stock_simulator", now=now)
     assert got is not None and due < got <= due + timedelta(minutes=1)

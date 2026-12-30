@@ -21,20 +21,23 @@ from database.master_contract_status_db import get_status
 
 
 def next_refresh_at(now: datetime) -> datetime:
-    """Just after the next market open, ``now`` IST-aware. A contract built before the open lists the
-    market-closed window; the open turns the simulator live, and only a rebuild then lists today's."""
+    """Just after the next market open or close, ``now`` IST-aware. The open turns the simulator live and
+    the close ends it, and only a rebuild then changes which contracts are listed."""
     from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
 
     ensure_trade_integrations_path()
     from nautilus_openalgo_bridge.market_hours import is_real_nse_market_open
     from trade_integrations.stock_simulator.sim_clock import session_bounds
 
+    margin = timedelta(seconds=30)  # safely past the edge when the mode is read
     for ahead in range(15):
         day = now.date() + timedelta(days=ahead)
-        opens = session_bounds(day.isoformat())[0].astimezone(now.tzinfo)
-        due = opens + timedelta(seconds=30)  # safely inside the session when the mode is read
-        if due > now and is_real_nse_market_open(now=due):  # skips holidays and weekends
-            return due
+        opens, closes = (edge.astimezone(now.tzinfo) for edge in session_bounds(day.isoformat()))
+        if not is_real_nse_market_open(now=opens + margin):  # skips holidays and weekends
+            continue
+        for due in (opens + margin, closes + margin):
+            if due > now:
+                return due
     raise RuntimeError(f"no NSE session within 15 days of {now.date()}")
 
 

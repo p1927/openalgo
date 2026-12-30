@@ -453,7 +453,7 @@ def start_master_contract_for_login(broker: str) -> str:
         try:
             schedule_cutoff_refresh(broker)
         except Exception:
-            logger.exception(f"Could not schedule the market-open refresh for {broker}")
+            logger.exception(f"Could not schedule the market open/close refresh for {broker}")
 
     if symbols_already_loaded(broker):
         logger.info(f"Skipping download for {broker}: {reason}; its symbols are already loaded")
@@ -497,7 +497,7 @@ def cutoff_refresh_due_at(broker: str, now: datetime | None = None) -> datetime 
     timezone, as should_download_master_contract reads them.
 
     stock_simulator has no daily list: its contract changes when the market
-    opens, so it is always due at the next open.
+    opens or closes, so it is always due at the next of those.
     """
     last_download = get_last_download_time(broker)
     if last_download is None:
