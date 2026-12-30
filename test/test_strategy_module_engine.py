@@ -1410,6 +1410,7 @@ def test_no_entry_is_sent_once_a_stop_is_requested_during_the_start(api_key):
         (0, 150, None, False),
         (0, 150, "75", True),
         (0, 75, None, True),
+        (None, 75, None, False),
     ],
     ids=[
         "trade-book",
@@ -1418,6 +1419,7 @@ def test_no_entry_is_sent_once_a_stop_is_requested_during_the_start(api_key):
         "a-holding-no-run-owns-proves-nothing",
         "a-sibling-runs-holding-is-allowed-for",
         "a-sibling-runs-holding-does-not-hide-a-fill",
+        "a-fill-of-unknown-size-is-not-nothing",
     ],
 )
 def test_a_cancel_stating_no_filled_quantity_is_not_read_as_unfilled(
@@ -1446,7 +1448,7 @@ def test_a_cancel_stating_no_filled_quantity_is_not_read_as_unfilled(
         state_ = "cancelled" if kw["broker_order_id"] == "EXIT-1" and cancelled else "open"
         return SimpleNamespace(ok=True, order={"order_status": state_}, error=None)
 
-    trades = [{"orderid": "EXIT-1", "quantity": traded}] if traded else []
+    trades = [{"orderid": "EXIT-1", "quantity": traded}] if traded != 0 else []
     row = {"symbol": symbol, "exchange": "NFO", "product": "NRML"}
     cancelled = False
 

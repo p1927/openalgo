@@ -18,6 +18,7 @@ import json
 from database.auth_db import get_auth_token
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
+from utils.order_status import push_fill
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter
 
 logger = get_logger(__name__)
@@ -109,7 +110,6 @@ class UpstoxOrderUpdateAdapter(BaseOrderUpdateAdapter):
         order_status = _STATUS_MAP.get(raw_status, raw_status or "open")
 
         quantity = int(data.get("quantity") or 0)
-        filled_quantity = int(data.get("filled_quantity") or 0)
 
         exchange = data.get("exchange", "")
         symbol = data.get("trading_symbol", "") or data.get("tradingsymbol", "")
@@ -137,8 +137,7 @@ class UpstoxOrderUpdateAdapter(BaseOrderUpdateAdapter):
             "pricetype": data.get("order_type", ""),
             "product": _PRODUCT_MAP.get(data.get("product", ""), data.get("product", "")),
             "order_status": order_status,
-            "filled_quantity": filled_quantity,
-            "pending_quantity": int(data.get("pending_quantity") or max(quantity - filled_quantity, 0)),
+            **push_fill(data.get("filled_quantity"), quantity, data.get("pending_quantity")),
             "average_price": float(data.get("average_price") or 0),
             "rejection_reason": (
                 data.get("status_message") or data.get("status", "")

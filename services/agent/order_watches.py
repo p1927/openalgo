@@ -23,6 +23,7 @@ from services.agent import check_backs, events
 from services.agent.prompts import ASSISTANT_NAME
 from utils.db_sessions import session_cleanup
 from utils.logging import get_logger
+from utils.order_status import stated_quantity
 
 logger = get_logger(__name__)
 
@@ -47,7 +48,7 @@ class OrderState:
     exchange: str = ""
     action: str = ""
     quantity: int = 0
-    filled: int = 0
+    filled: int | None = None  # None: the source states no figure
     average_price: float = 0.0
     reason: str = ""
 
@@ -84,7 +85,9 @@ def state_of_update(event: Any) -> OrderState:
         exchange=_one_line(getattr(event, "exchange", ""), 20),
         action=_one_line(getattr(event, "action", ""), 8).upper(),
         quantity=int(_number(getattr(event, "quantity", 0))),
-        filled=int(_number(getattr(event, "filled_quantity", 0))),
+        filled=None
+        if getattr(event, "filled_unstated", False)
+        else int(_number(getattr(event, "filled_quantity", 0))),
         average_price=_number(getattr(event, "average_price", 0)),
         reason=_one_line(getattr(event, "rejection_reason", ""), REASON_CHARS),
     )
@@ -94,13 +97,16 @@ def state_of_order(order: Mapping[str, Any]) -> OrderState:
     """The state an order book row reports."""
     status = status_of(order.get("order_status"))
     quantity = int(_number(order.get("quantity")))
+    stated = stated_quantity(order.get("filled_quantity"))
     return OrderState(
         status=status,
         symbol=_one_line(order.get("symbol"), 60),
         exchange=_one_line(order.get("exchange"), 20),
         action=_one_line(order.get("action"), 8).upper(),
         quantity=quantity,
-        filled=quantity if status == "complete" else 0,
+        filled=quantity
+        if status == "complete"
+        else (None if stated is None else int(stated)),
         average_price=_number(order.get("average_price")),
     )
 

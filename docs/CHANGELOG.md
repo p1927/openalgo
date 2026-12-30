@@ -15,6 +15,16 @@ fix, live in [docs/releases](releases/).
 - Scalping stops and Flow price alerts ignore a replayed price marked stale.
 - When a dropped broker feed is rebuilt, the already connected consumers get their subscriptions back.
 
+### Fixed: an order update that states no filled quantity no longer says 0
+
+- `order_update` messages (WebSocket and Socket.IO) leave `filled_quantity`, and a `pending_quantity` that
+  depended on it, out when the broker's push or postback states none. Clients that read the field as
+  required must treat a missing one as unknown, not as nothing filled.
+- A cancel pushed without the figure is checked against the trade and position books before a strategy
+  run acts on it. A part-filled update of unknown size is no longer booked as the whole order.
+- A watch or routine on a cancelled order says nothing about its fill when the broker gave no figure.
+- An IIFL Capital trade message with no quantity is ignored.
+
 ### Fixed: Strategy Builder, Portfolio and the agent payoff describe only what is still held
 
 - Positional Greeks leave closed legs out, and show "--" when a held leg has no Greek instead of a partial sum.

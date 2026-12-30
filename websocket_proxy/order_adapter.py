@@ -25,6 +25,7 @@ import websocket
 
 from utils.event_bus import bus
 from utils.logging import get_logger
+from utils.order_status import stated_quantity
 
 # Reconnect backoff schedule (seconds), capped — mirrors the Python SDK's
 # feed.py::_reconnect_loop pattern for consistency across the codebase.
@@ -130,6 +131,9 @@ class BaseOrderUpdateAdapter(ABC):
             ("open"/"complete"/"rejected"/"cancelled"/"trigger_pending" —
             sandbox's lowercase vocabulary), filled_quantity,
             pending_quantity, average_price, rejection_reason.
+
+        A quantity the message does not state is None (utils.order_status
+        stated_quantity or push_fill), never 0.
         """
 
     def on_open_extra(self, ws: websocket.WebSocketApp) -> None:  # noqa: B027
@@ -462,7 +466,7 @@ class PollingOrderUpdateAdapter:
                                 continue
                             snapshot[orderid] = (
                                 order.get("order_status", ""),
-                                int(order.get("filled_quantity") or 0),
+                                stated_quantity(order.get("filled_quantity")),
                             )
                             by_id[orderid] = order
 
@@ -508,9 +512,8 @@ class PollingOrderUpdateAdapter:
                     pricetype=order.get("pricetype", ""),
                     product=order.get("product", ""),
                     order_status=raw_status,
-                    filled_quantity=int(order.get("filled_quantity") or 0),
-                    filled_unstated=order.get("filled_quantity") is None,
-                    pending_quantity=int(order.get("pending_quantity") or 0),
+                    filled_quantity=order.get("filled_quantity"),
+                    pending_quantity=order.get("pending_quantity"),
                     average_price=float(order.get("average_price") or 0),
                     rejection_reason=order.get("rejection_reason", "")
                     if raw_status == "rejected"

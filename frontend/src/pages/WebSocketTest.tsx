@@ -47,8 +47,8 @@ interface OrderUpdate {
   pricetype: string
   product: string
   order_status: string
-  filled_quantity: number
-  pending_quantity: number
+  filled_quantity?: number
+  pending_quantity?: number
   average_price: number
   rejection_reason: string
   broker: string
@@ -374,8 +374,8 @@ export default function WebSocketTest({ depthLevel = 5 }: WebSocketTestProps) {
             pricetype: String(data.pricetype ?? ''),
             product: String(data.product ?? ''),
             order_status: String(data.order_status ?? ''),
-            filled_quantity: Number(data.filled_quantity ?? 0),
-            pending_quantity: Number(data.pending_quantity ?? 0),
+            filled_quantity: data.filled_quantity === undefined ? undefined : Number(data.filled_quantity),
+            pending_quantity: data.pending_quantity === undefined ? undefined : Number(data.pending_quantity),
             average_price: Number(data.average_price ?? 0),
             rejection_reason: String(data.rejection_reason ?? ''),
             broker: String(data.broker ?? ''),

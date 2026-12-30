@@ -42,6 +42,7 @@ from cachetools import TTLCache
 from broker.indmoney.mapping.order_data import normalize_order_status
 from database.auth_db import get_auth_token
 from utils.logging import get_logger
+from utils.order_status import stated_quantity
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter
 
 logger = get_logger(__name__)
@@ -331,11 +332,11 @@ class IndmoneyOrderUpdateAdapter(BaseOrderUpdateAdapter):
                 filled = min(quantity, self._as_int(filled_lots) * (quantity // requested_lots))
                 remaining = 0 if status_code == "PFC" else quantity - filled
             else:
-                filled, remaining = 0, quantity
+                filled, remaining = None, None  # the frame says nothing of fills
         else:
-            filled = self._as_int(filled)
-            remaining = self._as_int(remaining)
-            quantity = quantity or (filled + remaining)
+            filled = stated_quantity(filled)
+            remaining = stated_quantity(remaining)
+            quantity = quantity or ((filled or 0) + (remaining or 0))
 
         try:
             average_price = float(self._field(data, self._AVG_PRICE_KEYS, 0) or 0)

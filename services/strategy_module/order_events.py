@@ -600,11 +600,15 @@ def _proven_fill(row: Any) -> int | None:
         ok, trades = engine.order_dispatch.fetch_tradebook(mode, api_key, binding)
         if not ok:
             return None
-        traded = sum(
-            float(t["quantity"])
+        mine = [
+            t["quantity"]
             for t in trades["data"]
             if str(t.get("orderid")) == str(row.broker_order_id)
-        )
+        ]
+        # A null quantity is a fill of unknown size (Paytm): unproven, whatever the positions say.
+        if None in mine:
+            return None
+        traded = sum(float(q) for q in mine)
         if traded > 0:
             return min(int(traded), int(row.qty))
 
