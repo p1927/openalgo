@@ -120,20 +120,20 @@ def test_the_published_session_is_what_the_module_carries():
 
 def test_a_new_install_is_seeded_with_the_published_session(calendar):
     assert _rows(calendar) == PUBLISHED
-    assert all(action == "current" for _exchange, action in calendar.plan_muhurat_2026())
+    assert all(action == "current" for _exchange, action in calendar.plan_muhurat())
     window = calendar.get_special_session(SUNDAY, "NSE")
     assert (window["start_ms"], window["end_ms"]) == PUBLISHED["NSE"]
 
 
 def test_an_existing_install_moves_from_the_guess(calendar):
     _as_shipped(calendar)
-    plan = dict(calendar.plan_muhurat_2026())
+    plan = dict(calendar.plan_muhurat())
     assert plan.pop("NCO") == "insert"
     assert set(plan.values()) == {"update"}
     cached = calendar.get_special_session(SUNDAY, "MCX")
     assert (cached["start_ms"], cached["end_ms"]) == GUESS["MCX"]
 
-    calendar.migrate_muhurat_2026()
+    calendar.migrate_muhurat()
 
     assert _rows(calendar) == PUBLISHED
     # The cache read above is dropped, so a reader sees the session at once.
@@ -143,10 +143,10 @@ def test_an_existing_install_moves_from_the_guess(calendar):
 
 def test_rerunning_changes_nothing(calendar):
     _as_shipped(calendar)
-    calendar.migrate_muhurat_2026()
+    calendar.migrate_muhurat()
     first = _rows(calendar)
 
-    assert all(action == "current" for _exchange, action in calendar.migrate_muhurat_2026())
+    assert all(action == "current" for _exchange, action in calendar.migrate_muhurat())
     assert _rows(calendar) == first
 
 
@@ -157,10 +157,10 @@ def test_what_an_admin_set_is_left_alone(calendar):
     _set(calendar, "CDS", is_open=False, start_time=None, end_time=None)
     _remove(calendar, "MCX")
 
-    plan = dict(calendar.plan_muhurat_2026())
+    plan = dict(calendar.plan_muhurat())
     assert plan["NSE"] == plan["CDS"] == plan["MCX"] == "custom"
 
-    calendar.migrate_muhurat_2026()
+    calendar.migrate_muhurat()
     rows = _rows(calendar)
 
     assert rows["NSE"] == own
@@ -176,8 +176,8 @@ def test_a_removed_special_session_is_not_recreated(calendar):
     calendar.db_session.delete(holiday)
     calendar.db_session.commit()
 
-    assert calendar.plan_muhurat_2026() is None
-    assert calendar.migrate_muhurat_2026() is None
+    assert calendar.plan_muhurat() is None
+    assert calendar.migrate_muhurat() is None
     assert calendar.Holiday.query.filter_by(holiday_date=SUNDAY).count() == 0
 
 

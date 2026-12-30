@@ -957,6 +957,12 @@ def setup_environment(app):
             db_init_time = (time.time() - db_init_start) * 1000
             logger.debug(f"All databases initialized ({db_init_time:.0f}ms)")
 
+            # Fork (Trade): an approval a restart cut off before the send is pending again,
+            # before anything can serve a request.
+            from database.action_center_db import return_unsent_approvals_to_pending
+
+            return_unsent_approvals_to_pending()
+
             # The strategy book must be listening before any order can be
             # accepted: order.placed carries the only copy of the strategy tag,
             # so an order placed before this registration loses its attribution
