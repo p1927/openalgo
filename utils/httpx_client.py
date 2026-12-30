@@ -215,6 +215,13 @@ def watch_for_refused_token() -> Iterator[list[str]]:
             previous.extend(refused)
 
 
+def note_refused_token(reason: str) -> None:
+    """Fork (Trade D763): tell a watch of a token refused on a socket, not by HTTP."""
+    refused = getattr(_watch, "refused", None)
+    if refused is not None:
+        refused.append(reason)
+
+
 @contextmanager
 def watch_for_unreadable_replies() -> Iterator[list[bytes]]:
     """Fork (Trade D763): collect replies in this thread that cannot be a broker's book.

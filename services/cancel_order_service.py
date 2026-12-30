@@ -6,6 +6,7 @@ from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, OrderCancelledEvent, OrderCancelFailedEvent
 from utils.broker_backpressure import BrokerBusyError
+from utils.broker_session_refused import send_order_change
 from utils.event_bus import bus
 from utils.sandbox_routing import has_own_paper_venue
 from utils.logging import get_logger
@@ -139,7 +140,9 @@ def cancel_order_with_auth(
 
     try:
         # Use the dynamically imported module's function to cancel the order
-        response_message, status_code = broker_module.cancel_order(orderid, auth_token)
+        response_message, status_code = send_order_change(
+            broker, lambda: broker_module.cancel_order(orderid, auth_token)
+        )
     except BrokerBusyError as e:
         # Refused before it was sent: the broker's request queue was longer
         # than a caller may wait under the gthread worker. Never raised under

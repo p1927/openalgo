@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 
+from utils.broker_switch import name_login_account
 from utils.httpx_client import get_httpx_client
 
 
@@ -39,6 +40,7 @@ def authenticate_broker(request_token):
             response_data = response.json()
             if "data" in response_data and "access_token" in response_data["data"]:
                 # Access token found in response data
+                name_login_account(response_data["data"].get("user_id"))
                 return response_data["data"]["access_token"], None
             else:
                 # Access token not present in the response

@@ -13,7 +13,7 @@ from broker.tradejini.api.nxtradstream import NxtradStream
 from database.token_db import get_br_symbol, get_oa_symbol, get_symbol, get_token
 from utils import runtime
 from utils.broker_backpressure import BrokerBusyError, max_queue_wait
-from utils.httpx_client import get_httpx_client
+from utils.httpx_client import get_httpx_client, note_refused_token
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -33,6 +33,20 @@ _FEED_BUSY_MESSAGE = (
     "Too many live quote and depth requests are already waiting on the Tradejini "
     "feed. Try again in a few seconds."
 )
+
+
+def _names_refused_feed(method):
+    """Fork (Trade D763): pass on a feed that closed with "Unauthorized Access"."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            if getattr(self.ws, "unauthorized", False):
+                note_refused_token("Tradejini feed: Unauthorized Access")
+
+    return wrapper
 
 
 def _feed_gated(on_busy=None):
@@ -137,6 +151,7 @@ class TradejiniWebSocket:
         # reconnecting after our own close() strands a socket and its thread
         # with no owner - one leaked descriptor per quote/depth request.
         self._closing = False
+        self.unauthorized = False
 
         # L1 cache for storing quote data like in original SDK
         self.L1_dict = {}
@@ -219,6 +234,8 @@ class TradejiniWebSocket:
                 self.connected = False
                 self.authenticated = False
                 reason = event.get("reason", "Unknown reason")
+                if reason == "Unauthorized Access":
+                    self.unauthorized = True
                 logger.warning(f"WebSocket closed: {reason}")
 
                 # Auto-reconnect only when the connection dropped on its own.
@@ -449,6 +466,7 @@ class BrokerData:
                 "oi": 0,  # Include OI with default value
             }
 
+    @_names_refused_feed
     @_feed_gated()
     def get_quotes(self, symbol: str, exchange: str) -> dict:
         """Get real-time quotes for given symbol"""
@@ -599,6 +617,7 @@ class BrokerData:
             except Exception:
                 pass
 
+    @_names_refused_feed
     def get_multiquotes(self, symbols: list) -> list:
         """
         Get real-time quotes for multiple symbols using WebSocket
@@ -797,6 +816,7 @@ class BrokerData:
         )
         return skipped_symbols + results
 
+    @_names_refused_feed
     @_feed_gated()
     def get_depth(self, symbol: str, exchange: str) -> dict:
         """Get market depth for given symbol"""

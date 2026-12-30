@@ -4,6 +4,7 @@ import os
 
 import httpx
 
+from utils.broker_switch import name_login_account
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 
@@ -51,6 +52,7 @@ def authenticate_broker(code, password=None, totp_code=None):
         if response.status_code == 200:
             response_data = response.json()
             if response_data.get("stat") == "Ok" and "token" in response_data:
+                name_login_account(full_api_key.split(":::")[0])
                 return response_data["token"], None
             else:
                 error_msg = response_data.get(

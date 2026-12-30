@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 
+from utils.broker_switch import name_login_account
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 
@@ -55,6 +56,7 @@ def authenticate_broker(code):
             data = response.json()
             if data.get("stat") == "Ok" and "access_token" in data:
                 logger.info("Shoonya authentication successful")
+                name_login_account(os.getenv("BROKER_API_KEY").split(":::")[0])
                 return data["access_token"], None
             else:
                 error_msg = data.get("emsg", "Authentication failed. Please try again.")

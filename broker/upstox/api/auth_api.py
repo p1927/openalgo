@@ -3,6 +3,7 @@ import os
 
 import httpx
 
+from utils.broker_switch import name_login_account
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 
@@ -38,6 +39,7 @@ def authenticate_broker(code):
             access_token = response_data.get("access_token")
             if access_token:
                 logger.debug("Successfully authenticated with Upstox and received access token.")
+                name_login_account(response_data.get("user_id"))
                 return access_token, None
             else:
                 error_msg = "Authentication succeeded but no access token was returned."
