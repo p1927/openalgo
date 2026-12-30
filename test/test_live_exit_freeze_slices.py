@@ -86,7 +86,7 @@ def test_a_refusal_the_broker_answers_with_200_is_not_a_success(monkeypatch):
     success, response, status = place_smart_order_service.place_smart_order(
         {**EXIT, "pricetype": "MARKET", "strategy": "t", "apikey": "key"}, auth_token="auth", broker="indmoney")
 
-    assert (success, status, response["message"]) == (False, 400, "Failed to place smart order"), response
+    assert (success, status, response["message"]) == (False, 400, "no margin"), response
 
 
 def test_close_all_slices_each_position_and_goes_on_past_a_failed_one(monkeypatch):
