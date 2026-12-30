@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional, Tuple
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode, one_destination
 from events import AnalyzerErrorEvent, PositionClosedEvent
-from services.reduce_only_service import CloseAllGuard, add_leftover_stops, hedge_uncovered_by
+from services.reduce_only_service import CloseAllGuard, add_leftover_stops, hedge_uncovered_by, shown_open
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
 from utils.freeze_slices import exit_report
@@ -165,7 +165,16 @@ def _close_one(
         order_data, auth_token, broker, original_data
     )
     message = str(response.get("message", ""))
-    if success and any(text in message for text in _NOTHING_HELD):
+    if any(text in message for text in _NOTHING_HELD):  # a plugin may answer it as an error
+        # A holding type the broker has and OpenAlgo shows under another name (MTF, BTST) matches no close.
+        if shown_open(symbol, exchange, product, original_data.get("apikey"), auth_token, broker, analyze):
+            return False, {
+                "status": "error",
+                "message": (
+                    f"Nothing was sent: your positions show it open ({symbol}, {product}), but OpenAlgo "
+                    "cannot close this kind of holding on its own. Close it in your broker's app."
+                ),
+            }, 409
         return False, {
             "status": "error",
             "message": f"No open {product} position in {symbol} was found: nothing was closed.",

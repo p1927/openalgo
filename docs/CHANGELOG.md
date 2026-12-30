@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Closing one holding OpenAlgo cannot close
+
+- **A close of one position that finds nothing, while positions show it open,
+  now says so** and to close it in the broker's app (MTF, BTST and similar
+  holdings). It said no position was found.
+
 ### Live Close All and stops: no double exits, no stripped hedge
 
 - **A second Close All no longer sends the same exits again** while positions
