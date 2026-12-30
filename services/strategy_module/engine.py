@@ -26,6 +26,7 @@ first can be rejected for margin it would have had once the long leg existed.
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -34,6 +35,7 @@ from typing import Any
 from database import strategy_module_db as store
 from sandbox.book_day import replay_day
 from services.analyzer_service import run_sandbox_for_run
+from services.reduce_only_service import book_cover, uncovered_increase
 from services.strategy_module import (
     broker_binding,
     order_dispatch,
@@ -1005,18 +1007,60 @@ def _longs_filled(
     return all_filled([o["broker_order_id"] for o in sent], status_of)
 
 
-def _short_still_held(run_id: int) -> bool:
-    """Whether a derivative short of this run is, or may yet be, on the book."""
+def _short_still_held(run_id: int, long: dict[str, Any] | None = None) -> bool:
+    """Whether a derivative short of this run is, or may yet be, on the book: any of them, or only
+    those the leg ``long`` could be covering (Trade D714)."""
     for leg in ((state.get_run_state(run_id) or {}).get("legs") or {}).values():
         if leg.get("exchange") not in DERIVATIVE_EXCHANGES:
             continue
-        if (leg.get("superseded") or {}).get("position") == "S":
-            return True
+        superseded = leg.get("superseded") or {}
+        shorts = [superseded] if superseded.get("position") == "S" else []
         if leg.get("position") == "S" and (
             leg.get("status") == "open" or leg.get("entry_status") in ("pending", "open")
         ):
+            shorts.append(leg)
+        if any(long is None or _may_cover(long, short) for short in shorts):
             return True
     return False
+
+
+_FUTURE_SYMBOL = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}FUT$")
+_CONTRACT_EXPIRY = re.compile(r"(\d{2}[A-Z]{3}\d{2})(?:FUT|[\d.]+(?:CE|PE))$")
+
+
+def _past_expiry(symbol: str) -> bool:
+    """Whether the contract expired before today (the replay's day on the simulator). False when
+    that cannot be told."""
+    match = _CONTRACT_EXPIRY.search(symbol)
+    if not match:
+        return False
+    try:
+        from broker.stock_simulator.api.expiry_reference import expiry_reference_date
+
+        return datetime.strptime(match[1], "%d%b%y").date() < expiry_reference_date(None)
+    except Exception:
+        logger.exception("Could not tell whether %s has expired", symbol)
+        return False
+
+
+def _may_cover(long: dict[str, Any], short: dict[str, Any]) -> bool:
+    """Whether selling ``long`` could leave ``short`` with less cover: an option covers shorts of its
+    own CE/PE, a call also a short future, a future also a short call, all on one underlying. A
+    symbol that cannot be read counts as covered; an expired short needs no cover."""
+    symbol = str(short.get("symbol") or "")
+    if _past_expiry(symbol):
+        return False
+    kinds = []
+    for name in (str(long.get("symbol") or ""), symbol):
+        option, future = option_group(name, ""), _FUTURE_SYMBOL.match(name)
+        if option:
+            kinds.append((option[0], option[2]))
+        elif future:
+            kinds.append((future[1], "FUT"))
+        else:
+            return True
+    (held, cover), (owed, owes) = kinds
+    return held == owed and (cover == owes or {cover, owes} == {"CE", "FUT"})
 
 
 #: (run_id, leg_id, stopping) of hedges already reported as held: a leg's stop fires again on every
@@ -1039,20 +1083,16 @@ _sent_exits: dict[tuple, dict[tuple, tuple[float | None, int, datetime, datetime
 _sent_exits_lock = real_threading.Lock()
 
 
-def _cover_group(leg: dict[str, Any]) -> tuple[str, str, str] | None:
-    return option_group(str(leg.get("symbol") or ""), str(leg.get("exchange")))
-
-
 def _sale_uncovers(run_id: int, sold: dict[str, Any]) -> bool:
     """Fork (Trade D712): whether selling the long ``sold`` leaves a short option of this run with less cover (same
     underlying and CE/PE, any expiry or strike, as D703 counts it)."""
-    group = _cover_group(sold)
+    group = option_group(sold.get("symbol"), sold.get("exchange"))
     if group is None:
         return False
     short = cover = 0
     for leg_id, leg in ((state.get_run_state(run_id) or {}).get("legs") or {}).items():
         for held, superseded in ((leg, False), (leg.get("superseded") or {}, True)):
-            if _cover_group(held) != group:
+            if option_group(held.get("symbol"), held.get("exchange")) != group:
                 continue
             if (
                 not superseded
@@ -1071,7 +1111,7 @@ def _sale_uncovers(run_id: int, sold: dict[str, Any]) -> bool:
             ):
                 cover += quantity
     quantity = int(sold.get("qty") or sold.get("quantity") or 0)
-    return max(0, short - cover) > max(0, short - cover - quantity)
+    return uncovered_increase(short, cover + quantity, quantity) > 0
 
 
 def _account_uncovers(
@@ -1079,28 +1119,22 @@ def _account_uncovers(
 ) -> str | None:
     """Why selling the long ``sold`` would leave the account with more uncovered short, or None (Trade D712, counted
     over the position book as D703 counts it: per underlying, exchange and CE/PE). An unreadable book holds."""
-    group = _cover_group(sold)
+    group = option_group(sold.get("symbol"), sold.get("exchange"))
     if group is None:
         return None
     try:
         ok, response = order_dispatch.fetch_positions(mode, api_key, binding)
         if not ok:
             raise ValueError(str(response.get("message") or "position book not read"))
-        net: dict[tuple[str, str], float] = {}
-        for row in response["data"]:
-            if _cover_group(row) == group:
-                key = (str(row.get("symbol")), str(row.get("product")))
-                net[key] = net.get(key, 0.0) + float(row["quantity"])
+        short, cover = book_cover(response["data"], group)
     except Exception:
         logger.exception("Could not read the positions to check a hedge sale")
         return (
             "the account's positions could not be read, so it may be covering a short. "
             "It is checked again the next time the exit fires; check your positions"
         )
-    short = sum(-q for q in net.values() if q < 0)
-    cover = sum(q for q in net.values() if q > 0)
     quantity = int(sold.get("qty") or sold.get("quantity") or 0)
-    if max(0.0, short - (cover - quantity)) <= max(0.0, short - cover):
+    if uncovered_increase(short, cover, quantity) <= 1e-9:
         return None
     if cover < quantity:  # the book nets per contract, so it shows less long than this leg's own
         return (
@@ -1494,7 +1528,9 @@ def _hedge_hold(
     if leg["position"] != "B" or leg["exchange"] not in DERIVATIVE_EXCHANGES:
         return None
     if (state.get_run_state(run_id) or {}).get("stopping"):
-        return "a short is not yet confirmed bought back" if _short_still_held(run_id) else None
+        return (
+            "a short is not yet confirmed bought back" if _short_still_held(run_id, leg) else None
+        )
     if _sale_uncovers(run_id, leg):
         return "a short is not yet confirmed bought back. Close the short first, or stop the run"
     key = (run_id, str(leg["leg_id"]))
@@ -2045,7 +2081,7 @@ def _exit_legs(
             if bought_back:
                 # A market buy-back fills in a moment: look for it before giving up.
                 for pause in FILL_WAITS_S:
-                    if not _short_still_held(run_id):
+                    if not _short_still_held(run_id, leg):
                         break
                     time.sleep(pause)
                     _reconcile_working_exits(run_id, mode, api_key, binding)
