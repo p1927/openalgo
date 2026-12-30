@@ -127,6 +127,7 @@ jobs:
             test/test_gthread_hosts_historify_jobs.py \
             test/test_rate_limits_simple.py \
             test/test_whatsapp_late_closeall.py \
+            test/test_chat_closeall_once.py \
             test/test_paper_never_live.py \
             test/test_chat_closeall_mode.py \
             test/test_screen_mode_routes.py \

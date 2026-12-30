@@ -3108,6 +3108,22 @@ Once paired, any other message goes to your bot.
                 await query.edit_message_text(refused)
                 return
 
+        # Fork: one confirm message closes once, however often its buttons are
+        # pressed or the press is delivered. A new /closeall is a new message.
+        if callback_data.startswith("confirm_closeall"):
+            from restx_api.idempotency_key import first_delivery
+
+            message_id = getattr(query.message, "message_id", None)
+            if message_id is not None and not await asyncio.get_event_loop().run_in_executor(
+                None, first_delivery, f"telegram_closeall:{chat_id}", str(message_id)
+            ):
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text="That Close All was already pressed, so nothing more was sent. Check your "
+                    "positions, then send /closeall to run it again.",
+                )
+                return
+
         # Handle close all positions confirmation
         if callback_data == "confirm_closeall":
             telegram_user = get_telegram_user(user.id)
