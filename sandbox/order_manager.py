@@ -31,7 +31,7 @@ from sandbox import price_bands
 from sandbox.book_day import booking_instant, replay_day, stamped_on
 from sandbox.fund_manager import FundManager
 from sandbox.position_locks import holds_position_lock
-from sandbox.position_manager import expired_contract_refusal
+from sandbox.position_manager import PositionManager, expired_contract_refusal
 from sandbox.replay_pass import FALLBACK, end_previous_pass, gtt_stamp, held_contract_refusal
 from sandbox.session_boundary import IST
 from utils.constants import VALID_EXCHANGES
@@ -429,6 +429,7 @@ class OrderManager:
             # Block margin for new exposure only. Staged, not committed: the margin
             # lands in the order's own commit below, or not at all.
             if actual_margin_to_block > 0:
+                PositionManager(self.user_id).mark_open_positions(run_id)
                 success, block_msg = self._check_and_stage_margin(
                     actual_margin_to_block, f"Order: {symbol} {action} {quantity}"
                 )
@@ -956,6 +957,8 @@ class OrderManager:
                         400,
                     )
                 extra = margin - (held or Decimal("0"))
+                if extra > 0:  # nothing is staged yet, so the marks' commit takes nothing with it
+                    PositionManager(self.user_id).mark_open_positions(end_previous_pass())
                 if extra:
                     stage = (
                         self._check_and_stage_margin

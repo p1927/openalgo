@@ -81,7 +81,7 @@ def test_a_restart_the_next_morning_squares_off_yesterdays_mis(om, monkeypatch):
     )
     db_session.commit()
     monkeypatch.setattr(
-        catch_up_processor, "_missed_square_off", lambda p, t: (datetime.now(), Decimal("210"))
+        catch_up_processor, "_missed_square_off", lambda p, t: (datetime.now() - timedelta(days=1), Decimal("210"))
     )
     morning = IST.localize(datetime.combine(datetime.now(IST).date(), time(10, 0)))
     monkeypatch.setattr(so_mod, "expiry_reference_now", lambda: morning)

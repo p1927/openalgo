@@ -897,6 +897,21 @@ class PositionManager:
                 500,
             )
 
+    def mark_open_positions(self, run_id):
+        """Value the open positions at today's prices, and the funds row with them (commits).
+
+        Only a position book read does this otherwise, so without it an order is margined against
+        the loss as it stood at the last look.
+        """
+        from sandbox.replay_pass import of_this_pass
+
+        rows = SandboxPositions.query.filter(
+            SandboxPositions.user_id == self.user_id, SandboxPositions.quantity != 0
+        ).populate_existing().all()
+        self._update_positions_mtm([p for p in rows if of_this_pass(p, run_id)])
+        self.fund_manager.stage_unrealized_pnl()
+        db_session.commit()
+
     def get_position_for_symbol(self, symbol, exchange, product):
         """Get position for a specific symbol"""
         try:

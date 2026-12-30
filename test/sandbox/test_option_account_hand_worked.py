@@ -18,7 +18,7 @@ Rules the expected figures come from:
 """
 
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -26,6 +26,7 @@ import pytest
 import pytz
 
 from database.sandbox_db import (
+    SandboxDailyPnL,
     SandboxDayFigures,
     SandboxFunds,
     SandboxFundsDay,
@@ -100,6 +101,7 @@ def _wipe():
         SandboxFunds,
         SandboxFundsDay,
         SandboxDayFigures,
+        SandboxDailyPnL,
         SandboxTrades,
     ):
         model.query.filter_by(user_id=USER).delete()
@@ -444,3 +446,64 @@ def test_the_catch_up_prices_a_released_hedge_today_and_a_missed_square_off_then
     assert _open() == {}
     sold = SandboxOrders.query.filter_by(user_id=USER, symbol=HEDGE, action="SELL").one()
     assert sold.average_price == D("399.50" if held else "60.00")
+
+
+def test_a_square_off_done_late_is_in_the_history_of_the_day_it_was_due(om, monkeypatch):
+    """The app was down at 15:15. The loss and the exit's charges are that day's, not nobody's."""
+    from sandbox import catch_up_processor as cu
+
+    SandboxDailyPnL.query.filter_by(user_id=USER).delete()
+    monkeypatch.setattr(cu, "is_pnl_snapshot_day", lambda day: True)
+    _place(om, "BUY", LOT, 40, symbol=HEDGE, product="MIS")  # at 40.50
+    day = date.today() - timedelta(days=1)
+    then = datetime(day.year, day.month, day.day, 11, 0)
+    SandboxTrades.query.filter_by(user_id=USER).update({"trade_timestamp": then})
+    SandboxPositions.query.filter_by(user_id=USER).update({"updated_at": then - timedelta(hours=5.5)})
+    SandboxDayFigures.query.filter_by(user_id=USER).update({"day": day})
+    SandboxFundsDay.query.filter_by(user_id=USER).update({"day": day})
+    db_session.commit()
+    entry = _funds().total_charges
+    monkeypatch.setattr(cu, "_missed_square_off", lambda *a: (then.replace(hour=15, minute=15), D("30")))
+
+    cu.catch_up_mis_squareoff(only_priced=True)
+
+    exit_charges = SandboxTrades.query.filter_by(user_id=USER, action="SELL").one().total_charges
+    # 1950 sold: stt 2.93->3, exch 0.68+0.01, sebi 0.00, gst 18% x 20.69 = 3.72
+    assert exit_charges == D("27.41")
+    _check(0, "-682.50", entry + exit_charges)  # (30 - 40.50) x 65
+    figures = SandboxDayFigures.query.filter_by(user_id=USER).populate_existing().all()
+    assert [(f.day, f.realized_pnl, f.charges) for f in figures] == [
+        (day, D("-682.50"), entry + exit_charges)
+    ]
+    assert om.fund_manager.get_funds()["today_realized_pnl"] == 0.0
+    assert om.fund_manager.get_funds()["today_charges"] == 0.0
+    cu.catch_up_daily_pnl_snapshot()  # the login catch-up's next step
+    row = SandboxDailyPnL.query.filter_by(user_id=USER, date=day).one()
+    assert (row.realized_pnl, row.charges) == (D("-682.50"), entry + exit_charges)
+
+
+@pytest.mark.parametrize("modify", [False, True])
+def test_a_loss_nobody_has_looked_at_is_still_not_spendable(om, monkeypatch, modify):
+    """No position book read since the sale: the new order (or a bigger one) marks the book itself."""
+    _place(om, "SELL", LOT, 90)  # at 89.50, margin 182791.05
+    if modify:  # a resting sell, made a lot bigger after the loss
+        resting = _place(om, "SELL", LOT, 90, "LIMIT", 95)
+    SandboxFunds.query.filter_by(user_id=USER).update({"available_balance": D("200000.00")})
+    db_session.commit()
+    monkeypatch.setattr(
+        pm_mod.PositionManager,
+        "_fetch_quotes_batch",
+        lambda self, symbols: {key: {"ltp": 400.0} for key in symbols},
+    )
+    if modify:
+        ok, body, _ = om.modify_order(resting, {"quantity": 2 * LOT})
+    else:
+        ok, body, _ = om.place_order(
+            {"symbol": CE, "exchange": "NFO", "action": "SELL", "quantity": LOT,
+             "price_type": "MARKET", "product": "NRML"},
+            prefetched_quote=_quote(90),
+        )
+    # (400 - 89.50) x 65 = 20182.50 lost, so 179817.50 is left for 182791.05
+    assert not ok
+    assert "20182.50" in body["message"]
+    assert _position().pnl == D("-20182.50")
