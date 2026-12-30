@@ -404,6 +404,34 @@ def test_a_stop_on_a_lagging_book_keeps_the_held_leg(broker, case):
     assert broker.sent == [("SELL", LONG)]
 
 
+@pytest.mark.parametrize("kind", ["exit_sl", "exit_close_all"])
+def test_a_squared_off_mis_leg_is_not_ended_on_one_lagging_book_read(broker, monkeypatch, kind):
+    """Past square-off, a leg entered today can be held while the book still lists it at zero."""
+    broker.fill_at_once = True
+    broker.trade(LONG, "BUY", product="MIS")
+    broker.trade(LONG, "SELL", product="MIS")
+    sid = _make(product="MIS")
+    assert _signal(sid, "long_entry", 1).ok
+    broker.push()
+    broker.sent.clear()
+    run_id = _run_id(sid)
+    strategy = store.strategy_to_dict(store.get_strategy(sid, USER))
+    monkeypatch.setattr(engine, "_squared_off_mis", lambda *_a: True)
+    lagging = {**_other(LONG, -65), "product": "MIS"}  # the earlier round trip only
+    broker.others = [lagging]
+
+    [out] = engine._exit_legs(run_id, strategy, [1], kind, "sandbox", "k", USER)
+
+    assert out["held_back"] and broker.sent == []
+    assert state.get_run_state(run_id)["legs"]["1"]["status"] == "open"
+
+    broker.trade(LONG, "SELL", product="MIS")  # the broker's own square-off reaches the trade book
+    engine._exit_legs(run_id, strategy, [1], kind, "sandbox", "k", USER)
+
+    assert broker.sent == []
+    assert state.get_run_state(run_id)["legs"]["1"]["status"] != "open"
+
+
 def test_a_carried_leg_closed_by_hand_is_ended_without_its_entry_trade(broker):
     sid = _long_only(broker)
     run_id = _run_id(sid)
