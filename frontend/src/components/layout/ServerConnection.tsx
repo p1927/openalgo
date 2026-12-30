@@ -58,7 +58,8 @@ export function ServerConnection() {
   return (
     <div
       role="alert"
-      className="pointer-events-none fixed inset-x-0 top-0 z-[100] flex items-center justify-center gap-2 bg-warning px-3 py-1.5 text-center text-sm font-medium text-black"
+      // Near the bottom: across the top it hid the chart toolbar and its feed dot.
+      className="pointer-events-none fixed inset-x-2 bottom-20 z-[100] mx-auto flex w-fit max-w-[calc(100%-1rem)] items-center gap-2 rounded-md bg-warning px-3 py-1.5 text-center text-sm font-medium text-black shadow-lg md:bottom-10"
     >
       <AlertTriangle aria-hidden="true" className="size-4 shrink-0" />
       <span>

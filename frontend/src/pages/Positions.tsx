@@ -1,7 +1,14 @@
 import { ChartCandlestick, Download, RefreshCw, X } from 'lucide-react'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { tradingApi } from '@/api/trading'
-import { BookBand, FeedTag, StaleNotice, StatCell, StatStrip } from '@/components/books-a/BookParts'
+import {
+  BookBand,
+  FeedTag,
+  OldTotals,
+  StaleNotice,
+  StatCell,
+  StatStrip,
+} from '@/components/books-a/BookParts'
 import {
   BookPhoneFooter,
   BookPhoneGroup,
@@ -170,6 +177,7 @@ export default function Positions() {
   const {
     data: enhancedPositions,
     isLive,
+    isQuiet,
     isPaused,
     multiQuotes,
   } = useLivePrice(positions, {
@@ -888,7 +896,7 @@ export default function Positions() {
         title="Positions"
         titleRef={titleRef}
         description="Monitor and manage your active trading positions"
-        tag={<FeedTag isLive={isLive} isPaused={isPaused} />}
+        tag={<FeedTag isLive={isLive} isPaused={isPaused} isQuiet={isQuiet} />}
         actions={
           <>
             <PositionSettingsDialog
@@ -959,6 +967,7 @@ export default function Positions() {
         <StatCell label="Long" value={statsMissing ? MISSING : stats.long} />
         <StatCell label="Short" value={statsMissing ? MISSING : stats.short} />
       </StatStrip>
+      {error !== null && !statsMissing && <OldTotals />}
 
       {!statsMissing && (
         <StrategiesUnread

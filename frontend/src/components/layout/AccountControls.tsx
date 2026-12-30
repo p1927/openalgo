@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { authApi } from '@/api/auth'
 import { LogoutConfirmDialog } from '@/components/auth/LogoutConfirmDialog'
+import { SimulatorModeBadge } from '@/components/trading/SimulatorModeBadge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -160,6 +161,9 @@ export function AccountControls({
 
   return (
     <>
+      {/* Replay or live, on every screen that shows the account (nothing for real brokers) */}
+      <SimulatorModeBadge />
+
       {/* Broker badge: hidden below lg to keep the bar within narrow
           (portrait/small-laptop) widths */}
       {user?.broker && (

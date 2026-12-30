@@ -246,6 +246,7 @@ jobs:
             test/test_eval_cache.py \
             test/test_eval_cache_inventory.py \
             test/test_option_tools_without_current_prices.py \
+            test/test_option_screens_show_only_current.py \
             test/test_eval_cache_correctness.py \
             test/test_eval_views.py \
             test/test_eval_math.py \
@@ -290,6 +291,7 @@ jobs:
             test/test_close_one_matches_exactly.py \
             test/test_replay_books_follow_day.py \
             test/test_replay_quote_after_new_bar.py \
+            test/test_replay_trade_times.py \
             test/test_margin_never_partial.py \
             test/test_redaction_review.py \
             test/test_scrub_stored_credentials.py \
@@ -359,6 +361,7 @@ jobs:
             test/test_alerts_flow_mcp.py \
             test/test_alerts_formatting.py \
             test/test_alerts_routing.py \
+            test/test_needs_you_check.py \
             test/test_alerts_webhooks.py \
             test/test_webhook_alert_dedupe.py \
             test/test_migrate_agent.py \
@@ -474,6 +477,7 @@ jobs:
             test/test_flow_partly_sent_exit.py \
             test/test_flow_trigger_own_fills.py \
             test/test_flow_price_alert_every_time.py \
+            test/test_strategy_kit_no_cnc.py \
             test/test_noren_trade_book_fill.py \
             test/test_order_book_status_and_fill.py \
             test/test_order_update_unstated_fill.py \
