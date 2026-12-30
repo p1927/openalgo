@@ -377,3 +377,27 @@ describe('formatting', () => {
     expect(formatTime('later')).toBe('later')
   })
 })
+
+describe('a fill of unknown size', () => {
+  const raw = (quantity: number | null) =>
+    ({
+      orderid: '1',
+      symbol: 'S',
+      exchange: 'NFO',
+      product: 'NRML',
+      action: 'BUY',
+      quantity,
+      average_price: 10,
+      trade_value: null,
+      timestamp: '10:00:00',
+    }) as Trade
+
+  it('is not read as 0', () => {
+    expect(parseTrade(raw(null))).toMatchObject({ quantity: null, trade_value: null })
+  })
+
+  it('leaves the realised figure unknown', () => {
+    const sold = parseTrade({ ...raw(5), action: 'SELL', average_price: 12 })
+    expect(realisedFromTrades([parseTrade(raw(5)), sold, parseTrade(raw(null))])).toBeNull()
+  })
+})

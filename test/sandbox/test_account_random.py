@@ -36,7 +36,7 @@ from sandbox import position_manager as pm_mod
 from sandbox import squareoff_manager as so_mod
 from sandbox.book_day import live_today_figures
 from sandbox.charges import CHARGES_ENABLED_KEY
-from sandbox.fund_manager import reserved_margin
+from sandbox.fund_manager import reconcile_margin, reserved_margin
 
 USER = "random-account-user"
 SEEDS = int(os.getenv("SANDBOX_RANDOM_SEEDS", "6"))
@@ -396,3 +396,49 @@ def test_a_fill_reads_the_position_as_another_thread_left_it(om):
     ee.ExecutionEngine()._process_order(order, market.quote(symbol))
     _check("after the resting sell")
     assert SandboxPositions.query.filter_by(user_id=USER).one().quantity == LOT
+
+
+def _fire_with(om, monkeypatch, meanwhile, method):
+    """Place a GTT and fire it, running ``meanwhile`` in another thread just before ``method``."""
+    market = Market(random.Random(0))
+    symbol = CONTRACTS[2]
+    gtt = {
+        "trigger_type": "SINGLE",
+        "symbol": symbol,
+        "exchange": "NFO",
+        "action": "BUY",
+        "product": "NRML",
+        "quantity": LOT,
+        "pricetype": "LIMIT",
+        "triggerprice_sl": 190,
+        "price": 190,
+    }
+    assert gtt_manager.GTTManager(USER).place_gtt(gtt, 200)[0]
+    ((leg, _),) = [row for row in gtt_manager.get_active_legs() if row[1].user_id == USER]
+    original = getattr(om_mod.OrderManager, method)
+
+    def interrupted(self, *args, **kwargs):
+        other = threading.Thread(target=lambda: (meanwhile(), db_session.remove()))
+        other.start()
+        other.join(30)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(om_mod.OrderManager, method, interrupted)
+    market.price[symbol] = Decimal(190)
+    assert gtt_manager.try_claim_trigger(leg.id)
+    assert gtt_manager.fire_leg(leg.id, execution_price=190, quote=market.quote(symbol))
+    monkeypatch.setattr(om_mod.OrderManager, method, original)
+    _check("after the fire")
+    assert (
+        SandboxGTT.query.filter_by(user_id=USER).populate_existing().one().gtt_status == "triggered"
+    )
+
+
+def test_a_sweep_during_a_gtt_fire_does_not_take_it_for_a_crashed_one(om, monkeypatch):
+    """Two engines scan GTTs: the second one's recovery must leave a fire under way alone."""
+    _fire_with(om, monkeypatch, gtt_manager.reclaim_stranded_legs, "place_order")
+
+
+def test_a_reconcile_during_a_gtt_fire_leaves_its_margin_alone(om, monkeypatch):
+    """Another order's fill reconciles while the trigger still holds its margin."""
+    _fire_with(om, monkeypatch, lambda: reconcile_margin(USER), "__init__")

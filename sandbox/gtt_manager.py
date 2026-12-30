@@ -809,6 +809,12 @@ def try_claim_trigger(leg_id: int, at: datetime | None = None) -> bool:
         product = db_session.query(SandboxGTTLeg.product).filter(SandboxGTTLeg.id == leg_id).scalar()
         if gtt and held_contract_refusal(run_id, gtt.user_id, gtt.symbol, gtt.exchange, product):
             return False
+        # A trigger set before a split/bonus is at the old price: this cancels it, so the claim fails.
+        if gtt and product == "CNC" and not is_explicit(gtt.replay_run_id):
+            from sandbox.corporate_actions import apply_corporate_actions
+
+            if apply_corporate_actions(gtt.user_id, gtt.symbol, gtt.exchange):
+                return False
 
         # Exclusivity is per GTT, not per leg. Claiming only on
         # leg_status='pending' lets both legs of an OCO be claimed at once by
@@ -1415,11 +1421,27 @@ def reclaim_stranded_parents() -> int:
     """
     recovered = 0
     try:
-        stranded = SandboxGTT.query.filter(SandboxGTT.gtt_status == "triggered").all()
+        cutoff = _now() - timedelta(seconds=_claim_timeout_seconds())
+        stranded = (
+            SandboxGTT.query.filter(SandboxGTT.gtt_status == "triggered").populate_existing().all()
+        )
         for gtt in stranded:
-            legs = gtt.legs or []
+            legs = (
+                SandboxGTTLeg.query.filter_by(gtt_id=gtt.gtt_id)
+                .order_by(SandboxGTTLeg.leg_number)
+                .populate_existing()
+                .all()
+            )
             if any(leg.triggered_order_id for leg in legs):
                 continue  # marker present; the order exists
+
+            # A claim inside its timeout is a fire under way in another thread, not a crash (Trade):
+            # re-arming it places a second order. reclaim_stranded_legs hands back an older one.
+            if any(
+                leg.leg_status == "triggering" and leg.claimed_at and leg.claimed_at >= cutoff
+                for leg in legs
+            ):
+                continue
 
             # The marker is written after the order, so its absence proves
             # nothing. Ask the order table directly - a row correlated to one of

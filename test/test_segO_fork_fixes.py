@@ -99,7 +99,7 @@ def chartink(monkeypatch):
 
 
 def _strategy(sid, *, intraday=True, squareoff="15:15"):
-    return SimpleNamespace(id=sid, is_intraday=intraday, squareoff_time=squareoff, is_active=True)
+    return SimpleNamespace(id=sid, name=f"s{sid}", is_intraday=intraday, squareoff_time=squareoff, is_active=True)
 
 
 def test_restore_installs_a_job_per_intraday_strategy(chartink):

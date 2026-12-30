@@ -679,6 +679,11 @@ class OrderManager:
 
     def _cnc_sell_rejection(self, symbol, exchange, product, quantity, exclude_orderid=None):
         """Why a CNC SELL of `quantity` cannot be accepted (nothing / not enough to sell), else None."""
+        from sandbox.corporate_actions import apply_corporate_actions
+
+        unadjusted = apply_corporate_actions(self.user_id, symbol, exchange)
+        if unadjusted:
+            return f"Cannot sell {unadjusted[(symbol, exchange)]}"
         existing_position = SandboxPositions.query.filter_by(
             user_id=self.user_id, symbol=symbol, exchange=exchange, product=product
         ).first()

@@ -5,6 +5,7 @@ from database.auth_db import get_auth_token_broker
 from services.broker_busy import BrokerBusyError, broker_busy_result
 from utils.broker_session_refused import guard_book_read
 from utils.logging import get_logger
+from utils.order_status import normalise_book_rows
 from utils.sandbox_routing import has_own_paper_venue
 
 # Initialize logger
@@ -166,7 +167,7 @@ def get_orderbook_with_auth(
         # Transform data using mapping functions
         order_data = broker_funcs["map_order_data"](order_data=order_data)
         order_stats = broker_funcs["calculate_order_statistics"](order_data)
-        order_data = broker_funcs["transform_order_data"](order_data)
+        order_data = normalise_book_rows(broker_funcs["transform_order_data"](order_data))
 
         # Format numeric values to 2 decimal places
         formatted_orders = format_order_data(order_data)

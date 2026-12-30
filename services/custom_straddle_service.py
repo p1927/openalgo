@@ -54,7 +54,7 @@ def get_custom_straddle_simulation(
     api_key,
     days=1,
     adjustment_points=50,
-    lot_size=65,
+    lot_size=None,
     lots=1,
 ):
     """
@@ -64,6 +64,13 @@ def get_custom_straddle_simulation(
         Tuple of (success, response_dict, status_code)
     """
     try:
+        if lot_size is None:  # the exchange circular's, never a number typed here
+            try:
+                from trade_integrations.stock_simulator.lot_sizes import lot_size as dated_lot_size
+
+                lot_size = dated_lot_size(underlying)
+            except (ImportError, LookupError):
+                lot_size = 1  # per unit, and the response says so (Trade D678): never a guessed lot
         ist = pytz.timezone("Asia/Kolkata")
         # Generous calendar window; pnl_series is post-filtered to the last
         # N distinct trading dates that actually returned candles.

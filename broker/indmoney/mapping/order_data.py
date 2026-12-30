@@ -414,6 +414,7 @@ def transform_order_data(orders):
                 "product": order.get("productType", ""),
                 "orderid": order.get("orderId", ""),
                 "order_status": normalize_order_status(order.get("orderStatus", "")),
+                "filled_quantity": order.get("traded_qty", order.get("filled_qty")),
                 "timestamp": order.get("updateTime", ""),
             }
 

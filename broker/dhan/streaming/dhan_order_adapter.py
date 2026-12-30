@@ -11,6 +11,7 @@ import json
 
 from database.auth_db import get_auth_token
 from utils.logging import get_logger
+from utils.order_status import push_fill
 from websocket_proxy.order_adapter import BaseOrderUpdateAdapter, to_openalgo_symbol
 
 logger = get_logger(__name__)
@@ -121,7 +122,6 @@ class DhanOrderUpdateAdapter(BaseOrderUpdateAdapter):
         order_status = _STATUS_MAP.get(raw_status, raw_status.lower())
 
         quantity = int(_field(data, "quantity", "Quantity", default=0) or 0)
-        traded_qty = int(_field(data, "tradedQty", "TradedQty", default=0) or 0)
 
         # OpenAlgo exchange from (exchange, segment); symbol via securityId —
         # the same get_symbol(token, exchange) lookup the REST orderbook
@@ -150,8 +150,7 @@ class DhanOrderUpdateAdapter(BaseOrderUpdateAdapter):
             "pricetype": _PRICETYPE_MAP.get(order_type, order_type),
             "product": _PRODUCT_MAP.get(product_code, product_code),
             "order_status": order_status,
-            "filled_quantity": traded_qty,
-            "pending_quantity": max(quantity - traded_qty, 0),
+            **push_fill(_field(data, "tradedQty", "TradedQty"), quantity),
             "average_price": float(_field(data, "avgTradedPrice", "AvgTradedPrice", default=0) or 0),
             "rejection_reason": (
                 _field(data, "reasonDescription", "ReasonDescription", default="")

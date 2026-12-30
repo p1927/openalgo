@@ -17,6 +17,7 @@ export interface RankedStrategy {
   score?: number | null
   pop?: number | null
   iv_assumed?: boolean | null
+  carry_source?: string | null
   rationale?: string | null
 }
 
@@ -225,6 +226,9 @@ export function ResearchContextPanel({
                         <span className="text-[10px] tabular-nums text-muted-foreground">
                           PoP {fmtPct(s.pop, 0)}
                           {s.iv_assumed ? ' (IV assumed 18%)' : ''}
+                          {s.carry_source === 'assumed_rate_no_dividend'
+                            ? ' (carry assumed 7%, no dividend)'
+                            : ''}
                         </span>
                       )}
                     </div>

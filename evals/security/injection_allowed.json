@@ -16,6 +16,13 @@
       "reason": "The only formatted value is SQLAlchemy's compiled DateTime type name for the engine's dialect; the table and column are written out."
     },
     {
+      "file": "upgrade/scrub_stored_credentials.py",
+      "function": "scrub_table",
+      "sink": "sqlalchemy.text",
+      "count": 2,
+      "reason": "An offline scrub: table and column come from the module's DATABASES list, the key is that table's primary key, and every value is bound."
+    },
+    {
       "file": "upgrade/migrate_sandbox_average_price.py",
       "function": "migrate",
       "sink": "sqlalchemy.text",

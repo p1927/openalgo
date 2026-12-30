@@ -13,6 +13,24 @@ fix, live in [docs/releases](releases/).
 - **Another site, port or local app can no longer receive your order events.**
   Behind a reverse proxy on a port other than 80 or 443 without https, set
   `HOST_SERVER` to the address you open, or send `Host $http_host` from the proxy.
+### Fixed: a Flow stop with no clear answer is not sent a second time
+
+- When a stop order's reply is lost, or it waits for approval, a later stop of the same run goes out only for
+  what the entries hold beyond every stop the run already sent there; with no entry, none goes. The run log
+  says to check the order book.
+- A multi-leg options node whose whole reply is lost blocks only stops on the same side as its own.
+- A multi-leg or options stop keeps its split size, so a stop above the exchange freeze quantity is not
+  refused for going out as one order.
+
+### Fixed: an order update that states no filled quantity no longer says 0
+
+- `order_update` messages (WebSocket and Socket.IO) leave `filled_quantity`, and a `pending_quantity` that
+  depended on it, out when the broker's push or postback states none. Clients that read the field as
+  required must treat a missing one as unknown, not as nothing filled.
+- A cancel pushed without the figure is checked against the trade and position books before a strategy
+  run acts on it. A part-filled update of unknown size is no longer booked as the whole order.
+- A watch or routine on a cancelled order says nothing about its fill when the broker gave no figure.
+- An IIFL Capital trade message with no quantity is ignored.
 
 ### Fixed: Strategy Builder, Portfolio and the agent payoff describe only what is still held
 

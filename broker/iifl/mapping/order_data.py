@@ -172,6 +172,7 @@ def transform_order_data(orders):
             "product": order.get("ProductType", ""),
             "orderid": exact_order_id(order.get("AppOrderID")),
             "order_status": mapped_order_status,
+            "filled_quantity": order.get("CumulativeQuantity"),
             "timestamp": order.get("LastUpdateDateTime", ""),
         }
 

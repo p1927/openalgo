@@ -80,7 +80,7 @@ def map_order_data(order_data):
                 "exchange": segment,
                 "action": reverse_map_action(row.get("txn_type")),
                 "quantity": int(row.get("qty") or 0),
-                "filled_quantity": int(row.get("filled_qty") or 0),
+                "filled_quantity": row.get("filled_qty"),
                 "price": from_paise(row.get("price")),
                 "trigger_price": from_paise(row.get("trigger_price")),
                 "average_price": from_paise(row.get("avg_price")),
@@ -133,6 +133,7 @@ def transform_order_data(orders):
             "product": order.get("product", ""),
             "orderid": order.get("orderid", ""),
             "order_status": order.get("order_status", ""),
+            "filled_quantity": order.get("filled_quantity"),
             "timestamp": order.get("timestamp", ""),
         }
         for order in orders or []
