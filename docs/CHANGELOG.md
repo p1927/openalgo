@@ -8,6 +8,30 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: pressing Close again before the reply no longer sends the exit twice
+
+- On the Positions page, the chart's trading dock and its menu, a second Close of a position whose first Close has
+  no reply yet is not sent, and says so. A reply that does not come within 30 seconds stops holding the next press.
+
+### Fixed: approving while your broker session has expired keeps the order pending
+
+- Before sending an approved Live order, OpenAlgo asks your broker whether the stored session still works. If the
+  broker refuses it, nothing is sent, the order stays pending, and you approve it again after logging in.
+- A send that failed or got no answer is never put back in the pending list.
+- Approve All no longer counts an order it put back as approved.
+
+### Fixed: a replayed day gives the same Sandbox books however fast it is played
+
+Under a simulator replay, what a fill, a square-off or an expiry books now comes from the replay
+time it happened at, not from when the engine noticed it. Fill times move back to the bar that
+reached the price; an MIS square-off reached by a step or a jump is priced at the square-off time;
+an MIS order still resting at that time no longer fills; an expired contract is booked to its expiry day.
+
+### Fixed: an agent's repeated order cannot be approved after its twin was sent
+
+- In Semi-Auto, when two identical orders of an autonomous agent waited together and one was sent, approving the
+  other is refused and it is marked blocked. Repeats from people and scripts can still be approved one by one.
+
 ### Fixed: exits, cancels and GTT changes are not repeated by a resend
 
 - The cancel, cancel all, modify, close and GTT APIs take `idempotency_key` too, and the web screens send it on

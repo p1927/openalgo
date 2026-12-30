@@ -54,6 +54,7 @@ import { failedChange } from '@/lib/basketExecution'
 import { PHONE_QUERY } from '@/lib/breakpoints'
 import { cn } from '@/lib/utils'
 import { useAlertStore } from '@/stores/alertStore'
+import { refuseWhileServerLost, useOnServerRecovered, useServerLost } from '@/stores/serverStore'
 import { showToast } from '@/utils/toast'
 
 interface PendingOrder {
@@ -95,6 +96,15 @@ interface PendingOrder {
  */
 const SENDING_NOT_CONFIRMED = 'submitting'
 
+/** broker_status of an approved row that needs no warning (submitting has its own). */
+const SENT_STATUSES = new Set([
+  'open',
+  'complete',
+  'trigger pending',
+  'no_action',
+  SENDING_NOT_CONFIRMED,
+])
+
 /**
  * When to show a longer-wait notice. This is a prompt to investigate an order
  * without a broker answer, not a deadline after which sending must have stopped.
@@ -132,15 +142,30 @@ function sendProblem(order: PendingOrder): { badge: string; title: string } | nu
   if (order.broker_status === 'no_orders') {
     return { badge: 'Not placed', title: 'Nothing of this order was placed' }
   }
+  // Fork (Trade): refused at send time (kill switch or halt, an exit that no longer reduces, a
+  // Sandbox/Live change), so nothing reached the broker.
+  if (order.broker_status === 'blocked') {
+    return { badge: 'Not placed', title: 'This order was not sent' }
+  }
   if (order.broker_status === 'rejected') {
     return { badge: 'Check order book', title: 'This order was not confirmed as placed' }
+  }
+  if (order.broker_status === 'cancelled') {
+    return { badge: 'Cancelled', title: 'The broker cancelled this order' }
+  }
+  // Fork (Trade): a word nobody knows is never shown as a clean approval.
+  if (order.broker_status && !SENT_STATUSES.has(order.broker_status)) {
+    return { badge: 'Status unclear', title: 'The broker status of this order is not known' }
   }
   return null
 }
 
 interface OrderStats {
   total_pending: number
+  /** Approved and known to be placed. */
   total_approved: number
+  /** Approved but not known to be (fully) placed. */
+  total_unconfirmed: number
   total_rejected: number
   total_buy_orders: number
   total_sell_orders: number
@@ -219,6 +244,7 @@ export default function ActionCenterPage() {
   const [stats, setStats] = useState<OrderStats>({
     total_pending: 0,
     total_approved: 0,
+    total_unconfirmed: 0,
     total_rejected: 0,
     total_buy_orders: 0,
     total_sell_orders: 0,
@@ -241,6 +267,8 @@ export default function ActionCenterPage() {
   const [isApproving, setIsApproving] = useState<number | null>(null)
   const [isRejecting, setIsRejecting] = useState<number | null>(null)
   const [isApprovingAll, setIsApprovingAll] = useState(false)
+  // Approving sends an order: not from a list the server no longer answers for. Reject stays.
+  const serverLost = useServerLost()
 
   // The app-wide Socket.IO connection, for realtime updates
   const { socket } = useSocketContext()
@@ -269,6 +297,7 @@ export default function ActionCenterPage() {
           response.data.data.statistics || {
             total_pending: 0,
             total_approved: 0,
+            total_unconfirmed: 0,
             total_rejected: 0,
             total_buy_orders: 0,
             total_sell_orders: 0,
@@ -290,6 +319,7 @@ export default function ActionCenterPage() {
   useEffect(() => {
     fetchData()
   }, [fetchData])
+  useOnServerRecovered(fetchData)
 
   // A send may finish, which refreshes this page through pending_order_updated,
   // or outlive SEND_SETTLE_MS. Look again then and show the longer-wait notice
@@ -378,13 +408,14 @@ export default function ActionCenterPage() {
   const handleApprove = async (orderId: number) => {
     setIsApproving(orderId)
     try {
+      refuseWhileServerLost()
       const response = await webClient.post<{ status: string; message: string }>(
         `/action-center/approve/${orderId}`,
         {}
       )
 
       if (response.data.status === 'success') {
-        showToast.success(response.data.message || 'Order approved and executed', 'actionCenter')
+        showToast.success(response.data.message || 'Order approved and sent', 'actionCenter')
         fetchData()
       } else if (response.data.status === 'warning') {
         showToast.warning(response.data.message, 'actionCenter')
@@ -457,6 +488,7 @@ export default function ActionCenterPage() {
   const handleApproveAll = async () => {
     setIsApprovingAll(true)
     try {
+      refuseWhileServerLost()
       const response = await webClient.post<{ status: string; message: string }>(
         '/action-center/approve-all',
         {}
@@ -542,7 +574,7 @@ export default function ActionCenterPage() {
       <Button
         className={cn('w-full max-md:h-11 md:w-auto', TABLET_TOOL)}
         onClick={handleApproveAll}
-        disabled={isApprovingAll}
+        disabled={isApprovingAll || serverLost}
       >
         {isApprovingAll ? <RefreshCw className="animate-spin" /> : <Check />}
         Approve All ({stats.total_pending})
@@ -622,6 +654,12 @@ export default function ActionCenterPage() {
               {!unknown && stats.total_approved > 0 && (
                 <Badge variant="count">{stats.total_approved}</Badge>
               )}
+              {!unknown && stats.total_unconfirmed > 0 && (
+                <Badge variant="count" className="bg-warning-soft text-warning">
+                  {stats.total_unconfirmed}
+                  <span className="sr-only"> not confirmed</span>
+                </Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger value="rejected" disabled={isLoading} className={TAB}>
               Rejected
@@ -640,7 +678,7 @@ export default function ActionCenterPage() {
 
       {/* Stats Grid: every record, whatever the tab. */}
       <SummaryStrip
-        columns="grid-cols-5"
+        columns="grid-cols-3"
         items={[
           {
             label: 'Pending Approval',
@@ -650,6 +688,11 @@ export default function ActionCenterPage() {
           { label: 'Buy Orders', value: count(stats.total_buy_orders) },
           { label: 'Sell Orders', value: count(stats.total_sell_orders) },
           { label: 'Approved', value: count(stats.total_approved) },
+          {
+            label: 'Not confirmed',
+            value: count(stats.total_unconfirmed),
+            warn: !unknown && stats.total_unconfirmed > 0,
+          },
           { label: 'Rejected', value: count(stats.total_rejected) },
         ]}
       />
@@ -751,6 +794,11 @@ export default function ActionCenterPage() {
                       </TableCell>
                       <TableCell className="font-mono font-medium max-xl:order-[1]">
                         {order.symbol}
+                        {order.status === 'rejected' && order.rejected_reason && (
+                          <p className="text-text-2 mt-1 max-w-xs font-sans text-xs whitespace-normal">
+                            {order.rejected_reason}
+                          </p>
+                        )}
                         {typeof order.raw_order_data.warning === 'string' && (
                           <p className="mt-1 max-w-xs whitespace-normal text-xs text-amber-600 dark:text-amber-400">
                             {order.raw_order_data.warning}
@@ -823,6 +871,16 @@ export default function ActionCenterPage() {
 
                           {problem && <Badge variant="warning">{problem.badge}</Badge>}
 
+                          {/* Every decided row says which way: they share the All Orders tab. */}
+                          {order.status === 'rejected' && (
+                            <Badge variant="status-failed">Rejected</Badge>
+                          )}
+                          {order.status === 'approved' && !problem && !isClaimed(order) && (
+                            <Badge variant="secondary">
+                              {order.broker_status === 'no_action' ? 'No order needed' : 'Approved'}
+                            </Badge>
+                          )}
+
                           {/* The decisions sit together at the cell's right edge. */}
                           <div className="ml-auto flex items-center gap-1 pl-1 max-xl:gap-2">
                             {order.status === 'pending' ? (
@@ -832,7 +890,7 @@ export default function ActionCenterPage() {
                                   variant="outline"
                                   className={ROW_ACTION}
                                   onClick={() => handleApprove(order.id)}
-                                  disabled={isApproving === order.id}
+                                  disabled={isApproving === order.id || serverLost}
                                 >
                                   {isApproving === order.id ? (
                                     <RefreshCw className="animate-spin" />

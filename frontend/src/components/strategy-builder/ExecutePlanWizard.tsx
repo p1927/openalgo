@@ -366,7 +366,8 @@ export function ExecutePlanWizard({
                 <ul className="mt-2 space-y-1 text-xs">
                   {activeLegs.map((l) => (
                     <li key={l.id}>
-                      {l.side} {l.lots}×{l.lotSize} {l.symbol} @ ₹{l.price}
+                      {l.side} {l.lots}×{l.lotSize} {l.symbol} @ ₹
+                      {rowFromLeg(l).price || 'no current price'}
                     </li>
                   ))}
                 </ul>
@@ -390,7 +391,8 @@ export function ExecutePlanWizard({
                     {charges.total?.total_charges ?? '—'}
                   </span>
                   <span>
-                    Net debit/credit: {chargeCurrencySymbol(charges.currency)}
+                    Net debit/credit at the plan&apos;s prices:{' '}
+                    {chargeCurrencySymbol(charges.currency)}
                     {charges.net_debit_credit ?? '—'}
                   </span>
                   <span>
@@ -400,7 +402,9 @@ export function ExecutePlanWizard({
                   {netPnl && (
                     <>
                       <span>Net max profit: ₹{netPnl.net_max_profit ?? '—'}</span>
-                      <span>Net max loss: ₹{netPnl.net_max_loss ?? '—'}</span>
+                      <span>
+                        Net max loss at the plan&apos;s prices: ₹{netPnl.net_max_loss ?? '—'}
+                      </span>
                     </>
                   )}
                 </div>

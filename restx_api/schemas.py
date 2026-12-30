@@ -134,6 +134,8 @@ class SmartOrderSchema(IdempotencyKeyMixin, Schema):
 class ModifyOrderSchema(IdempotencyKeyMixin, Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     strategy = fields.Str(required=True)
+    # A paper caller's modify: refuse rather than modify at the broker if the mode changed (D582).
+    require_analyze = fields.Bool()
     exchange = fields.Str(required=True, validate=validate.OneOf(VALID_EXCHANGES))
     symbol = fields.Str(required=True)
     orderid = fields.Str(required=True)
@@ -664,6 +666,8 @@ class ModifyGTTOrderSchema(IdempotencyKeyMixin, Schema):
     )
     stoploss = fields.Float(missing=None, allow_none=True)
     target = fields.Float(missing=None, allow_none=True)
+    # Refused (409) rather than modified live, as on placegttorder.
+    require_analyze = fields.Bool()
 
     @pre_load
     def coerce_empty_to_none(self, data, **kwargs):

@@ -1,5 +1,7 @@
 """Adversarial cases for the multi-leg hedge holds (Trade D712, D714). No broker is ever called."""
 
+from datetime import date
+
 import pytest
 
 import restx_api  # noqa: F401  (the app's import order; a service imported first hits a cycle)
@@ -264,11 +266,19 @@ def spread(monkeypatch, module_sleep):
                 run_id,
                 int(leg_id),
                 "entry",
-                {"symbol": symbol, "exchange": "NFO", "action": action, "qty": 65,
-                 "status": "pending"},
+                {
+                    "symbol": symbol,
+                    "exchange": "NFO",
+                    "action": action,
+                    "qty": 65,
+                    "status": "pending",
+                },
             )
             store.update_order(
-                row.id, status="complete", broker_order_id=f"E{leg_id}", avg_fill_price=100.0,
+                row.id,
+                status="complete",
+                broker_order_id=f"E{leg_id}",
+                avg_fill_price=100.0,
                 filled_qty=65,
             )
             run["legs"][leg_id].update(entry_order_id=row.id, entry_avg=100.0)
@@ -354,3 +364,40 @@ def test_a_manual_leg_close_is_never_held_for_the_short_only_for_the_hedge(sprea
     result = engine.close_leg(run_id, leg_id, USER)
     assert result["ok"] is not held
     assert broker.sent == ([] if held else [BUY_BACK])
+
+
+@pytest.mark.parametrize(
+    "long,short,held",
+    [
+        (LONG, SHORT, True),
+        ("NIFTY30DEC3023000PE", SHORT, False),  # a put does not cover a short call
+        ("NIFTY30DEC30FUT", SHORT, True),  # covered call
+        ("NIFTY30DEC30FUT", "NIFTY30DEC3024000PE", False),
+        ("NIFTY30DEC30FUT", "NIFTY28NOV30FUT", True),
+        (LONG, "NIFTY30DEC30FUT", True),
+        ("NIFTY30DEC3023000PE", "NIFTY30DEC30FUT", False),
+        ("BANKNIFTY30DEC30FUT", SHORT, False),
+        (LONG, "NIFTY02JAN2524000CE", False),  # the short has expired
+        ("NIFTY30DEC30FUT", "UNREADABLE", True),
+    ],
+)
+def test_a_stop_keeps_only_the_longs_that_could_cover_a_held_short(monkeypatch, long, short, held):
+    from broker.stock_simulator.api import expiry_reference
+
+    monkeypatch.setattr(expiry_reference, "expiry_reference_date", lambda key: date(2026, 12, 29))
+    run_id = 987602
+    state.init_run_state(
+        run_id,
+        1,
+        [
+            {"leg_id": 1, "position": "B", "symbol": long, "exchange": "NFO", "quantity": 65},
+            {"leg_id": 2, "position": "S", "symbol": short, "exchange": "NFO", "quantity": 65},
+        ],
+    )
+    try:
+        with state.run_state(run_id) as run:
+            run["stopping"] = True
+        leg = state.get_run_state(run_id)["legs"]["1"]
+        assert engine._short_still_held(run_id, leg) is held
+    finally:
+        state.clear_run_state(run_id)

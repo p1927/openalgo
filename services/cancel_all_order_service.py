@@ -5,7 +5,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, AllOrdersCancelledEvent, OrderFailedEvent
-from utils.httpx_client import watch_for_refused_token
+from utils.broker_session_refused import unread_book_message
+from utils.httpx_client import watch_for_refused_token, watch_for_unreadable_replies
 from utils.position_read import session_ended_message
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
@@ -141,7 +142,7 @@ def cancel_all_orders_with_auth(
     try:
         # Use the dynamically imported module's function to cancel all orders
         # Fork (Trade D763): a refused token cancels nothing and must not read as done.
-        with watch_for_refused_token() as refused:
+        with watch_for_refused_token() as refused, watch_for_unreadable_replies() as bad:
             canceled_orders, failed_cancellations = broker_module.cancel_all_orders_api(
                 order_data, auth_token
             )
@@ -178,8 +179,12 @@ def cancel_all_orders_with_auth(
         ))
         return False, error_response, 500
 
-    if refused and not canceled_orders and not failed_cancellations:
-        error_response = {"status": "error", "message": session_ended_message(broker)}
+    nothing = not canceled_orders and not failed_cancellations
+    # Fork (Trade): "nothing to cancel" from an order book that was not read is not done.
+    unread = unread_book_message(broker, "order book", bad) if nothing else None
+    if nothing and (refused or unread):
+        message = session_ended_message(broker) if refused else unread
+        error_response = {"status": "error", "message": message}
         bus.publish(OrderFailedEvent(
             mode="live", api_type=API_TYPE,
             request_data=order_request_data, response_data=error_response,

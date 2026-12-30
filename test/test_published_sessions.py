@@ -32,8 +32,8 @@ def seeded(tmp_path, monkeypatch):
         engine.dispose()
 
 
-def _hours(day: date) -> tuple[str, str] | None:
-    window = calendar.get_effective_session_window(day, "NSE")
+def _hours(day: date, exchange: str = "NSE") -> tuple[str, str] | None:
+    window = calendar.get_effective_session_window(day, exchange)
     if window is None:
         return None
     start, end = (
@@ -72,3 +72,27 @@ def test_a_second_start_leaves_no_write_lock(seeded, tmp_path):
     with sqlite3.connect(tmp_path / "calendar.db", timeout=0.1) as other:
         other.execute("BEGIN IMMEDIATE")
         other.rollback()
+
+
+def test_currency_follows_nses_currency_circulars_before_2025(seeded):
+    muhurat = {date(2021, 11, 4): ("18:15", "19:15"), date(2022, 10, 24): ("18:15", "19:15"),
+               date(2023, 11, 12): ("18:15", "19:15"), date(2024, 11, 1): ("18:00", "19:00")}
+    for day, hours in muhurat.items():  # 2023-11-12 is a Sunday
+        assert _hours(day, "CDS") == hours, day
+    assert _hours(date(2024, 4, 1), "CDS") is None  # bank closing: currency shut, equity open
+    assert _hours(date(2024, 4, 1)) == ("09:15", "15:30")
+    assert _hours(date(2024, 3, 8), "CDS") is None  # an equity holiday too
+    assert _hours(date(2024, 1, 22), "CDS") is None  # added mid-year
+    assert _hours(date(2023, 6, 29), "CDS") is None
+    assert _hours(date(2023, 6, 28), "CDS") == ("09:00", "17:00")  # the holiday moved off this day
+    assert _hours(date(2024, 3, 2), "CDS") is None  # NSE's equity Saturday is no currency session
+
+
+def test_a_calendar_stored_without_currency_rows_gets_them_on_the_next_start(seeded):
+    calendar.HolidayExchange.query.filter_by(exchange_code="CDS").delete()
+    seeded.commit()
+    calendar.init_db()
+    calendar.clear_market_calendar_cache()
+    assert _hours(date(2024, 11, 1), "CDS") == ("18:00", "19:00")
+    assert _hours(date(2024, 4, 1), "CDS") is None
+    assert calendar.Holiday.query.filter_by(holiday_date=date(2024, 3, 8)).count() == 1

@@ -54,6 +54,7 @@ from services.telegram_bot_reconnect import (
 from utils import real_threading
 from utils.constants import CRYPTO_BROKERS
 from utils.logging import get_logger, redact_outbound
+from utils.order_reply import UNCLEAR_MESSAGE, may_be_placed
 
 if TYPE_CHECKING:
     from threading import Event, Thread
@@ -137,10 +138,11 @@ MODE_CHANGE_SLOW_MESSAGE = (
 def _write_analyze_mode_only(requested: bool, warnings: list[str] | None = None) -> bool:
     """The Telegram mode buttons outside gthread: write the mode and nothing else."""
     from database.settings_db import set_analyze_mode
-    from services.analyzer_service import warn_left_behind, was_analyze_mode
+    from services.analyzer_service import tell_screens, warn_left_behind, was_analyze_mode
 
     was_analyze = was_analyze_mode()
     set_analyze_mode(requested)
+    tell_screens(requested)
     if warning := warn_left_behind(was_analyze, requested):
         if warnings is not None:
             warnings.append(warning)
@@ -2942,7 +2944,7 @@ Once paired, any other message goes to your bot.
             return
 
         # Fork (Trade D710): the buttons carry the mode they were offered in.
-        from database.settings_db import get_analyze_mode
+        from database.settings_db import get_analyze_mode, mode_label
 
         is_analyze = await asyncio.get_event_loop().run_in_executor(None, get_analyze_mode)
         asked = ":analyze" if is_analyze else ":live"
@@ -2966,7 +2968,8 @@ Once paired, any other message goes to your bot.
         await update.message.reply_text(
             "*Close All Positions*\n"
             "━━━━━━━━━━━━━━━\n\n"
-            "This will close ALL open positions across all strategies.\n\n"
+            f"This will close ALL open positions across all strategies, in {mode_label(is_analyze)}."
+            "\n\n"
             "Choose *Close all + Stop strategies* to also stop every running "
             "Python strategy after closing positions.\n\n"
             "Are you sure?",
@@ -3105,6 +3108,22 @@ Once paired, any other message goes to your bot.
                 await query.edit_message_text(refused)
                 return
 
+        # Fork: one confirm message closes once, however often its buttons are
+        # pressed or the press is delivered. A new /closeall is a new message.
+        if callback_data.startswith("confirm_closeall"):
+            from restx_api.idempotency_key import first_delivery
+
+            message_id = getattr(query.message, "message_id", None)
+            if message_id is not None and not await asyncio.get_event_loop().run_in_executor(
+                None, first_delivery, f"telegram_closeall:{chat_id}", str(message_id)
+            ):
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text="That Close All was already pressed, so nothing more was sent. Check your "
+                    "positions, then send /closeall to run it again.",
+                )
+                return
+
         # Handle close all positions confirmation
         if callback_data == "confirm_closeall":
             telegram_user = get_telegram_user(user.id)
@@ -3134,9 +3153,12 @@ Once paired, any other message goes to your bot.
                         await context.bot.send_message(chat_id=chat_id, text=response["warning"])
                 else:
                     error = response.get("message", "Unknown error") if response else "No response"
+                    heading = "Failed to close positions"
+                    if may_be_placed(response):
+                        heading, error = "Close all not confirmed", UNCLEAR_MESSAGE
                     await context.bot.send_message(
                         chat_id=chat_id,
-                        text=f"*Failed to close positions*\n\n{error}",
+                        text=f"*{heading}*\n\n{error}",
                         parse_mode=ParseMode.MARKDOWN,
                     )
             except Exception as e:
@@ -3207,7 +3229,11 @@ Once paired, any other message goes to your bot.
                         await context.bot.send_message(chat_id=chat_id, text=response["warning"])
                 else:
                     err = response.get("message", "Unknown error") if response else "No response"
-                    close_msg = f"Failed to close positions: {err}"
+                    close_msg = (
+                        UNCLEAR_MESSAGE
+                        if may_be_placed(response)
+                        else f"Failed to close positions: {err}"
+                    )
             except Exception as e:
                 logger.exception(f"Error in confirm_closeall_with_strategies (close): {e}")
                 close_msg = "Error closing positions. Check server logs."
@@ -3390,16 +3416,6 @@ Once paired, any other message goes to your bot.
                     await query.edit_message_text(MODE_CHANGE_SLOW_MESSAGE)
                     log_command(user.id, callback_data, chat_id)
                     return
-
-                # Sync mode to frontend via SocketIO. This runs on the bot's real
-                # thread, so the emit goes through the helper that hands it to
-                # the hub under eventlet instead of touching green queues here.
-                try:
-                    from extensions import emit_from_any_thread
-
-                    emit_from_any_thread("app_mode_changed", {"analyze_mode": new_mode})
-                except Exception:
-                    pass
 
                 mode_label = "Analyze Mode" if new_mode else "Live Mode"
                 if warnings:

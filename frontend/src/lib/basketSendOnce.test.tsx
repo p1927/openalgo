@@ -40,6 +40,8 @@ const leg: StrategyLeg = {
   strike: 25000,
   optionType: 'CE',
   price: 10,
+  // Plan orders are priced from the current market, never the saved premium.
+  marketPrice: 10,
   iv: 12,
   active: true,
   symbol: 'A',

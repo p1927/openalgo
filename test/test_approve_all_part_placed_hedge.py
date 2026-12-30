@@ -16,6 +16,8 @@ def _row(api_type, data, broker_order_id):
     return SimpleNamespace(
         id=1,
         api_type=api_type,
+        status="approved",
+        user_id="u",
         order_data=json.dumps(data),
         broker_order_id=broker_order_id,
         broker_status="partial",

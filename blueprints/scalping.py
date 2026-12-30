@@ -23,11 +23,13 @@ import pytz
 from flask import Blueprint, jsonify, request, session
 from sqlalchemy.exc import SQLAlchemyError
 
+from blueprints.orders import in_the_screens_mode
 from database.auth_db import get_api_key_for_tradingview
 from database.settings_db import get_analyze_mode
 from restx_api.idempotency_key import idempotent, session_owner
 from services.expiry_service import get_expiry_dates
 from services.history_service import get_history
+from services.option_greeks_service import market_now
 from services.option_chain_service import get_option_chain
 from services.option_symbol_service import no_underlying_future_message, resolve_underlying_quote
 from utils.latency_monitor import track_latency
@@ -188,7 +190,7 @@ def chart_history():
         keep_days = 1
     else:
         keep_days = CHART_INTERVAL_TRADING_DAYS[interval]
-        today = datetime.now(IST).date()
+        today = market_now().astimezone(IST).date()  # the replayed day under a replay
         start_date = (today - timedelta(days=keep_days * 2 + 5)).strftime("%Y-%m-%d")
         end_date = today.strftime("%Y-%m-%d")
 
@@ -271,6 +273,8 @@ def chart_history():
             "interval": interval,
             "date": latest_date,
             "candles": candles,
+            # candles built over unrecorded minutes (replay): the chart says so
+            "warnings": response.get("warnings") or [],
         }
     ), 200
 
@@ -841,6 +845,7 @@ def _reducing_exit(
 @check_session_validity
 @track_latency("CLOSE")
 @idempotent("scalping_close_leg", owner=session_owner)
+@in_the_screens_mode(pin=False)
 def close_leg():
     """Risk-reducing single-leg exit (used by the trailing-SL engine + per-row Close)."""
     data = request.get_json(silent=True) or {}
@@ -897,6 +902,7 @@ def close_leg():
 @check_session_validity
 @track_latency("CLOSE")
 @idempotent("scalping_close_all", owner=session_owner)
+@in_the_screens_mode(pin=False)
 def close_all():
     """Close only the SCALPING strategy's open positions (F6), each freeze-safe.
 
@@ -1075,6 +1081,7 @@ def _close_tracked(auth_token, broker, api_key, mode, tracked):
 @check_session_validity
 @track_latency("CANCEL_ALL")
 @idempotent("scalping_cancel_all", owner=session_owner)
+@in_the_screens_mode()
 def cancel_all():
     """Cancel all open orders (F7)."""
     auth_token, broker, api_key, err, code = _resolve_session_auth()
@@ -1147,6 +1154,7 @@ def get_sl_states():
 
 @scalping_bp.route("/scalping/api/sl", methods=["POST"])
 @check_session_validity
+@in_the_screens_mode()
 def upsert_sl():
     """Create or update the stop-loss config for a (symbol, exchange, product) leg."""
     data = request.get_json(silent=True) or {}
@@ -1211,6 +1219,7 @@ def upsert_sl():
 
 @scalping_bp.route("/scalping/api/sl", methods=["DELETE"])
 @check_session_validity
+@in_the_screens_mode()
 def delete_sl():
     """Remove the stop-loss state for a leg (position closed or SL cleared)."""
     data = request.get_json(silent=True) or {}
@@ -1237,6 +1246,7 @@ def delete_sl():
 
 @scalping_bp.route("/scalping/api/sl/arm_again", methods=["POST"])
 @check_session_validity
+@in_the_screens_mode()
 def arm_sl_again():
     """Let a stop that waits for the trader fire again, once they have checked the order book.
 

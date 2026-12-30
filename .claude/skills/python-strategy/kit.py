@@ -1,5 +1,5 @@
 # =============================================================================
-# openalgo-strategy-kit 1.0.2 BEGIN
+# openalgo-strategy-kit 1.0.4 BEGIN
 #
 # The engine that runs the settings and signals above. Every strategy the
 # python-strategy skill builds carries this same block, so change the strategy
@@ -29,7 +29,7 @@ import numpy as np  # noqa: F811 (a strategy may import it above too)
 import pandas as pd  # noqa: F811 (a strategy may import it above too)
 from openalgo import api as _OpenAlgoClient
 
-KIT_VERSION = "1.0.2"
+KIT_VERSION = "1.0.4"
 IST = ZoneInfo("Asia/Kolkata")
 SIGNAL_COLUMNS = ("long_entry", "long_exit", "short_entry", "short_exit")
 log = logging.getLogger("strategy")
@@ -203,8 +203,15 @@ def load_config():
         warmup_bars=int(setting("WARMUP_BARS", 200)),
         bar_delay_seconds=float(setting("BAR_DELAY_SECONDS", 2.0)),
     )
-    if cfg.product not in ("MIS", "CNC", "NRML"):
-        raise SystemExit(f"PRODUCT must be MIS, CNC or NRML, not {cfg.product!r}.")
+    if cfg.product == "CNC":
+        # openposition never reads holdings: after settlement the shares read as sold,
+        # the stop is dropped and the next signal buys them again.
+        raise SystemExit(
+            "PRODUCT CNC is not supported: the kit cannot see delivery holdings after "
+            "settlement. Use MIS, or NRML for F&O."
+        )
+    if cfg.product not in ("MIS", "NRML"):
+        raise SystemExit(f"PRODUCT must be MIS or NRML, not {cfg.product!r}.")
     if cfg.quantity <= 0:
         raise SystemExit("QUANTITY must be a positive whole number.")
     return cfg
@@ -465,15 +472,23 @@ class Prices:
 # ---------------------------------------------------------------------------
 
 
+FILL_WAIT_SECONDS = 15.0
+# Orders sent and not yet seen finished, per (exchange, symbol, product). No second order is
+# sent for one until the broker says the first is over.
+UNFINISHED = {}
+
+
 @dataclass(frozen=True)
 class Fill:
-    status: str  # complete, rejected, cancelled, unconfirmed, matched, refused, sent, queued
+    # complete, rejected, cancelled, unconfirmed, matched, refused, sent, queued, unknown
+    status: str
     price: float | None = None
     order_id: str | None = None
 
 
-def confirm(client, name, order_id, timeout=15.0):
+def confirm(client, name, order_id, timeout=None):
     """Wait for an order to finish and return its fill."""
+    timeout = FILL_WAIT_SECONDS if timeout is None else timeout
     deadline = _clock.monotonic() + timeout
     last_status = ""
     while _clock.monotonic() < deadline:
@@ -519,6 +534,69 @@ def held_for_approval(reply):
     return True
 
 
+def unclear(reply):
+    """Whether an order may be at the broker although the reply does not confirm it: a lost,
+    unreadable or server-error answer (OpenAlgo's utils/order_reply.py)."""
+
+    def says_unknown(node):
+        if isinstance(node, dict):
+            return bool(node.get("outcome_unknown")) or any(map(says_unknown, node.values()))
+        return isinstance(node, list) and any(map(says_unknown, node))
+
+    if not isinstance(reply, dict) or says_unknown(reply):
+        return True
+    if reply.get("status") == "success":
+        return False
+    if reply.get("error_type") in ("timeout_error", "json_error", "unknown_error"):
+        return True
+    code = reply.get("code")
+    if isinstance(code, int):
+        return code >= 500 or code in (408, 499)
+    return reply.get("error_type") == "http_error"
+
+
+def lost(reply, symbol):
+    """An order with no clear answer is never sent again: the strategy stops."""
+    if not unclear(reply):
+        return False
+    HELD.set()
+    STOP.set()
+    log.error(
+        "No clear answer to the %s order (%s). It may be at the broker, so the strategy stops "
+        "and sends nothing further. Check the order book and positions.",
+        symbol,
+        why(reply),
+    )
+    return True
+
+
+def unfinished(client, name, key):
+    """The earlier order for this symbol, while the broker has not said it is over."""
+    order_id = UNFINISHED.get(key)
+    if order_id is None:
+        return None
+    reply = client.orderstatus(order_id=order_id, strategy=name)
+    data = (reply.get("data") or {}) if ok(reply) else {}
+    if str(data.get("order_status") or "").lower() in ("complete", "rejected", "cancelled"):
+        del UNFINISHED[key]
+        return None
+    log.warning(
+        "Order %s is not finished yet, so no second order is sent for %s.", order_id, key[1]
+    )
+    return Fill("unconfirmed", None, order_id)
+
+
+def settle(client, name, key, order_id, wait=True):
+    """Follow a sent order, remembering it until it is seen finished."""
+    UNFINISHED[key] = order_id
+    if not wait:
+        return Fill("sent", None, order_id)
+    fill = confirm(client, name, order_id)
+    if fill.status != "unconfirmed":
+        del UNFINISHED[key]
+    return fill
+
+
 def smart_order(client, name, symbol, exchange, product, action, quantity, position_size, why_):
     """Move the broker position in this symbol to `position_size` (an entry).
 
@@ -526,6 +604,10 @@ def smart_order(client, name, symbol, exchange, product, action, quantity, posit
     doubles a position. Exits go through flatten(), never through here."""
     if HELD.is_set():
         return Fill("queued")
+    key = (exchange, symbol, product)
+    earlier = unfinished(client, name, key)
+    if earlier:
+        return earlier
     reply = client.placesmartorder(
         strategy=name,
         symbol=symbol,
@@ -536,6 +618,8 @@ def smart_order(client, name, symbol, exchange, product, action, quantity, posit
         quantity=int(quantity),
         position_size=int(position_size),
     )
+    if lost(reply, symbol):
+        return Fill("unknown")
     if not ok(reply):
         log.error("%s order for %s was refused: %s", why_, symbol, why(reply))
         return Fill("refused")
@@ -546,7 +630,7 @@ def smart_order(client, name, symbol, exchange, product, action, quantity, posit
         log.info("%s for %s: the broker position already matches, nothing was sent.", why_, symbol)
         return Fill("matched")
     log.info("%s order sent: %s %s %s (order %s)", why_, action, quantity, symbol, order_id)
-    return confirm(client, name, order_id)
+    return settle(client, name, key, order_id)
 
 
 def flatten(client, name, symbol, exchange, product, why_, held_side="BUY", wait=True):
@@ -560,6 +644,10 @@ def flatten(client, name, symbol, exchange, product, why_, held_side="BUY", wait
     requested quantity as a new trade."""
     if HELD.is_set():
         return Fill("queued")
+    key = (exchange, symbol, product)
+    earlier = unfinished(client, name, key)
+    if earlier:
+        return earlier
     reply = client.placesmartorder(
         strategy=name,
         symbol=symbol,
@@ -570,6 +658,8 @@ def flatten(client, name, symbol, exchange, product, why_, held_side="BUY", wait
         quantity=0,
         position_size=0,
     )
+    if lost(reply, symbol):
+        return Fill("unknown")
     if not ok(reply):
         log.error("%s order for %s was refused: %s", why_, symbol, why(reply))
         return Fill("refused")
@@ -580,7 +670,7 @@ def flatten(client, name, symbol, exchange, product, why_, held_side="BUY", wait
         log.info("%s for %s: nothing is open at the broker, nothing was sent.", why_, symbol)
         return Fill("matched")
     log.info("%s order sent for %s (order %s)", why_, symbol, order_id)
-    return confirm(client, name, order_id) if wait else Fill("sent", None, order_id)
+    return settle(client, name, key, order_id, wait)
 
 
 def broker_position(client, name, symbol, exchange, product):
@@ -937,8 +1027,8 @@ def run_bar_strategy():
         if fill.status not in ("complete", "matched"):
             held.retry_exit_at = _clock.monotonic() + 10.0
             log.error(
-                "The exit did not go through, so the position is still open and still "
-                "managed. Trying again in 10 seconds."
+                "The exit is not confirmed, so the position is still managed. Checking "
+                "again in 10 seconds."
             )
             return False
         exit_price = fill.price or price or held.entry
@@ -1137,6 +1227,6 @@ def main():
         raise SystemExit(1) from None
 
 
-# openalgo-strategy-kit 1.0.2 END
+# openalgo-strategy-kit 1.0.4 END
 if __name__ == "__main__":
     main()

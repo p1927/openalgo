@@ -1,4 +1,6 @@
+import contextlib
 import csv
+import functools
 import io
 import json
 import os
@@ -110,7 +112,7 @@ def generate_orderbook_csv(order_data):
             order.get("product", ""),
             order.get("orderid", ""),
             order.get("order_status", ""),
-            order.get("timestamp", ""),
+            order.get("broker_timestamp") or order.get("timestamp", ""),
         ]
         writer.writerow(row)
 
@@ -147,7 +149,7 @@ def generate_tradebook_csv(trade_data):
             trade.get("average_price", ""),
             trade.get("trade_value", ""),
             trade.get("orderid", ""),
-            trade.get("timestamp", ""),
+            trade.get("broker_timestamp") or trade.get("timestamp", ""),
         ]
         writer.writerow(row)
 
@@ -309,8 +311,10 @@ def _mode_named(name: object) -> BookMode | None:
     return _BOOK_MODES.get(name) if isinstance(name, str) else None
 
 
-def _refuse_other_mode(data: object, in_sandbox: bool) -> tuple[Response, int] | None:
-    """The refusal of a close asked for in one mode while OpenAlgo is in the other.
+def _refuse_other_mode(
+    data: object, in_sandbox: bool, nothing: str = "Nothing was closed."
+) -> tuple[Response, int] | None:
+    """The refusal of an action asked for in one mode while OpenAlgo is in the other.
 
     A request that names no ``mode`` is for whichever mode OpenAlgo is in.
     """
@@ -323,7 +327,7 @@ def _refuse_other_mode(data: object, in_sandbox: bool) -> tuple[Response, int] |
     if asked == current:
         return None
     label = "Sandbox" if in_sandbox else "Live"
-    message = f"OpenAlgo is now in {label} mode. Nothing was closed."
+    message = f"OpenAlgo is now in {label} mode. {nothing}"
     refusal = {
         "status": "error",
         "code": "mode_changed",
@@ -331,6 +335,31 @@ def _refuse_other_mode(data: object, in_sandbox: bool) -> tuple[Response, int] |
         "message": message,
     }
     return jsonify(refusal), 409
+
+
+def in_the_screens_mode(*, pin: bool = True):
+    """Refuse (409) an action whose screen showed the other mode than OpenAlgo is in.
+
+    Trade: a tab still saying Analyze must not cancel, change or arm anything at the broker.
+    ``pin`` holds the checked mode for the whole request (D729); a view that must see a switch
+    happen under it (Scalping's closes) passes False. Goes under ``@idempotent``.
+    """
+
+    def guard(view):
+        @functools.wraps(view)
+        def held(*args, **kwargs):
+            in_sandbox = bool(get_analyze_mode())
+            refusal = _refuse_other_mode(
+                request.get_json(silent=True), in_sandbox, "Nothing was changed."
+            )
+            if refusal is not None:
+                return refusal
+            with analyze_mode_pinned(in_sandbox) if pin else contextlib.nullcontext():
+                return view(*args, **kwargs)
+
+        return held
+
+    return guard
 
 
 @orders_bp.route("/positions/strategies")
@@ -870,6 +899,7 @@ def close_all_positions():
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
 @idempotent("ui_cancel_all_orders", owner=session_owner)
+@in_the_screens_mode()
 def cancel_all_orders_ui():
     """Cancel all open orders using the broker API from UI"""
     try:
@@ -927,6 +957,7 @@ def cancel_all_orders_ui():
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
 @idempotent("ui_cancel_order", owner=session_owner)
+@in_the_screens_mode()
 def cancel_order_ui():
     """Cancel a single order using the broker API from UI"""
     try:
@@ -971,6 +1002,7 @@ def cancel_order_ui():
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
 @idempotent("ui_modify_gtt_order", owner=session_owner)
+@in_the_screens_mode()
 def modify_gtt_order_ui():
     """Modify an active GTT trigger from the UI (session-auth).
 
@@ -1037,6 +1069,7 @@ def modify_gtt_order_ui():
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
 @idempotent("ui_cancel_gtt_order", owner=session_owner)
+@in_the_screens_mode()
 def cancel_gtt_order_ui():
     """Cancel a GTT trigger using the broker API from UI (session-auth)."""
     try:
@@ -1075,6 +1108,7 @@ def cancel_gtt_order_ui():
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
 @idempotent("ui_modify_order", owner=session_owner)
+@in_the_screens_mode()
 def modify_order_ui():
     """Modify an order using the broker API from UI"""
     try:
@@ -1280,7 +1314,7 @@ def approve_pending_order_route(order_id):
                         f"Order approved, but not all of it was placed. {not_placed}. "
                         + _CHECK_WHAT_IS_OPEN
                         if not_placed
-                        else "Order approved and executed successfully"
+                        else "Order approved and sent to the broker"
                     )
                     + (f". {response_data['warning']}" if response_data.get("warning") else "")
                     + (f". {hedge_warning}" if hedge_warning else ""),
@@ -1530,6 +1564,7 @@ def approve_all_pending_orders():
     from extensions import socketio
     from services.pending_order_execution_service import (
         ALREADY_SUBMITTING_MESSAGE,
+        RETURNED_TO_PENDING,
         execute_approved_order,
     )
 
@@ -1641,6 +1676,8 @@ def approve_all_pending_orders():
         elif gthread and response_data.get("message") == ALREADY_SUBMITTING_MESSAGE:
             already_handled.append(order.id)
         else:
+            if response_data.get(RETURNED_TO_PENDING):
+                approved_count -= 1  # never sent, and pending again
             buy_failed = buy_failed or "BUY" in sides
             failed_executions.append(
                 {"order_id": order.id, "error": response_data.get("message", "Unknown error")}
@@ -1667,16 +1704,19 @@ def approve_all_pending_orders():
         )
         status = "warning"
     elif approved_count == executed_count and not failed_executions:
-        message = f"Successfully approved and executed all {approved_count} orders"
+        message = f"Approved and sent all {approved_count} orders"
         status = "success"
     elif gthread and not failed_executions:
-        message = f"Approved {approved_count} orders. {executed_count} executed successfully"
+        message = f"Approved {approved_count} orders. {executed_count} sent to the broker"
         status = "success"
     elif executed_count > 0:
-        message = f"Approved {approved_count} orders. {executed_count} executed successfully, {len(failed_executions)} failed"
+        message = f"Approved {approved_count} orders. {executed_count} sent to the broker, {len(failed_executions)} failed"
         status = "warning"
-    else:
+    elif approved_count:
         message = f"Approved {approved_count} orders but all executions failed"
+        status = "error"
+    else:
+        message = "No order was sent"
         status = "error"
 
     if gthread and already_handled and approved_count:
@@ -1746,6 +1786,7 @@ def action_center_api_data():
                     "statistics": {
                         "total_pending": 0,
                         "total_approved": 0,
+                        "total_unconfirmed": 0,
                         "total_rejected": 0,
                         "total_buy_orders": 0,
                         "total_sell_orders": 0,

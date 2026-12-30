@@ -2,6 +2,7 @@ import { AlertTriangle } from 'lucide-react'
 import type { ReactNode, Ref } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { useFeedWord } from '@/hooks/useFeedWord'
 import { cn } from '@/lib/utils'
 import { MICRO, MISSING, RULE } from './bookStyles'
 
@@ -58,8 +59,17 @@ export function BookBand({
 }
 
 /** The feed state beside the description: Paused while the tab is hidden, Live while prices stream. */
-export function FeedTag({ isLive, isPaused }: { isLive: boolean; isPaused: boolean }) {
-  if (!isPaused && !isLive) return null
+export function FeedTag({
+  isLive,
+  isPaused,
+  isQuiet = false,
+}: {
+  isLive: boolean
+  isPaused: boolean
+  isQuiet?: boolean
+}) {
+  const feedWord = useFeedWord()
+  if (!isPaused && !isLive && !isQuiet) return null
   return (
     <Badge
       variant="outline"
@@ -69,11 +79,25 @@ export function FeedTag({ isLive, isPaused }: { isLive: boolean; isPaused: boole
         aria-hidden="true"
         className={cn(
           'size-1.5 rounded-full',
-          isPaused ? 'bg-warning' : 'bg-profit motion-safe:animate-pulse'
+          isLive && !isPaused ? 'bg-profit motion-safe:animate-pulse' : 'bg-warning'
         )}
       />
-      {isPaused ? 'Paused' : 'Live'}
+      {isPaused ? 'Paused' : isLive ? feedWord : 'No new prices'}
     </Badge>
+  )
+}
+
+/** Under totals that are kept after a read failed: they are of the last read that worked. */
+export function OldTotals() {
+  return (
+    <output
+      className={cn(
+        'bg-surface text-warning block border-b border-line px-3 py-1.5 text-xs xl:px-4',
+        RULE
+      )}
+    >
+      The last read failed. These totals are from before it.
+    </output>
   )
 }
 

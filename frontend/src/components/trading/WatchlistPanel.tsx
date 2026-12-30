@@ -38,6 +38,7 @@ import { Input } from '@/components/ui/input'
 import { StaleMark } from '@/components/ui/stale-mark'
 import { type PriceableItem, useLivePrice } from '@/hooks/useLivePrice'
 import { useMarketStatus } from '@/hooks/useMarketStatus'
+import { useReadTime, useReplaySimNow } from '@/hooks/useSimulatorStatus'
 import { MICRO, RULE_LINE as RULE } from '@/lib/classes'
 import { ChromeIcon } from '@/lib/trading/glyphs'
 import { needsPreviousClose, previousClose } from '@/lib/trading/previousClose'
@@ -528,6 +529,9 @@ export function WatchlistPanel({ apiKey, onPick, search, activeSymbol }: Props) 
    * turns every row into +0.00%. See lib/trading/previousClose.ts.
    */
   const [resolvedCloses, setResolvedCloses] = useState<Record<string, number>>({})
+  const simNow = useReplaySimNow()
+  // A close belongs to the day it was read for, so a replayed day has its own.
+  const replayDay = simNow?.slice(0, 10)
 
   /**
    * Last price and change per row.
@@ -546,7 +550,7 @@ export function WatchlistPanel({ apiKey, onPick, search, activeSymbol }: Props) 
       if (typeof ltp !== 'number' || ltp === 0) continue
 
       const prevClose = needsPreviousClose(snapshot?.prev_close, ltp)
-        ? resolvedCloses[key]
+        ? resolvedCloses[`${replayDay ?? ''}${key}`]
         : snapshot?.prev_close
       const decimals = decimalsFor(row.exchange)
       const move = typeof prevClose === 'number' && prevClose > 0 ? moveFrom(prevClose, ltp) : null
@@ -564,7 +568,7 @@ export function WatchlistPanel({ apiKey, onPick, search, activeSymbol }: Props) 
       }
     }
     return next
-  }, [priced, multiQuotes, resolvedCloses])
+  }, [priced, multiQuotes, resolvedCloses, replayDay])
 
   // One request per instrument per trading day, and only for the ones that
   // need it, so a broker whose quote already carries a real previous close
@@ -577,22 +581,22 @@ export function WatchlistPanel({ apiKey, onPick, search, activeSymbol }: Props) 
       const ltp = row.ltp ?? snapshot?.ltp
       if (typeof ltp !== 'number' || ltp === 0) continue
       if (!needsPreviousClose(snapshot?.prev_close, ltp)) continue
-      if (resolvedCloses[key] !== undefined) continue
+      const closeKey = `${replayDay ?? ''}${key}`
+      if (resolvedCloses[closeKey] !== undefined) continue
 
-      void previousClose(apiKey, row.symbol, row.exchange, isMarketOpen(row.exchange)).then(
-        (value) => {
-          // A failure is recorded as 0, not skipped. This effect re-runs on
-          // every tick (useLivePrice hands back a new array each time), and an
-          // absent key reads as "not asked yet", so leaving it out re-requested
-          // an unresolvable symbol several times a second.
-          if (alive) setResolvedCloses((prev) => ({ ...prev, [key]: value ?? 0 }))
-        }
-      )
+      const open = isMarketOpen(row.exchange)
+      void previousClose(apiKey, row.symbol, row.exchange, open, replayDay).then((value) => {
+        // A failure is recorded as 0, not skipped. This effect re-runs on
+        // every tick (useLivePrice hands back a new array each time), and an
+        // absent key reads as "not asked yet", so leaving it out re-requested
+        // an unresolvable symbol several times a second.
+        if (alive) setResolvedCloses((prev) => ({ ...prev, [closeKey]: value ?? 0 }))
+      })
     }
     return () => {
       alive = false
     }
-  }, [priced, multiQuotes, resolvedCloses, apiKey, isMarketOpen])
+  }, [priced, multiQuotes, resolvedCloses, apiKey, isMarketOpen, replayDay])
 
   /**
    * When the snapshot last actually arrived.
@@ -615,15 +619,16 @@ export function WatchlistPanel({ apiKey, onPick, search, activeSymbol }: Props) 
    * caption.
    */
   const stale = lastSnapshotAt != null && Date.now() - lastSnapshotAt > SNAPSHOT_REFRESH_MS * 2
+  const snapshotTime = useReadTime(lastSnapshotAt == null ? null : new Date(lastSnapshotAt), simNow)
   const feedNote =
     priceable.length === 0 || isLive
       ? null
-      : !isAnyMarketOpen
+      : !isAnyMarketOpen && !simNow
         ? 'Market closed. Showing last traded prices.'
         : !isFallbackMode
           ? null
           : stale && lastSnapshotAt
-            ? `Not updating. Last updated ${new Date(lastSnapshotAt).toLocaleTimeString()}`
+            ? `Not updating. Last updated ${snapshotTime}`
             : 'Live feed unavailable. Refreshing over REST.'
 
   /* ── list actions ─────────────────────────────────────────────────────── */

@@ -609,7 +609,7 @@ configured symbol on a 1-second tick.
 | `price` | number | - | Target price. For channel modes, see `priceLower`/`priceUpper`. |
 | `priceLower` | number | - | Used by `entering_channel` / `inside_channel` / etc. (advanced). |
 | `priceUpper` | number | - | |
-| `trigger` | `"once"` \| `"every_time"` | `"once"` | Whether to re-fire after first match. |
+| `trigger` | `"once"` \| `"every_time"` | `"once"` | Whether to re-fire after first match. An `every_time` crossing alert needs a tick on the other side first: the first tick after activation or a restart is not a crossing. `crossing`, `entering_channel` and `exiting_channel` likewise fire on the change only; `inside_channel` and `outside_channel` fire on every poll while true. |
 | `expiration` | `"none"` \| `"1h"` \| `"4h"` \| `"1d"` \| `"1w"` | `"none"` | Auto-disable after this duration. |
 | `playSound` | boolean | `true` | UI-only. |
 | `message` | string | - | Optional custom message. |
@@ -677,6 +677,10 @@ fire on every order in the account. The event is exposed to downstream nodes
 as `{{webhook.orderid}}`, `{{webhook.symbol}}`, `{{webhook.order_status}}`,
 `{{webhook.filled_quantity}}`, `{{webhook.average_price}}`,
 `{{webhook.rejection_reason}}`.
+
+The fill of an order this workflow sent itself never runs it again. An
+`every_time` watch that starts 10 runs within 10 minutes is stopped and the
+workflow deactivated, with a "Needs you" alert (`FLOW_ORDER_UPDATE_MAX_RUNS`).
 
 ```json
 {

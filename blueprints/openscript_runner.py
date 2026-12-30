@@ -524,6 +524,10 @@ def _is_trading_day(filename):
     answered again. If it cannot be asked the schedule is honoured: a start on a
     closed day costs a strategy that finds no market, where refusing to start on
     a day that was open costs the session.
+
+    Fork (Trade): a calendar the host cannot read is answered closed by it, so
+    nothing starts on an unread calendar; only a host that cannot be loaded at
+    all reaches the fallback here.
     """
     exchange = (read_run_config(filename) or {}).get("exchange") or ""
     try:

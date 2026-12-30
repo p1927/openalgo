@@ -44,8 +44,6 @@ from database.market_calendar_db import (
     get_all_market_timings,
     get_effective_session_window,
     get_market_hours_status,
-    get_special_session,
-    is_market_holiday,
     is_market_open,
 )
 from utils import runtime, stream_registry
@@ -1474,8 +1472,8 @@ def is_trading_day(exchange: str = DEFAULT_STRATEGY_EXCHANGE) -> bool:
 
     - CRYPTO short-circuits to True (24/7).
     - DISABLE_SESSION_EXPIRY=true (crypto broker instance) short-circuits to True.
-    - SPECIAL_SESSION rows on weekends count as trading days for the exchange.
-    - Otherwise falls back to the per-exchange holiday/weekend check.
+    - Otherwise the exchange must have a session today. Fork (Trade): a calendar that cannot be
+      read answers False, never "weekends only". Only starts ask this; stops do not.
     """
     try:
         exch = normalize_exchange(exchange)
@@ -1485,13 +1483,7 @@ def is_trading_day(exchange: str = DEFAULT_STRATEGY_EXCHANGE) -> bool:
         if is_session_expiry_disabled():
             return True
 
-        today = datetime.now(IST).date()
-
-        # Special session on weekend / holiday wins.
-        if get_special_session(today, exch):
-            return True
-
-        return not is_market_holiday(today, exchange=exch)
+        return get_effective_session_window(datetime.now(IST).date(), exch) is not None
     except Exception as e:
         logger.exception(f"Error checking trading day status for {exchange}: {e}")
         # On error, default to NOT running to be safe
@@ -2435,7 +2427,7 @@ def start_strategy(strategy_id):
     if not is_scheduled_day or not is_within_hours or is_holiday:
         # Determine the reason and next start time
         if is_holiday:
-            reason = "Market holiday"
+            reason = "Market holiday, or the market calendar cannot be read"
             next_start = f"next trading day at {schedule_start} IST"
         elif not is_scheduled_day:
             reason = f"Today ({today_day.capitalize()}) is not in schedule"

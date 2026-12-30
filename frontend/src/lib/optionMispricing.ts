@@ -17,8 +17,8 @@
  * being fit away.
  */
 
-import { black76Price, pricedLtp, priceForGreeks } from './optionGreeks'
 import type { OptionData, OptionStrike } from '@/types/option-chain'
+import { black76Price, pricedLtp, priceForGreeks } from './optionGreeks'
 
 export type MispricingClassification = 'cheap' | 'rich' | 'neutral'
 
@@ -60,8 +60,8 @@ const MIN_FIT_POINTS = 5
  * entirely; on those feeds requiring a two-sided quote would starve the fit
  * of every observation and leave every leg unscored.
  */
-function liquidityWeight(bid: number, ask: number, oi: number): number {
-  if (!(oi > 0)) return 0
+function liquidityWeight(bid: number, ask: number, oi: number | null): number {
+  if (oi === null || !(oi > 0)) return 0
   if (bid > 0 && ask > 0 && ask >= bid) {
     const mid = (bid + ask) / 2
     if (!(mid > 0)) return 0
@@ -85,8 +85,7 @@ function solve3x3(A: number[][], b: number[]): number[] | null {
   const det = det3(A)
   if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return null
 
-  const withColumn = (col: number) =>
-    A.map((row, i) => row.map((v, j) => (j === col ? b[i] : v)))
+  const withColumn = (col: number) => A.map((row, i) => row.map((v, j) => (j === col ? b[i] : v)))
 
   return [det3(withColumn(0)) / det, det3(withColumn(1)) / det, det3(withColumn(2)) / det]
 }

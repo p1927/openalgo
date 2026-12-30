@@ -104,6 +104,19 @@ def _rejected_before_sending(body: dict[str, Any]) -> bool:
     return order is not None and order.status == "rejected"
 
 
+def first_delivery(source: str, message_id: str) -> bool:
+    """Whether a chat message, or the message a button belongs to, is acted on for the first time.
+
+    Kept 24 h, across restarts. A store that fails reads as first: what runs behind this can be an
+    exit, which must not be blocked.
+    """
+    try:
+        return idempotency_db.claim(source, message_id, "") is None
+    except Exception:
+        logger.exception("Could not record a chat message as acted on")
+        return True
+
+
 def idempotent(
     operation: str, owner: Callable[[dict[str, Any]], str | None] = api_key_owner
 ) -> Callable:

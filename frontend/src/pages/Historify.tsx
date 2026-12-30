@@ -93,7 +93,7 @@ import { RULE } from '@/lib/classes'
 import { readJsonReply } from '@/lib/jsonReply'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
-import { useThemeStore } from '@/stores/themeStore'
+import { useModeName, useThemeStore } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
 
 // Types
@@ -309,6 +309,7 @@ function SymbolSuggestions({
 }
 
 export default function Historify() {
+  const modeName = useModeName()
   const { appMode, toggleAppMode, mode, toggleMode, isTogglingMode } = useThemeStore()
   const { user, logout } = useAuthStore()
   // Filtered by broker capabilities (hides crypto-only Leverage on Indian brokers, issue #1480)
@@ -1963,10 +1964,8 @@ export default function Historify() {
             className={cn(MODE_PLATE, 'h-6 cursor-pointer px-2 hover:bg-ink/88')}
             onClick={handleModeToggle}
           >
-            <span className="hidden sm:inline">
-              {appMode === 'live' ? 'Live Mode' : 'Analyze Mode'}
-            </span>
-            <span className="sm:hidden">{appMode === 'live' ? 'Live' : 'Analyze'}</span>
+            <span className="hidden sm:inline">{modeName} Mode</span>
+            <span className="sm:hidden">{modeName}</span>
           </Badge>
 
           {/* Mode Toggle Button */}

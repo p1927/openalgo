@@ -1,6 +1,7 @@
 import { useEffect, useInsertionEffect, useRef, useState } from 'react'
 import type { Socket } from 'socket.io-client'
 import { useSocketContext } from '@/components/socket/SocketProvider'
+import { useOnServerRecovered } from '@/stores/serverStore'
 
 /**
  * Supported Socket.IO event types for order-related updates
@@ -72,6 +73,9 @@ export function useOrderEventRefresh(
   // ~6-per-host limit is shared across all tabs — so a per-hook connection (×pages
   // ×tabs) exhausts the pool and the app hangs. Sharing one connection fixes that.
   const { socket } = useSocketContext()
+
+  // Events sent while the server was not answering are gone: read again when it does.
+  useOnServerRecovered(refreshFn, enabled)
 
   // Keep refresh function reference up to date
   useEffect(() => {

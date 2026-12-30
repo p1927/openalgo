@@ -75,8 +75,7 @@ def authenticate_broker(userid, password, totp_code):
         # Set headers for the API request
         headers = {"Content-Type": "application/json"}
 
-        logger.info(f"Attempting Firstock authentication for user: {userid}")
-        logger.info(f"Vendor Code: {vendor_code}")
+        logger.info("Attempting Firstock authentication")
 
         # Send the POST request to Firstock's API using shared httpx client
         response = client.post(url, json=payload, headers=headers, timeout=30)

@@ -2,7 +2,7 @@
 
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytz
 from sqlalchemy import (
@@ -22,6 +22,7 @@ from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import func
 
 from utils.logging import get_logger
+from utils.session import get_exchange_date
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -181,6 +182,31 @@ def find_earlier_twin(order):
     return None
 
 
+def find_sent_twin(order):
+    """For an autonomous agent's order (Trade D860): the id of an identical one that waited together with it and was
+    sent, or None. An agent never means both, so approving the second by hand is refused. A person's or a script's
+    repeat stays approvable by itself (D849)."""
+    ignore = ("idempotency_key", "expires_at")
+    data = _stored(order)
+    if data is None or not str(data.get("strategy") or "").startswith("aa_"):
+        return None
+    content = _content(data, ignore)
+    rows = PendingOrder.query.filter(
+        PendingOrder.user_id == order.user_id,
+        PendingOrder.api_type == order.api_type,
+        PendingOrder.id != order.id,
+        PendingOrder.status == "approved",
+        # a later row was queued while this one still waited; an earlier one must have been decided after it arrived
+        or_(PendingOrder.id > order.id, PendingOrder.approved_at >= order.created_at),
+    )
+    for row in rows.order_by(PendingOrder.id):
+        stored = _stored(row)
+        if (row.broker_status not in ("rejected", "blocked") and stored is not None
+                and _content(stored, ignore) == content):
+            return row.id
+    return None
+
+
 def get_pending_orders(user_id, status=None):
     """
     Get pending orders for a user, optionally filtered by status
@@ -236,6 +262,49 @@ def get_user_pending_order(order_id, user_id):
 # is instead one UPDATE whose WHERE clause carries the check, so the database
 # applies it to at most one caller: the one whose UPDATE matched a row. The
 # returned rowcount says which caller that was.
+
+
+#: Fork (Trade D954): starts ``rejected_reason`` of an approved order whose send got no
+#: clear answer: it may be at the broker under no order id.
+UNCONFIRMED = "Outcome unknown"
+
+
+def get_unsent_orders(user_id):
+    """Fork (Trade): the orders that may still reach the broker: waiting for approval, approved
+    in the last day with no broker status yet, or sent today with no clear answer (those carry
+    ``unconfirmed``). Raises when they cannot be read: an empty answer would say that nothing
+    waits.
+    """
+    try:
+        rows = PendingOrder.query.filter(
+            PendingOrder.user_id == user_id,
+            or_(
+                PendingOrder.status == "pending",
+                and_(
+                    PendingOrder.status == "approved",
+                    PendingOrder.approved_at >= datetime.utcnow() - timedelta(days=1),
+                    or_(
+                        PendingOrder.broker_status.is_(None),
+                        PendingOrder.broker_status == SUBMITTING,
+                        PendingOrder.rejected_reason.startswith(UNCONFIRMED),
+                    ),
+                ),
+            ),
+        ).all()
+        orders = []
+        for row in rows:
+            data = _stored(row)
+            if data is None:
+                continue
+            if str(row.rejected_reason or "").startswith(UNCONFIRMED):
+                sent_at = row.approved_at.replace(tzinfo=pytz.UTC)
+                if get_exchange_date(sent_at) != get_exchange_date():
+                    continue
+                data["unconfirmed"] = True
+            orders.append(data)
+        return orders
+    finally:
+        db_session.remove()
 
 
 def approve_pending_order(order_id, approved_by, user_id):
@@ -433,6 +502,42 @@ def return_approved_order_to_pending(order_id, broker_status=None):
         logger.exception(f"Error putting order {order_id} back in the pending list: {e}")
         db_session.rollback()
         return False
+
+
+def return_unsent_approvals_to_pending(max_age_days=7):
+    """Fork (Trade): at startup, give back the approvals a restart cut off before the send.
+
+    The claim writes ``submitting`` before anything reaches the broker, so an approved row
+    with no broker status was never sent. Nothing sends it later, so it goes back to the
+    pending list for the operator to approve or reject. Only recent approvals: a row from
+    before the claim existed could have no status and still have been sent.
+
+    Returns:
+        int: How many rows are pending again.
+    """
+    try:
+        since = datetime.utcnow() - timedelta(days=max_age_days)
+        ids = [
+            row.id
+            for row in PendingOrder.query.filter(
+                PendingOrder.status == "approved",
+                PendingOrder.broker_status.is_(None),
+                PendingOrder.approved_at >= since,
+            ).all()
+        ]
+        returned = sum(1 for order_id in ids if return_approved_order_to_pending(order_id))
+        if returned:
+            logger.warning(
+                f"{returned} approved order(s) were never sent (restart before the send) "
+                "and are pending again in the Action Center"
+            )
+        return returned
+    except Exception as e:
+        logger.exception(f"Error returning unsent approvals to pending: {e}")
+        db_session.rollback()
+        return 0
+    finally:
+        db_session.remove()
 
 
 def delete_pending_order(order_id, user_id):

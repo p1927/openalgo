@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from typing import Any, TypedDict
 
-from database.market_calendar_db import IST, get_effective_session_window
+from database.market_calendar_db import FO_CLOSE_FIRST_DAY, IST, get_effective_session_window
 from database.token_db import get_symbol_info
 from utils.constants import EXCHANGE_BFO, EXCHANGE_NFO, INDEX_DERIVATIVE_UNDERLYINGS
 
@@ -165,6 +165,7 @@ def terms_session_window(
         exchange in EXPIRY_DAY_RULE_EXCHANGES
         and terms is not None
         and terms.expiry == on_date
+        and on_date >= FO_CLOSE_FIRST_DAY
         and terms.is_index_derivative
     ):
         cutoff = _epoch_ms(on_date, EXPIRING_INDEX_CLOSE)

@@ -3,16 +3,17 @@ import { webClient } from './client'
 
 export interface GEXChainItem {
   strike: number
-  ce_oi: number
-  pe_oi: number
+  ce_oi: number | null
+  pe_oi: number | null
   ce_gamma: number
   pe_gamma: number
-  ce_gex: number
-  pe_gex: number
-  net_gex: number
+  ce_gex: number | null
+  pe_gex: number | null
+  net_gex: number | null
 }
 
 export interface GEXDataResponse {
+  warnings?: string[]
   status: 'success' | 'error'
   message?: string
   underlying?: string
@@ -24,11 +25,11 @@ export interface GEXDataResponse {
   expiry_date?: string
   /** Put OI over call OI; null when there is no call OI to divide by */
   pcr_oi?: number | null
-  total_ce_oi?: number
-  total_pe_oi?: number
-  total_ce_gex?: number
-  total_pe_gex?: number
-  total_net_gex?: number
+  total_ce_oi?: number | null
+  total_pe_oi?: number | null
+  total_ce_gex?: number | null
+  total_pe_gex?: number | null
+  total_net_gex?: number | null
   chain?: GEXChainItem[]
 }
 

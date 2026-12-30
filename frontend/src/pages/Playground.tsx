@@ -39,7 +39,7 @@ import { useProfileMenuItems } from '@/hooks/useProfileMenuItems'
 import { TABLET_UP_QUERY } from '@/lib/breakpoints'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
-import { useThemeStore } from '@/stores/themeStore'
+import { useModeName, useThemeStore } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
 
 interface Endpoint {
@@ -93,6 +93,7 @@ function isValidApiUrl(url: string, method?: string): { valid: boolean; error?: 
 }
 
 export default function Playground() {
+  const modeName = useModeName()
   const navigate = useNavigate()
   // Theme store
   const { mode, appMode, toggleMode, toggleAppMode, isTogglingMode } = useThemeStore()
@@ -663,10 +664,8 @@ export default function Playground() {
       <span
         className={cn(MODE_PLATE, 'h-6 px-2 max-md:mr-1 max-md:h-8 max-md:px-2.5 max-md:text-sm')}
       >
-        <span className="hidden 2xl:inline">
-          {appMode === 'live' ? 'Live Mode' : 'Analyze Mode'}
-        </span>
-        <span className="2xl:hidden">{appMode === 'live' ? 'Live' : 'Analyze'}</span>
+        <span className="hidden 2xl:inline">{modeName} Mode</span>
+        <span className="2xl:hidden">{modeName}</span>
       </span>
 
       {/* Mode Toggle */}

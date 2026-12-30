@@ -83,21 +83,26 @@ def expire_if_due(order_id: int, user_id: str) -> str | None:
 def refuse_if_barred(order_id: int, data: dict, user_id: str) -> str | None:
     """Why an approved entry must not be sent: its Trade agent was stopped, paused or halted and the
     approval beat Trade's withdraw request. Asked as the order is sent. Only a stamped (opening) order
-    is ever refused, never one that closes or hedges; a Trade state that cannot be read refuses
-    nothing."""
+    is ever refused, never one that closes or hedges. A Trade state that cannot be read refuses it too,
+    and without the position book nothing is proven a close (Trade D732)."""
     if not data.get("expires_at") or _says_it_closes(data):
         return None
     try:
         reason = _agent_refusal(order_id, str(data.get("strategy") or ""))
-        if reason is None:
-            return None
+    except Exception:
+        logger.exception(f"Could not check whether pending order {order_id} may still open")
+        reason = "Trade's halt and stop state could not be read, so it opens nothing"
+    if reason is None:
+        return None
+    try:
+        positions = _positions_of(data, user_id)
         if all(_side(leg) == "BUY" for leg in _legs(data)):
             return None if _may_protect(data, user_id, order_id) else reason
         # With a sell that opens it is no mere hedge: only a leg closing a held position lets it go.
-        return None if _closes_held(data, _positions_of(data, user_id)) else reason
+        return None if _closes_held(data, positions) else reason
     except Exception:
-        logger.exception(f"Could not check whether pending order {order_id} may still open")
-        return None
+        logger.exception(f"Pending order {order_id} is not proven a close: position book not read")
+        return reason
 
 
 def _agent_refusal(order_id: int, strategy: str) -> str | None:

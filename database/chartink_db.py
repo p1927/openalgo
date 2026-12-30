@@ -67,6 +67,74 @@ class ChartinkSymbolMapping(Base):
     strategy = relationship("ChartinkStrategy", back_populates="symbol_mappings")
 
 
+class ChartinkUnconfirmedExit(Base):
+    """Fork (Trade D954): an exit that may be at the broker under no order id.
+
+    Written before the send and removed once the broker has answered, so a
+    restart at any moment in between still knows of it. Holds the strategy's
+    name and owner, to tell them even if the strategy is deleted.
+    """
+
+    __tablename__ = "chartink_unconfirmed_exits"
+
+    strategy_id = Column(Integer, primary_key=True)
+    symbol = Column(String(50), primary_key=True)
+    exchange = Column(String(10), primary_key=True)
+    product = Column(String(10), primary_key=True)
+    mode = Column(String(10), primary_key=True)
+    user_id = Column(String(255), nullable=False)
+    strategy_name = Column(String(255), nullable=False)
+    quantity = Column(String(30), nullable=False)
+    day = Column(String(10), nullable=False)  # the exchange day it was sent
+
+
+# These raise on a database error: "cannot tell" must never read as "nothing was sent".
+def remember_exit(strategy, contract, mode, quantity, day):
+    """Record that an exit is about to be sent. ``contract`` is (symbol, exchange, product)."""
+    symbol, exchange, product = contract
+    try:
+        db_session.merge(
+            ChartinkUnconfirmedExit(
+                strategy_id=strategy.id,
+                symbol=symbol,
+                exchange=exchange,
+                product=product,
+                mode=mode,
+                user_id=strategy.user_id,
+                strategy_name=strategy.name,
+                quantity=quantity,
+                day=day,
+            )
+        )
+        db_session.commit()
+    except Exception:
+        db_session.rollback()
+        raise
+
+
+def forget_exit(strategy_id, contract, mode):
+    """The broker answered: the exit is no longer unknown."""
+    try:
+        row = db_session.get(ChartinkUnconfirmedExit, (strategy_id, *contract, mode))
+        if row:
+            db_session.delete(row)
+            db_session.commit()
+    except Exception:
+        db_session.rollback()
+        raise
+
+
+def exit_is_unconfirmed(strategy_id, contract, mode, day):
+    row = db_session.get(
+        ChartinkUnconfirmedExit, (strategy_id, *contract, mode), populate_existing=True
+    )
+    return bool(row) and row.day == day
+
+
+def unconfirmed_exits(day):
+    return db_session.query(ChartinkUnconfirmedExit).filter_by(day=day).all()
+
+
 def init_db():
     """Initialize the database"""
     from database.db_init_helper import init_db_with_logging

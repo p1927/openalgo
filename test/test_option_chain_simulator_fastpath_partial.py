@@ -337,4 +337,28 @@ def test_a_stale_leg_is_marked_and_quoted_no_bid_ask_or_greeks(patched_option_ch
     assert stale["stale"] is True and stale["ltp"] == 24700.0 * 0.01
     assert stale["bid"] == 0 and stale["ask"] == 0 and "delta" not in stale
     assert "stale" not in legs[24700.0]["pe"] and legs[24700.0]["pe"]["bid"] > 0
-    assert any("earlier session" in w for w in response["warnings"])
+    assert any("old price" in w for w in response["warnings"])
+
+
+def test_an_old_spot_and_strikes_with_no_recorded_price_are_said(patched_option_chain, monkeypatch):
+    """An index hole prices ATM off an old spot, and a strike the tape lacks reads 0: both are said."""
+    monkeypatch.setattr(
+        svc, "get_quotes", lambda **_: (True, {"data": {"ltp": 24900.0, "prev_close": 24850.0, "stale": True}}, 200)
+    )
+    monkeypatch.setattr(
+        _FakeSimulatorBrokerData,
+        "get_option_chain",
+        lambda *_a, **_k: {
+            "simulated": True,
+            "chain": [{"strike": s, "ce_ltp": 100.0, "pe_ltp": None} for s in ALL_STRIKES],
+        },
+    )
+
+    _, response, _ = svc.get_option_chain(
+        underlying=BASE_SYMBOL, exchange=QUOTE_EXCHANGE, expiry_date=FINAL_EXPIRY,
+        strike_count=STRIKE_COUNT, api_key="fake-api-key", with_quotes=True, with_greeks=False,
+    )
+
+    assert response["quality_flags"] == ["stale_spot"]
+    listed = len(response["chain"])
+    assert any(f"{listed} listed option(s) have no recorded price" in w for w in response["warnings"])

@@ -1,3 +1,4 @@
+import { refuseWhileServerLost } from '@/stores/serverStore'
 import type {
   AddChartinkSymbolRequest,
   ChartinkStrategy,
@@ -48,7 +49,12 @@ export const chartinkApi = {
   /**
    * Toggle strategy active/inactive
    */
-  toggleStrategy: async (strategyId: number): Promise<ApiResponse<{ is_active: boolean }>> => {
+  toggleStrategy: async (
+    strategyId: number,
+    /** The press turns the strategy on; turning it off is never held back. */
+    turnsOn = false
+  ): Promise<ApiResponse<{ is_active: boolean }>> => {
+    if (turnsOn) refuseWhileServerLost()
     const response = await webClient.post<ApiResponse<{ is_active: boolean }>>(
       `/chartink/api/strategy/${strategyId}/toggle`
     )

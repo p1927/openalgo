@@ -147,7 +147,7 @@ def test_chartink_squareoff_logs_completion_on_success():
     messages = [e["message"] for e in buf.get_logs_since("squareoff_c1")]
     assert messages == [
         "starting squareoff for strategy c1",
-        "squareoff completed: 1 order(s) queued",
+        "squareoff queued",
     ]
 
 
@@ -269,6 +269,18 @@ def test_scheduled_stop_strategy_logs_failure():
     ]
 
 
+@pytest.fixture
+def _real_daily_job_held():
+    """Importing python_strategy starts its scheduler: hold it, so the real 00:01 IST check cannot log here."""
+    from blueprints import python_strategy as ps
+
+    ps.SCHEDULER.pause()
+    buf._BUFFERS.pop("daily_trading_day_check", None)
+    yield
+    ps.SCHEDULER.resume()
+
+
+@pytest.mark.usefixtures("_real_daily_job_held")
 def test_daily_trading_day_check_logs_stop_and_summary():
     from blueprints import python_strategy as ps
 
@@ -293,6 +305,7 @@ def test_daily_trading_day_check_logs_stop_and_summary():
     ]
 
 
+@pytest.mark.usefixtures("_real_daily_job_held")
 def test_daily_trading_day_check_logs_failure():
     from blueprints import python_strategy as ps
 

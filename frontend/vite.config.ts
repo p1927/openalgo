@@ -96,6 +96,11 @@ export default defineConfig(({ command }) => ({
         target: BACKEND_URL,
         changeOrigin: true,
       },
+      // The server-lost check (ServerConnection); without this it reads index.html from here.
+      '^/health/status$': {
+        target: BACKEND_URL,
+        changeOrigin: true,
+      },
       '/socket.io': {
         target: BACKEND_URL,
         ws: true,

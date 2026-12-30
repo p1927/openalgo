@@ -95,6 +95,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from database.settings_db import mode_switched_at
 from database.whatsapp_db import (
     clear_rejected_session,
     clear_session_blob,
@@ -108,6 +109,7 @@ from database.whatsapp_db import (
 from services import whatsapp_logout_notice as logout_notice
 from utils.db_sessions import remove_all_scoped_sessions
 from utils.logging import get_logger, redact_outbound
+from utils.order_reply import UNCLEAR_MESSAGE, may_be_placed
 from utils.shared_executors import get_executor
 from utils.shutdown import register_shutdown_hook
 
@@ -234,12 +236,26 @@ def _export_live_session(wa) -> bytes:
 #: delivered when it reconnects, possibly hours later and against different positions.
 _CLOSEALL_MAX_AGE_SECONDS = 300
 
-
 def _late_refusal(sent_at: int | None) -> str | None:
     """Why a /closeall sent at ``sent_at`` (epoch seconds or milliseconds) must not run now."""
     if not sent_at:
         return "/closeall was not run: WhatsApp did not say when you sent it. Close positions in OpenAlgo."
-    age = time.time() - (sent_at / 1000 if sent_at > 1e11 else sent_at)
+    sent = sent_at / 1000 if sent_at > 1e11 else sent_at
+    # A /closeall sent before the last switch was meant for the other mode (Trade).
+    try:
+        switched_at = mode_switched_at()
+    except Exception:
+        logger.exception("Could not read when the Analyze/Live mode was last switched")
+        return (
+            "/closeall was not run: OpenAlgo could not read when the Analyze/Live mode was "
+            "last switched. Close positions in OpenAlgo."
+        )
+    if sent < switched_at:
+        return (
+            "/closeall was not run: the Analyze/Live mode was switched after you sent it. "
+            "Check your positions and send it again."
+        )
+    age = time.time() - sent
     if age <= _CLOSEALL_MAX_AGE_SECONDS:
         return None
     return (
@@ -1521,6 +1537,7 @@ class WhatsAppBotService:
                         getattr(msg, "sender", "") or "",
                         bool(getattr(msg, "is_group", False)),
                         getattr(msg, "timestamp", None),
+                        getattr(msg, "id", None),
                     )
                 )
             except Exception:
@@ -1644,6 +1661,14 @@ class WhatsAppBotService:
             # owner's, so a bot's or an alert's words cannot run a command.
             if is_from_me and self._sent.came_back(text):
                 return
+            # Fork: a message of ours delivered again is not acted on again.
+            message_id = sent[1] if len(sent) > 1 else None
+            if is_from_me and message_id:
+                from restx_api.idempotency_key import first_delivery
+
+                if not first_delivery(f"whatsapp:{chat}", str(message_id)):
+                    logger.info("WhatsApp message delivered again; not acted on twice")
+                    return
             if is_from_me and is_self_chat(chat, author, is_group) and self._to_agent(text):
                 return
             if not text.startswith("/"):
@@ -1654,7 +1679,7 @@ class WhatsAppBotService:
             if not is_from_me:
                 logger.debug("WhatsApp command from non-owner ignored")
                 return
-            self._submit_command(chat, sender, text, *sent)
+            self._submit_command(chat, sender, text, *sent[:1])
         except Exception:
             logger.exception("WhatsApp inbound handler crashed")
 
@@ -1930,9 +1955,14 @@ class WhatsAppBotService:
         if err:
             self.send_sync(chat, err)
             return
+        from database.settings_db import mode_label, read_analyze_mode
+
         try:
+            before = read_analyze_mode()
             resp = client.closeposition()
-            self.send_sync(chat, f"Close-all response:\n{self._format_dict(resp)}")
+            mode = before if read_analyze_mode() == before else None  # switched while it ran
+            said = UNCLEAR_MESSAGE if may_be_placed(resp) else self._format_dict(resp)
+            self.send_sync(chat, f"Close-all response ({mode_label(mode)}):\n{said}")
         except Exception as e:
             self.send_sync(chat, f"Close-all failed: {e}")
 
