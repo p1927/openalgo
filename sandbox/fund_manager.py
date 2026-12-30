@@ -49,14 +49,14 @@ from sandbox.book_day import (
     replay_day,
     today_figures,
 )
-from sandbox.session_boundary import as_db_utc
-from utils.logging import get_logger
 from sandbox.margin_rule import (
     MarginRuleError,
     expiry_day_elm,
     positive_price,
     short_option_margin,
 )
+from sandbox.session_boundary import as_db_utc
+from utils.logging import get_logger
 from utils.symbol_utils import is_future, is_option
 
 logger = get_logger(__name__)

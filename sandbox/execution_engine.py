@@ -36,8 +36,10 @@ from database.sandbox_db import (
 from database.token_db import get_symbol_info
 from sandbox import depth_fill, replay_range, session_boundary
 from sandbox.book_day import roll_position_day
-from sandbox.price_bands import circuit_locked
 from sandbox.charges import CHARGE_COLUMNS, NO_CHARGES, Charges
+from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
+from sandbox.position_locks import forget_loaded_positions
+from sandbox.price_bands import circuit_locked
 from sandbox.replay_pass import (
     end_previous_pass,
     held_contract_refusal,
@@ -45,7 +47,6 @@ from sandbox.replay_pass import (
     of_this_pass,
 )
 from sandbox.session_boundary import LAPSED_REASON, day_order_lapsed
-from sandbox.fund_manager import FundManager, reconcile_margin, validate_margin_consistency
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.logging import get_logger
 
@@ -820,7 +821,6 @@ class ExecutionEngine:
             # ponytail: judged at the clock's now, so a level a replayed bar crossed just before the
             # close but swept after it is cancelled too; pass the bar's instant here to fill those.
             from broker.stock_simulator.api.expiry_reference import expiry_reference_now
-
             from sandbox.book_day import booking_instant
 
             # A replayed bar of a finished day fills as of its own instant
@@ -851,6 +851,7 @@ class ExecutionEngine:
             # position, so a second fill must not start before this one has written it.
             self._position_lock.acquire()
             locked = True
+            forget_loaded_positions()
             filled_before = order.filled_quantity or 0
             pending = order.quantity - filled_before
             quantity = pending
