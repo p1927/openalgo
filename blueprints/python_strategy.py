@@ -46,6 +46,7 @@ from database.market_calendar_db import (
     get_market_hours_status,
     is_market_open,
 )
+from services.unprotected_alert import strategy_died
 from utils import runtime, stream_registry
 from utils.constants import CRYPTO_EXCHANGES
 from utils.db_sessions import releases_scoped_sessions
@@ -297,6 +298,10 @@ def _run_market_hours_enforcer():
 @releases_scoped_sessions
 def _run_dead_process_reaper():
     cleanup_dead_processes()
+    # Fork (Trade D987): an OpenScript run that died is otherwise noticed only when asked about.
+    from services.openscript_runner_service import reap_finished_runs
+
+    reap_finished_runs()
 
 
 @releases_scoped_sessions
@@ -1411,6 +1416,16 @@ def cleanup_dead_processes():
                     is_dead = True
 
             if is_dead:
+                # Fork (Trade D987): it ended without being stopped. An adopted process
+                # leaves no exit code, so that counts as a failure.
+                code = getattr(process, "returncode", None)
+                if code != 0:
+                    config = STRATEGY_CONFIGS.get(strategy_id) or {}
+                    strategy_died(
+                        config.get("user_id"),
+                        str(config.get("name") or strategy_id),
+                        "stopped with an error" if code is None else f"stopped (exit {code})",
+                    )
                 dead_strategies.append(strategy_id)
                 append_log(job_id, f"strategy {strategy_id} process is dead, reaping")
                 # Close log file handle safely
@@ -3813,6 +3828,10 @@ def _mark_restart_failed(strategy_id: str, config: dict, error_message: str) -> 
         config["error_message"] = redact_text(error_message)
         config["error_time"] = get_ist_time().isoformat()
         config["pid"] = None
+    # Fork (Trade D987): what it held before the restart is no longer watched.
+    strategy_died(
+        config.get("user_id"), str(config.get("name") or strategy_id), "could not be restarted"
+    )
     return True
 
 

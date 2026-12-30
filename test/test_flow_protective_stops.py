@@ -791,11 +791,12 @@ def test_stale_legs_do_not_make_a_generated_strategy_a_stop():
 
 def _alerts(monkeypatch):
     from services import flow_protective_stops as stops
+    from services import unprotected_alert as alert
 
     sent = []
-    monkeypatch.setattr(stops.bus, "publish", sent.append)
+    monkeypatch.setattr(alert.bus, "publish", sent.append)
     monkeypatch.setattr(stops, "verify_api_key", lambda key: "trader")
-    monkeypatch.setattr(stops, "_owner_told", set())
+    monkeypatch.setattr(alert, "_told", set())
     return sent
 
 
