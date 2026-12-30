@@ -239,7 +239,7 @@ export default function WebhookChannelSetup({ channel: name }: { channel: Webhoo
                 <Input
                   id="webhook-url"
                   type="password"
-                  autoComplete="off"
+                  autoComplete="new-password"
                   spellCheck={false}
                   placeholder={provider.placeholder}
                   className="h-9 max-md:h-11"

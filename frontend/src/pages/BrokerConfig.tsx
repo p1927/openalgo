@@ -101,7 +101,7 @@ function FieldInput({ field, drafts, onChange }: KeyInputProps) {
       <Input
         id={id}
         type={field.secret ? 'password' : 'text'}
-        autoComplete="off"
+        autoComplete={field.secret ? 'new-password' : 'off'}
         spellCheck={false}
         value={drafts[name] ?? ''}
         onChange={(e) => onChange(name, e.target.value)}
@@ -146,7 +146,7 @@ function PartInputs({ field, drafts, onChange }: KeyInputProps) {
             <Input
               id={id}
               type={field.secret ? 'password' : 'text'}
-              autoComplete="off"
+              autoComplete={field.secret ? 'new-password' : 'off'}
               spellCheck={false}
               value={drafts[name] ?? ''}
               onChange={(e) => onChange(name, e.target.value)}

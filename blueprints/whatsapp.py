@@ -70,6 +70,8 @@ def get_config():
     React /whatsapp page can render everything from one fetch."""
     try:
         cfg = get_bot_config()
+        if not cfg:  # a failed read, which would otherwise show as "Not paired"
+            return jsonify({"status": "error", "message": "Failed to get config"}), 500
         cfg["is_running"] = whatsapp_bot_service.is_running
         cfg["status_message"] = whatsapp_bot_service.unavailable_reason()
         return jsonify(

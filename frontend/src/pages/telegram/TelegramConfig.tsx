@@ -129,6 +129,7 @@ export default function TelegramConfig() {
               <div className="relative">
                 <Input
                   type={showToken ? 'text' : 'password'}
+                  autoComplete="new-password"
                   placeholder={
                     config?.has_token ? 'Enter new token to update' : 'Enter your bot token'
                   }
@@ -216,7 +217,7 @@ export default function TelegramConfig() {
             <ExternalLink className="text-text-3" />
           </a>
         </Button>
-        <Button className="max-md:h-11" onClick={handleSave} disabled={isSaving}>
+        <Button className="max-md:h-11" onClick={handleSave} disabled={isSaving || !config}>
           <Save />
           {isSaving ? 'Saving...' : 'Save Configuration'}
         </Button>
