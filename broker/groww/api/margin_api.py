@@ -3,6 +3,7 @@ from broker.groww.mapping.margin_data import parse_margin_response, transform_ma
 from utils.broker_backpressure import BrokerBusyError
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
+from utils.margin_amounts import known_sum
 
 logger = get_logger(__name__)
 
@@ -72,7 +73,7 @@ def calculate_margin_api(positions, auth):
         requests_to_send.append(("FNO", groups["FNO"]))
     requests_to_send += [("CASH", [item]) for item in groups.get("CASH", [])]
 
-    totals = {"total_margin_required": 0.0, "span_margin": 0.0, "exposure_margin": 0.0}
+    priced = []
     try:
         for segment, items in requests_to_send:
             status, result = _request_margin(segment, items, auth)
@@ -80,8 +81,7 @@ def calculate_margin_api(positions, auth):
                 # A partial total would understate the margin; report the failure
                 logger.warning(f"Groww margin refused for {segment}: {result.get('message')}")
                 return _Status(status if status >= 400 else 400), result
-            for key in totals:
-                totals[key] += result["data"][key]
+            priced.append(result["data"])
     except BrokerBusyError:
         raise  # the margin service answers this one itself
     except Exception:
@@ -91,4 +91,8 @@ def calculate_margin_api(positions, auth):
             "message": "Could not reach Groww to calculate the margin. Try again shortly.",
         }
 
+    totals = {
+        key: known_sum(data[key] for data in priced)
+        for key in ("total_margin_required", "span_margin", "exposure_margin")
+    }
     return _Status(200), {"status": "success", "data": totals}

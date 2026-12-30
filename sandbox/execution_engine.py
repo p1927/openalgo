@@ -249,7 +249,8 @@ class ExecutionEngine:
             orders_processed = 0
             for position, order in enumerate(pending_orders, start=1):
                 quote = quote_cache.get((order.symbol, order.exchange))
-                if quote:
+                # (the sweep before these quotes may have filled or cancelled it)
+                if quote and order.order_status in PENDING_ORDER_STATUSES:
                     self._process_order(order, quote)
                     orders_processed += 1
 
@@ -405,6 +406,10 @@ class ExecutionEngine:
 
         except Exception as e:
             logger.debug(f"Exception in multiquotes fetch: {str(e)}")
+
+        # Fork (Trade): the replay clock may have entered a new bar since the last sweep; a level an earlier bar
+        # reached fills before these quotes are judged (a failure here means they are not judged at all).
+        replay_range.sweep_new_bar(self)
 
         return quote_cache
 

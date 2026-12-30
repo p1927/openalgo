@@ -9,6 +9,7 @@
 
 from database.token_db import get_br_symbol
 from utils.logging import get_logger
+from utils.margin_amounts import known_amount, known_sum
 
 logger = get_logger(__name__)
 
@@ -71,15 +72,14 @@ def parse_margin_response(order_data_list):
     `total_charges` sums the transaction-cost breakdown (charge.total) --
     capital blocked is `total_margin_required`; both are debited on execution.
     """
-    total_margin_required = 0.0
     total_charges = 0.0
+    total_margin_required = known_sum(data.get("requiredMargin") for data in order_data_list)
     for data in order_data_list:
-        total_margin_required += _to_float(data.get("requiredMargin"))
         total_charges += _to_float((data.get("charge") or {}).get("total"))
     return {
         "status": "success",
         "data": {
-            "total_margin_required": round(total_margin_required, 2),
+            "total_margin_required": total_margin_required and round(total_margin_required, 2),
             "span_margin": 0.0,
             "exposure_margin": 0.0,
             "total_charges": round(total_charges, 2),
@@ -100,7 +100,7 @@ def parse_basket_margin_response(data):
     return {
         "status": "success",
         "data": {
-            "total_margin_required": round(_to_float(data.get("final_margin")), 2),
+            "total_margin_required": known_amount(data.get("final_margin")),
             "span_margin": 0.0,
             "exposure_margin": 0.0,
             "total_charges": round(total_charges, 2),

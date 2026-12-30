@@ -760,6 +760,16 @@ def wall_clock_ms() -> int:
     return int(time.time() * 1000)
 
 
+def queued_for_approval(answered: dict) -> str | None:
+    """The Action Center number of an order Semi-Auto held instead of sending, or None.
+
+    It answers "success" with no order id, so this run cannot follow it (Trade D842).
+    """
+    if answered.get("mode") != "semi_auto" and not answered.get("pending_order_id"):
+        return None
+    return str(answered.get("pending_order_id") or "?")
+
+
 def destination_of(answered: dict) -> str:
     """Where the platform sent an accepted order: ``analyzer`` or ``live``."""
     return "analyzer" if str(answered.get("mode", "")) == "analyze" else "live"
@@ -1020,6 +1030,9 @@ def candles_from(frame) -> list[Candle]:
 
 class Session:
     """One loaded program, the instrument it runs on, and the bars it has seen."""
+
+    #: The Action Center number of a close waiting for approval: a second one is never queued.
+    _queued_close: str | None = None
 
     def __init__(self, engine: Engine, options, text: str, client) -> None:
         self.engine = engine
@@ -1686,6 +1699,14 @@ class Session:
         does not finish, or cannot be read, leaves the run running, for the same
         reason a close that does not fill does: its fill may still come.
         """
+        if self._queued_close:
+            say(
+                f"A closing order is already waiting for your approval in the Action Center "
+                f"as #{self._queued_close}, so no second one is sent. Approve or reject it "
+                "there. This run cannot follow it: pause the run once you have dealt with it."
+            )
+            return False
+
         until = time.time() + wait_seconds
         if not self._finish_working_orders(until):
             return False
@@ -1740,6 +1761,15 @@ class Session:
             say(
                 f"The closing order was not accepted, so the position is still open and this "
                 f"run is still here: {reason}"
+            )
+            return False
+
+        self._queued_close = queued_for_approval(answered)
+        if self._queued_close:
+            say(
+                f"The closing order is not sent yet: it waits for your approval in the Action "
+                f"Center as #{self._queued_close}. The position is still open and this run is "
+                "still here, and cannot follow that order."
             )
             return False
 
@@ -2613,6 +2643,17 @@ class Session:
             if isinstance(answered, dict):
                 reason = str(answered.get("message", reason))
             self._reject(intent, reason)
+            return False
+
+        queued = queued_for_approval(answered)
+        if queued:
+            self._reject(intent, f"it waits for your approval in the Action Center as #{queued}")
+            self.stop()
+            say(
+                "STOPPING: this account is in Semi-Auto mode, and this run cannot follow an "
+                "order waiting for approval, so it will send nothing further. If you approve "
+                f"#{queued}, watch and close what it opens or closes yourself."
+            )
             return False
 
         went_to = destination_of(answered)

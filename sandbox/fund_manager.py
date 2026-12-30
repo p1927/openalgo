@@ -51,6 +51,7 @@ from sandbox.book_day import (
 )
 from sandbox.margin_rule import (
     MarginRuleError,
+    exchange_floor,
     expiry_day_elm,
     positive_price,
     short_option_margin,
@@ -402,7 +403,9 @@ class FundManager:
         ).all()
         gtts = SandboxGTT.query.filter_by(user_id=self.user_id, gtt_status="active").all()
         for orderid in [order.orderid for order in orders]:
-            OrderManager(self.user_id).cancel_order(orderid, "Cancelled: the sandbox funds were reset")
+            OrderManager(self.user_id).cancel_order(
+                orderid, "Cancelled: the sandbox funds were reset"
+            )
         for gtt_id in [gtt.gtt_id for gtt in gtts]:
             GTTManager(self.user_id).cancel_gtt(gtt_id)
 
@@ -484,12 +487,18 @@ class FundManager:
         )
         for position in rows:
             pnl = Decimal(str(position.pnl or 0))
-            if position.product == "CNC" and position.quantity < 0 and position.exchange in ("NSE", "BSE"):
+            if (
+                position.product == "CNC"
+                and position.quantity < 0
+                and position.exchange in ("NSE", "BSE")
+            ):
                 continue  # shares sold from a holding, awaiting T+1: the price is fixed
             if position.exchange in ("NSE", "BSE"):
                 paid_in_full = position.product != "MIS" and position.quantity > 0
             else:
-                paid_in_full = position.quantity > 0 and is_option(position.symbol, position.exchange)
+                paid_in_full = position.quantity > 0 and is_option(
+                    position.symbol, position.exchange
+                )
             net += max(pnl, Decimal("0")) if paid_in_full else pnl
         return max(-net, Decimal("0")) + self._unpaid_expiry_elm()
 
@@ -501,16 +510,20 @@ class FundManager:
         """
         owed = Decimal("0")
         p = SandboxPositions
-        rows = db_session.query(p.symbol, p.exchange, p.quantity, p.margin_blocked).filter(
-            p.user_id == self.user_id, p.quantity < 0
-        )
-        for symbol, exchange, quantity, blocked in rows:
+        rows = db_session.query(
+            p.symbol, p.exchange, p.quantity, p.average_price, p.margin_blocked
+        ).filter(p.user_id == self.user_id, p.quantity < 0)
+        for symbol, exchange, quantity, average, blocked in rows:
             # A strike of 1 only asks whether the contract owes any ELM today.
             if not is_option(symbol, exchange) or not expiry_day_elm(symbol, exchange, 1, 1):
                 continue
             strike = get_symbol_info(symbol, exchange).strike
             required = short_option_margin(
-                strike, -quantity, Decimal("0"), get_config("option_sell_notional_leverage", "16")
+                strike,
+                -quantity,
+                Decimal(str(average or 0)) * -quantity,
+                get_config("option_sell_notional_leverage", "16"),
+                exchange_floor(symbol, exchange, True),
             ) + expiry_day_elm(symbol, exchange, strike, -quantity)
             owed += max(required - Decimal(str(blocked or 0)), Decimal("0"))
         return owed
@@ -769,7 +782,9 @@ class FundManager:
                     f"Delivery paid: ₹{cost}",
                     {
                         "used_margin": funds["used_margin"] - released,
-                        "available_balance": funds["available_balance"] + released - Decimal(str(cost)),
+                        "available_balance": funds["available_balance"]
+                        + released
+                        - Decimal(str(cost)),
                     },
                 )
             if amount <= 0:
@@ -1026,7 +1041,10 @@ class FundManager:
                     quantity,
                     trade_value,
                     get_config("option_sell_notional_leverage", "16"),
+                    exchange_floor(symbol, exchange, True),
                 ) + expiry_day_elm(symbol, exchange, symbol_obj.strike, quantity)
+            elif is_future(symbol, exchange):
+                margin = max(margin, trade_value * exchange_floor(symbol, exchange, False))
 
             logger.debug(
                 f"Margin for {symbol} {exchange} {product} {action}: ₹{margin} (Trade value: ₹{trade_value}, Leverage: {leverage}x)"

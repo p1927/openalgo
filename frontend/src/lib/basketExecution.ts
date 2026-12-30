@@ -203,6 +203,12 @@ export function unsetStopNotice(err: unknown, stopWanted: boolean): string | nul
 export const UNKNOWN_CHANGE_NOTICE =
   'No clear answer from the server: the request may have gone through. Check the order book and positions before sending it again.'
 
+/** `failedChange` for an axios failure: the server's sentence, else the error's own words when it refused. */
+export function failedRequest(error: unknown, fallback: string): string {
+  const err = error as { response?: { data?: { message?: string } } } | null
+  return failedChange(error, err?.response?.data?.message, fallback)
+}
+
 /**
  * What to say when a change to an order or a position (modify, cancel, close, approve) failed: the server's
  * own words when it gave some, `fallback` when it clearly refused, and otherwise that it may have happened.

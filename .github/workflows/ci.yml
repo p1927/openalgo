@@ -276,6 +276,8 @@ jobs:
             test/test_broker_close_matching_a_to_j.py \
             test/test_close_one_matches_exactly.py \
             test/test_replay_books_follow_day.py \
+            test/test_replay_quote_after_new_bar.py \
+            test/test_margin_never_partial.py \
             test/test_redaction_review.py \
             test/test_scrub_stored_credentials.py \
             test/test_analyze_switch_warning.py \
@@ -506,6 +508,7 @@ jobs:
             test/test_simulator_control_status_codes.py \
             test/test_stock_simulator_recorded_depth.py \
             test/test_upstox_gtt_book_direction.py \
+            test/test_margin_mapper_unknown.py \
             test/sandbox/test_expiry_settled_once.py \
             test/sandbox/test_failed_fill.py \
             test/sandbox/test_stale_book_flag.py \

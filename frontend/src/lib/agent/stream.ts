@@ -537,6 +537,12 @@ export async function streamAgentFrames({
     return
   }
 
+  // A lost or cut reply to an approval is not a refusal: the approved action may have run.
+  const unsure =
+    path === '/chat/confirm'
+      ? ' If you approved an action it may have run: check the order book before asking again.'
+      : ''
+
   let response: Response
   try {
     response = await fetch(`${API_BASE_URL}${AGENT_API_BASE}${path}`, {
@@ -552,7 +558,7 @@ export async function streamAgentFrames({
     })
   } catch (cause) {
     if (isAbort(cause, signal)) return
-    onFrame(errorFrame(`Could not reach the agent: ${describe(cause)}`, 'internal'))
+    onFrame(errorFrame(`Could not reach the agent: ${describe(cause)}.${unsure}`, 'internal'))
     return
   }
 
@@ -594,7 +600,7 @@ export async function streamAgentFrames({
     if (last) onFrame(last)
   } catch (cause) {
     if (!isAbort(cause, signal)) {
-      onFrame(errorFrame(`The agent stream ended early: ${describe(cause)}`, 'internal'))
+      onFrame(errorFrame(`The agent stream ended early: ${describe(cause)}.${unsure}`, 'internal'))
     }
   } finally {
     // Releases the reader's lock on the body. It rejects on an already aborted

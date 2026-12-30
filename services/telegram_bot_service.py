@@ -3159,23 +3159,9 @@ Once paired, any other message goes to your bot.
                 await query.edit_message_text("Failed to connect to OpenAlgo")
                 return
 
-            await query.edit_message_text("Closing all positions and stopping strategies...")
+            await query.edit_message_text("Stopping strategies and closing all positions...")
 
-            close_msg = ""
-            try:
-                loop = asyncio.get_event_loop()
-                response = await loop.run_in_executor(None, client.closeposition)
-                if response and response.get("status") == "success":
-                    close_msg = f"{response.get('message', 'All positions closed')}"
-                    if response.get("warning"):  # plain text: a symbol must not break Markdown
-                        await context.bot.send_message(chat_id=chat_id, text=response["warning"])
-                else:
-                    err = response.get("message", "Unknown error") if response else "No response"
-                    close_msg = f"Failed to close positions: {err}"
-            except Exception as e:
-                logger.exception(f"Error in confirm_closeall_with_strategies (close): {e}")
-                close_msg = "Error closing positions. Check server logs."
-
+            # Fork: stopped first, or a strategy that sees the book flat enters again.
             stop_msg = ""
             try:
                 running_ids = [
@@ -3210,6 +3196,21 @@ Once paired, any other message goes to your bot.
             except Exception as e:
                 logger.exception(f"Error in confirm_closeall_with_strategies (stop): {e}")
                 stop_msg = "Error stopping strategies. Check server logs."
+
+            close_msg = ""
+            try:
+                loop = asyncio.get_event_loop()
+                response = await loop.run_in_executor(None, client.closeposition)
+                if response and response.get("status") == "success":
+                    close_msg = f"{response.get('message', 'All positions closed')}"
+                    if response.get("warning"):  # plain text: a symbol must not break Markdown
+                        await context.bot.send_message(chat_id=chat_id, text=response["warning"])
+                else:
+                    err = response.get("message", "Unknown error") if response else "No response"
+                    close_msg = f"Failed to close positions: {err}"
+            except Exception as e:
+                logger.exception(f"Error in confirm_closeall_with_strategies (close): {e}")
+                close_msg = "Error closing positions. Check server logs."
 
             await context.bot.send_message(
                 chat_id=chat_id,
