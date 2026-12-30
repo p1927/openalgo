@@ -12,7 +12,8 @@ import time
 
 from database.auth_db import get_username_by_apikey
 from database.telegram_db import get_telegram_user_by_username
-from services.telegram_alert_service import telegram_alert_service
+from services.alerts.formatting import build_message
+from services.telegram_alert_service import render_message, telegram_alert_service
 
 
 def test_telegram_alerts():
@@ -124,8 +125,8 @@ def test_telegram_alerts():
         print(f"\n   Testing {test['type']}:")
 
         # Test LIVE mode
-        message_live = telegram_alert_service.format_order_details(
-            test["type"], test["data"], test["response_live"]
+        message_live = render_message(
+            build_message(test["type"], test["data"], test["response_live"])
         )
         print("   LIVE Mode:")
         try:
@@ -135,8 +136,8 @@ def test_telegram_alerts():
             print("   [Message formatted correctly but contains unicode characters]")
 
         # Test ANALYZE mode
-        message_analyze = telegram_alert_service.format_order_details(
-            test["type"], test["data"], test["response_analyze"]
+        message_analyze = render_message(
+            build_message(test["type"], test["data"], test["response_analyze"])
         )
         print("\n   ANALYZE Mode:")
         try:

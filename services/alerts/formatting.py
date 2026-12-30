@@ -3,7 +3,8 @@
 ``build_message`` turns an order event's request and response into a title, a
 mode banner and a list of plain ``Label: value`` lines. Each channel then
 renders that one structure in its own markup: WhatsApp and Slack bold with
-``*``, Discord with ``**``, and the webhook channels escape the values first.
+``*``, Discord with ``**``, Telegram marks symbols as code, and the channels
+with markup escape the values first.
 Writing the field selection once is the point: a new order type, or a new
 field on an existing one, reaches every channel that uses this module.
 
@@ -11,9 +12,6 @@ This is the formatter WhatsApp alerts used, moved here unchanged except for
 GTT orders, which it used to describe as a bare "Order Update" with no
 fields. WhatsApp's other messages are pinned byte for byte by
 ``test/test_alerts_formatting.py``.
-Telegram keeps its own formatter for now: it marks symbols as code and draws a
-different separator, and converging the two would change messages Telegram
-users already receive.
 """
 
 from __future__ import annotations
@@ -131,6 +129,7 @@ def build_message(
     request: dict[str, Any],
     response: dict[str, Any],
     now: datetime | None = None,
+    every_leg: bool = False,
 ) -> AlertMessage:
     """Describe one order event, a bot report or a newer release, as an alert.
 
@@ -143,6 +142,8 @@ def build_message(
         request: The order as it was sent.
         response: What the broker or the sandbox answered.
         now: When the alert is raised. Defaults to the server's local time.
+        every_leg: List every leg of an options multi-order, as Telegram does,
+            rather than the first few.
 
     Returns:
         The alert, ready for a channel to render.
@@ -160,7 +161,7 @@ def build_message(
         title = order_title(api_type, response)
         return AlertMessage(
             title=title,
-            lines=tuple(_detail_lines(api_type, request, response))
+            lines=tuple(_detail_lines(api_type, request, response, every_leg))
             + (f"Time: {(now or datetime.now()).strftime('%H:%M:%S')}",),
             banner=ANALYZE_BANNER if response.get("mode", "live") == "analyze" else LIVE_BANNER,
             strategy=request.get("strategy") or None,
@@ -255,7 +256,9 @@ def _engine_report(report: dict[str, Any], time_line: str) -> AlertMessage:
     return AlertMessage(title=ENGINE_REPORT_TITLE, lines=tuple(lines))
 
 
-def _detail_lines(api_type: str, request: dict[str, Any], response: dict[str, Any]) -> list[str]:
+def _detail_lines(
+    api_type: str, request: dict[str, Any], response: dict[str, Any], every_leg: bool
+) -> list[str]:
     """The lines between the banner and the time, for one order type."""
     succeeded = response.get("status") == "success"
 
@@ -343,7 +346,9 @@ def _detail_lines(api_type: str, request: dict[str, Any], response: dict[str, An
         return _close_position_lines(request, response)
 
     if api_type in ("optionsorder", "optionsmultiorder"):
-        return _options_lines(request, response)
+        return _options_lines(
+            request, response, every_leg=every_leg and api_type == "optionsmultiorder"
+        )
 
     if api_type in GTT_TYPES:
         return _gtt_lines(api_type, request, response)
@@ -462,7 +467,7 @@ def _close_position_lines(request: dict[str, Any], response: dict[str, Any]) -> 
     return ["Close orders sent for all positions"]
 
 
-def _options_lines(request: dict[str, Any], response: dict[str, Any]) -> list[str]:
+def _options_lines(request: dict[str, Any], response: dict[str, Any], every_leg: bool) -> list[str]:
     """The underlying, each leg's outcome, and the underlying's price."""
     lines = [f"Underlying: {request.get('underlying', 'N/A')}"]
     if response.get("status") != "success":
@@ -471,11 +476,20 @@ def _options_lines(request: dict[str, Any], response: dict[str, Any]) -> list[st
     results = response.get("results", [])
     if results:
         lines.extend(_tally("Total Legs", results))
-        for result in results[:OPTIONS_LISTED]:
+        for result in results if every_leg else results[:OPTIONS_LISTED]:
             symbol = result.get("symbol", "N/A")
             action = result.get("action", "")
             order_id = result.get("orderid", result.get("message", "N/A"))
             lines.append(f"[{_mark(result)}] {symbol} {action} -> {order_id}")
+    else:  # one order, not split into legs
+        lines.extend(
+            [
+                f"Symbol: {response.get('symbol', request.get('symbol', 'N/A'))}",
+                f"Action: {request.get('action', 'N/A')}",
+                f"Quantity: {request.get('quantity', 'N/A')}",
+                f"Order ID: {response.get('orderid', 'N/A')}",
+            ]
+        )
     if response.get("underlying_ltp"):
         lines.append(f"Underlying LTP: {response.get('underlying_ltp')}")
     return lines
