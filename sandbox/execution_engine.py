@@ -1080,6 +1080,36 @@ class ExecutionEngine:
         return share, held - share
 
     @staticmethod
+    def _broker_fee(order, filled, filled_before) -> Decimal:
+        """The broker's own fee on ``order`` once ``filled`` of it is done, before GST.
+
+        Auto square-off: the square-off's own order (strategy AUTO_SQUARE_OFF, also used by a
+        manual Close) placed at or after the exchange's square-off time.
+        DP: a CNC sell that takes shares out of the demat account, once per scrip per day
+        (the day position goes below zero).
+        ponytail: a replay row carried into another day is squared off before that day's
+        square-off time and pays no fee; sell, buy back and sell again pays DP twice.
+        """
+        from sandbox.charges import AUTO_SQUARE_OFF_FEE, DP_FEE
+
+        if order.product == "MIS" and order.strategy == "AUTO_SQUARE_OFF":
+            from sandbox.squareoff_manager import SquareOffManager
+
+            due = SquareOffManager().square_off_times.get(order.exchange)
+            placed = order.broker_timestamp or order.order_timestamp
+            if due and placed and placed.time() >= due:
+                return AUTO_SQUARE_OFF_FEE
+        if order.product == "CNC" and order.action == "SELL":
+            key = dict(user_id=order.user_id, symbol=order.symbol, exchange=order.exchange)
+            holding = SandboxHoldings.query.filter_by(**key).first()
+            if holding and holding.quantity > 0:
+                position = SandboxPositions.query.filter_by(product="CNC", **key).first()
+                day_before = (position.quantity if position else 0) + filled_before
+                if day_before >= 0 and day_before - filled < 0:
+                    return DP_FEE
+        return Decimal("0")
+
+    @staticmethod
     def _charges_for_fill(order, execution_price, quantity=None):
         """Brokerage and statutory charges for filling ``quantity`` of ``order`` at this price.
 
@@ -1095,16 +1125,18 @@ class ExecutionEngine:
 
             quantity = order.quantity if quantity is None else quantity
             paid = SandboxTrades.query.filter_by(orderid=order.orderid).all()
+            total = quantity + sum(t.quantity for t in paid)
             charges = charges_for_fill(
                 symbol=order.symbol,
                 exchange=order.exchange,
                 product=order.product,
                 action=order.action,
-                quantity=quantity + sum(t.quantity for t in paid),
+                quantity=total,
                 price=(
                     sum((t.price * t.quantity for t in paid), Decimal(str(execution_price)) * quantity)
-                    / (quantity + sum(t.quantity for t in paid))
+                    / total
                 ),
+                fee=ExecutionEngine._broker_fee(order, total, total - quantity),
             )
             if not paid:
                 return charges

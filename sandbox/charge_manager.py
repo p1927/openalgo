@@ -29,6 +29,7 @@ from sandbox.charges import (
     STATUTORY_SCHEDULE_AS_OF,
     Charges,
     Segment,
+    broker_fee,
     brokerage_flat_key,
     brokerage_percent_key,
     classify_segment,
@@ -222,7 +223,9 @@ def stage_close_trade(position, quantity: int, price: Decimal, *, expiry: bool) 
     )
 
 
-def charges_for_fill(symbol, exchange, product, action, quantity, price) -> Charges:
+def charges_for_fill(
+    symbol, exchange, product, action, quantity, price, fee: Decimal = Decimal("0")
+) -> Charges:
     """What a fill of this order at this price is charged under the saved plan.
 
     Args:
@@ -232,6 +235,7 @@ def charges_for_fill(symbol, exchange, product, action, quantity, price) -> Char
         action: BUY or SELL.
         quantity: Filled quantity.
         price: Fill price.
+        fee: The broker's own fee on this order before GST (auto square-off, DP).
 
     Returns:
         The charges; all zero when charges are switched off or the exchange has
@@ -245,7 +249,8 @@ def charges_for_fill(symbol, exchange, product, action, quantity, price) -> Char
         return NO_CHARGES
     trade_value = _trade_value(symbol, exchange, quantity, price)
     rates = rates_in_force(segment_key, exchange, symbol)
-    return compute_charges(segment_key, exchange, action, trade_value, flat, percent, rates)
+    charges = compute_charges(segment_key, exchange, action, trade_value, flat, percent, rates)
+    return charges + broker_fee(rates, fee) if fee else charges
 
 
 def _trade_value(symbol, exchange, quantity, price) -> Decimal:

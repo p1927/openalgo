@@ -371,7 +371,7 @@ export function PlanTab({
 
 /** What a live Indian account pays that the sandbox leaves out. */
 const NOT_CHARGED_INDIAN = [
-  'Depository (DP) charges when delivery shares are sold.',
+  'A broker\'s other fees, such as account, call-and-trade or delayed payment charges. The auto square-off fee and the depository (DP) fee are charged.',
   'STT on an option that is held to expiry and exercised. A position settled at expiry is closed without an order and pays no charges.',
   'A delivery buy and sell on the same day pays delivery rates on both. A broker bills that pair at intraday rates.',
   'Agricultural commodities and NCDEX contracts use the MCX rates for other commodities.',

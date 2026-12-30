@@ -50,7 +50,8 @@ trader comparing the two saw a calculator that "did not match".
 
 What is not modelled
 --------------------
-* Depository (DP) charges on a delivery sell.
+* A broker's other fees. The two it takes off the ledger on an ordinary trade are
+  charged (broker_fee): the auto square-off fee and the depository (DP) fee.
 * Exercise tax on anything but an equity or index option (exercise_charges).
   A long option settled in the money pays STT on its settlement value.
 * A delivery buy and sell on the same day is charged as two delivery trades.
@@ -80,6 +81,15 @@ STATUTORY_SCHEDULE_AS_OF = "2026-11-23"
 
 #: The one switch that turns every charge off. Stored as "true" or "false".
 CHARGES_ENABLED_KEY = "charges_enabled"
+
+#: What a broker adds, before GST, when it squares off an MIS position itself
+#: (zerodha.com "auto square-off" charges; Groww and INDmoney publish the same).
+AUTO_SQUARE_OFF_FEE = Decimal("50")
+
+#: Depository fee, before GST, on the first delivery sale of a scrip out of the
+#: demat account on a day: Zerodha's Rs 15.34 (CDSL 3.5 + 9.5), the lowest of the
+#: three brokers Trade knows (Groww 23.60, INDmoney 21.83).
+DP_FEE = Decimal("13")
 
 #: The most a trader may enter for each brokerage field. These are guards
 #: against a slip of the keyboard (20 typed into the percentage box would take
@@ -519,6 +529,11 @@ def compute_charges(
         sell_value=ZERO if is_buy else trade_value,
         brokerage=brokerage,
     )
+
+
+def broker_fee(rates: Segment, fee: Decimal) -> Charges:
+    """A broker's own flat fee on a trade, with the GST on it."""
+    return Charges(brokerage=paisa(fee), gst=paisa(fee * rates.gst / _HUNDRED))
 
 
 def exercise_charges(rates: Segment, trade_value: Decimal) -> Charges:
