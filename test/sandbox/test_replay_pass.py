@@ -809,7 +809,7 @@ def test_the_books_state_the_replay_instant_each_order_and_trade_was_made_at(mar
     replayed = pytz.timezone("Asia/Kolkata").localize(datetime(2026, 6, 29, 10, 0, 30))
     monkeypatch.setattr(expiry_reference, "expiry_reference_now", lambda api_key=None: replayed)
     market.run = RUN
-    assert market.buy(product="MIS")[0]
+    assert market.buy()[0]
     market.run = NEXT  # the pass ends: its close is a trade with no order
     PositionManager(USER).get_open_positions(update_mtm=False)
 
@@ -979,3 +979,23 @@ def test_the_pass_clock_is_noted_from_the_simulators_answer(monkeypatch):
     )
     assert replay_pass._current_run_id() == RUN
     assert replay_pass._last_seen == {RUN: datetime(2026, 6, 30, 15, 0)}
+
+
+def test_the_login_catch_up_leaves_an_explicit_replays_mis_position(market):
+    """Its own clock squares it off; the machine's day turning over while it is paused does not."""
+    from sandbox.catch_up_processor import catch_up_mis_squareoff, stage_daily_pnl_reset
+
+    market.run = RUN
+    assert market.buy()[0]
+    position = _position()
+    position.product, position.updated_at = "MIS", datetime(2020, 1, 1)
+    position.today_realized_pnl = Decimal("5.00")
+    db_session.commit()
+
+    catch_up_mis_squareoff()
+    stage_daily_pnl_reset()  # the 03:00 job
+    db_session.commit()
+    ok, response, _ = PositionManager(USER).get_open_positions(update_mtm=False)
+
+    assert (_position().quantity, _position().today_realized_pnl) == (10, Decimal("5.00"))
+    assert ok and [p["quantity"] for p in response["data"]] == [10]
