@@ -369,14 +369,14 @@ def modify_order(data, auth):
     return {
         "status": "error",
         "message": response_data.get("message", "Failed to modify order"),
-    }, response.status_code
+    }, response.status_code if response.status_code != 200 else 400
 
 
 def cancel_all_orders_api(data, auth):
     """Cancel every open / trigger-pending order."""
     order_book_response = get_order_book(auth)
     if not order_book_response or order_book_response.get("status") != "success":
-        return [], []
+        raise RuntimeError("Order book not read, no order cancelled")
 
     orders = order_book_response.get("data", []) or []
     # Arrow order statuses: PENDING, OPEN, COMPLETE, CANCELLED, REJECTED,

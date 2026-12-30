@@ -104,6 +104,9 @@ def calculate_order_statistics(order_data):
                 order["orderStatus"] = "rejected"
             elif order["orderStatus"] == "CANCELLED":
                 order["orderStatus"] = "cancelled"
+            elif order["orderStatus"] in ("TRANSIT", "PART_TRADED"):
+                total_open_orders += 1
+                order["orderStatus"] = "open"
 
     # Compile and return the statistics
     return {

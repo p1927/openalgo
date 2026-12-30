@@ -523,16 +523,16 @@ def cancel_all_orders_api(data, auth):
         payload = get_order_book(auth)
     except Exception as e:
         logger.exception(f"Error fetching HDFC Securities order book for cancel-all: {e}")
-        return [], []
+        raise RuntimeError("Order book not read, no order cancelled")
 
-    if payload.get("status") == "error":
+    if payload.get("status") != "success":
         logger.error(f"HDFC Securities order book error: {payload.get('message')}")
-        return [], []
+        raise RuntimeError("Order book not read, no order cancelled")
 
     orders = payload.get("data") or []
     if not isinstance(orders, list):
         logger.error(f"Unexpected HDFC Securities order book shape: {type(orders)}")
-        return [], []
+        raise RuntimeError("Order book not read, no order cancelled")
 
     canceled_orders = []
     failed_cancellations = []

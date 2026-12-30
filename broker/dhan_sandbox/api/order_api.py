@@ -475,15 +475,17 @@ def cancel_order(orderid, auth):
     data = json.loads(res.text)
 
     # Check if the request was successful
-    if data:
-        # Return a success response
+    refused = not isinstance(data, dict) or (
+        data.get("errorType") or data.get("errorCode") or data.get("status") in ("error", "failed")
+    )
+    if data and not refused and 200 <= res.status < 300:
         return {"status": "success", "orderid": orderid}, 200
     else:
         # Return an error response
         return {
             "status": "error",
-            "message": data.get("message", "Failed to cancel order"),
-        }, res.status
+            "message": data.get("errorMessage") or data.get("message", "Failed to cancel order"),
+        }, res.status if res.status >= 300 else 400
 
 
 def modify_order(data, auth):
@@ -548,7 +550,7 @@ def modify_order(data, auth):
         return {
             "status": "error",
             "message": data.get("errorMessage") or data.get("message", "Failed to modify order"),
-        }, res.status
+        }, res.status if res.status != 200 else 400
 
 
 def cancel_all_orders_api(data, auth):
@@ -560,16 +562,16 @@ def cancel_all_orders_api(data, auth):
         len(order_book_response) if isinstance(order_book_response, list) else 0,
     )
     if order_book_response is None:
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+        raise RuntimeError("Order book not read, no order cancelled")
 
     # Handle error dict responses from the API
     if isinstance(order_book_response, dict) and (order_book_response.get("errorType") or order_book_response.get("status") in ("error", "failed")):
         logger.debug(f"Cannot cancel orders - API error: {order_book_response.get('errorType', 'unknown')}")
-        return [], []
+        raise RuntimeError("Order book not read, no order cancelled")
 
     # Filter orders that are in 'open' or 'trigger_pending' state
     orders_to_cancel = [
-        order for order in order_book_response if isinstance(order, dict) and order.get("orderStatus") in ["PENDING", "TRIGGER_PENDING", "TRANSIT"]
+        order for order in order_book_response if isinstance(order, dict) and order.get("orderStatus") in ["PENDING", "TRIGGER_PENDING", "TRANSIT", "PART_TRADED"]
     ]
     logger.debug("Orders to cancel: count=%s", len(orders_to_cancel))
     canceled_orders = []
