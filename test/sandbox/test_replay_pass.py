@@ -816,3 +816,27 @@ def test_the_books_state_the_replay_instant_each_order_and_trade_was_made_at(mar
     assert [o["broker_timestamp"] for o in orders] == [stamp] == [status["broker_timestamp"]]
     assert [t["broker_timestamp"] for t in trades] == [stamp, stamp]  # the fill and the close
     assert orders[0]["timestamp"] != stamp
+
+
+def test_the_tradebook_states_what_each_fill_was_charged(market):
+    """Trade's execution ledger sums this instead of working the charges a second time."""
+    market.buy()
+    db_session.expire_all()
+    stored = SandboxTrades.query.filter_by(user_id=USER).one()
+    rows = PositionManager(USER).get_tradebook()[1]["data"]
+    assert [r["total_charges"] for r in rows] == [float(stored.total_charges)]
+
+
+def test_a_flat_row_keeps_a_live_price_and_its_realized_figure(market, monkeypatch):
+    """Two strategies holding opposite sides net the row to zero; each prices its own leg off this LTP."""
+    monkeypatch.setattr(
+        PositionManager, "_fetch_quotes_batch", lambda self, s: {k: market.quote() for k in s}
+    )
+    market.buy()
+    market.buy(action="SELL")
+    before = PositionManager(USER).get_open_positions()[1]["data"][0]
+    stamp = _position().updated_at
+    market.ltp = 140
+    row = PositionManager(USER).get_open_positions()[1]["data"][0]
+    assert row["quantity"] == 0 and row["ltp"] == 140
+    assert row["pnl"] == before["pnl"] and _position().updated_at == stamp

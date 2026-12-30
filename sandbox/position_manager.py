@@ -45,6 +45,7 @@ from services.market_data_service import get_market_data_service
 from services.quotes_service import get_multiquotes, get_quotes
 from utils.freeze_slices import exit_slices, place_paper_slices
 from utils.logging import get_logger
+from utils.square_off import option_group
 
 logger = get_logger(__name__)
 
@@ -626,6 +627,18 @@ class PositionManager:
             # so the boundary must be resolved in UTC too — see
             # last_session_expiry_utc().
             last_session_expiry = last_session_expiry_utc(session_expiry_str, datetime.now(IST))
+            # A contract traded this session is listed even when it netted to zero with nothing realized, as a
+            # broker lists it: two strategies holding opposite sides read their own legs off that row.
+            traded = {
+                tuple(row)
+                for row in db_session.query(SandboxTrades.symbol, SandboxTrades.exchange, SandboxTrades.product)
+                .filter(
+                    SandboxTrades.user_id == self.user_id,
+                    SandboxTrades.trade_timestamp
+                    >= last_session_expiry_local(session_expiry_str, datetime.now(IST)),
+                )
+                .distinct()
+            }
             today = datetime.now(UTC).date()
 
             # Get all positions (including zero quantity ones from current session)
@@ -691,7 +704,11 @@ class PositionManager:
                     # Check: today_realized_pnl != 0 (has P&L from today's trades)
                     # This prevents old closed positions with corrupted updated_at from showing
                     # A replay's flat row is listed even at zero P&L: agents read it as the close
-                    elif position.today_realized_pnl or is_explicit(position.replay_run_id):
+                    elif (
+                        position.today_realized_pnl
+                        or is_explicit(position.replay_run_id)
+                        or (position.symbol, position.exchange, position.product) in traded
+                    ):
                         positions.append(position)
                     # Skip old closed positions with corrupted updated_at
                 # If position was updated before last session expiry, only include NRML with non-zero quantity
@@ -858,10 +875,9 @@ class PositionManager:
                 return
 
             # Get unique symbols
-            symbols_to_fetch = set()
-            for position in positions:
-                if position.quantity != 0:  # Only fetch for open positions
-                    symbols_to_fetch.add((position.symbol, position.exchange))
+            # Flat rows too: a broker's closed row keeps a live LTP, and strategies holding opposite
+            # sides of one contract price their own legs off it.
+            symbols_to_fetch = {(p.symbol, p.exchange) for p in positions}
 
             if not symbols_to_fetch:
                 return
@@ -898,16 +914,14 @@ class PositionManager:
 
             # Update MTM for each position
             for position in positions:
-                # Skip MTM update for closed positions (quantity = 0)
-                # They already have today's realized P&L stored in position.pnl
-                if position.quantity == 0:
-                    continue
-
                 quote = quote_cache.get((position.symbol, position.exchange))
                 if quote:
                     ltp = Decimal(str(quote.get("ltp", 0)))
                     if ltp > 0:
                         position.ltp = ltp
+                        if position.quantity == 0:  # its pnl is the realized figure: price only
+                            position.updated_at = SandboxPositions.updated_at
+                            continue
 
                         # Calculate current unrealized P&L for open position
                         cv = self._get_contract_value(position.symbol, position.exchange)
@@ -1151,6 +1165,19 @@ class PositionManager:
 
         return quote_cache
 
+    def short_covered_by(self, symbol, exchange, product=None) -> bool:
+        """Fork (Trade D743): whether this option is held long while a short it covers (same underlying and
+        CE/PE) is still open: its buy-back was refused, rests or is only part filled."""
+        group = option_group(symbol, exchange)
+        if group is None:
+            return False
+        query = SandboxPositions.query.filter_by(user_id=self.user_id, exchange=exchange)
+        if product:
+            query = query.filter_by(product=product)
+        rows = [p for p in query.populate_existing().all() if option_group(p.symbol, p.exchange) == group]
+        held = sum(p.quantity for p in rows if p.symbol == symbol)
+        return held > 0 and any(p.quantity < 0 for p in rows)
+
     # Held across the read and the closing order, so a second closer (the
     # square-off job, a smart order, the user) sees this close before deciding.
     @holds_position_lock(
@@ -1305,6 +1332,7 @@ class PositionManager:
                         "average_price": round(price, 2),  # Round to 2 decimal places
                         "price": round(price, 2),  # Round to 2 decimal places
                         "trade_value": trade_value,  # Trade value already rounded above
+                        "total_charges": float(trade.total_charges or 0),  # what the funds were debited
                         "product": trade.product,
                         "strategy": trade.strategy or "",
                         "timestamp": trade.trade_timestamp.strftime("%Y-%m-%d %H:%M:%S"),

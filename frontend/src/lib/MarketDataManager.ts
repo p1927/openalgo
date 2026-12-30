@@ -123,7 +123,6 @@ export class MarketDataManager {
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null
   private autoReconnect: boolean = true
   private reconnectAttempts: number = 0
-  private maxReconnectAttempts: number = 10
   private userDisconnected: boolean = false
   private connectAbortController: AbortController | null = null
   private connectionEpoch: number = 0
@@ -393,7 +392,6 @@ export class MarketDataManager {
         }
 
         this.setConnectionState('connected')
-        this.reconnectAttempts = 0
 
         try {
           // Get API key for authentication
@@ -428,35 +426,15 @@ export class MarketDataManager {
         }
       }
 
-      socket.onclose = (event) => {
+      socket.onclose = () => {
+        // A socket this client let go of itself (disconnect, pause, or already replaced)
+        if (this.socket !== socket) return
         this.socket = null
-
-        if (this.connectionState !== 'paused') {
-          this.setConnectionState('disconnected')
-        }
-
-        // Track consecutive failures for fallback trigger
-        if (!event.wasClean) {
-          this.consecutiveFailures++
-        }
-
-        // Auto-reconnect if not clean close and not paused
-        if (
-          this.autoReconnect &&
-          !event.wasClean &&
-          this.connectionState !== 'paused' &&
-          this.reconnectAttempts < this.maxReconnectAttempts
-        ) {
-          this.reconnectAttempts++
-          const delay = Math.min(1000 * 2 ** (this.reconnectAttempts - 1), 30000) // Exponential backoff, max 30s
-          this.reconnectTimeout = setTimeout(() => this.connect(), delay)
-        } else if (
-          this.reconnectAttempts >= this.maxReconnectAttempts ||
-          this.consecutiveFailures >= this.maxConsecutiveFailures
-        ) {
-          // Max reconnect attempts reached - switch to REST API fallback
-          this.enableFallbackMode()
-        }
+        this.setConnectionState('disconnected')
+        // Any other close reconnects, clean or not: a proxy restart closes with 1001 and a
+        // broker credential change with 1012, both "clean", and prices froze for good.
+        this.consecutiveFailures++
+        this.scheduleReconnect()
       }
 
       socket.onerror = () => {
@@ -470,13 +448,24 @@ export class MarketDataManager {
     } catch (err) {
       this.consecutiveFailures++
       this.setError(`Connection failed: ${err}`)
+      // A disconnect or pause that aborted this attempt keeps its own state
+      if (this.userDisconnected || this.getState().isPaused) return
       this.setConnectionState('disconnected')
-
-      // Check if we should switch to fallback mode
-      if (this.consecutiveFailures >= this.maxConsecutiveFailures) {
-        this.enableFallbackMode()
-      }
+      // The server can still be down when a retry fires: keep trying
+      this.scheduleReconnect()
     }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.consecutiveFailures >= this.maxConsecutiveFailures) {
+      this.enableFallbackMode()
+    }
+    if (!this.autoReconnect) return
+    if (this.reconnectTimeout) clearTimeout(this.reconnectTimeout)
+    // Exponential backoff, max 30s. No attempt cap: the REST fallback covers the gap until the socket is back.
+    const delay = Math.min(1000 * 2 ** this.reconnectAttempts, 30000)
+    this.reconnectAttempts++
+    this.reconnectTimeout = setTimeout(() => this.connect(), delay)
   }
 
   /**
@@ -507,6 +496,7 @@ export class MarketDataManager {
     this.stopFallbackPolling()
     this.fallbackMode = false
     this.consecutiveFailures = 0
+    this.reconnectAttempts = 0
     this.apiKey = null
 
     this.setConnectionState('disconnected')
@@ -558,6 +548,7 @@ export class MarketDataManager {
             this.setConnectionState('authenticated')
             this.error = null
             this.consecutiveFailures = 0 // Reset failure count on successful auth
+            this.reconnectAttempts = 0
             // Disable fallback mode now that WebSocket is working
             this.disableFallbackMode()
             // Resubscribe to all active subscriptions

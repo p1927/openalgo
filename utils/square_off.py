@@ -1,6 +1,22 @@
 """One order for every broker's close-all (Trade): derivative buy-backs go first, and once one is
 not accepted the derivative longs are not sold, so selling a hedge never leaves a naked short."""
 
+import re
+
+_OPTION = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}[\d.]+(CE|PE)$")
+
+
+def option_group(symbol: str, exchange: str) -> tuple[str, str, str] | None:
+    """``(underlying, exchange, CE|PE)`` of an option symbol, or None: longs cover shorts within one group."""
+    match = _OPTION.match(str(symbol or ""))
+    return (match[1], exchange, match[2]) if match else None
+
+
+def hedge_held_message(symbol: str) -> str:
+    """For a close-all that kept a long (Trade D743)."""
+    return f"{symbol}: not sold, a short it covers is not yet bought back. Buy the short back first"
+
+
 # Everything else, an unknown exchange included, is treated as a derivative.
 _CASH = frozenset(
     ("NSE", "BSE", "NSECM", "BSECM", "NSE_CM", "BSE_CM", "NSE_EQ", "BSE_EQ", "NSEEQ", "BSEEQ")
