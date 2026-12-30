@@ -5,8 +5,11 @@ vi.mock('./client', () => ({ apiClient: {}, authClient: {}, webClient: { post } 
 
 import { tradingApi } from './trading'
 
-/** The request as it leaves the browser. */
-const sent = () => post.mock.calls.map(([url, body]) => `${url} ${JSON.stringify(body)}`)
+/** The request as it leaves the browser, less its one-off idempotency key. */
+const sent = () =>
+  post.mock.calls.map(
+    ([url, body]) => `${url} ${JSON.stringify({ ...body, idempotency_key: undefined })}`
+  )
 
 describe('the mode a close is meant for', () => {
   beforeEach(() => {

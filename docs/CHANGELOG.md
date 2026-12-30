@@ -8,6 +8,13 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: exits, cancels and GTT changes are not repeated by a resend
+
+- The cancel, cancel all, modify, close and GTT APIs take `idempotency_key` too, and the web screens send it on
+  Exit, Close All, cancel, modify, GTT and Scalping's closes.
+- A second exit of a position while the first is still being sent is refused.
+- A Positions Exit whose broker reply was lost says the outcome is unknown, not that it was refused.
+
 ### Changed: Approve All leaves a queued short pending when the buy queued beside it was lost
 
 - A derivative sell is not sent by Approve All when a buy on the same underlying that waited with it was

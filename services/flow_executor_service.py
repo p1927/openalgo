@@ -449,6 +449,7 @@ class WorkflowContext:
         self.unanswered_stops: list[tuple] = []
         # Fork (Trade D851): a Semi-Auto run's (contract, side) queued, its order nodes
         # dealt with, the sells held back to the end of the run, and the node sending.
+        self.started_at = datetime.utcnow()  # as PendingOrder.created_at (Trade D856)
         self.queued_legs: set[tuple] = set()
         self.settled_nodes: set[str] = set()
         self.held_shorts: list[tuple] = []
