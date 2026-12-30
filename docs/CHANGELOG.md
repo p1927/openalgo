@@ -19,6 +19,11 @@ fix, live in [docs/releases](releases/).
 - **A Chartink square-off still runs when the scheduler wakes late** (up to five
   minutes), and a square-off time already passed at restart is logged.
 
+### Strategies: a failed scheduled start is on the Events tab
+
+- **A scheduled start that fails before a run exists** now writes why to the
+  strategy's Events.
+
 ### Strategies: a lost or withheld order is not called rejected
 
 - **The start warning tells lost replies and unsent legs apart from rejections**,

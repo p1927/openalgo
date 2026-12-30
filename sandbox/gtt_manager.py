@@ -779,13 +779,16 @@ class GTTManager:
 # -- claim / fire (module level: evaluators are not per-user) ---------------
 
 
-def try_claim_trigger(leg_id: int) -> bool:
+def try_claim_trigger(leg_id: int, at: datetime | None = None) -> bool:
     """Atomically claim a leg for firing. Exactly one caller can win.
 
     The polling engine, the WebSocket engine and the boot catch-up scan can all
     see the same crossed trigger within milliseconds of each other. The claim is
     a single conditional UPDATE, so the database - not application ordering -
     decides the winner. Losers get ``rowcount == 0`` and must do nothing.
+
+    Fork (Trade): a replay GTT past its ``expires_at`` at ``at`` (IST; None: now) is not claimed, so a
+    replay that jumped past the expiry does not fire it on a level traded afterwards.
 
     Returns:
         True if this caller now owns the leg and must call ``fire_leg``.
@@ -800,6 +803,8 @@ def try_claim_trigger(leg_id: int) -> bool:
             .filter(SandboxGTTLeg.id == leg_id)
             .first()
         )
+        if gtt and is_explicit(gtt.replay_run_id) and gtt.expires_at and _past_expiry(gtt, at):
+            return False
         # A claim spends the leg, so not while its order would be refused (held from live time).
         product = db_session.query(SandboxGTTLeg.product).filter(SandboxGTTLeg.id == leg_id).scalar()
         if gtt and held_contract_refusal(run_id, gtt.user_id, gtt.symbol, gtt.exchange, product):
@@ -1507,20 +1512,27 @@ def get_active_legs() -> list:
         return []
 
 
-def _past_expiry(gtt) -> bool:
+def _past_expiry(gtt, at: datetime | None = None) -> bool:
     """Is this GTT's own ``expires_at`` behind it? An explicit replay's GTT lapses by the replay clock while its
-    pass runs (Trade D745; another pass's is cancelled by ``end_previous_pass``); any other by the wall clock."""
+    pass runs (Trade D745; another pass's is cancelled by ``end_previous_pass``), judged at replay instant
+    ``at`` (a replayed bar's) when given; any other by the wall clock."""
     if not is_explicit(gtt.replay_run_id):
         return gtt.expires_at < _now()
     from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 
-    return of_current_pass(gtt) and gtt.expires_at < expiry_reference_now().astimezone(IST).replace(tzinfo=None)
+    at = at or expiry_reference_now().astimezone(IST).replace(tzinfo=None)
+    return of_current_pass(gtt) and gtt.expires_at < at
 
 
 def expire_due_gtts() -> int:
     """Flip past-expiry active GTTs to ``expired`` and release their margin."""
     expired = 0
     try:
+        # A level a replayed bar reached before the expiry fires first: the clock may have jumped past both.
+        from sandbox import replay_range
+        from sandbox.execution_engine import ExecutionEngine
+
+        replay_range.sweep_new_bar(ExecutionEngine())
         live = SandboxGTT.query.filter(
             SandboxGTT.gtt_status == "active", SandboxGTT.expires_at.isnot(None)
         ).all()
