@@ -22,6 +22,7 @@ from sandbox.execution_engine import ExecutionEngine
 from sandbox.fund_manager import FundManager
 from sandbox.gtt_manager import GTTManager, expire_due_gtts
 from sandbox.order_manager import OrderManager
+from sandbox.squareoff_manager import SquareOffManager
 from sandbox.websocket_execution_engine import WebSocketExecutionEngine
 
 USER = "replay-range-user"
@@ -538,3 +539,39 @@ def test_a_released_stop_limit_still_goes_before_the_target(market):
 
     assert _order(stop).order_status == "complete"
     assert _order(target).order_status == "rejected"
+
+
+def test_a_bars_fill_is_stamped_at_the_bar_however_late_the_engine_looks(market):
+    """Trade: the books of one replayed day must not depend on how often the engine looked."""
+    orderid = market.place("BUY", "LIMIT", price=90)
+    market.bars = [market.bar(PLACED + 60, low=80)]
+    market.now = PLACED + 3000
+
+    market.look()
+
+    fill = SandboxTrades.query.filter_by(orderid=orderid).one()
+    assert fill.broker_timestamp == datetime.fromtimestamp(PLACED + 60, replay_range.IST).replace(tzinfo=None)
+
+
+def test_a_late_square_off_is_priced_at_the_cut_off(market):
+    """Trade: a step or a jump past 15:15 closes as of 15:15, at the price that minute opened with."""
+    market.place("BUY", "MARKET")
+    position = SandboxPositions.query.filter_by(user_id=USER).one()
+    SandboxTrades.query.filter_by(user_id=USER).update({"broker_timestamp": datetime(2026, 8, 18, 11, 0)})
+    db_session.commit()
+    due = replay_range.IST.localize(datetime(2026, 8, 18, 15, 15))
+    at = int(due.timestamp())
+    market.bars = [market.bar(at - 60, open_=101), market.bar(at, open_=107), market.bar(at + 60, open_=130)]
+
+    when, quote = SquareOffManager()._replay_cutoff_close(position, due.replace(hour=15, minute=25))
+
+    assert (when, quote["ltp"]) == (due, 107)
+
+
+@pytest.mark.parametrize("placed, over", [((15, 10), True), ((15, 20), False)])
+def test_a_resting_mis_order_is_over_at_the_cut_off(placed, over):
+    """Trade: whichever engine looks first after 15:15, an order resting since before it does not fill."""
+    order = SimpleNamespace(exchange="NSE", broker_timestamp=datetime(2026, 8, 18, *placed))
+    now = replay_range.IST.localize(datetime(2026, 8, 18, 15, 30))
+
+    assert SquareOffManager().resting_past_cutoff(order, now) is over
