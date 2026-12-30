@@ -153,6 +153,7 @@ jobs:
             test/test_fyers_option_chain_expiry.py \
             test/test_qty_freeze_unknown_default.py \
             test/test_migrate_qty_freeze_dec_2026.py \
+            test/test_migrate_muhurat_2025.py \
             test/test_migrate_muhurat_2026.py \
             test/test_published_sessions.py \
             test/test_fo_close_dec_2026.py \
