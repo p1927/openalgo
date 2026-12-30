@@ -8,7 +8,8 @@ import { COLUMN_DEFINITIONS } from '@/types/option-chain'
 
 // Format number in lakhs (divide by 100000)
 export function formatInLakhs(num: number | undefined | null): string {
-  if (num === undefined || num === null || num === 0) return '0'
+  if (num === undefined || num === null) return '—' // unknown, not 0
+  if (num === 0) return '0'
   const lakhs = num / 100000
   if (lakhs >= 100) {
     return `${lakhs.toFixed(0)}L`

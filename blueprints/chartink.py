@@ -45,6 +45,7 @@ from database.chartink_db import (
 from database.settings_db import get_analyze_mode, mode_change_refusal
 from database.symbol import enhanced_search_symbols
 from limiter import limiter
+from services import webhook_alert_dedupe
 from utils import runtime
 from utils.db_sessions import releases_scoped_sessions, remove_all_scoped_sessions
 from utils.logging import get_logger
@@ -1082,6 +1083,7 @@ def api_toggle_strategy(strategy_id):
 @limiter.limit(WEBHOOK_RATE_LIMIT)
 def webhook(webhook_id):
     """Handle webhook from Chartink"""
+    dedupe_key = None
     try:
         # Get strategy by webhook ID
         strategy = get_strategy_by_webhook_id(webhook_id)
@@ -1178,6 +1180,15 @@ def webhook(webhook_id):
             logger.error(f"No API key found for user {strategy.user_id}")
             return jsonify({"status": "error", "error": "No API key found"}), 401
 
+        # Fork (Trade D781): a resent entry alert that asks for it runs once. Exits are
+        # never held back: SELL and COVER only flatten.
+        if is_entry_order:
+            dedupe_key = webhook_alert_dedupe.key_of(f"chartink:{strategy.id}", data, request.args)
+        refused = webhook_alert_dedupe.claim(dedupe_key)
+        if refused:
+            body, status = webhook_alert_dedupe.answer(refused)
+            return jsonify(body), status
+
         # Process each symbol
         processed_symbols = []
         for symbol in symbols:
@@ -1232,6 +1243,8 @@ def webhook(webhook_id):
             queue_order(endpoint, payload)
             processed_symbols.append(symbol)
 
+        webhook_alert_dedupe.finish(dedupe_key, bool(processed_symbols))
+
         if processed_symbols:
             return jsonify(
                 {
@@ -1244,4 +1257,5 @@ def webhook(webhook_id):
 
     except Exception as e:
         logger.exception(f"Error processing webhook: {str(e)}")
+        webhook_alert_dedupe.finish(dedupe_key, False)
         return jsonify({"status": "error", "error": str(e)}), 500

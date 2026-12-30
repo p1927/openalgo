@@ -803,7 +803,10 @@ def get_option_chain(
                                         "high": 0,
                                         "low": 0,
                                         "prev_close": 0,
-                                        "volume": int(leg.get(f"{side}_volume") or 0),
+                                        # Unrecorded volume is unknown, not 0 (D410).
+                                        "volume": None
+                                        if leg.get(f"{side}_volume") is None
+                                        else int(leg[f"{side}_volume"]),
                                         "bid": leg.get(f"{side}_bid", 0) if priced else 0,
                                         "ask": leg.get(f"{side}_ask", 0) if priced else 0,
                                         "bid_qty": 100 if priced else 0,
@@ -919,7 +922,7 @@ def get_option_chain(
                     "high": ce_quote.get("high", 0),
                     "low": ce_quote.get("low", 0),
                     "prev_close": ce_quote.get("prev_close", 0),
-                    "volume": ce_quote.get("volume", 0),
+                    "volume": ce_quote.get("volume"),  # no quote: unknown, not 0
                     "oi": ce_quote.get("oi", 0),
                     "lotsize": item["ce"]["lotsize"],
                     "tick_size": item["ce"]["tick_size"],
@@ -944,7 +947,7 @@ def get_option_chain(
                     "high": pe_quote.get("high", 0),
                     "low": pe_quote.get("low", 0),
                     "prev_close": pe_quote.get("prev_close", 0),
-                    "volume": pe_quote.get("volume", 0),
+                    "volume": pe_quote.get("volume"),
                     "oi": pe_quote.get("oi", 0),
                     "lotsize": item["pe"]["lotsize"],
                     "tick_size": item["pe"]["tick_size"],

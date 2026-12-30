@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { webClient } from '@/api/client'
 import { SummaryStrip } from '@/components/books-b/BookParts'
@@ -208,6 +208,8 @@ export default function ActionCenterPage() {
   })
   const [isLoading, setIsLoading] = useState(true)
   const [isRefreshing, setIsRefreshing] = useState(false)
+  // Why the last read failed: its rows and counts are then unknown, not none.
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [activeFilter, setActiveFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>(
     'pending'
   )
@@ -227,7 +229,12 @@ export default function ActionCenterPage() {
   const { socket } = useSocketContext()
   const audioRef = useRef<HTMLAudioElement | null>(null)
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (): Promise<boolean> => {
+    const failed = (message?: string) => {
+      setLoadError(message || 'Failed to load action center data')
+      showToast.error('Failed to load action center data', 'actionCenter')
+      return false
+    }
     try {
       // Always named, "all" included: the server reads a missing status as
       // pending, so All Orders used to list only the pending ones.
@@ -236,6 +243,7 @@ export default function ActionCenterPage() {
       )
 
       if (response.data.status === 'success') {
+        setLoadError(null)
         const read = Date.now()
         setReadAt(read)
         setNow(read)
@@ -249,9 +257,13 @@ export default function ActionCenterPage() {
             total_sell_orders: 0,
           }
         )
+        return true
       }
-    } catch (_error) {
-      showToast.error('Failed to load action center data', 'actionCenter')
+      return failed()
+    } catch (error: unknown) {
+      return failed(
+        (error as { response?: { data?: { message?: string } } }).response?.data?.message
+      )
     } finally {
       setIsLoading(false)
       setIsRefreshing(false)
@@ -343,8 +355,7 @@ export default function ActionCenterPage() {
 
   const handleRefresh = async () => {
     setIsRefreshing(true)
-    await fetchData()
-    showToast.success('Data refreshed', 'actionCenter')
+    if (await fetchData()) showToast.success('Data refreshed', 'actionCenter')
   }
 
   const handleApprove = async (orderId: number) => {
@@ -493,9 +504,10 @@ export default function ActionCenterPage() {
     }
   }
 
-  // Until the first answer the counts are unknown, not zero.
-  const count = (value: number) => (isLoading ? MISSING : value)
-  const showApproveAll = activeFilter === 'pending' && stats.total_pending > 0
+  // Until an answer, and after a failed read, the counts are unknown, not zero.
+  const unknown = isLoading || loadError !== null
+  const count = (value: number) => (unknown ? MISSING : value)
+  const showApproveAll = activeFilter === 'pending' && !unknown && stats.total_pending > 0
 
   /*
    * From 768 Approve All sits on the band's first line, before Refresh; on a
@@ -581,7 +593,7 @@ export default function ActionCenterPage() {
           <TabsList className="col-span-full row-start-2 h-11 border-transparent max-md:w-full max-md:overflow-x-auto md:h-10 md:pl-1 xl:pl-2">
             <TabsTrigger value="pending" disabled={isLoading} className={TAB}>
               Pending
-              {stats.total_pending > 0 && (
+              {!unknown && stats.total_pending > 0 && (
                 // Warning, not alarm: it asks for attention and does not pulse.
                 <Badge variant="count" className="bg-warning-soft text-warning">
                   {stats.total_pending}
@@ -590,11 +602,15 @@ export default function ActionCenterPage() {
             </TabsTrigger>
             <TabsTrigger value="approved" disabled={isLoading} className={TAB}>
               Approved
-              {stats.total_approved > 0 && <Badge variant="count">{stats.total_approved}</Badge>}
+              {!unknown && stats.total_approved > 0 && (
+                <Badge variant="count">{stats.total_approved}</Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger value="rejected" disabled={isLoading} className={TAB}>
               Rejected
-              {stats.total_rejected > 0 && <Badge variant="count">{stats.total_rejected}</Badge>}
+              {!unknown && stats.total_rejected > 0 && (
+                <Badge variant="count">{stats.total_rejected}</Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger value="all" disabled={isLoading} className={TAB}>
               All Orders
@@ -612,7 +628,7 @@ export default function ActionCenterPage() {
           {
             label: 'Pending Approval',
             value: count(stats.total_pending),
-            warn: !isLoading && stats.total_pending > 0,
+            warn: !unknown && stats.total_pending > 0,
           },
           { label: 'Buy Orders', value: count(stats.total_buy_orders) },
           { label: 'Sell Orders', value: count(stats.total_sell_orders) },
@@ -632,7 +648,7 @@ export default function ActionCenterPage() {
           <h2 id="action-center-orders" className="text-sm leading-5 font-semibold">
             Orders
           </h2>
-          {!isLoading && <span className="text-text-2 text-xs">{orders.length} orders</span>}
+          {!unknown && <span className="text-text-2 text-xs">{orders.length} orders</span>}
         </div>
         <Table className="max-xl:block">
           {/* Below 1280 the header is hidden from sight only: each cell keeps its column name. */}
@@ -669,6 +685,20 @@ export default function ActionCenterPage() {
                   'w-24',
                 ]}
               />
+            ) : loadError ? (
+              <TableRow className="hover:bg-transparent max-xl:block">
+                <TableCell
+                  colSpan={10}
+                  className="py-10 text-center whitespace-normal max-xl:block"
+                >
+                  <p role="alert" className="text-loss text-sm leading-5 font-medium">
+                    {loadError}
+                  </p>
+                  <p className="text-text-2 text-sm leading-5">
+                    Orders may be waiting for approval. Press Refresh to read them again.
+                  </p>
+                </TableCell>
+              </TableRow>
             ) : orders.length === 0 ? (
               <TableRow className="hover:bg-transparent max-xl:block">
                 <TableCell
@@ -692,8 +722,8 @@ export default function ActionCenterPage() {
               </TableRow>
             ) : (
               orders.map((order) => (
-                <>
-                  <TableRow key={order.id} className={ROW}>
+                <Fragment key={order.id}>
+                  <TableRow className={ROW}>
                     <TableCell className="max-xl:order-[9] max-xl:flex max-xl:items-center max-xl:gap-2 max-md:basis-full">
                       <Badge variant="outline">{order.strategy}</Badge>
                       <div className="text-text-2 mt-0.5 text-xs leading-4 max-xl:mt-0">
@@ -929,7 +959,7 @@ export default function ActionCenterPage() {
                       </TableCell>
                     </TableRow>
                   )}
-                </>
+                </Fragment>
               ))
             )}
           </TableBody>

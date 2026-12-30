@@ -17,6 +17,7 @@
 # run.
 
 test/risk/test_risk_core.py                          # unreviewed
+test/sandbox/test_bse_cash_rate_date.py               # trade
 test/sandbox/test_catch_up_session_boundary.py       # unreviewed
 test/sandbox/test_cnc_sell_validation.py             # unreviewed
 test/sandbox/test_concurrent_orders.py               # unreviewed

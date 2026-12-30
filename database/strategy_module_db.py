@@ -147,7 +147,18 @@ STOP_REASONS = (
     "tick_stale",
     "recovery_failed",
     "error",
+    "leg_sl",
+    "leg_target",
+    "leg_trail",
 )
+
+#: Why a run that went flat with no stop request ended, by the kind of the exit that filled.
+_FLAT_REASONS = {
+    "exit_sl": "leg_sl",
+    "exit_target": "leg_target",
+    "exit_trail": "leg_trail",
+    "exit_expiry": "expiry",
+}
 
 ORDER_KINDS = (
     "entry",
@@ -2306,12 +2317,15 @@ def transition_order_terminal(
         return False
 
 
-def get_order_by_broker_id(broker_order_id: str) -> SmStrategyOrder | None:
+def get_order_by_broker_id(
+    broker_order_id: str, *, raise_on_error: bool = False
+) -> SmStrategyOrder | None:
     """The strategy order carrying this broker reference, if any.
 
     Order updates arrive for every order the platform places, most of which
     belong to other surfaces. This is the cheap "is it ours" test, and the
-    column is indexed for it.
+    column is indexed for it. ``raise_on_error`` is for a caller to whom "not
+    ours" proves something, so a failed read must not look like it.
     """
     if not broker_order_id:
         return None
@@ -2323,6 +2337,8 @@ def get_order_by_broker_id(broker_order_id: str) -> SmStrategyOrder | None:
         )
     except Exception:
         logger.exception("Could not look up strategy order %s", broker_order_id)
+        if raise_on_error:
+            raise
         return None
 
 
@@ -2480,6 +2496,15 @@ def list_orders(run_id: int) -> list[dict]:
     except Exception:
         logger.exception("Could not list orders for run %s", run_id)
         return []
+
+
+def flat_stop_reason(run_id: int) -> str:
+    """The stop reason of a batch run that went flat on its own: the leg rule of the last exit order
+    placed that filled, else manual."""
+    for order in reversed(list_orders(run_id)):
+        if order["kind"] != "entry" and order["filled_qty"]:
+            return _FLAT_REASONS.get(order["kind"], "manual")
+    return "manual"
 
 
 def list_orders_for_strategy(strategy_id: int, run_id: int | None = None) -> list[dict]:

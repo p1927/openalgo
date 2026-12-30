@@ -235,6 +235,7 @@ def transform_tradebook_data(tradebook_data):
             "trade_value": trade.get("tradeValue", 0),
             "orderid": trade.get("orderNumber", ""),
             "timestamp": trade.get("orderDateTime", ""),
+            "order_time": True,  # not known to be the fill's time
         }
         transformed_data.append(transformed_trade)
     return transformed_data

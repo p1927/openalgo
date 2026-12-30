@@ -934,6 +934,7 @@ def _place(
                 status="rejected",
                 reject_reason="Live position exit claim changed before dispatch",
             )
+            engine.forget_sent_exit(run_id, leg["leg_id"], leg["symbol"], position)
             return _Placement(
                 ok=False,
                 error="The live position changed before its exit could be placed",
@@ -947,6 +948,7 @@ def _place(
                 status="rejected",
                 reject_reason="Outgoing position exit claim changed before dispatch",
             )
+            engine.forget_sent_exit(run_id, leg["leg_id"], leg["symbol"], position)
             return _Placement(
                 ok=False,
                 error="The outgoing position changed before its exit could be placed",
@@ -971,6 +973,8 @@ def _place(
         )
 
     result = order_dispatch.dispatch_order(mode=mode, api_key=api_key, order=order, binding=binding)
+    if exiting and not result.ok and result.unknown is not True:
+        engine.forget_sent_exit(run_id, leg["leg_id"], leg["symbol"], position)
 
     if row_id is not None:
         from services.strategy_module.engine import _record_acknowledgement

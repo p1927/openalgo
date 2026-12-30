@@ -81,6 +81,9 @@ export type StopReason =
   | 'tick_stale'
   | 'recovery_failed'
   | 'error'
+  | 'leg_sl'
+  | 'leg_target'
+  | 'leg_trail'
 
 export type WebhookResult =
   | 'ok'

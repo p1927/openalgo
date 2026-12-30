@@ -308,3 +308,12 @@ def test_a_processor_that_finds_no_job_releases_its_claim(historify, monkeypatch
     hs._process_download_job("H4", "key")
 
     assert "H4" not in hs._running_jobs, "the claim outlived its processor"
+
+
+def test_a_failed_restart_stores_its_reason_without_the_credential():
+    config = {}
+    assert ps._mark_restart_failed(
+        "not-running", config, "Restart exception: GET https://b.test/q?api_key=sk-canary-123456 failed"
+    )
+    assert "sk-canary" not in config["error_message"]
+    assert config["error_message"].startswith("Restart exception: ")

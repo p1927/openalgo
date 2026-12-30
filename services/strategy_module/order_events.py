@@ -928,6 +928,10 @@ def _apply_frame(order_id: str, row: Any, event: Any) -> None:
                         row_id,
                         position_ref,
                     )
+                    if exit_owner is not None:  # nothing filled: it counts against no other exit
+                        engine.forget_sent_exit(
+                            run_id, leg_id, order_symbol, "S" if order_action == "BUY" else "B"
+                        )
                 owner_still_held = _exit_owner_still_held(
                     run_id,
                     leg_id,

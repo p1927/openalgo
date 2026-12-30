@@ -53,6 +53,7 @@ def test_telegram_alerts_and_queued_resends(monkeypatch):
     sender = Sender()
     monkeypatch.setattr(module, "_http_client", sender)
     monkeypatch.setattr(module.telegram_alert_service, "_get_bot_token", lambda: "fake")
+    monkeypatch.setattr(module.telegram_alert_service, "is_bot_active", lambda: True)
     queued = [{"id": 1, "telegram_id": 1, "created_at": module.datetime.utcnow(), "message": ERROR}]
     monkeypatch.setattr(module, "get_pending_notifications", lambda: queued)
     monkeypatch.setattr(module, "mark_notification_sent", lambda *a: None)

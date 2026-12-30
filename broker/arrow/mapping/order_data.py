@@ -140,6 +140,7 @@ def transform_tradebook_data(tradebook_data):
                 "trade_value": float(quantity) * float(avg_price),
                 "orderid": trade.get("orderNo") or trade.get("id", ""),
                 "timestamp": trade.get("fillTime") or trade.get("orderTime", ""),
+                **({} if trade.get("fillTime") else {"order_time": True}),
             }
         )
     return transformed

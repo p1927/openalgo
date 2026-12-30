@@ -21,13 +21,15 @@ function Harness() {
 }
 
 describe('ChargeControls', () => {
-  it('updates the exchange transaction rate with the venue', async () => {
+  it('drops a typed exchange rate when the venue changes', async () => {
     const user = userEvent.setup()
     render(<Harness />)
 
-    expect(screen.getByDisplayValue('0.00307')).toBeInTheDocument()
+    const rate = screen.getByPlaceholderText('today')
+    await user.type(rate, '0.005')
+    expect(rate).toHaveValue(0.005)
     await user.click(screen.getByRole('button', { name: 'BSE' }))
 
-    expect(screen.getByDisplayValue('0.00375')).toBeInTheDocument()
+    expect(rate).toHaveValue(null)
   })
 })
