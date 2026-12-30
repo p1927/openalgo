@@ -1,5 +1,6 @@
 """A fill and an expiry settlement leave funds, positions and charges as a contract note would."""
 
+from datetime import datetime
 from decimal import Decimal
 
 import pytest
@@ -14,6 +15,7 @@ from database.sandbox_db import (
 from sandbox import charge_manager as cm
 from sandbox import execution_engine as ee
 from sandbox import position_manager as pm
+from sandbox import session_boundary
 from sandbox.fund_manager import FundManager
 
 USER = "fill-pnl-user"
@@ -51,6 +53,9 @@ def _fill(number, action, quantity, price):
         filled_quantity=0,
         pending_quantity=quantity,
         margin_blocked=Decimal("0"),
+        # IST, as the order path stamps a row: the column default is UTC, which reads as placed 5.5 h
+        # early, so with a seeded calendar the order lapses after the close instead of filling.
+        order_timestamp=datetime.now(session_boundary.IST).replace(tzinfo=None),
     )
     db_session.add(order)
     db_session.commit()
