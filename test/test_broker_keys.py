@@ -4262,3 +4262,15 @@ def test_another_account_of_the_broker_is_refused_while_automation_runs(
 
     _commit("zerodha", "other-token", account="CD5678")
     assert auth_db.Auth.query.filter_by(name=USER).one().user_id == "AB1234"
+
+
+def test_the_same_account_typed_another_way_is_not_another_account(stores, environment, monkeypatch):
+    """A client code is typed by hand at login. Refusing the account that holds the
+    positions would leave their stops without a session."""
+    environment.write(ENV_ZERODHA)
+    _logged_in("zerodha")
+    auth_db.Auth.query.filter_by(name=USER).one().user_id = "AB1234"
+    auth_db.db_session.commit()
+    monkeypatch.setattr(broker_switch, "_blockers", lambda username: (0, 0, 0, 1))
+
+    assert broker_switch.refusal_for_login("zerodha", USER, "ab1234 ") is None

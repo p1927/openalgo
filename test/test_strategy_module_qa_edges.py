@@ -1002,6 +1002,7 @@ def test_async_rejected_stop_exit_stays_managed_and_retryable(broker):
         exit_row["broker_order_id"],
         _event(exit_row["broker_order_id"], status="rejected", avg=0, filled=0),
     )
+    broker.filled.pop()  # a rejected order never reaches the position book
 
     assert first["stop_pending"] is True
     assert store.get_run(run_id).stopped_at is None
@@ -2217,6 +2218,7 @@ def test_an_exit_rejected_after_dispatch_can_be_retried(broker):
         exit_order["broker_order_id"],
         _event(exit_order["broker_order_id"], status="rejected", avg=0, filled=0),
     )
+    broker.filled.pop()  # a rejected order never reaches the position book
 
     # The position is still held, so the next tick must try again.
     engine.process_tick(CE, "NFO", 500.0)

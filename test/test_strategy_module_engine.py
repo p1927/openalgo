@@ -1447,8 +1447,14 @@ def test_a_cancel_stating_no_filled_quantity_is_not_read_as_unfilled(
         return SimpleNamespace(ok=True, order={"order_status": state_}, error=None)
 
     trades = [{"orderid": "EXIT-1", "quantity": traded}] if traded else []
-    row = {"symbol": symbol, "exchange": "NFO", "product": "NRML", "quantity": held}
+    row = {"symbol": symbol, "exchange": "NFO", "product": "NRML"}
     cancelled = False
+
+    def book(*_args):
+        # Until the exit is cancelled, the account still holds every filled entry.
+        quantity = held if cancelled else (150 if sibling else 75)
+        return True, {"data": [{**row, "quantity": quantity}]}
+
     with (
         patch.object(order_events, "_unknown_fills", set()),
         patch.object(engine.order_dispatch, "dispatch_order", side_effect=place),
@@ -1456,9 +1462,7 @@ def test_a_cancel_stating_no_filled_quantity_is_not_read_as_unfilled(
         patch.object(
             engine.order_dispatch, "fetch_tradebook", return_value=(True, {"data": trades})
         ),
-        patch.object(
-            engine.order_dispatch, "fetch_positions", return_value=(True, {"data": [row]})
-        ),
+        patch.object(engine.order_dispatch, "fetch_positions", side_effect=book),
     ):
         engine.stop_run(run_id, USER)
         cancelled = True
