@@ -1,12 +1,13 @@
 # services/order_router_service.py
 
 import json
+import threading
 from collections.abc import Callable
 from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from database.action_center_db import PendingOrder, create_pending_order
+from database.action_center_db import PendingOrder, create_pending_order, find_waiting_repeat
 from database.auth_db import get_order_mode, verify_api_key
 from database.order_mode import OrderMode
 from database.settings_db import get_analyze_mode
@@ -25,6 +26,9 @@ ORDER_MODE_UNREADABLE_MESSAGE = (
 INVALID_API_KEY_MESSAGE = "Invalid openalgo apikey"
 
 OrderResponse = tuple[bool, dict[str, Any], int]
+
+#: Looking for a resend and writing the row are one step (Trade D848).
+_queue_lock = threading.Lock()
 
 
 def order_mode_for_api_key(api_key: str) -> OrderMode | None:
@@ -216,8 +220,23 @@ def queue_order(
             logger.exception("Could not read the Sandbox/Live mode of the order being queued")
             order_data_clean["queued_analyze"] = "unknown"
 
-        # Create pending order
-        pending_order_id = create_pending_order(user_id, api_type, order_data_clean)
+        # Fork (Trade D848): a resend under its idempotency key is the order already waiting.
+        with _queue_lock:
+            waiting_id = find_waiting_repeat(user_id, api_type, order_data_clean)
+            if waiting_id is None:
+                pending_order_id = create_pending_order(user_id, api_type, order_data_clean)
+        if waiting_id is not None:
+            logger.info(f"Order repeats pending_order_id={waiting_id} (same key): not queued twice")
+            return (
+                True,
+                {
+                    "status": "success",
+                    "message": "This order is already waiting for approval in Action Center",
+                    "mode": "semi_auto",
+                    "pending_order_id": waiting_id,
+                },
+                200,
+            )
 
         if pending_order_id:
             logger.info(
