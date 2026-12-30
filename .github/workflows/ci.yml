@@ -479,6 +479,8 @@ jobs:
             test/test_conftest_argument_order.py \
             test/test_historify_metadata_enrich.py \
             test/test_strategy_owner_alert.py \
+            test/test_strategy_part_filled_stop.py \
+            test/test_approval_dead_session.py \
             test/test_stream_redaction.py \
             test/test_waiting_stop_reping.py \
             test/test_error_response_redaction.py \

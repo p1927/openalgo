@@ -18,6 +18,7 @@ from services.pending_order_expiry import refuse_if_barred
 from utils.broker_backpressure import BrokerBusyError, RefusalRecorder
 from utils.logging import get_logger
 from utils.order_outcome import leg_accepted, missed_legs
+from utils.position_read import session_ended_message
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -65,6 +66,25 @@ REFUSED_BACK_TO_PENDING_MESSAGE = (
     "broker's rate limit, and its turn was too far away. It is back in the "
     "pending list, so approve it again in a few seconds."
 )
+
+#: Fork (Trade): nothing was sent because the broker session is dead. The order waits for a login.
+SESSION_DEAD_MESSAGE = (
+    "The order was not sent: your broker session has ended. It is back in the pending list, so "
+    "log in to your broker and approve it again."
+)
+
+
+def _back_to_pending(pending_order_id: int) -> tuple[bool, dict, int] | None:
+    """An approval the dead session stopped before any send: pending again, never used up."""
+    if not return_approved_order_to_pending(pending_order_id, SUBMITTING):
+        return None
+    logger.warning(f"Pending order {pending_order_id} not sent: the broker session has ended")
+    return (
+        False,
+        {"status": "error", "message": SESSION_DEAD_MESSAGE, RETURNED_TO_PENDING: True},
+        403,
+    )
+
 
 #: Order types that send at most one order, so a refusal means nothing was sent.
 _SINGLE_ORDER_TYPES = frozenset({"placeorder", "smartorder", "optionsorder", "placegttorder"})
@@ -251,6 +271,11 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
         auth_obj = Auth.query.filter_by(name=user_id).first()
         broker = auth_obj.broker if auth_obj else None
 
+        if api_key and not (auth_token and broker):  # logged out, revoked or rolled over
+            offered_back = _back_to_pending(pending_order_id)
+            if offered_back is not None:
+                return offered_back
+
         if not api_key or not auth_token or not broker:
             logger.error(
                 f"Cannot execute pending order {pending_order_id}: missing api_key, auth_token, or broker"
@@ -326,6 +351,11 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                             expected=analyze,
                         )
                     if refused:
+                        # A token the broker refuses fails the read of the books: nothing was sent.
+                        if session_ended_message(broker).rstrip(".") in refused:
+                            offered_back = _back_to_pending(pending_order_id)
+                            if offered_back is not None:
+                                return offered_back
                         update_broker_status(pending_order_id, None, "blocked")
                         logger.warning(
                             f"Approved exit not sent: pending_order_id={pending_order_id}: {refused}"
