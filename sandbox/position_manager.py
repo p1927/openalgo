@@ -31,7 +31,13 @@ from database.sandbox_db import (
     get_config,
 )
 from database.token_db import get_symbol_info
-from sandbox.book_day import of_another_day, replay_day, roll_position_day, stamped_on
+from sandbox.book_day import (
+    last_fill_at,
+    of_another_day,
+    replay_day,
+    roll_position_day,
+    stamped_on,
+)
 from sandbox.fund_manager import FundManager
 from sandbox.holdings_manager import HoldingsManager
 from sandbox.position_locks import holds_position_lock, position_lock  # noqa: F401 (re-exported)
@@ -44,6 +50,7 @@ from sandbox.session_boundary import (
 from services.contract_session import EXPIRY_DAY_RULE_EXCHANGES, contract_session_window
 from services.market_data_service import get_market_data_service
 from services.quotes_service import get_multiquotes, get_quotes
+from services.strategy_module.session import session_day
 from utils.freeze_slices import exit_slices, place_paper_slices
 from utils.logging import get_logger
 from utils.square_off import option_group
@@ -516,6 +523,55 @@ def signed_quantity(order) -> int:
     return order.pending_quantity if order.action == "BUY" else -order.pending_quantity
 
 
+def _trade_row(trade) -> dict:
+    """One fill as the Trade Book states it."""
+    price = float(trade.price)
+    # Use absolute value for trade_value, rounded to 2 decimal places
+    trade_value = round(price * abs(trade.quantity), 2)
+    return {
+        "tradeid": trade.tradeid,
+        "orderid": trade.orderid,
+        "symbol": trade.symbol,
+        "exchange": trade.exchange,
+        "action": trade.action,
+        "quantity": trade.quantity,
+        "average_price": round(price, 2),
+        "price": round(price, 2),
+        "trade_value": trade_value,
+        "total_charges": float(trade.total_charges or 0),  # what the funds were debited
+        "product": trade.product,
+        "strategy": trade.strategy or "",
+        "timestamp": trade.trade_timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+        "broker_timestamp": (trade.broker_timestamp or trade.trade_timestamp).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        ),
+    }
+
+
+def _other_day_row(position) -> dict:
+    """A replay's flat row of another replay day: its day's realized figure and that day's fills."""
+    day = session_day(last_fill_at(position))
+    fills = SandboxTrades.query.filter(
+        SandboxTrades.user_id == position.user_id,
+        SandboxTrades.symbol == position.symbol,
+        SandboxTrades.exchange == position.exchange,
+        SandboxTrades.product == position.product,
+        stamped_on(SandboxTrades.broker_timestamp, SandboxTrades.trade_timestamp, day),
+    ).all()
+    realized = float(position.today_realized_pnl or 0)
+    return {
+        "symbol": position.symbol,
+        "exchange": position.exchange,
+        "product": position.product,
+        "quantity": 0,
+        "pnl": realized,
+        "today_realized_pnl": realized,
+        "replay_run_id": position.replay_run_id,
+        "trading_day": day.isoformat(),
+        "trades": [_trade_row(trade) for trade in fills],
+    }
+
+
 class PositionManager:
     """Manages positions and MTM calculations"""
 
@@ -744,10 +800,15 @@ class PositionManager:
                 _cv_map = {}
 
             day = replay_day()  # under a replay, "today" is the replayed day (book_day.py)
+            other_days = []
             for position in positions:
                 stale = of_another_day(position, day)
                 if stale and not position.quantity:
-                    continue  # closed on another replay day, as yesterday's flat row is in live time
+                    # closed on another replay day, as yesterday's flat row is in live time: not in
+                    # the book, but stated apart so Trade's ledger can still book what it made
+                    if is_explicit(position.replay_run_id):
+                        other_days.append(_other_day_row(position))
+                    continue
                 # A flat row's pnl column holds its realized figure: it has nothing unrealized.
                 unrealized_pnl = Decimal(str(position.pnl)) if position.quantity else Decimal("0.00")
                 today_realized = Decimal(str(0 if stale else position.today_realized_pnl or 0))
@@ -822,6 +883,7 @@ class PositionManager:
                 {
                     "status": "success",
                     "data": positions_list,
+                    "other_days": other_days,
                     "total_pnl": float(
                         total_pnl_today
                     ),  # Today's total P&L (realized + unrealized)
@@ -1326,32 +1388,7 @@ class PositionManager:
                 .all()
             )
 
-            tradebook = []
-            for trade in trades:
-                price = float(trade.price)
-                quantity = abs(trade.quantity)  # Use absolute value for trade_value calculation
-                trade_value = round(price * quantity, 2)  # Round to 2 decimal places
-
-                tradebook.append(
-                    {
-                        "tradeid": trade.tradeid,
-                        "orderid": trade.orderid,
-                        "symbol": trade.symbol,
-                        "exchange": trade.exchange,
-                        "action": trade.action,
-                        "quantity": trade.quantity,
-                        "average_price": round(price, 2),  # Round to 2 decimal places
-                        "price": round(price, 2),  # Round to 2 decimal places
-                        "trade_value": trade_value,  # Trade value already rounded above
-                        "total_charges": float(trade.total_charges or 0),  # what the funds were debited
-                        "product": trade.product,
-                        "strategy": trade.strategy or "",
-                        "timestamp": trade.trade_timestamp.strftime("%Y-%m-%d %H:%M:%S"),
-                        "broker_timestamp": (trade.broker_timestamp or trade.trade_timestamp).strftime(
-                            "%Y-%m-%d %H:%M:%S"
-                        ),
-                    }
-                )
+            tradebook = [_trade_row(trade) for trade in trades]
 
             return True, {"status": "success", "data": tradebook, "mode": "analyze"}, 200
 

@@ -927,6 +927,10 @@ def test_a_position_force_closed_at_pass_end_is_booked_to_the_day_it_was_traded(
     assert close.broker_timestamp.date() == ONE
     ok, response, _ = PositionManager(USER).get_open_positions(update_mtm=False)
     assert ok and [p["quantity"] for p in response["data"]] == ([0] if then is None else [])
+    # on another day the row leaves the book, and is stated apart for Trade's ledger
+    assert [
+        (r["trading_day"], r["today_realized_pnl"], len(r["trades"])) for r in response["other_days"]
+    ] == ([] if then is None else [(ONE.isoformat(), -100.0, 2)])
 
 
 def test_a_position_carried_into_a_later_day_of_its_pass_is_booked_to_that_day(market, replayed):
