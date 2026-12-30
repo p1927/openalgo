@@ -240,6 +240,8 @@ class TelegramAlertService:
                     resp = self._post_message(token, payload)
                     if resp.status_code != 200:
                         logger.error(f"Telegram API error {resp.status_code}: {resp.text}")
+                        if resp.status_code == 400:  # this message is refused: it waits, the rest go
+                            continue
                         return
                     mark_notification_sent(queued["id"], True)
             except Exception:
