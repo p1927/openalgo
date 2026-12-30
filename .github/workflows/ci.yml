@@ -447,6 +447,7 @@ jobs:
             test/test_order_book_status_and_fill.py \
             test/test_order_update_unstated_fill.py \
             test/test_unstated_fill_consumers.py \
+            test/test_lot_defaults.py \
             test/sandbox/test_expiry_reference_cache.py \
             test/sandbox/test_carried_expiry_day_margin.py \
             test/test_eval_gate_fork_fixes.py \
