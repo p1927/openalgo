@@ -309,7 +309,7 @@ class BrokerData:
                 high=("high", "max"),
                 low=("low", "min"),
                 close=("close", "last"),
-                volume=("volume", lambda v: v.sum(min_count=1)),  # all unknown stays unknown, not 0
+                volume=("volume", lambda v: v.sum(min_count=len(v))),  # any unknown: unknown (D410)
             )
         )
         return [
@@ -365,7 +365,7 @@ class BrokerData:
                     high=("high", "max"),
                     low=("low", "min"),
                     close=("close", "last"),
-                    volume=("volume", lambda v: v.sum(min_count=1)),
+                    volume=("volume", lambda v: v.sum(min_count=len(v))),
                     ts_ist=("bucket", "first"),  # a candle is stamped with its start
                 )
             )
