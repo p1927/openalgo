@@ -501,6 +501,7 @@ jobs:
             test/test_broker_env_sync_master_contract.py \
             test/test_broker_env_sync_stock_simulator.py \
             test/test_broker_switch_while_logged_in.py \
+            test/test_cancel_reply_is_the_brokers_answer.py \
             test/test_cancel_rejected_is_still_live.py \
             test/test_chart_window_replay_clock.py \
             test/test_default_broker.py \
