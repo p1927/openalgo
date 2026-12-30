@@ -124,3 +124,9 @@ export function simNowEpochSec(clock: SimulatorClock | null): number | null {
   const ms = Date.parse(clock.sim_now)
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : null
 }
+
+/** `sim_now` (ISO, IST) as "2026-06-30 11:00:00 IST"; anything else is shown as it came. */
+export function formatSimNow(simNow: string | undefined): string {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(\.\d+)?\+05:30$/.exec(simNow ?? '')
+  return m ? `${m[1]} ${m[2]} IST` : (simNow ?? '—')
+}

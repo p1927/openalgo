@@ -112,7 +112,7 @@ def generate_orderbook_csv(order_data):
             order.get("product", ""),
             order.get("orderid", ""),
             order.get("order_status", ""),
-            order.get("timestamp", ""),
+            order.get("broker_timestamp") or order.get("timestamp", ""),
         ]
         writer.writerow(row)
 
@@ -149,7 +149,7 @@ def generate_tradebook_csv(trade_data):
             trade.get("average_price", ""),
             trade.get("trade_value", ""),
             trade.get("orderid", ""),
-            trade.get("timestamp", ""),
+            trade.get("broker_timestamp") or trade.get("timestamp", ""),
         ]
         writer.writerow(row)
 

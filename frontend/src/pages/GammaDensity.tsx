@@ -35,6 +35,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { useFeedWord } from '@/hooks/useFeedWord'
 import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import Plot from '@/lib/Plot2D'
@@ -62,6 +63,7 @@ function formatNum(n: number | undefined | null, digits = 2): string {
 }
 
 export default function GammaDensity() {
+  const feedWord = useFeedWord()
   const { mode, appMode } = useThemeStore()
   const {
     toolsFnoExchanges: fnoExchanges,
@@ -362,7 +364,7 @@ export default function GammaDensity() {
         <h1 className="sr-only">Gamma Density</h1>
         {lastUpdated && (
           <Badge variant={autoRefresh ? 'default' : 'secondary'} className="uppercase">
-            {autoRefresh ? 'Live' : 'Snapshot'}
+            {autoRefresh ? feedWord : 'Snapshot'}
           </Badge>
         )}
         <p className="text-text-2 text-xs leading-4">

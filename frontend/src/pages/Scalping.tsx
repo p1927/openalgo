@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { useFeedQuiet } from '@/hooks/useFeedQuiet'
+import { useFeedWord } from '@/hooks/useFeedWord'
 import { markStale } from '@/hooks/useLivePrice'
 import { useMarketData } from '@/hooks/useMarketData'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
@@ -218,6 +219,7 @@ function buildLeg(
 }
 
 export default function Scalping() {
+  const feedWord = useFeedWord()
   const apiKey = useAuthStore((s) => s.apiKey)
   const appMode = useThemeStore((s) => s.appMode) // 'live' | 'analyzer'
   const queryClient = useQueryClient()
@@ -1039,7 +1041,7 @@ export default function Scalping() {
     : isAuthenticated
       ? feedQuiet
         ? { label: 'No new prices', variant: 'secondary' as const }
-        : { label: 'Live', variant: 'default' as const }
+        : { label: feedWord, variant: 'default' as const }
       : isConnected
         ? { label: 'Connecting…', variant: 'secondary' as const }
         : { label: 'Disconnected', variant: 'destructive' as const }
