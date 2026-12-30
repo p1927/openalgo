@@ -25,7 +25,7 @@ semi-automatic approval queue when that is enabled. A stop-loss exit that sits i
 a queue waiting for a human is not a stop loss, so the module calls
 ``place_order_with_auth``, which is the same code path minus the queue. That is
 for exits only: a run cannot hold an entry for approval either, so a live entry
-is sent only while the account is known to be in Auto mode (Trade D838).
+is sent only while the account is known to be in Auto mode (Trade D842).
 
 **Broker authorisation is resolved fresh, per order, and never cached in run
 state.** Indian broker tokens expire daily around 3 AM IST, and a run may be

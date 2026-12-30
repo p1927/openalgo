@@ -230,7 +230,7 @@ def test_dispatch_does_not_go_through_the_semi_automatic_approval_queue():
 
 @pytest.mark.parametrize("mode", [OrderMode.SEMI_AUTO, OrderMode.UNKNOWN, None])
 def test_an_account_not_known_to_be_auto_sends_no_live_entry(mode):
-    # Fork (Trade D838): the run has no way to hold an entry for approval, so it is not sent.
+    # Fork (Trade D842): the run has no way to hold an entry for approval, so it is not sent.
     with (
         patch("database.auth_db.get_auth_token_broker", return_value=("tok", "zerodha")),
         patch("services.order_router_service.order_mode_for_api_key", return_value=mode),
