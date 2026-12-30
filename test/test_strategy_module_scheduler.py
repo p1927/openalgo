@@ -828,6 +828,8 @@ def test_periodic_repair_manages_active_run_fill_after_ack_write_failure():
 
 
 def test_periodic_ack_repair_rotates_through_all_open_runs_with_a_bounded_batch():
+    store.SmStrategyRun.query.delete()  # one run per pass: a run left elsewhere would take one
+    store.db_session.commit()
     order_ids = []
     for index in range(3):
         sid = _make(_config(name=f"Ack rotation {index}"))
