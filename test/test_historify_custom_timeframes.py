@@ -24,6 +24,8 @@ def stored(monkeypatch, tmp_path):
     @contextmanager
     def connection():
         with duckdb.connect(path) as conn:
+            # The host this runs for: a candle's day is IST's whatever zone DuckDB reads.
+            conn.execute("SET TimeZone='Asia/Kolkata'")
             yield conn
 
     monkeypatch.setattr(historify_db, "get_connection", connection)
