@@ -40,7 +40,7 @@ from database.sandbox_db import (
 )
 from database.strategy_book_db import clear_sandbox_book
 from database.token_db import get_symbol_info
-from sandbox.book_day import ZERO, record_day_figures, today_figures
+from sandbox.book_day import ZERO, record_day_figures, replay_day, today_figures
 from utils.logging import get_logger
 from sandbox.margin_rule import (
     MarginRuleError,
@@ -151,6 +151,14 @@ def write_funds_if_unchanged(user_id, snapshot: FundsSnapshot, new_values: dict)
     changes = {name: value for name, value in new_values.items() if value != snapshot.values[name]}
     if not changes:
         return True
+    booked = [
+        (changes[name] or ZERO) - (snapshot.values[name] or ZERO) if name in changes else ZERO
+        for name in ("today_realized_pnl", "today_charges")
+    ]
+    replayed = replay_day() if any(booked) else None
+    if replayed:  # a replay's booking is its day's alone: the live day's columns stay
+        changes.pop("today_realized_pnl", None)
+        changes.pop("today_charges", None)
     stmt = update(SandboxFunds).where(SandboxFunds.user_id == user_id)
     for name in _MONEY_COLUMNS:
         column = getattr(SandboxFunds, name)
@@ -164,13 +172,7 @@ def write_funds_if_unchanged(user_id, snapshot: FundsSnapshot, new_values: dict)
     )
     if result.rowcount != 1:
         return False
-    record_day_figures(
-        user_id,
-        *(
-            (changes[name] or ZERO) - (snapshot.values[name] or ZERO) if name in changes else ZERO
-            for name in ("today_realized_pnl", "today_charges")
-        ),
-    )
+    record_day_figures(user_id, *booked, replayed)
     _expire_cached_funds(user_id)
     return True
 

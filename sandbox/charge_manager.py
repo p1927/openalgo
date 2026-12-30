@@ -18,6 +18,7 @@ import pytz
 from sqlalchemy import case, func, or_
 
 from database.sandbox_db import SandboxTrades, db_session, get_configs, set_configs
+from sandbox.book_day import booking_instant
 from sandbox.charges import (
     CHARGE_COLUMNS,
     CHARGES_ENABLED_KEY,
@@ -209,7 +210,7 @@ def stage_close_trade(position, quantity: int, price: Decimal, *, expiry: bool) 
             product=position.product,
             strategy="",
             trade_timestamp=datetime.now(IST),
-            broker_timestamp=expiry_reference_now().astimezone(IST),
+            broker_timestamp=booking_instant() or expiry_reference_now().astimezone(IST),
             **charges.as_columns(),
         )
     )
