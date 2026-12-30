@@ -42,6 +42,8 @@ export interface MarketData {
     buy: DepthLevel[]
     sell: DepthLevel[]
   }
+  /** The tick comes from a replay, not the market: it is current whatever the wall clock says. */
+  simulated?: boolean
 }
 
 export interface SymbolData {
@@ -583,6 +585,7 @@ export class MarketDataManager {
             bid_size: marketDataPayload.bid_size ?? newData.bid_size,
             ask_size: marketDataPayload.ask_size ?? newData.ask_size,
             depth: marketDataPayload.depth ?? newData.depth,
+            simulated: marketDataPayload.simulated ?? newData.simulated,
           })
 
           const updatedSymbolData: SymbolData = {
