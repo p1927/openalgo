@@ -18,7 +18,7 @@ from services.history_service import _records
 
 
 class _Catalog:
-    def frame(self, symbol, exchange):
+    def frame(self, symbol, exchange, *, through=None):
         ts = pd.date_range("2026-07-06 09:15", periods=10, freq="1min", tz="Asia/Kolkata")
         return pd.DataFrame(
             {"ts_ist": ts, "day": "2026-07-06", "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0,
