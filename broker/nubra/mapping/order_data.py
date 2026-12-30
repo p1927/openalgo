@@ -9,6 +9,7 @@ from broker.nubra.mapping.transform_data import (
 )
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
+from utils.position_read import says_no_positions
 
 logger = get_logger(__name__)
 
@@ -301,6 +302,12 @@ def _order_type(order, trigger_paise):
     return price_type if price_type in ("MARKET", "LIMIT") else "MARKET"
 
 
+def _require_read(response):
+    """A reply without "orders" ({} for an unparseable one, or an error) was not read."""
+    if isinstance(response, dict) and "orders" not in response and not says_no_positions(response, orders=True):
+        raise ValueError(f"Nubra did not return the book: {response.get('message') or response.get('error')}")
+
+
 def map_order_data(order_data):
     """
     Normalize the bucketed GET /sentinel/orders response to OpenAlgo format.
@@ -310,6 +317,7 @@ def map_order_data(order_data):
     where each order is the normalized V3 intent-order model. Prices are in
     paise (divide by 100 for rupees).
     """
+    _require_read(order_data)
     orders = flatten_order_buckets(order_data)
 
     if not orders:
@@ -459,6 +467,7 @@ def map_trade_data(trade_data):
     filledQty > 0, so filtering on filledQty captures both full and partial
     fills. Prices are in paise.
     """
+    _require_read(trade_data)
     orders = flatten_order_buckets(trade_data)
 
     if not orders:
@@ -486,6 +495,7 @@ def map_trade_data(trade_data):
             "tradevalue": trade_value,
             "orderid": str(order.get("intentOrderId", "")),
             "filltime": _last_timestamp(order),
+            **({} if (order.get("timestamps") or {}).get("filledAt") else {"order_time": True}),
         })
 
     return normalized_trades
@@ -507,6 +517,7 @@ def transform_tradebook_data(tradebook_data):
             "trade_value": trade.get("tradevalue", 0),
             "orderid": trade.get("orderid", ""),
             "timestamp": trade.get("filltime", ""),
+            **({"order_time": True} if trade.get("order_time") else {}),
         }
         transformed_data.append(transformed_trade)
     return transformed_data

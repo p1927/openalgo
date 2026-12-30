@@ -148,6 +148,15 @@ export const useThemeStore = create<ThemeStore>()(
         if (get().isTogglingMode) return { success: false, message: 'Already toggling' }
 
         set({ isTogglingMode: true })
+        // Once the switch is sent, a failure does not mean it was not applied: ask the server.
+        let sent = false
+        const unconfirmed = async (message: string) => {
+          if (!sent || (await get().syncAppMode())) return { success: false, message }
+          return {
+            success: false,
+            message: 'The mode could not be confirmed. Reload before placing orders.',
+          }
+        }
         try {
           const blocked = await checkModeToggle(() => get().appMode, get().syncAppMode)
           if (blocked) return { success: false, message: blocked }
@@ -166,6 +175,7 @@ export const useThemeStore = create<ThemeStore>()(
           }
           const csrfData = await csrfResponse.json()
 
+          sent = true
           const response = await fetch(`${API_BASE_URL}/auth/analyzer-toggle`, {
             method: 'POST',
             credentials: 'include',
@@ -186,10 +196,10 @@ export const useThemeStore = create<ThemeStore>()(
             }
             return { success: true, message: data.data.message }
           } else {
-            return { success: false, message: data.message || 'Failed to toggle mode' }
+            return unconfirmed(data.message || 'Failed to toggle mode')
           }
         } catch (_error) {
-          return { success: false, message: 'Network error' }
+          return unconfirmed('Network error')
         } finally {
           set({ isTogglingMode: false })
         }

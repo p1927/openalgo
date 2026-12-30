@@ -221,6 +221,15 @@ describe('per-session TPO context actions', () => {
 })
 
 describe('profile session calculations', () => {
+  it('gives no volume profile for a session holding a bar of unknown volume', () => {
+    const profile = createChartProfile('session-volume-profile', svp(), context)
+    profile.setBars([
+      bar('2026-09-01T03:45:00Z'),
+      bar('2026-09-01T03:46:00Z', { volume: undefined }),
+    ])
+    expect(profile.warning()).toContain('unknown')
+  })
+
   it('explains an SVP view whose supplied bars contain no volume', () => {
     const profile = createChartProfile('session-volume-profile', svp(), context)
     profile.setBars([bar('2026-09-01T03:45:00Z', { volume: 0 })])

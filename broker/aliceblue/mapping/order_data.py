@@ -85,6 +85,7 @@ def normalize_trade(trade):
         "Pcode": reverse_map_product_type(trade.get("product", "")),
         "Prctype": prctype,
         "Filltime": trade.get("fillTimestamp", trade.get("orderTime", "")),
+        **({} if trade.get("fillTimestamp") else {"order_time": True}),
         "orderTag": trade.get("orderTag", ""),
         "exchangeOrderId": trade.get("exchangeOrderId", ""),
         "exchangeTradeId": trade.get("exchangeTradeId", ""),
@@ -146,6 +147,8 @@ def map_order_data(order_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol' and 'product' fields.
     """
+    if isinstance(order_data, dict) and order_data.get("stat") == "Not_Ok":
+        raise ValueError(f"AliceBlue did not return the book: {order_data.get('emsg')}")
     if isinstance(order_data, dict):
         if order_data["stat"] == "Not_Ok":
             # Handle the case where there is an error in the data
@@ -284,6 +287,8 @@ def map_trade_data(trade_data):
     Returns:
     - The modified trade_data with updated 'tradingsymbol' and 'product' fields.
     """
+    if isinstance(trade_data, dict) and trade_data.get("stat") == "Not_Ok":
+        raise ValueError(f"AliceBlue did not return the book: {trade_data.get('emsg')}")
     # Log the raw tradebook response
     logger.info(f"Raw tradebook response type: {type(trade_data)}")
     if trade_data:
@@ -371,7 +376,7 @@ def transform_tradebook_data(tradebook_data):
                 try:
                     # Try time-only format: HH:MM:SS (prepend today's date)
                     parsed = _dt.strptime(filltime_raw, "%H:%M:%S")
-                    timestamp = f"{date.today()} {filltime_raw}"
+                    timestamp = f"{date.today()} {parsed:%H:%M:%S}"
                 except ValueError:
                     # Fallback: use as-is
                     logger.warning(f"Could not parse Filltime: {filltime_raw}")
@@ -387,6 +392,7 @@ def transform_tradebook_data(tradebook_data):
             "trade_value": quantity * average_price,
             "orderid": trade.get("Nstordno", ""),
             "timestamp": timestamp,
+            **({"order_time": True} if trade.get("order_time") else {}),
         }
         transformed_data.append(transformed_trade)
     return transformed_data
@@ -402,6 +408,8 @@ def map_position_data(position_data):
     Returns:
     - The modified position_data with updated 'tradingsymbol' and 'product' fields.
     """
+    if isinstance(position_data, dict) and position_data.get("stat") == "Not_Ok" and "EC920" not in str(position_data.get("emsg", "")):
+        raise ValueError(f"AliceBlue did not return the book: {position_data.get('emsg')}")
     if isinstance(position_data, dict):
         if position_data["stat"] == "Not_Ok":
             # Handle the case where there is an error in the data

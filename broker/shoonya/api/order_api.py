@@ -18,7 +18,12 @@ from database.token_db import get_br_symbol, get_symbol, get_token
 from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import (
+    read_position_book,
+    refuse_close_all_on_read_failure,
+    refuse_smart_order_on_read_failure,
+    says_no_positions,
+)
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 
@@ -391,7 +396,7 @@ def cancel_order(orderid, auth):
         return {
             "status": "error",
             "message": data.get("message", "Failed to cancel order"),
-        }, response.status
+        }, response.status if response.status != 200 else 400
 
 
 def modify_order(data, auth):
@@ -432,15 +437,18 @@ def modify_order(data, auth):
         return {
             "status": "error",
             "message": response_data.get("emsg", "Failed to modify order"),
-        }, response.status
+        }, response.status if response.status != 200 else 400
 
 
 def cancel_all_orders_api(data, auth):
     AUTH_TOKEN = auth
 
     order_book_response = get_order_book(AUTH_TOKEN)
-    if order_book_response is None:
-        return [], []
+    if not isinstance(order_book_response, list):
+        if says_no_positions(order_book_response, ("emsg",)):
+            return [], []
+        # "Nothing cancelled" would read as success while the orders stay working.
+        raise RuntimeError(f"Shoonya did not return the order book: {order_book_response}")
 
     # Filter orders still working at the exchange (OPEN / PENDING / TRIGGER_PENDING)
     orders_to_cancel = [

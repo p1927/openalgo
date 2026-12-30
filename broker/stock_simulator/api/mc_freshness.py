@@ -69,6 +69,7 @@ def should_download_stock_simulator_contract() -> tuple[bool, str]:
         ("underlyings", "underlying universe"),
         ("max_expiries", "max expiries"),
         ("equities", "recorded equities"),
+        ("futures", "recorded futures"),
         ("stock_options", "stock-option symbols"),
     ):
         cached = stats.get(key)

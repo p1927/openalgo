@@ -139,9 +139,9 @@ class AuthorizationStart:
 
 def _has_api_key(username: str) -> bool:
     """Whether the account has an API key the devices can use on the server."""
-    from database.auth_db import get_api_key
+    from database.auth_db import get_api_key_for_tradingview
 
-    return bool(get_api_key(username))
+    return get_api_key_for_tradingview(username) is not None
 
 
 def _session():

@@ -2,7 +2,12 @@ import json
 
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
-from utils.xts_order_data import exact_order_id, position_rows, traded_average_price
+from utils.xts_order_data import (
+    exact_order_id,
+    position_rows,
+    require_success,
+    traded_average_price,
+)
 
 logger = get_logger(__name__)
 
@@ -17,6 +22,7 @@ def map_order_data(order_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol' and 'product' fields.
     """
+    require_success(order_data, "jainamxts", "orders")
     exchange_mapping = {
         "NSECM": "NSE",
         "BSECM": "BSE",
@@ -126,6 +132,13 @@ def transform_order_data(orders):
         "Rejected": "rejected",
         "Cancelled": "cancelled",
         "New": "open",
+        "Open": "open",
+        "Replaced": "open",
+        "PartiallyFilled": "open",
+        "PendingNew": "open",
+        "PendingReplace": "open",
+        "PendingCancel": "open",
+        "Trigger Pending": "trigger pending",
     }
     for order in orders:
         # Make sure each item is indeed a dictionary
@@ -176,6 +189,7 @@ def map_trade_data(trade_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol' and 'product' fields.
     """
+    require_success(trade_data, "jainamxts", "trades")
     exchange_mapping = {
         "NSECM": "NSE",
         "BSECM": "BSE",
@@ -242,6 +256,7 @@ def transform_tradebook_data(tradebook_data):
             "trade_value": quantity * average_price,
             "orderid": exact_order_id(trade.get("AppOrderID")),
             "timestamp": trade.get("OrderGeneratedDateTime", ""),
+            "order_time": True,  # when the order was made, not when it filled
         }
         transformed_data.append(transformed_trade)
     return transformed_data

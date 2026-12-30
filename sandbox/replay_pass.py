@@ -12,7 +12,8 @@ GTTs, and closes the positions, of an explicit run other than the current one (w
 fallback, market open alike), at the last price the sandbox saw; the flat row stays so books show
 the close, and a ``REPLAYEND-`` trade row (no charges) records it in the Trade Book. The close is
 booked to the day the position was traded (the later of its last fill and the last instant the
-pass was seen at), never to the day or the live session that found it ended (D749).
+pass was seen at), never to the day or the live session that found it ended (D749). A Sandbox
+strategy run holding it ends that leg (``services/strategy_module/replay_end.py``).
 
 While a replay runs, explicit or fallback, only its own rows are filled, triggered, squared off or
 repriced (``of_this_pass``), and it may not trade into what it may not touch
@@ -29,7 +30,7 @@ from __future__ import annotations
 import threading
 from datetime import datetime
 
-from sqlalchemy import or_
+from sqlalchemy import delete, insert, or_, select
 
 from database.sandbox_db import (
     SandboxGTT,
@@ -37,8 +38,10 @@ from database.sandbox_db import (
     SandboxHoldings,
     SandboxOrders,
     SandboxPositions,
+    SandboxReplaySeen,
     db_session,
 )
+from database.sandbox_db import engine as sandbox_engine
 from utils.logging import get_logger
 from utils.stock_simulator_session import forces_sandbox_routing
 
@@ -49,9 +52,30 @@ _lock = threading.Lock()
 #: The stamp of the automatic market-closed replay.
 FALLBACK = "fallback"
 
-#: run id -> the last instant (IST) of its replay clock seen here
-# ponytail: in memory, so after a restart an ended pass's close is booked to its last fill's day
+#: run id -> the last instant (IST) of its replay clock seen here; stored once a minute for a restart
 _last_seen: dict[str, datetime] = {}
+_SEEN = SandboxReplaySeen.__table__
+
+
+def _note_seen(run_id: str, at: datetime) -> None:
+    before = _last_seen.get(run_id)
+    _last_seen[run_id] = at
+    if before is not None and before.replace(second=0, microsecond=0) == at.replace(second=0, microsecond=0):
+        return
+    try:  # its own connection: never commits what a caller has staged
+        with sandbox_engine.begin() as connection:
+            connection.execute(delete(_SEEN).where(_SEEN.c.run_id == run_id))
+            connection.execute(insert(_SEEN).values(run_id=run_id, seen=at))
+    except Exception:
+        _last_seen.pop(run_id)  # written again at the next look
+        logger.exception(f"Could not store the last instant of replay {run_id}")
+
+
+def _seen_at(run_id: str) -> datetime | None:
+    if run_id in _last_seen:
+        return _last_seen[run_id]
+    with sandbox_engine.connect() as connection:
+        return connection.execute(select(_SEEN.c.seen).where(_SEEN.c.run_id == run_id)).scalar()
 
 
 def is_explicit(stamp: str | None) -> bool:
@@ -87,7 +111,7 @@ def _current_run_id() -> str | None:
         from sandbox.book_day import IST
         from sandbox.replay_range import clock_of
 
-        _last_seen[run_id] = clock_of(status).astimezone(IST).replace(tzinfo=None)
+        _note_seen(run_id, clock_of(status).astimezone(IST).replace(tzinfo=None))
     return run_id
 
 
@@ -185,6 +209,10 @@ def end_previous_pass() -> str | None:
         _cancel_resting(orders, gtts)
         for position in positions:
             _close(position)
+    # Outside the locks: a Sandbox strategy run holding one of them is told, as it got no fill.
+    from services.strategy_module import replay_end
+
+    replay_end.settle(run_id)
     return run_id
 
 
@@ -208,7 +236,7 @@ def _close(position) -> None:
     from sandbox.book_day import booking_at, last_fill_at
 
     at = max(
-        filter(None, (last_fill_at(position), _last_seen.get(position.replay_run_id))), default=None
+        filter(None, (last_fill_at(position), _seen_at(position.replay_run_id))), default=None
     )
     with booking_at(at):
         _book_close(position)

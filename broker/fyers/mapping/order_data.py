@@ -25,6 +25,13 @@ def get_exchange(exchange_code, segment_code):
     return exchange_map.get(key, "Unknown Exchange")
 
 
+def _require_book(response, book):
+    """Raise for an answer Fyers did not mark ok, so it never shows as an empty book."""
+    if isinstance(response, dict) and response.get("s") not in (None, "ok"):
+        reason = response.get("message") or "no reason given"
+        raise ValueError(f"Fyers did not return your {book}: {reason}")
+
+
 def map_order_data(order_data):
     """
     Processes and modifies a list of order dictionaries based on specific conditions.
@@ -35,6 +42,7 @@ def map_order_data(order_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol' and 'product' fields.
     """
+    _require_book(order_data, "orders")
     if not order_data or order_data.get("orderBook") is None:
         logger.debug("No order data available in 'orderBook'.")
         return []
@@ -169,6 +177,7 @@ def map_trade_data(trade_data):
     Returns:
     - The modified trade_data with updated 'symbol' and 'product' fields.
     """
+    _require_book(trade_data, "trades")
     if not trade_data or trade_data.get("tradeBook") is None:
         logger.debug("No trade data available in 'tradeBook'.")
         return []
@@ -226,6 +235,7 @@ def transform_tradebook_data(tradebook_data):
             "trade_value": trade.get("tradeValue", 0),
             "orderid": trade.get("orderNumber", ""),
             "timestamp": trade.get("orderDateTime", ""),
+            "order_time": True,  # not known to be the fill's time
         }
         transformed_data.append(transformed_trade)
     return transformed_data
@@ -241,6 +251,7 @@ def map_position_data(position_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol'
     """
+    _require_book(position_data, "positions")
     if not position_data or position_data.get("netPositions") is None:
         logger.debug("No position data available in 'netPositions'.")
         return []

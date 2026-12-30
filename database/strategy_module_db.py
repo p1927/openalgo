@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import threading
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -61,6 +62,7 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import scoped_session, sessionmaker
 
 from database.engine_factory import create_db_engine
+from database.redacted_columns import RedactedJSON, RedactedText
 from sandbox.book_day import replay_day
 from services.strategy_module.session import session_started_at
 from utils.logging import get_logger
@@ -145,7 +147,18 @@ STOP_REASONS = (
     "tick_stale",
     "recovery_failed",
     "error",
+    "leg_sl",
+    "leg_target",
+    "leg_trail",
 )
+
+#: Why a run that went flat with no stop request ended, by the kind of the exit that filled.
+_FLAT_REASONS = {
+    "exit_sl": "leg_sl",
+    "exit_target": "leg_target",
+    "exit_trail": "leg_trail",
+    "exit_expiry": "expiry",
+}
 
 ORDER_KINDS = (
     "entry",
@@ -161,6 +174,8 @@ ORDER_KINDS = (
     "exit_close_all",
     "exit_leg_manual",
     "exit_recovery",
+    # The end of a replay closed the position; no order was sent.
+    "exit_replay_end",
     # Signal mode: an exit driven by a long_exit / short_exit alert rather than
     # by a rule. Its own kind, so the audit trail can tell an operator-driven
     # exit from a rule-driven one from a signal-driven one.
@@ -446,7 +461,7 @@ class SmStrategyOrder(Base):
     filled_at = Column(DateTime, nullable=True)
     avg_fill_price = Column(Numeric(18, 4), nullable=True)
     filled_qty = Column(Integer, nullable=True)
-    reject_reason = Column(Text, nullable=True)
+    reject_reason = Column(RedactedText, nullable=True)
 
     __table_args__ = (
         Index("ix_sm_order_run_placed", "run_id", "placed_at"),
@@ -502,7 +517,7 @@ class SmWebhookEvent(Base):
 
     action = Column(String(20), nullable=True)
     mode = Column(String(10), nullable=True)
-    payload = Column(JSON, nullable=True)
+    payload = Column(RedactedJSON(), nullable=True)
 
     # String, not INET: SQLite has no inet type, and this holds IPv6 too.
     ip = Column(String(45), nullable=True)
@@ -512,7 +527,7 @@ class SmWebhookEvent(Base):
     )
 
     result = Column(String(50), nullable=False)
-    error = Column(Text, nullable=True)
+    error = Column(RedactedText, nullable=True)
 
     __table_args__ = (Index("ix_sm_webhook_strategy_received", "strategy_id", "received_at"),)
 
@@ -546,8 +561,8 @@ class SmStrategyEvent(Base):
     kind = Column(String(40), nullable=False)
     severity = Column(String(10), nullable=False, default="info")
     leg_id = Column(Integer, nullable=True)
-    message = Column(Text, nullable=False)
-    payload = Column(JSON, nullable=True)
+    message = Column(RedactedText, nullable=False)
+    payload = Column(RedactedJSON(), nullable=True)
 
     __table_args__ = (
         Index("ix_sm_event_strategy_ts", "strategy_id", "ts"),
@@ -1719,6 +1734,9 @@ def _books(book_days: str | None) -> set[str]:
     return set(book_days.split(",")) if book_days else {"live"}
 
 
+_run_book_lock = threading.Lock()
+
+
 def note_run_book(run_id: int) -> None:
     """Record that a running run is in the current book (the replayed day, or live).
 
@@ -1729,19 +1747,22 @@ def note_run_book(run_id: int) -> None:
     book = day.isoformat() if day else "live"
     if _noted_run_books.get((run_id, book)):
         return
-    try:
-        run = db_session.query(SmStrategyRun).filter_by(id=run_id).first()
-        if run is None:
-            return
-        if book not in _books(run.book_days):
-            run.book_days = ",".join(sorted(_books(run.book_days) | {book}))
-            strategy_id = run.strategy_id
-            db_session.commit()
-            _forget_session_pnl(strategy_id)
-        _noted_run_books[(run_id, book)] = True
-    except Exception:
-        db_session.rollback()
-        logger.exception("Could not record the book of run %s", run_id)
+    # One lock from the read to the commit, or two ticks of different books each drop the other's.
+    with _run_book_lock:
+        try:
+            db_session.expire_all()
+            run = db_session.query(SmStrategyRun).filter_by(id=run_id).first()
+            if run is None:
+                return
+            if book not in _books(run.book_days):
+                run.book_days = ",".join(sorted(_books(run.book_days) | {book}))
+                strategy_id = run.strategy_id
+                db_session.commit()
+                _forget_session_pnl(strategy_id)
+            _noted_run_books[(run_id, book)] = True
+        except Exception:
+            db_session.rollback()
+            logger.exception("Could not record the book of run %s", run_id)
 
 
 def realized_pnl_since(
@@ -1765,6 +1786,10 @@ def realized_pnl_since(
     ``exclude_run_id`` leaves the live run out, because its own figure is read
     from run state where it is current rather than from the row where it is
     only written at finalisation.
+
+    That run's Sandbox/Live mode splits the sum: the other mode's runs count only
+    when they are a loss in total, so a switch never lets paper profit lift a
+    Live limit, or Live profit a paper one.
     """
     # started_at is stored as naive UTC, so an aware boundary has to be
     # converted rather than compared: SQLite would otherwise compare the
@@ -1803,14 +1828,22 @@ def realized_pnl_since(
             SmStrategyRun.pnl_realized,
             SmStrategyRun.book_days,
             in_window.label("in_window"),
+            SmStrategyRun.mode,
         ).filter(
             SmStrategyRun.strategy_id == strategy_id,
             or_(in_window, SmStrategyRun.book_days.contains(book)),
         )
         if exclude_run_id is not None:
             query = query.filter(SmStrategyRun.id != exclude_run_id)
-        total = 0.0
-        for pnl, book_days, started_in_window in query.all():
+        mine = None
+        if exclude_run_id:
+            mine = (
+                db_session.query(SmStrategyRun.mode)
+                .filter(SmStrategyRun.id == exclude_run_id)
+                .scalar()
+            )
+        total = other = 0.0
+        for pnl, book_days, started_in_window, mode in query.all():
             books = _books(book_days)
             # A live run belongs to the session it started in; a replayed one to its days.
             if not (
@@ -1819,7 +1852,12 @@ def realized_pnl_since(
             ):
                 continue
             pnl = float(pnl or 0.0)
-            total += pnl if len(books) == 1 else min(pnl, 0.0)
+            counted = pnl if len(books) == 1 else min(pnl, 0.0)
+            if mine and mode != mine:
+                other += counted
+            else:
+                total += counted
+        total += min(other, 0.0)
         _session_pnl_cache.fill(key, total, generation)
         return total
     except Exception:
@@ -2007,15 +2045,15 @@ def list_open_runs() -> list[SmStrategyRun]:
         return []
 
 
-def has_open_live_run() -> bool | None:
-    """True when a live-mode run has not stopped; None when it cannot be read."""
+def has_open_run(mode: str) -> bool | None:
+    """True when a run of ``mode`` has not stopped; None when it cannot be read."""
     try:
         query = db_session.query(SmStrategyRun.id).filter(
-            SmStrategyRun.stopped_at.is_(None), SmStrategyRun.mode == "live"
+            SmStrategyRun.stopped_at.is_(None), SmStrategyRun.mode == mode
         )
         return query.first() is not None
     except Exception:
-        logger.exception("Could not check for an open live run")
+        logger.exception("Could not check for an open %s run", mode)
         return None
 
 
@@ -2279,12 +2317,15 @@ def transition_order_terminal(
         return False
 
 
-def get_order_by_broker_id(broker_order_id: str) -> SmStrategyOrder | None:
+def get_order_by_broker_id(
+    broker_order_id: str, *, raise_on_error: bool = False
+) -> SmStrategyOrder | None:
     """The strategy order carrying this broker reference, if any.
 
     Order updates arrive for every order the platform places, most of which
     belong to other surfaces. This is the cheap "is it ours" test, and the
-    column is indexed for it.
+    column is indexed for it. ``raise_on_error`` is for a caller to whom "not
+    ours" proves something, so a failed read must not look like it.
     """
     if not broker_order_id:
         return None
@@ -2296,6 +2337,8 @@ def get_order_by_broker_id(broker_order_id: str) -> SmStrategyOrder | None:
         )
     except Exception:
         logger.exception("Could not look up strategy order %s", broker_order_id)
+        if raise_on_error:
+            raise
         return None
 
 
@@ -2453,6 +2496,15 @@ def list_orders(run_id: int) -> list[dict]:
     except Exception:
         logger.exception("Could not list orders for run %s", run_id)
         return []
+
+
+def flat_stop_reason(run_id: int) -> str:
+    """The stop reason of a batch run that went flat on its own: the leg rule of the last exit order
+    placed that filled, else manual."""
+    for order in reversed(list_orders(run_id)):
+        if order["kind"] != "entry" and order["filled_qty"]:
+            return _FLAT_REASONS.get(order["kind"], "manual")
+    return "manual"
 
 
 def list_orders_for_strategy(strategy_id: int, run_id: int | None = None) -> list[dict]:

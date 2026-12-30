@@ -65,15 +65,9 @@ def transform_modify_order_data(data, token_id):
     try:
         logger.info(f"Input modify order data: {data}")
 
-        # Check if symbol already has broker format (-EQ suffix)
-        if "-" in data["symbol"]:
-            # Symbol is already in broker format, use it directly
-            symbol = data["symbol"]
-            logger.info(f"Symbol already in broker format: {symbol}")
-        else:
-            # Get broker symbol format
-            symbol = get_br_symbol(data["symbol"], data["exchange"])
-            logger.info(f"Broker symbol after conversion: {symbol}")
+        # An OpenAlgo symbol may itself hold "-" (BAJAJ-AUTO), so always look it
+        # up; one already in broker form is not found and is kept below.
+        symbol = get_br_symbol(data["symbol"], data["exchange"])
 
         # If symbol is None or empty, raise an error
         if not symbol:

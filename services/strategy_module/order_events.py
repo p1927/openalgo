@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import atexit
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
@@ -264,6 +265,7 @@ def apply_order_snapshot(broker_order_id: str, order: dict[str, Any]) -> None:
         filled_quantity=int(
             value("filled_quantity", "filledqty", "filled_qty", default=0) or 0
         ),
+        filled_unstated=value("filled_quantity", "filledqty", "filled_qty") is None,
         pending_quantity=int(
             value("pending_quantity", "pendingqty", "pending_qty", default=0) or 0
         ),
@@ -364,35 +366,60 @@ def report_flip_outgoing_exit_rejected(
         )
 
 
-def report_pending_stop_exit_failed(
+def report_held_exit_ended(
     run_id: int,
     leg_id: Any,
     ended: str,
     broker_order_id: str | None = None,
+    reason: str | None = None,
 ) -> None:
-    """Record that a pending stop still owns a retryable held position."""
+    """Tell the owner that an exit the broker accepted died and the position is still held."""
     try:
         run = store.get_run(run_id)
-        if run is None or run.stopped_at is not None or run.stop_requested_reason is None:
+        if run is None or run.stopped_at is not None:
             return
         strategy = store.get_strategy_unscoped(run.strategy_id)
         if strategy is None:
             return
+        stopping = run.stop_requested_reason is not None
+        order = f" order {broker_order_id}" if broker_order_id else ""
+        because = f" ({reason.rstrip('.')})" if reason else ""
         store.record_event(
             run.strategy_id,
             strategy.user_id,
-            "run_stop_failed",
+            "run_stop_failed" if stopping else "leg_exit_rejected",
             (
-                f"Stop exit{f' order {broker_order_id}' if broker_order_id else ''} for leg "
-                f"{leg_id} was {ended}. The position remains open and managed, and the stop "
-                "is retryable."
+                f"{'Stop exit' if stopping else 'Exit'}{order} for leg {leg_id} was "
+                f"{ended}{because}. The position remains open and managed, and "
+                f"{'the stop' if stopping else 'the exit'} is retryable."
             ),
             run_id=run_id,
             leg_id=leg_id,
             severity="critical",
         )
     except Exception:
-        logger.exception("Could not record a pending-stop exit failure for run %s", run_id)
+        logger.exception("Could not record a dead exit for run %s", run_id)
+
+
+def _report_dead_entry(run_id: int, leg_id: Any, ended: str, symbol: str, reason: str | None) -> None:
+    """Tell the owner that an accepted entry died with nothing filled."""
+    try:
+        run = store.get_run(run_id)
+        strategy = store.get_strategy_unscoped(run.strategy_id) if run is not None else None
+        if strategy is None:
+            return
+        because = f" ({reason.rstrip('.')})" if reason else ""
+        store.record_event(
+            run.strategy_id,
+            strategy.user_id,
+            "leg_entry_rejected",
+            f"Entry on leg {leg_id} {symbol} was {ended} by the broker with nothing filled{because}.",
+            run_id=run_id,
+            leg_id=leg_id,
+            severity="critical",
+        )
+    except Exception:
+        logger.exception("Could not record a dead entry for run %s", run_id)
 
 
 def _report_unpriced_fill(
@@ -480,6 +507,146 @@ def _exit_owner_still_held(
         return int(float(owner.get("qty") or 0)) > 0
     except (TypeError, ValueError):
         return False
+
+
+def held_by_runs(
+    symbol: str, exchange: str, product: str, mode: str
+) -> list[tuple[int, int | None]]:
+    """What each open run of this mode holds of the contract under this product: (signed quantity,
+    long positive; the row id of its exit order, if any)."""
+    from services.strategy_module import state
+
+    # Every open run of this mode, as D690 subtracts the other holders: a sibling run's
+    # quantity must not stand in for what this order traded.
+    legs = []
+    for open_run in [int(r.id) for r in store.list_open_runs() if r.mode == mode]:
+        # The book nets per product, so a run trading this contract under another is not in it.
+        products = {
+            o["product"]
+            for o in store.list_orders(open_run)
+            if o["product"] and (o["symbol"], o["exchange"]) == (symbol, exchange)
+        }
+        if products and product not in products:
+            continue
+        legs += ((state.get_run_state(open_run) or {}).get("legs") or {}).values()
+    holdings: list[tuple[int, int | None]] = []
+    for leg in legs:
+        if (leg.get("symbol"), leg.get("exchange")) != (symbol, exchange):
+            continue
+        filled = leg.get("entry_status") == "complete" or leg.get("entry_filled_qty")
+        sides = [leg] if leg.get("status") == "open" and filled else []
+        # A flip's outgoing side stays on the leg (no symbol or status of its own) until it is out.
+        if leg.get("superseded"):
+            sides.append(leg["superseded"])
+        for held in sides:
+            quantity = int(held.get("qty") or 0)
+            signed = quantity if held.get("position") == "B" else -quantity
+            holdings.append((signed, held.get("exit_order_id")))
+    return holdings
+
+
+def position_and_ledger(
+    row: Any,
+    exchange: str,
+    product: str,
+    mode: str,
+    api_key: str,
+    binding: Any,
+    is_stuck: Callable[[int], bool] = lambda _exit_row_id: False,
+) -> tuple[float, int, list[int]] | None:
+    """The position book's net of the row's contract, and what the open runs of this mode hold of it
+    under the same product.
+
+    All signed (long positive). The list is the part of that holding whose exit order ``is_stuck``.
+    None when the position book cannot be read.
+    """
+    from services.strategy_module import engine
+
+    ok, positions = engine.order_dispatch.fetch_positions(mode, api_key, binding)
+    if not ok:
+        return None
+    net = sum(
+        float(p["quantity"])
+        for p in positions["data"]
+        if (p.get("symbol"), p.get("exchange"), p.get("product")) == (row.symbol, exchange, product)
+    )
+    ledger, stuck = 0, []
+    for signed, exit_row_id in held_by_runs(row.symbol, exchange, product, mode):
+        ledger += signed
+        if exit_row_id and exit_row_id != row.id and is_stuck(exit_row_id):
+            stuck.append(signed)
+    return net, ledger, stuck
+
+
+def _proven_fill(row: Any) -> int | None:
+    """What a cancelled order with no stated filled quantity traded, or None when unproven.
+
+    The order's trades in the trade book; with none, zero only when the position book equals what
+    the open runs hold apart from this order (Trade D690).
+    """
+    from services.strategy_module import engine
+
+    try:
+        run = store.get_run(row.run_id)
+        order = store.get_order_by_broker_id(row.broker_order_id)
+        strategy = store.get_strategy_unscoped(run.strategy_id)
+        run_id, mode, user_id = int(run.id), str(run.mode), str(strategy.user_id)
+        exchange, product = str(order.exchange), str(order.product)
+        api_key = engine._api_key_for(user_id)
+        if not api_key:
+            return None
+        binding = engine._binding_for(run_id, mode, api_key, user_id)
+
+        ok, trades = engine.order_dispatch.fetch_tradebook(mode, api_key, binding)
+        if not ok:
+            return None
+        traded = sum(
+            float(t["quantity"])
+            for t in trades["data"]
+            if str(t.get("orderid")) == str(row.broker_order_id)
+        )
+        if traded > 0:
+            return min(int(traded), int(row.qty))
+
+        held = position_and_ledger(row, exchange, product, mode, api_key, binding)
+        if held is None:
+            return None
+        net, ledger, _ = held
+        # Equality, not "at least": a holding no run owns hides a fill, so it proves nothing.
+        return 0 if net == ledger else None
+    except Exception:
+        logger.exception("Could not prove what order %s traded", row.broker_order_id)
+        return None
+
+
+#: (broker order id) of cancellations already reported as unproven: the read repeats every retry.
+_unknown_fills: set[str] = set()
+
+
+def _report_unknown_fill(
+    run_id: int, leg_id: Any, order_id: str, action: str, qty: int, symbol: str
+) -> None:
+    if order_id in _unknown_fills:
+        return
+    run = store.get_run(run_id)
+    strategy = store.get_strategy_unscoped(run.strategy_id) if run is not None else None
+    if strategy is None:
+        return
+    store.record_event(
+        run.strategy_id,
+        strategy.user_id,
+        "run_stop_failed" if run.stop_requested_reason is not None else "leg_exit_rejected",
+        (
+            f"Order {order_id} ({action} {qty} {symbol}) was cancelled, but the broker states no "
+            "filled quantity and the trade and position books do not show what traded. It is kept "
+            "as working and nothing is re-sent. Check the filled quantity of this order in the "
+            "broker's app, then press Resolve on it in the Orders tab."
+        ),
+        run_id=run_id,
+        leg_id=leg_id,
+        severity="critical",
+    )
+    _unknown_fills.add(order_id)
 
 
 def _incremental_fill_price(fold: store.OrderFactFold) -> float | None:
@@ -654,6 +821,16 @@ def _apply_frame(order_id: str, row: Any, event: Any) -> None:
         order_qty = int(row.qty)
         order_symbol = str(row.symbol)
 
+        if canonical_status == "cancelled" and getattr(event, "filled_unstated", False):
+            proven = _proven_fill(row)
+            if proven is None:
+                # Trade 2026-12-30: a missing figure is not zero. Folding it as zero re-sends a
+                # part-filled exit at full size, or drops a held entry. The row stays working
+                # and is asked again.
+                _report_unknown_fill(run_id, leg_id, order_id, order_action, order_qty, order_symbol)
+                return
+            incoming_qty = proven
+
         fold = store.fold_order_broker_frame(
             row_id,
             status=canonical_status,
@@ -740,6 +917,8 @@ def _apply_frame(order_id: str, row: Any, event: Any) -> None:
                     if owns_entry and leg.get("entry_status") != "complete":
                         leg["entry_status"] = ended
                         leg["status"] = "rejected"
+                if owns_entry:
+                    _report_dead_entry(run_id, leg_id, ended, order_symbol, rejection)
                 engine.reconcile_pending_stop(run_id)
             elif not is_entry:
                 if not should_apply:
@@ -749,6 +928,10 @@ def _apply_frame(order_id: str, row: Any, event: Any) -> None:
                         row_id,
                         position_ref,
                     )
+                    if exit_owner is not None:  # nothing filled: it counts against no other exit
+                        engine.forget_sent_exit(
+                            run_id, leg_id, order_symbol, "S" if order_action == "BUY" else "B"
+                        )
                 owner_still_held = _exit_owner_still_held(
                     run_id,
                     leg_id,
@@ -768,13 +951,11 @@ def _apply_frame(order_id: str, row: Any, event: Any) -> None:
                         ended,
                         broker_order_id,
                     )
-                if owner_still_held:
-                    report_pending_stop_exit_failed(
-                        run_id,
-                        leg_id,
-                        ended,
-                        broker_order_id,
-                    )
+                # An outgoing flip side was reported above unless a stop is pending.
+                if owner_still_held and (
+                    exit_owner != "superseded" or store.get_run(run_id).stop_requested_reason
+                ):
+                    report_held_exit_ended(run_id, leg_id, ended, broker_order_id, rejection)
                 if (
                     fold.cumulative_filled_qty <= 0
                     and exit_owner is None

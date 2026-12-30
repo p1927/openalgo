@@ -26,6 +26,7 @@ from utils.position_read import (
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
+from broker.definedge.mapping.order_data import says_empty_book
 
 logger = get_logger(__name__)
 
@@ -785,8 +786,10 @@ def cancel_all_orders_api(data, auth):
     order_book_response = get_order_book(auth)
 
     # Check if order book was retrieved successfully
-    if not order_book_response:
+    if not order_book_response and order_book_response != []:
         logger.error("Failed to retrieve order book - response is None")
+        raise RuntimeError("Order book not read, no order cancelled")
+    if order_book_response == []:
         return [], []
 
     # Check for successful response based on Definedge format
@@ -803,7 +806,9 @@ def cancel_all_orders_api(data, auth):
         )
         logger.error(f"Failed to retrieve order book: {error_msg}")
         logger.error(f"Full response: {order_book_response}")
-        return [], []
+        if says_empty_book(order_book_response):
+            return [], []
+        raise RuntimeError(f"Order book not read, no order cancelled: {error_msg}")
 
     # Get orders data - check different possible field names
     orders_data = order_book_response.get(

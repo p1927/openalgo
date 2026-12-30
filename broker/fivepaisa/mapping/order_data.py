@@ -84,6 +84,16 @@ def normalize_order_status(status):
     return raw.lower()
 
 
+def require_book(response, rows_key):
+    """Raise for a refused read: no rows and a head that does not say Success."""
+    head = response.get("head")
+    if (response.get("body") or {}).get(rows_key) or not isinstance(head, dict):
+        return
+    said = head.get("statusDescription")
+    if said not in (None, "Success"):
+        raise ValueError(f"5 Paisa did not return the book: {said}")
+
+
 def map_order_data(order_data):
     """
     Processes and modifies a list of order dictionaries based on specific conditions.
@@ -94,6 +104,7 @@ def map_order_data(order_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol' and 'product' fields.
     """
+    require_book(order_data, "OrderBookDetail")
     # Check if 'data' is None
     if order_data["body"]["OrderBookDetail"] is None:
         # Handle the case where there is no data
@@ -264,6 +275,7 @@ def map_trade_data(trade_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol' and 'product' fields.
     """
+    require_book(trade_data, "TradeBookDetail")
     # Check if 'data' is None
     if trade_data["body"]["TradeBookDetail"] is None:
         # Handle the case where there is no data

@@ -277,7 +277,7 @@ def cancel_order(orderid, auth):
 def cancel_all_orders_api(data, auth):
     book = get_order_book(auth)
     if book.get("status") == "error":
-        return [], []
+        raise RuntimeError(f"Nuvama did not return the order book: {book.get('message')}")
     canceled, failed = [], []
     for order in (book.get("data") or {}).get("ord") or []:
         if normalize_status(order.get("sts")) not in ("open", "trigger pending"):

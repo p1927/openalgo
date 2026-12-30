@@ -401,7 +401,6 @@ def test_a_client_ends_when_its_api_key_was_replaced(fast_backoff, forget_client
         return True
 
     monkeypatch.setattr(auth_db, "is_api_key_replaced", is_api_key_replaced, raising=False)
-    baseline = threading.active_count()
     stub = ProxyStub()
     forget_clients.append("gt-old-key")
     errors = []
@@ -418,7 +417,8 @@ def test_a_client_ends_when_its_api_key_was_replaced(fast_backoff, forget_client
     finally:
         wc.close_websocket_client("gt-old-key")
         stub.close()
-    assert _wait_until(lambda: threading.active_count() <= baseline, 5)
+    # this test's own threads: the process-wide count also holds whatever earlier tests left starting
+    assert _wait_until(lambda: not any(t.is_alive() for t in (client.thread, client._dispatch_thread, stub._thread)), 5)
 
 
 def test_a_first_connect_that_is_refused_signs_in_once(fast, forget_clients):

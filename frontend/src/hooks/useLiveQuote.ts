@@ -34,6 +34,8 @@ function firstPrice(...values: (number | undefined | null)[]): number | undefine
 
 export interface LiveQuoteData {
   ltp?: number
+  /** Replay only: `ltp` is an old price (no recent trade). */
+  stale?: boolean
   open?: number
   high?: number
   low?: number
@@ -315,6 +317,8 @@ export function useLiveQuote(
     // absent lets REST fill the gap.
     return {
       ltp: firstPrice(wsData?.ltp, restDepth?.ltp, restQuotes?.ltp),
+      // Said by whoever gave the price; the REST depth has no flag, its quote does
+      stale: firstPrice(wsData?.ltp) ? wsData?.stale : restQuotes?.stale,
       open: firstPrice(wsData?.open, restDepth?.open, restQuotes?.open),
       high: firstPrice(wsData?.high, restDepth?.high, restQuotes?.high),
       low: firstPrice(wsData?.low, restDepth?.low, restQuotes?.low),

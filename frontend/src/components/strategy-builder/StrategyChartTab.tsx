@@ -24,6 +24,7 @@ import {
   strategyChartApi,
 } from '@/api/strategy-chart'
 import { Notice } from '@/components/ui/alert'
+import { StaleMark } from '@/components/ui/stale-mark'
 import { useMarketData } from '@/hooks/useMarketData'
 import { createStrategyChartFeed, type StrategyFeedRequest } from '@/lib/chart/feeds/strategyFeed'
 import type { StrategyLeg } from '@/lib/strategyMath'
@@ -214,6 +215,9 @@ export default function StrategyChartTab({
     enabled: legSubscriptions.length > 0,
   })
   const [livePremium, setLivePremium] = useState<number | null>(null)
+  const stalePremium = payloadLegs.some(
+    (l) => marketData.get(`${l.exchange}:${l.symbol}`)?.data?.stale
+  )
   const live = useRef<{ interval: string; candle: CandleBuilder } | null>(null)
   const lastFold = useRef<number | null>(null)
 
@@ -466,6 +470,7 @@ export default function StrategyChartTab({
                 <span className="text-text-3">Current </span>
                 <span className="font-mono font-semibold" style={{ color: colors.combined }}>
                   {money(livePremium ?? point.combined_premium)}
+                  <StaleMark stale={stalePremium} />
                 </span>
               </div>
             ) : null}

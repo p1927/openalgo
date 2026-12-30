@@ -109,3 +109,20 @@ def test_the_held_position_is_still_closed(live, monkeypatch, plugin, row):
     live(m)
     res = run_flow({"symbol": "SBIN", "exchange": "NSE", "product": "MIS"}, {})
     assert res["status"] == "success" and [(o["action"], str(o["quantity"])) for o in sent] == [("SELL", "75")]
+
+
+@pytest.mark.parametrize(("shown", "said"), [(500, "show it open"), (0, "was found")])
+def test_a_holding_no_close_can_match_is_said_to_be_open(live, monkeypatch, shown, said):
+    """A broker's own holding type (MTF, BTST) reads as CNC in the book and matches no one-symbol close."""
+    row = {"symbol": "PNB", "exchange": "NSE", "product": "CNC", "quantity": shown}
+    monkeypatch.setattr(reduce_only, "_positions", lambda *a: [row])
+    live(SimpleNamespace(place_smartorder_api=lambda data, auth: (
+        None, {"status": "success", "message": "No OpenPosition Found. Not placing Exit order."}, None
+    )))
+
+    ok, response, status = closing.close_position_with_auth(
+        {"symbol": "PNB", "exchange": "NSE", "product": "CNC"}, "tok", "motilal", {"apikey": "k"}
+    )
+
+    assert (ok, status) == (False, 409)
+    assert said in response["message"]

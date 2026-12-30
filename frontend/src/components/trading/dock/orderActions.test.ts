@@ -45,11 +45,29 @@ describe('the dock order actions', () => {
     expect(fake.api.closePosition).not.toHaveBeenCalled()
   })
 
-  it('leaves analyzer outcomes to the global analyzer toast', async () => {
+  it('leaves what the sandbox refused to the global analyzer toast', async () => {
+    fake.api.closePosition.mockResolvedValue({
+      mode: 'analyze',
+      status: 'error',
+      message: 'No position',
+    })
+    expect(await closeDockPosition(position, ctx({ appMode: 'analyzer' }))).toBe(false)
+    fake.api.cancelOrder.mockRejectedValue({
+      response: { status: 400, data: { mode: 'analyze', status: 'error', message: 'Done' } },
+    })
+    expect(await cancelDockOrder(order, ctx({ appMode: 'analyzer' }))).toBe(false)
+    expect(fake.toast.error).not.toHaveBeenCalled()
+  })
+
+  // No analyzer_update is published for these, so silence would hide them.
+  it('says a refusal that never reached the sandbox, in analyzer mode too', async () => {
+    fake.api.cancelOrder.mockRejectedValue({
+      response: { status: 401, data: { status: 'error', message: 'Authentication error' } },
+    })
+    expect(await cancelDockOrder(order, ctx({ appMode: 'analyzer' }))).toBe(false)
+    expect(fake.toast.error).toHaveBeenCalledWith('Authentication error', 'orders')
     fake.api.closePosition.mockResolvedValue({ status: 'error', message: 'No position' })
     expect(await closeDockPosition(position, ctx({ appMode: 'analyzer' }))).toBe(false)
-    expect(fake.toast.error).not.toHaveBeenCalled()
-    expect(await closeDockPosition(position, ctx({ appMode: 'live' }))).toBe(false)
     expect(fake.toast.error).toHaveBeenCalledWith('No position', 'orders')
   })
 })

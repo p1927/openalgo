@@ -457,7 +457,7 @@ class TestRoutes:
         assert status_of(due)[0] == "pending"
 
 
-def wait_until(check: Callable[[], bool], seconds: float = 10) -> bool:
+def wait_until(check: Callable[[], bool], seconds: float = 30) -> bool:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if check():

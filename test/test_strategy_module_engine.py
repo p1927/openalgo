@@ -15,7 +15,7 @@ import pytest
 # restx_api first: see the note in test_strategy_module_order_dispatch.py.
 import restx_api  # noqa: F401
 from database import strategy_module_db as store
-from services.strategy_module import engine, order_events, state
+from services.strategy_module import engine, order_events, scheduler, state
 from services.strategy_module.order_dispatch import DispatchResult
 from services.strategy_module.symbol_resolver import ResolvedLeg
 
@@ -1372,3 +1372,271 @@ def test_synchronous_signal_risk_exit_fill_does_not_end_the_session_run(api_key)
 def _longs_fill_at_once(monkeypatch):
     """The fake broker fills the longs; the gate itself is tested in test_multileg_hedge_guard.py."""
     monkeypatch.setattr("services.strategy_module.engine._longs_filled", lambda *args: True)
+
+
+def test_no_entry_is_sent_once_a_stop_is_requested_during_the_start(api_key):
+    # Trade 2026-12-30: the shorts still went out after Stop, while the start was running.
+    legs = [dict(_config()["legs"][0], id=i, position=p) for i, p in ((1, "B"), (2, "S"), (3, "S"))]
+    sid = _make(_config(legs=legs))
+    sent = []
+
+    def dispatch(**kw):
+        sent.append(kw["order"]["action"])
+        if len(sent) == 1:
+            engine.stop_run(store.get_strategy(sid, USER).current_run_id, USER)
+        return DispatchResult(ok=True, broker_order_id=f"SB-{len(sent)}", response={})
+
+    with (
+        patch.object(engine.order_dispatch, "cancel_order", return_value=DispatchResult(ok=True)),
+        patch.object(
+            engine.order_dispatch,
+            "fetch_order_status",
+            return_value=SimpleNamespace(ok=False, order=None, error="not read"),
+        ),
+    ):
+        result = _start(sid, dispatch=dispatch, resolved=[_resolved(), _resolved(), _resolved()])
+
+    assert sent == ["BUY"]
+    assert [leg["ok"] for leg in result.legs] == [True, False, False]
+    assert all("stop was requested" in leg["error"] for leg in result.legs[1:])
+
+
+@pytest.mark.parametrize(
+    "traded, held, resent, sibling",
+    [
+        (25, 50, "50", False),
+        (0, 75, "75", False),
+        (0, 50, None, False),
+        (0, 150, None, False),
+        (0, 150, "75", True),
+        (0, 75, None, True),
+    ],
+    ids=[
+        "trade-book",
+        "position-shows-nothing-filled",
+        "unproven",
+        "a-holding-no-run-owns-proves-nothing",
+        "a-sibling-runs-holding-is-allowed-for",
+        "a-sibling-runs-holding-does-not-hide-a-fill",
+    ],
+)
+def test_a_cancel_stating_no_filled_quantity_is_not_read_as_unfilled(
+    api_key, traded, held, resent, sibling
+):
+    # Trade 2026-12-30: 25 of a 75 exit had traded and the whole 75 was sent again.
+    sid = _make(_config(legs=[dict(_config()["legs"][0], position="B")]))
+    run_id = _start(sid).run_id
+    symbol = _resolved().symbol
+    order_events.apply_order_snapshot(
+        "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    )
+    if sibling:
+        other = _make(_config("Sibling", legs=[dict(_config()["legs"][0], position="B")]))
+        _start(other, dispatch=lambda **kw: DispatchResult(ok=True, broker_order_id="SB-2"))
+        order_events.apply_order_snapshot(
+            "SB-2", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+        )
+    sent = []
+
+    def place(**kw):
+        sent.append(kw["order"]["quantity"])
+        return DispatchResult(ok=True, broker_order_id=f"EXIT-{len(sent)}", response={})
+
+    def status(**kw):
+        state_ = "cancelled" if kw["broker_order_id"] == "EXIT-1" and cancelled else "open"
+        return SimpleNamespace(ok=True, order={"order_status": state_}, error=None)
+
+    trades = [{"orderid": "EXIT-1", "quantity": traded}] if traded else []
+    row = {"symbol": symbol, "exchange": "NFO", "product": "NRML"}
+    cancelled = False
+
+    def book(*_args):
+        # Until the exit is cancelled, the account still holds every filled entry.
+        quantity = held if cancelled else (150 if sibling else 75)
+        return True, {"data": [{**row, "quantity": quantity}]}
+
+    with (
+        patch.object(order_events, "_unknown_fills", set()),
+        patch.object(engine.order_dispatch, "dispatch_order", side_effect=place),
+        patch.object(engine.order_dispatch, "fetch_order_status", side_effect=status),
+        patch.object(
+            engine.order_dispatch, "fetch_tradebook", return_value=(True, {"data": trades})
+        ),
+        patch.object(engine.order_dispatch, "fetch_positions", side_effect=book),
+    ):
+        engine.stop_run(run_id, USER)
+        cancelled = True
+        engine.stop_run(run_id, USER)
+
+    assert sent == (["75", resent] if resent else ["75"])
+    events = [e for e in store.list_events(sid) if "states no filled quantity" in e["message"]]
+    assert len(events) == (0 if resent else 1)
+
+
+def test_a_fill_and_a_rejection_that_were_never_pushed_are_read_from_the_broker(
+    api_key, monkeypatch
+):
+    # Trade 2026-12-30: with no order update the stop was never watched.
+    from services.strategy_module import ack_reconciliation
+
+    monkeypatch.setattr(ack_reconciliation, "ORDER_POLL_GRACE_S", 0)
+    monkeypatch.setattr(ack_reconciliation, "ORDER_POLL_EVERY_S", 0)
+    sid = _make()
+    run_id = _start(sid).run_id
+    book = {"SB-1": None}
+
+    def status(**kw):
+        order = book[kw["broker_order_id"]]
+        return SimpleNamespace(ok=order is not None, order=order, error="not found")
+
+    def sweep():
+        with (
+            patch.object(ack_reconciliation, "_next_open_run_ids", return_value=[run_id]),
+            patch.object(ack_reconciliation, "_api_key_for", return_value="test-api-key"),
+            patch.object(engine.order_dispatch, "fetch_order_status", side_effect=status),
+        ):
+            ack_reconciliation.reconcile_open_runs()
+
+    sweep()
+    sweep()
+    assert sum("is unconfirmed" in e["message"] for e in store.list_events(sid)) == 1
+
+    book["SB-1"] = {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    sweep()
+    leg = state.get_run_state(run_id)["legs"]["1"]
+    assert (leg["status"], leg["entry_avg"]) == ("open", 100.0)
+
+
+def test_an_order_rejected_after_acceptance_is_reported_and_an_empty_run_ends(api_key):
+    # Trade 2026-12-30: no event, and the strategy stayed running holding nothing.
+    sid = _make()
+    _start(sid)
+    rejected = {"order_status": "rejected", "filled_quantity": 0, "rejection_reason": "RMS margin"}
+
+    order_events.apply_order_snapshot("SB-1", rejected)
+    scheduler.reconcile_pending_stops()
+
+    said = [e for e in store.list_events(sid) if "RMS margin" in e["message"]]
+    assert [(e["kind"], e["severity"]) for e in said] == [("leg_entry_rejected", "critical")]
+    assert store.get_strategy(sid, USER).status == "stopped"
+    assert store.list_runs(sid)[0]["stop_reason"] == "error"
+
+
+def test_an_exit_rejected_after_acceptance_is_reported_without_a_pending_stop(api_key):
+    sid = _make()
+    run_id = _start(sid).run_id
+    order_events.apply_order_snapshot(
+        "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    )
+    with patch.object(
+        engine.order_dispatch,
+        "dispatch_order",
+        return_value=DispatchResult(ok=True, broker_order_id="EXIT-1", response={}),
+    ):
+        engine.close_leg(run_id, 1, USER)
+
+    order_events.apply_order_snapshot(
+        "EXIT-1", {"order_status": "rejected", "filled_quantity": 0, "rejection_reason": "RMS"}
+    )
+
+    said = [e for e in store.list_events(sid) if "(RMS)" in e["message"]]
+    assert [(e["kind"], e["severity"]) for e in said] == [("leg_exit_rejected", "critical")]
+
+
+def test_a_refused_exit_is_not_resent_and_relogged_on_every_tick(api_key):
+    # Trade 2026-12-30: 50 ticks past the stop sent 50 refused exits and 100 events.
+    sid = _make()
+    run_id = _start(sid).run_id
+    order_events.apply_order_snapshot(
+        "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    )
+    with patch.object(
+        engine.order_dispatch,
+        "dispatch_order",
+        return_value=DispatchResult(ok=False, error="Too many requests"),
+    ) as dispatch:
+        for _ in range(50):
+            engine.process_tick(_resolved().symbol, "NFO", 500.0)
+
+    kinds = [e["kind"] for e in store.list_events(sid)]
+    assert dispatch.call_count == 2  # at once, and the one immediate retry
+    assert kinds.count("leg_sl_hit") == 1
+    assert state.get_run_state(run_id)["legs"]["1"]["status"] == "open"
+
+
+def test_close_leg_says_the_run_is_still_running_and_that_a_lost_exit_may_be_live(api_key):
+    # Trade 2026-12-30: "run stopped" for a running run, and "Exit refused" for a lost reply.
+    legs = [dict(_config()["legs"][0], id=i) for i in (1, 2)]
+    sid = _make(_config(legs=legs))
+    replies = iter(
+        [
+            DispatchResult(ok=True, broker_order_id="SB-1", response={}),
+            DispatchResult(ok=False, unknown=True, error="timeout"),  # leg 2's entry
+            DispatchResult(ok=False, unknown=True, error="timeout"),  # leg 1's exit
+        ]
+    )
+    run_id = _start(
+        sid, dispatch=lambda **kw: next(replies), resolved=[_resolved(), _resolved()]
+    ).run_id
+    order_events.apply_order_snapshot(
+        "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    )
+    with patch.object(engine.order_dispatch, "dispatch_order", side_effect=lambda **kw: next(replies)):
+        lost = engine.close_leg(run_id, 1, USER)
+    assert "may be at the broker" in lost["error"]
+    assert "refused" not in lost["error"].lower()
+
+    def filled(**kw):
+        return DispatchResult(ok=True, broker_order_id="EXIT-2", response={})
+
+    state.release_order_exit(
+        run_id, 1, state.get_run_state(run_id)["legs"]["1"]["exit_order_id"], None
+    )
+    with (
+        patch.object(engine.order_dispatch, "dispatch_order", side_effect=filled),
+        patch.object(
+            engine,
+            "_replay_order_update",
+            lambda oid: order_events.apply_order_snapshot(
+                oid, {"order_status": "complete", "filled_quantity": 75, "average_price": 90.0}
+            ),
+        ),
+    ):
+        closed = engine.close_leg(run_id, 1, USER)
+
+    assert (closed["ok"], closed["run_stopped"]) == (True, False)
+    assert "still running" in closed["warning"]
+
+
+def test_a_stop_blocked_by_a_lost_reply_says_it_waits_for_resolve(api_key):
+    # Trade 2026-12-30: the only event was "exit orders are being attempted".
+    sid = _make()
+    run_id = _start(
+        sid, dispatch=lambda **kw: DispatchResult(ok=False, unknown=True, error="timeout")
+    ).run_id
+
+    assert engine.stop_run(run_id, USER)["stop_pending"] is True
+
+    said = [e for e in store.list_events(sid) if "press Resolve" in e["message"]]
+    assert [(e["kind"], e["severity"]) for e in said] == [("run_stop_failed", "critical")]
+
+
+@pytest.mark.parametrize(("price", "reason"), [(121.0, "leg_sl"), (None, "manual")])
+def test_a_run_ended_by_its_legs_stop_does_not_read_as_stopped_by_hand(api_key, price, reason):
+    sid = _make()
+    run_id = _start(sid).run_id
+    order_events.apply_order_snapshot(
+        "SB-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 100.0}
+    )
+    placed = DispatchResult(ok=True, broker_order_id="EXIT-1", response={})
+
+    with patch.object(engine.order_dispatch, "dispatch_order", return_value=placed):
+        if price:
+            engine.process_tick("NIFTY28MAY2624000CE", "NFO", price)
+        else:
+            engine.close_leg(run_id, 1, USER)
+        order_events.apply_order_snapshot(
+            "EXIT-1", {"order_status": "complete", "filled_quantity": 75, "average_price": 121.0}
+        )
+
+    assert store.get_run(run_id).stop_reason == reason

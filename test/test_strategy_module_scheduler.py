@@ -11,6 +11,7 @@ missing timezones, missing job defaults, and an intraday strategy whose
 ``exit_time`` was never turned into a square-off.
 """
 
+from datetime import datetime, timedelta
 from datetime import time as dt_time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -1184,3 +1185,101 @@ def test_the_stop_job_releases_its_scoped_sessions_even_when_the_engine_raises()
         sched.run_scheduled_stop(sid)
 
     release.assert_called_once()
+
+
+@pytest.mark.parametrize("held, sent", [(75, ["BUY"]), (0, [])], ids=["still-held", "squared-off"])
+def test_a_square_off_missed_across_a_restart_runs_and_respects_the_position_book(
+    monkeypatch, held, sent
+):
+    # Trade 2026-12-30: restarting after exit_time gave no square-off and no event.
+    sid = _make(_config(product="MIS", strategy_type="intraday", exit_time=dt_time(15, 15)))
+    run = store.create_run(sid, "sandbox", "sandbox")
+    assert store.set_strategy_status(sid, "running", run.id)
+    run_id = run.id
+    entry = store.record_order(
+        run_id,
+        1,
+        "entry",
+        {"symbol": "SBIN", "exchange": "NSE", "action": "SELL", "qty": 75, "product": "MIS"},
+    )
+    state.init_run_state(
+        run_id,
+        sid,
+        [{"leg_id": 1, "position": "S", "symbol": "SBIN", "exchange": "NSE", "quantity": 75}],
+    )
+    with state.run_state(run_id) as live:
+        live["legs"]["1"].update(
+            status="open", entry_status="complete", entry_order_id=entry.id, entry_avg=100.0
+        )
+    # Entered in an earlier session, so an empty book alone proves the square-off.
+    store.db_session.query(store.SmStrategyOrder).filter_by(id=entry.id).update(
+        {"placed_at": store.utcnow() - timedelta(days=3)}
+    )
+    store.db_session.commit()
+    orders = []
+
+    def place(**kw):
+        orders.append(kw["order"]["action"])
+        return DispatchResult(ok=True, broker_order_id="X-1", response={})
+
+    # The next weekday after the run's own, well past its square-off.
+    later = sched.squareoff_due(
+        store.get_strategy_unscoped(sid), run.started_at
+    ) + timedelta(days=4)
+    monkeypatch.setattr(sched, "_now_ist", lambda: later)
+    monkeypatch.setattr(engine.session, "session_day", lambda m: m.date())
+    monkeypatch.setattr(engine, "_api_key_for", lambda _user: "test-api-key")
+    monkeypatch.setattr(engine, "_squared_off_mis", lambda *_a: True)
+    monkeypatch.setattr(engine.order_dispatch, "dispatch_order", place)
+    row = {"symbol": "SBIN", "exchange": "NSE", "product": "MIS", "quantity": -held}
+    monkeypatch.setattr(
+        engine.order_dispatch, "fetch_positions", lambda *_a: (True, {"data": [row]})
+    )
+
+    sched.square_off_missed_runs()
+
+    assert orders == sent
+    assert any("square-off did not run" in e["message"] for e in store.list_events(sid))
+    assert (store.get_run(run_id).stopped_at is None) is bool(held)
+    state.clear_run_state(run_id)
+
+
+def test_an_entry_from_an_earlier_session_counts_as_past_its_square_off():
+    sid = _make(_config(product="MIS", strategy_type="intraday", exit_time=dt_time(15, 15)))
+    run = store.create_run(sid, "sandbox", "sandbox")
+    entry = store.record_order(run.id, 1, "entry", {"symbol": "SBIN", "exchange": "NSE", "product": "MIS", "qty": 1, "action": "BUY"})
+    leg = {"entry_order_id": entry.id}
+    assert engine._squared_off_mis(run.id, leg) is False or datetime.now(
+        sched.IST
+    ) >= sched.squareoff_due(store.get_strategy_unscoped(sid), entry.placed_at)
+    store.db_session.query(store.SmStrategyOrder).filter_by(id=entry.id).update(
+        {"placed_at": store.utcnow() - timedelta(days=3)}
+    )
+    store.db_session.commit()
+    assert engine._squared_off_mis(run.id, leg) is True
+
+
+def test_an_intraday_square_off_runs_every_trading_day_whatever_the_start_days():
+    # Trade 2026-12-30: with start days MON, a run started on a Tuesday was never squared off.
+    sid = _make(
+        _config(
+            strategy_type="intraday",
+            exit_time=dt_time(15, 15),
+            scheduler=_scheduler_config(days=["MON"]),
+        )
+    )
+    jobs = sched._planned_jobs(store.get_strategy_unscoped(sid))
+    days = {job["job_id"].rsplit(":", 1)[1]: job["day_of_week"] for job in jobs}
+    assert days == {"start": "mon", "stop": "mon,tue,wed,thu,fri"}
+
+
+def test_a_scheduled_start_that_fails_before_a_run_exists_is_on_the_events():
+    # Trade 2026-12-30: only the log said the morning's entry never happened.
+    sid = _make(_config(scheduler=_scheduler_config()))
+    with patch.object(
+        engine, "start_run", return_value=StartResult(ok=False, error="expiry not listed")
+    ):
+        sched.run_scheduled_start(sid)
+
+    said = [(e["severity"], e["message"]) for e in store.list_events(sid)]
+    assert ("warn", "Scheduled start did not happen: expiry not listed") in said

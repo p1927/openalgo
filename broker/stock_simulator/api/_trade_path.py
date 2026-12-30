@@ -23,3 +23,16 @@ def ensure_trade_integrations_path() -> None:
     tradingagents = trade_root / "tradingagents"
     if tradingagents.is_dir() and str(tradingagents) not in sys.path:
         sys.path.insert(0, str(tradingagents))
+
+
+def trade_dated_rates(segment_key: str, *, exchange: str, symbol: str) -> dict:
+    """Trade's dated statutory rates (broker_charges/presets.json) for the market's day, replay
+    aware. Raises where there are none, such as a standalone install without trade_integrations."""
+    from broker.stock_simulator.api.expiry_reference import expiry_reference_date
+
+    ensure_trade_integrations_path()
+    from trade_integrations.dataflows.broker_charges.calculate import dated_rates
+
+    return dated_rates(
+        segment_key, exchange=exchange, symbol=symbol, as_of=expiry_reference_date(None)
+    )

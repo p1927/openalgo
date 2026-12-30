@@ -17,7 +17,7 @@ import { useLivePrice } from './useLivePrice'
  */
 const marketData = new Map<
   string,
-  { data: { ltp: number; simulated?: boolean }; lastUpdate: number }
+  { data: { ltp: number; simulated?: boolean; stale?: boolean }; lastUpdate: number }
 >()
 const market = { open: true }
 
@@ -103,5 +103,28 @@ describe('useLivePrice closed-position gate', () => {
     )
 
     await waitFor(() => expect(result.current.data[0].ltp).toBe(1350))
+  })
+})
+
+describe('useLivePrice stale mark (replay)', () => {
+  beforeEach(() => {
+    market.open = true
+    marketData.clear()
+    marketData.set('NSE:RELIANCE', {
+      data: { ltp: 1350, stale: true },
+      lastUpdate: Date.now(),
+    })
+  })
+
+  it('says the price is old, and still marks the position on it', async () => {
+    const { result } = renderHook(() =>
+      useLivePrice(
+        [{ symbol: 'RELIANCE', exchange: 'NSE', quantity: 2, average_price: 1300, pnl: 0 }],
+        { enabled: true }
+      )
+    )
+
+    await waitFor(() => expect(result.current.data[0].stale).toBe(true))
+    expect(result.current.data[0].pnl).toBe(100)
   })
 })

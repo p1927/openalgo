@@ -31,7 +31,7 @@ from services.option_chain_service import get_option_chain
 from services.option_symbol_service import no_underlying_future_message, resolve_underlying_quote
 from utils.latency_monitor import track_latency
 from utils.logging import get_logger
-from utils.order_outcome import FILL_WAITS_S
+from utils.order_outcome import FILL_WAITS_S, Outcome
 from utils.session import check_session_validity
 from utils.square_off import SquareOff, hedge_held_message, option_group
 
@@ -255,7 +255,8 @@ def chart_history():
                     "high": float(r.get("high", 0)),
                     "low": float(r.get("low", 0)),
                     "close": float(r.get("close", 0)),
-                    "volume": float(r.get("volume", 0) or 0),
+                    # unknown stays null, never 0: the chart then shows no volume readout
+                    "volume": None if r.get("volume") is None else float(r["volume"]),
                 }
             )
         except (TypeError, ValueError):
@@ -713,6 +714,12 @@ def order():
     )
     # Record this instrument in the scalping list so Close-All / the position book
     # stay scoped to the scalping strategy (broker positions carry no strategy tag).
+    if not success and status_code >= 500:
+        # It may have been placed (the broker's reply was lost): Close All and the position
+        # book here must cover it if it was.
+        from database.scalping_db import track_symbol
+
+        track_symbol(symbol, exchange, product, mode=_current_mode())
     if success:
         from database.scalping_db import track_symbol
         from services.scalping_exit import Leg
@@ -986,6 +993,10 @@ def _close_tracked(auth_token, broker, api_key, mode, tracked):
             bought_back[group] = not shorts
         return not bought_back[group]
 
+    from services.reduce_only_service import CloseAllGuard, note_scalping_close_all
+
+    # What a live Close All sent a moment ago is not sent again (D751).
+    guard = CloseAllGuard(broker, api_key, auth_token, False) if mode == "live" else None
     left_out = [leg.symbol for leg in closes.left_out]
     # Buy-backs first (Trade D714), and no hedge is sold over a short still open (D743).
     for leg, netqty in SquareOff(open_legs, lambda o: o[1], lambda o: o[0].exchange):
@@ -994,10 +1005,25 @@ def _close_tracked(auth_token, broker, api_key, mode, tracked):
                 {"symbol": leg.symbol, "status": "error", "message": hedge_held_message(leg.symbol)}
             )
             continue
+        action = "SELL" if netqty > 0 else "BUY"
+        key = (leg.symbol.upper(), leg.exchange.upper(), leg.product.upper(), action)
+        if guard is not None and guard.outstanding(key, abs(netqty))[0]:
+            message = (
+                f"{leg.symbol}: not sent again, its Close All order went moments ago and positions "
+                "do not show it yet. If it is still open in 30 seconds, press Close All again"
+            )
+            results.append({"symbol": leg.symbol, "status": "error", "message": message})
+            continue
         answer = monitor.close_after_read(leg, mode, netqty, read, auth)
         if answer is None:
             left_out.append(leg.symbol)
             continue
+        if mode == "live":
+            gone = sum(o.quantity for o in answer.of(Outcome.ACCEPTED, Outcome.UNKNOWN))
+            if gone:  # the id names the send only when the one order of it was taken
+                is_one = len(answer.orders) == 1 and answer.accepted
+                orderid = str(answer.response.get("orderid") or "") if is_one else ""
+                note_scalping_close_all(broker, leg, action, gone, orderid, abs(netqty))
         ok2, resp2, _c = answer.for_trader(leg.symbol)
         results.append(
             {

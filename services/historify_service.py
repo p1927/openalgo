@@ -39,7 +39,7 @@ from database.historify_db import remove_from_watchlist as db_remove_from_watchl
 from database.historify_db import bulk_remove_from_watchlist as db_bulk_remove_from_watchlist
 from database.historify_db import bulk_delete_market_data as db_bulk_delete_market_data
 from database.token_db_enhanced import get_symbol_info
-from services.history_service import get_history
+from services.history_service import _records, get_history
 from services.intervals_service import get_intervals
 from utils.constants import FNO_EXCHANGES as _CENTRAL_FNO_EXCHANGES
 from utils.logging import get_logger
@@ -556,7 +556,7 @@ def get_chart_data(
             )
 
         # Convert to list of dicts for JSON response
-        data = df.to_dict("records")
+        data = _records(df)
 
         return (
             True,

@@ -154,16 +154,19 @@ def get_api_response(endpoint, auth, method="GET", payload="", params=None):
 # ---------------------------------------------------------------------------
 
 def _get_all_open_orders(auth):
-    """Internal: Fetch all open orders regardless of creation date (for cancel all operations)."""
-    try:
-        result = get_api_response("/v2/orders", auth, method="GET", params={"state": "open"})
-        if result.get("success"):
-            return result.get("result", [])
-        logger.warning(f"[DeltaExchange] _get_all_open_orders unexpected response: {result}")
-        return []
-    except Exception as e:
-        logger.error(f"[DeltaExchange] Exception in _get_all_open_orders: {e}")
-        return []
+    """Internal: Fetch all open orders regardless of creation date (for cancel all operations).
+
+    A failed read raises: an empty list would report "nothing to cancel".
+    """
+    result = get_api_response("/v2/orders", auth, method="GET", params={"state": "open"})
+    if result.get("success"):
+        return result.get("result", [])
+    raise RuntimeError(f"Delta Exchange did not return the open orders: {result.get('error')}")
+
+
+def _read_failed(book, detail):
+    """A failed read, in the shape the book services report; an empty list reads as no orders."""
+    return {"status": "error", "message": f"Could not read the Delta Exchange {book}: {detail}"}
 
 
 def get_order_book(auth):
@@ -182,14 +185,16 @@ def get_order_book(auth):
         # 1. Fetch open orders
         open_result = get_api_response("/v2/orders", auth, method="GET", params={"state": "open"})
         logger.debug(f"[DeltaExchange] /v2/orders (open) count={len(open_result.get('result', []))}")
-        if open_result.get("success"):
-            all_orders.extend(open_result.get("result", []))
+        if not open_result.get("success"):
+            return _read_failed("order book", open_result)
+        all_orders.extend(open_result.get("result", []))
 
         # 2. Fetch historical orders
         hist_result = get_api_response("/v2/orders/history", auth, method="GET")
         logger.debug(f"[DeltaExchange] /v2/orders/history count={len(hist_result.get('result', []))}")
-        if hist_result.get("success"):
-            all_orders.extend(hist_result.get("result", []))
+        if not hist_result.get("success"):
+            return _read_failed("order book", hist_result)
+        all_orders.extend(hist_result.get("result", []))
 
         # Filter for today's orders only
         today_orders = []
@@ -208,7 +213,7 @@ def get_order_book(auth):
         return today_orders
     except Exception as e:
         logger.error(f"[DeltaExchange] Exception in get_order_book: {e}")
-        return []
+        return _read_failed("book", e)
 
 
 def get_trade_book(auth):
@@ -241,10 +246,10 @@ def get_trade_book(auth):
             return today_trades
 
         logger.warning(f"[DeltaExchange] get_trade_book unexpected response: {result}")
-        return []
+        return _read_failed("trade book", result)
     except Exception as e:
         logger.error(f"[DeltaExchange] Exception in get_trade_book: {e}")
-        return []
+        return _read_failed("book", e)
 
 
 # ---------------------------------------------------------------------------

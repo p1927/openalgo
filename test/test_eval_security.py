@@ -178,6 +178,10 @@ class TestScans:
 
 
 def _run_suite(name: str, out: Path) -> dict:
+    assert (ROOT / "frontend" / "dist" / "index.html").is_file(), (
+        "the security suites judge the built page: run `cd frontend && npm ci && npm run build` "
+        "(dist/ is not committed; CI downloads it)"
+    )
     finished = subprocess.run(
         [sys.executable, "-m", "evals", "--suite", name, "--profile", "ci", "--out", str(out)],
         cwd=ROOT,

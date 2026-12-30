@@ -349,7 +349,7 @@ def handle_connect(auth):
 
 
 @socketio.on("disconnect", namespace="/market")
-def handle_disconnect():
+def handle_disconnect(reason=None):
     """Handle client disconnection"""
     # Cleanup, not authorization: a socket opened before the rollover still
     # releases what it holds, so this reads the name without the expiry check.
@@ -407,6 +407,10 @@ def handle_unsubscribe(data):
 @socketio.on("get_ltp", namespace="/market")
 def handle_get_ltp(data):
     """Get LTP for a symbol"""
+    if not get_username_from_session():
+        emit("error", {"message": "Not authenticated"})
+        return
+
     symbol = data.get("symbol")
     exchange = data.get("exchange")
 
@@ -423,6 +427,10 @@ def handle_get_ltp(data):
 @socketio.on("get_quote", namespace="/market")
 def handle_get_quote(data):
     """Get quote for a symbol"""
+    if not get_username_from_session():
+        emit("error", {"message": "Not authenticated"})
+        return
+
     symbol = data.get("symbol")
     exchange = data.get("exchange")
 
@@ -439,6 +447,10 @@ def handle_get_quote(data):
 @socketio.on("get_depth", namespace="/market")
 def handle_get_depth(data):
     """Get market depth for a symbol"""
+    if not get_username_from_session():
+        emit("error", {"message": "Not authenticated"})
+        return
+
     symbol = data.get("symbol")
     exchange = data.get("exchange")
 

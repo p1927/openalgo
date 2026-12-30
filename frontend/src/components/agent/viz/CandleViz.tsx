@@ -650,9 +650,9 @@ function addVolume(chart: Chart, bars: readonly Bar[], color: string): void {
     bars.map((bar) => ({
       time: bar.time,
       open: 0,
-      high: bar.volume ?? 0,
+      high: bar.volume ?? NaN, // unknown is a gap, not 0
       low: 0,
-      close: bar.volume ?? 0,
+      close: bar.volume ?? NaN,
     }))
   )
   volume.priceScale().setOptions({ marginTop: 0.82, marginBottom: 0 })

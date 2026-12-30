@@ -5,6 +5,7 @@ import { statusTone } from '@/components/trading/dock/blotter'
 import { SideTag, STATUS_VARIANT } from '@/components/trading/dock/cells'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { StaleMark } from '@/components/ui/stale-mark'
 import {
   Table,
   TableBody,
@@ -192,6 +193,7 @@ function PositionsTable({ rows, onRisk, onClose, isClosing, onArmAgain }: Positi
                 </TableCell>
                 <TableCell className={cn(NUM, 'py-1', !r.ltp && 'text-text-3')}>
                   {r.ltp ? r.ltp.toFixed(dec) : MISSING}
+                  <StaleMark stale={r.stale} />
                 </TableCell>
                 <TableCell className={cn(NUM, 'py-1', r.sl == null && 'text-text-3')}>
                   {r.sl != null ? r.sl.toFixed(dec) : MISSING}
@@ -310,7 +312,10 @@ function PositionsList({ rows, onRisk, onClose, isClosing, onArmAgain }: Positio
                 </Fig>
                 <Fig label="Avg Price">{r.avgPrice ? r.avgPrice.toFixed(dec) : MISSING}</Fig>
               </span>
-              <Fig label="LTP">{r.ltp ? r.ltp.toFixed(dec) : MISSING}</Fig>
+              <Fig label="LTP">
+                {r.ltp ? r.ltp.toFixed(dec) : MISSING}
+                <StaleMark stale={r.stale} />
+              </Fig>
             </div>
             <div className="flex items-center justify-between gap-3">
               <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">

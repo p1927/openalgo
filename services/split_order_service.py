@@ -12,6 +12,7 @@ from services.basket_order_service import unknown_mark
 from utils.freeze_slices import partly_sent, unanswered_message
 from utils.broker_backpressure import BrokerBusyError
 from utils.constants import (
+    CRYPTO_EXCHANGES,
     REQUIRED_ORDER_FIELDS,
     VALID_ACTIONS,
     VALID_EXCHANGES,
@@ -99,6 +100,12 @@ def import_broker_module(broker_name: str) -> Any | None:
         return None
 
 
+def _size(quantity: str | float) -> int | float:
+    """A slice's size: whole, or the crypto fraction it carries."""
+    number = float(quantity)
+    return int(number) if number.is_integer() else number
+
+
 def place_single_order(
     order_data: dict[str, Any],
     broker_module: Any,
@@ -133,9 +140,14 @@ def place_single_order(
             # No per-order event emission - a summary event is emitted at the end of all orders
             return {
                 "order_num": order_num,
-                "quantity": int(order_data["quantity"]),
+                "quantity": _size(order_data["quantity"]),
                 "status": "success",
                 "orderid": order_id,
+                **(
+                    {"orderids": response_data["orderids"]}  # freeze slices
+                    if isinstance(response_data, dict) and response_data.get("orderids")
+                    else {}
+                ),
                 **unknown_mark(True, res.status, order_id),
             }
         else:
@@ -144,11 +156,17 @@ def place_single_order(
                 message = unanswered_message(response_data)
             return {
                 "order_num": order_num,
-                "quantity": int(order_data["quantity"]),
+                "quantity": _size(order_data["quantity"]),
                 "status": "error",
                 "message": message,
                 **unknown_mark(False, 400 if refused else res.status, None),
-                **({"outcome_unknown": True} if partly_sent(response_data) else {}),
+                **(
+                    {"outcome_unknown": True, "orderids": response_data.get("orderids") or []}
+                    if partly_sent(response_data)
+                    else {}
+                ),
+                # A lost reply is never a refusal, whatever the plugin made of it.
+                **({"outcome_unknown": True} if unanswered else {}),
             }
 
     except BrokerBusyError as e:
@@ -158,7 +176,7 @@ def place_single_order(
         logger.warning(f"Split order {order_num} not sent, broker busy: {e}")
         return {
             "order_num": order_num,
-            "quantity": int(order_data["quantity"]),
+            "quantity": _size(order_data["quantity"]),
             "status": "error",
             "message": str(e),
         }
@@ -166,7 +184,7 @@ def place_single_order(
         logger.exception(f"Error placing order {order_num}: {e}")
         return {
             "order_num": order_num,
-            "quantity": int(order_data["quantity"]),
+            "quantity": _size(order_data["quantity"]),
             "status": "error",
             "message": UNANSWERED_ORDER_MESSAGE
             if unanswered
@@ -217,7 +235,9 @@ def split_order_with_auth(
     # Validate quantities
     try:
         split_size = int(split_data["splitsize"])
-        total_quantity = int(split_data["quantity"])
+        total_quantity = _size(split_data["quantity"])
+        if isinstance(total_quantity, float) and split_data.get("exchange") not in CRYPTO_EXCHANGES:
+            raise ValueError("a fraction is refused, never cut")
         if split_size <= 0:
             error_message = "Split size must be greater than 0"
             if get_analyze_mode():
@@ -234,8 +254,8 @@ def split_order_with_auth(
             return False, error_response, 400
 
         # Calculate number of full-size orders and remaining quantity
-        num_full_orders = total_quantity // split_size
-        remaining_qty = total_quantity % split_size
+        num_full_orders = int(total_quantity // split_size)
+        remaining_qty = _size(round(total_quantity - num_full_orders * split_size, 8))
 
         # Check if total number of orders exceeds limit
         total_orders = num_full_orders + (1 if remaining_qty > 0 else 0)
@@ -254,8 +274,10 @@ def split_order_with_auth(
             ))
             return False, error_response, 400
 
-    except ValueError:
-        error_message = "Invalid quantity or split size"
+    except (ValueError, OverflowError):
+        error_message = (
+            "Invalid quantity or split size. Quantity must be a whole number except on crypto."
+        )
         if get_analyze_mode():
             return False, emit_analyzer_error(original_data, error_message), 400
         error_response = {"status": "error", "message": error_message}

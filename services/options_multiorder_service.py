@@ -176,6 +176,11 @@ def emit_analyzer_error(request_data: dict[str, Any], error_message: str) -> dic
     return error_response
 
 
+def _slice_ids(response: dict[str, Any]) -> dict[str, Any]:
+    """Every order id of a freeze-sliced order: the hedge check must see them all."""
+    return {"orderids": response["orderids"]} if response.get("orderids") else {}
+
+
 def place_single_split_order_for_leg(
     order_data: dict[str, Any],
     api_key: str,
@@ -218,6 +223,7 @@ def place_single_split_order_for_leg(
                 "quantity": int(order_data["quantity"]),
                 "status": "success",
                 "orderid": order_response.get("orderid"),
+                **_slice_ids(order_response),
                 "mode": order_response.get("mode", "live"),
                 **unknown_mark(True, status_code, order_response.get("orderid")),
             }
@@ -592,6 +598,7 @@ def resolve_and_place_leg(
                 "action": leg_data.get("action", "").upper(),
                 "status": "success",
                 "orderid": order_response.get("orderid"),
+                **_slice_ids(order_response),
                 "mode": order_response.get("mode", "live"),
                 **unknown_mark(True, status_code, order_response.get("orderid")),
             }

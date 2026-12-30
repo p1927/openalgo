@@ -111,3 +111,34 @@ describe('terminal replay restoration failure isolation', () => {
     terminal.setWorkspaceReplayLocked(false)
   })
 })
+
+describe('old-price mark during a replay (D752)', () => {
+  it("does not put today's flag on a replayed bar", () => {
+    const terminal = new TradingTerminal({
+      apiKey: 'fixture',
+      wsUrl: 'ws://fixture.invalid',
+      container: document.createElement('div'),
+      legendEl: document.createElement('div'),
+      getTheme: () => ({ mode: 'dark', appMode: 'live' }),
+      callbacks: {
+        onReady() {},
+        onToast() {},
+        onWsState() {},
+        onSymbolLoaded() {},
+        onLtp() {},
+      },
+    })
+    terminals.push(terminal)
+    const last = bar(120, 101)
+    Object.assign(terminal, { sym: { symbol: 'X', exchange: 'NSE' }, rawBars: [last] })
+    const read = () =>
+      (terminal as unknown as { legendModel(b: Bar): { text: string }[] })
+        .legendModel(last)
+        .map((run) => run.text)
+    terminal.setPriceStale(true)
+    expect(read()).toContain('* old price')
+    Object.assign(terminal, { workspaceReplayMember: { active: true } })
+    expect(read()).not.toContain('* old price')
+    Object.assign(terminal, { workspaceReplayMember: null })
+  })
+})

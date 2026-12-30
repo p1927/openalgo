@@ -7,6 +7,7 @@ from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, GTTFailedEvent, GTTPlacedEvent
 from utils.broker_backpressure import BrokerBusyError
 from utils.event_bus import bus
+from utils.httpx_client import UNANSWERED_ORDER_MESSAGE, watch_for_unanswered_writes
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -140,8 +141,10 @@ def place_gtt_order_with_auth(
         ))
         return False, error_response, 501
 
+    unanswered: list[str] = []
     try:
-        res, response_data, trigger_id = broker_module.place_gtt_order(order_data, auth_token)
+        with watch_for_unanswered_writes() as unanswered:
+            res, response_data, trigger_id = broker_module.place_gtt_order(order_data, auth_token)
     except BrokerBusyError as e:
         # Refused before it was sent: the broker's request queue was longer
         # than a caller may wait under the gthread worker. Never raised under
@@ -164,7 +167,12 @@ def place_gtt_order_with_auth(
         return False, error_response, 429
     except Exception as e:
         logger.exception(f"Error in broker_module.place_gtt_order: {e}")
-        error_response = {"status": "error", "message": "Failed to place GTT due to internal error"}
+        error_response = {
+            "status": "error",
+            "message": UNANSWERED_ORDER_MESSAGE
+            if unanswered
+            else "Failed to place GTT due to internal error",
+        }
         bus.publish(GTTFailedEvent(
             mode="live", api_type=API_TYPE,
             symbol=order_data.get("symbol", ""), exchange=order_data.get("exchange", ""),
@@ -172,7 +180,7 @@ def place_gtt_order_with_auth(
             error_message=str(e),
             request_data=order_request_data, response_data=error_response, api_key=api_key,
         ))
-        return False, error_response, 500
+        return False, error_response, 502 if unanswered else 500
 
     if res.status in (200, 201) and trigger_id:
         success_response = {"status": "success", "trigger_id": trigger_id}
@@ -200,6 +208,9 @@ def place_gtt_order_with_auth(
         if isinstance(response_data, dict)
         else "Failed to place GTT"
     )
+    if unanswered:
+        # The broker caught the lost response itself and reported a failure.
+        message = UNANSWERED_ORDER_MESSAGE
     error_response = {"status": "error", "message": message}
     bus.publish(GTTFailedEvent(
         mode="live", api_type=API_TYPE,
@@ -208,6 +219,8 @@ def place_gtt_order_with_auth(
         error_message=message,
         request_data=order_request_data, response_data=error_response, api_key=api_key,
     ))
+    if unanswered:
+        return False, error_response, 502
     return False, error_response, res.status if res.status != 200 else 500
 
 

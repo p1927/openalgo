@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   getUnderlyings: vi.fn(),
   strategyChartProps: [] as Array<Record<string, unknown>>,
   multiStrikeOIProps: [] as Array<Record<string, unknown>>,
+  pnlProps: [] as Array<{ fallbackStale?: Set<string> }>,
   broker: null as string | null,
 }))
 
@@ -84,7 +85,12 @@ vi.mock('@/components/strategy-builder/PayoffChart', () => ({
     <div data-testid="mock-payoff-chart">{props.belowChart}</div>
   ),
 }))
-vi.mock('@/components/strategy-builder/PnLTab', () => ({ PnLTab: () => null }))
+vi.mock('@/components/strategy-builder/PnLTab', () => ({
+  PnLTab: (props: { fallbackStale?: Set<string> }) => {
+    mocks.pnlProps.push(props)
+    return null
+  },
+}))
 vi.mock('@/components/strategy-builder/StrategyChartTab', () => ({
   default: (props: Record<string, unknown>) => {
     mocks.strategyChartProps.push(props)
@@ -285,6 +291,7 @@ beforeEach(() => {
   mocks.marketSubscriptions.length = 0
   mocks.strategyChartProps.length = 0
   mocks.multiStrikeOIProps.length = 0
+  mocks.pnlProps.length = 0
   mocks.broker = null
   useBrokerStore.setState({ capabilities: null, isLoaded: false })
   mocks.getUnderlyings.mockResolvedValue({
@@ -1714,6 +1721,32 @@ describe('StrategyBuilder identity orchestration', () => {
 
     await waitForExecuteButton()
     expect(screen.getAllByText('₹100.00').length).toBeGreaterThan(0)
+  })
+
+  it('marks a leg outside the chain priced from an old replay quote (D752)', async () => {
+    const saved = savedRelianceStrategy()
+    saved.legs[0] = { ...saved.legs[0], price: 0, strike: 9999, symbol: 'RELIANCE18AUG269999CE' }
+    mocks.getPortfolioEntry.mockResolvedValue(saved)
+    const post = mocks.apiPost.getMockImplementation()
+    mocks.apiPost.mockImplementation(async (url: string, ...rest: unknown[]) =>
+      url === '/multiquotes'
+        ? {
+            status: 200,
+            data: {
+              status: 'success',
+              results: [{ symbol: saved.legs[0].symbol, data: { ltp: 5, stale: true } }],
+            },
+          }
+        : post?.(url, ...rest)
+    )
+
+    renderBuilder('/strategybuilder?load=17')
+    await screen.findByRole('button', { name: 'Remove position' })
+    await userEvent.click(screen.getByRole('tab', { name: /P&L/ }))
+
+    await waitFor(() =>
+      expect(mocks.pnlProps.at(-1)?.fallbackStale?.has(saved.legs[0].id as string)).toBe(true)
+    )
   })
 
   it('retries a saved futures leg after its expiry list arrives', async () => {

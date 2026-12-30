@@ -168,24 +168,31 @@ def get_oi_data(
         # Compute PCR and totals from the full chain
         total_ce_oi = 0
         total_pe_oi = 0
-        total_ce_volume = 0
-        total_pe_volume = 0
+        ce_volumes: list = []
+        pe_volumes: list = []
         lot_size = None
 
         for item in full_chain:
             if item.get("ce"):
                 total_ce_oi += item["ce"].get("oi", 0) or 0
-                total_ce_volume += item["ce"].get("volume", 0) or 0
+                ce_volumes.append(item["ce"].get("volume"))
                 if lot_size is None and item["ce"].get("lotsize"):
                     lot_size = item["ce"]["lotsize"]
             if item.get("pe"):
                 total_pe_oi += item["pe"].get("oi", 0) or 0
-                total_pe_volume += item["pe"].get("volume", 0) or 0
+                pe_volumes.append(item["pe"].get("volume"))
                 if lot_size is None and item["pe"].get("lotsize"):
                     lot_size = item["pe"]["lotsize"]
 
         pcr_oi = round(total_pe_oi / total_ce_oi, 2) if total_ce_oi > 0 else None
-        pcr_volume = round(total_pe_volume / total_ce_volume, 2) if total_ce_volume > 0 else None
+        # One unknown leg makes a side's total unknown: a partial sum is not the volume (D410).
+        total_ce_volume = None if None in ce_volumes else sum(ce_volumes)
+        total_pe_volume = None if None in pe_volumes else sum(pe_volumes)
+        pcr_volume = (
+            round(total_pe_volume / total_ce_volume, 2)
+            if total_ce_volume and total_pe_volume is not None
+            else None
+        )
 
         # Build OI chain for chart
         oi_chain = []

@@ -2,9 +2,17 @@ import json
 
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
+from utils.position_read import says_no_positions
 from utils.xts_order_data import exact_order_id, position_rows, traded_average_price
 
 logger = get_logger(__name__)
+
+
+def _require_read(response):
+    """An error answer carries no result; it must not read as an empty book."""
+    if not response.get("result") and response.get("type") != "success":
+        if not says_no_positions(response, ("description", "message"), orders=True):
+            raise ValueError(f"Wisdom did not return the book: {response.get('description')}")
 
 
 def map_order_data(order_data):
@@ -17,6 +25,7 @@ def map_order_data(order_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol' and 'product' fields.
     """
+    _require_read(order_data)
     exchange_mapping = {
         "NSECM": "NSE",
         "BSECM": "BSE",
@@ -176,6 +185,7 @@ def map_trade_data(trade_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol' and 'product' fields.
     """
+    _require_read(trade_data)
     exchange_mapping = {
         "NSECM": "NSE",
         "BSECM": "BSE",
@@ -254,6 +264,7 @@ def transform_tradebook_data(tradebook_data):
             "trade_value": quantity * average_price,
             "orderid": orderid,
             "timestamp": trade.get("OrderGeneratedDateTime", ""),
+            "order_time": True,  # when the order was made, not when it filled
         }
         transformed_data.append(transformed_trade)
     return transformed_data

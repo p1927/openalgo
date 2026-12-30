@@ -501,7 +501,7 @@ def cancel_all_orders_api(data, auth):
     order_book_response = get_order_book(AUTH_TOKEN)
     logger.debug(f"Order book response: {order_book_response}")
     if order_book_response.get("type") != "success":
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+        raise RuntimeError("Order book not read, no order cancelled")
 
     orders = order_book_response.get("result", [])
 

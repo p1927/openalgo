@@ -15,7 +15,7 @@ from database.token_db import get_br_symbol, get_symbol, get_token
 from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import carries_book, refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import carries_book, refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure, says_no_positions
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 
@@ -566,7 +566,7 @@ def cancel_order(orderid, auth):
                 "code": response_data.get("code"),
                 "name": response_data.get("name"),
                 "field": error.get("field"),
-            }, int(response_data.get("code", 400))
+            }, int(response_data.get("code", 400)) if str(response_data.get("code", 400)) != "200" else 400
 
     except Exception as e:
         logger.error(f"Error cancelling order: {e}")
@@ -637,7 +637,7 @@ def modify_order(data, auth):
                 "message": error_msg,
                 "code": response_data.get("code"),
                 "name": response_data.get("name"),
-            }, response.status or 400
+            }, response.status if response.status != 200 else 400
 
     except Exception as e:
         logger.error(f"Error modifying order: {e}")
@@ -651,14 +651,17 @@ def cancel_all_orders_api(data, auth):
 
     order_book_response = get_order_book(AUTH_TOKEN)
     # logger.debug(f"{order_book_response}")
-    if order_book_response is None:
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+    if not isinstance(order_book_response, dict) or order_book_response.get("status") != "success":
+        if says_no_positions(order_book_response):
+            return [], []
+        raise RuntimeError(f"Order book not read, no order cancelled: {order_book_response}")
 
     # Filter orders that are in 'open' or 'trigger_pending' state
     orders_to_cancel = [
         order
-        for order in order_book_response.get("data", [])
-        if order["status"] in ["OPEN", "TRIGGER_PENDING"]
+        for order in order_book_response.get("data") or []
+        if str(order.get("status", "")).upper()
+        in ["OPEN", "PENDING", "TRIGGER_PENDING", "TRIGGER PENDING"]
     ]
     # logger.debug(f"{orders_to_cancel}")
     canceled_orders = []

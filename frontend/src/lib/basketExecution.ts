@@ -192,6 +192,14 @@ function refused(err: unknown): boolean {
   return status !== undefined && status >= 400 && status < 500 && status !== 408
 }
 
+export const NO_STOP_NOTICE =
+  'No stop or target was set for this order. If it reached the broker, check Positions and set the stop or close it.'
+
+/** What to add when an entry that wanted a stop got no clear answer: it may be open with none. */
+export function unsetStopNotice(err: unknown, stopWanted: boolean): string | null {
+  return stopWanted && !refused(err) ? NO_STOP_NOTICE : null
+}
+
 export const UNKNOWN_CHANGE_NOTICE =
   'No clear answer from the server: the request may have gone through. Check the order book and positions before sending it again.'
 

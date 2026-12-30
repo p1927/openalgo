@@ -21,7 +21,6 @@
  * strike it belongs to.
  */
 
-// The engine has no up-and-down chevron, so that one glyph comes from the app's set.
 import { ChevronsUpDown } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { scalpingApi } from '@/api/scalping'
@@ -44,6 +43,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+// The engine has no up-and-down chevron, so that one glyph comes from the app's set.
+import { STALE_TITLE } from '@/components/ui/stale-mark'
 import { useMarketStatus } from '@/hooks/useMarketStatus'
 import { useOptionChainLive } from '@/hooks/useOptionChainLive'
 import { useReplayDayChanges } from '@/hooks/useSimulatorStatus'
@@ -140,7 +141,7 @@ function readPrefs(): Prefs {
 }
 
 /** Lakhs and crores: OI in raw units does not fit a 64px column. */
-function compact(value: number | undefined): string {
+function compact(value: number | null | undefined): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value === 0) return '--'
   if (value >= 1e7) return `${(value / 1e7).toFixed(2)}Cr`
   if (value >= 1e5) return `${(value / 1e5).toFixed(2)}L`
@@ -159,7 +160,7 @@ function compact(value: number | undefined): string {
 function metricOf(leg: OptionData | null, metric: Metric): string {
   if (!leg) return '--'
 
-  // `*`: a replayed leg with no print today shows an earlier session's close (footnote below the rows).
+  // `*`: a stale replay price (footnote below the rows; the same mark as `StaleMark`).
   if (metric === 'ltp') return leg.ltp > 0 ? `${leg.ltp.toFixed(2)}${leg.stale ? '*' : ''}` : '--'
   if (metric === 'oi') return compact(leg.oi)
   if (metric === 'volume') return compact(leg.volume)
@@ -808,9 +809,7 @@ export function OptionChainPanel({ apiKey, onPick, activeSymbol }: Props) {
           })
         )}
         {metric === 'ltp' && rows.some((r) => r.ce?.stale || r.pe?.stale) && (
-          <p className="px-2 py-1 text-xs text-text-2">
-            * Earlier session's close: not traded on this day.
-          </p>
+          <p className="px-2 py-1 text-xs text-text-2">* {STALE_TITLE}.</p>
         )}
       </div>
 

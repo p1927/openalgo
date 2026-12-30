@@ -9,6 +9,8 @@ trades.
 
 from __future__ import annotations
 
+from datetime import date
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -48,6 +50,14 @@ def matrix(data: dict[str, list[float]], start: str = "2024-01-01") -> PriceMatr
     closes = pd.DataFrame(data, index=index)
     return PriceMatrix(
         closes=closes, source="db", start=index[0].date(), end=index[-1].date()
+    )
+
+
+def _hold_before_the_2027_bse_cut(monkeypatch):
+    """The exchange rates are dated: BSE cash is dearer than NSE only until 2027-01-01."""
+    monkeypatch.setattr(
+        "broker.stock_simulator.api.expiry_reference.expiry_reference_date",
+        lambda _key: date(2026, 12, 31),
     )
 
 
@@ -681,7 +691,8 @@ class TestIndianEquityCosts:
         # If GST were charged on STT it would dwarf every other line.
         assert b["tax"] < b["stt"] / 100
 
-    def test_bse_costs_more_to_transact_than_nse(self):
+    def test_bse_costs_more_to_transact_than_nse(self, monkeypatch):
+        _hold_before_the_2027_bse_cut(monkeypatch)
         nse = EquityCosts("NSE").charge(50_00_000, 50_00_000)
         bse = EquityCosts("BSE").charge(50_00_000, 50_00_000)
         assert bse > nse
@@ -733,7 +744,8 @@ class TestGenericCostSchedule:
         # 2 orders of 5,00,000 each -> 150 uncapped, so the cap binds at 20.
         assert s.breakdown(5_00_000, 5_00_000, orders=2)["brokerage"] == pytest.approx(40.0)
 
-    def test_bse_carries_its_own_transaction_rate(self):
+    def test_bse_carries_its_own_transaction_rate(self, monkeypatch):
+        _hold_before_the_2027_bse_cut(monkeypatch)
         nse = schedule_for("india_delivery_nse").breakdown(50_00_000, 50_00_000)
         bse = schedule_for("india_delivery_bse").breakdown(50_00_000, 50_00_000)
         assert bse["exchange_txn"] > nse["exchange_txn"]

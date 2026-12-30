@@ -16,6 +16,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LatencyLog, LatencyStats } from '@/api/latency'
 import { renderWithQuery } from '@/test/queryRender'
+import { showToast } from '@/utils/toast'
 import LatencyDashboard from './LatencyDashboard'
 
 const http = vi.hoisted(() => ({ get: vi.fn() }))
@@ -116,6 +117,18 @@ beforeEach(() => {
 })
 
 describe('LatencyDashboard', () => {
+  it('does not claim a refresh that failed', async () => {
+    serve({ orders: { stats: stats('orders', { orders: 1, all: 1 }) } })
+    renderWithQuery(<LatencyDashboard />)
+    await screen.findByText('Orders Tracked')
+
+    serve({})
+    fireEvent.click(screen.getByRole('button', { name: /refresh/i }))
+
+    await waitFor(() => expect(showToast.error).toHaveBeenCalled())
+    expect(showToast.success).not.toHaveBeenCalled()
+  })
+
   it('opens on orders and reports only orders as orders', async () => {
     const counts = { orders: 3, market_data: 2604, all: 2607 }
     serve({

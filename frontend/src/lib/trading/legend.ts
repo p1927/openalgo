@@ -85,6 +85,8 @@ export interface LegendInput {
   /** Opt-in position-level reading, independent of volume visibility. */
   openInterest?: boolean
   hasOpenInterest?: boolean
+  /** The latest bar is priced off an old replay price, so no order fills on it (D752). */
+  stale?: boolean
 }
 
 /**
@@ -143,6 +145,9 @@ export function buildChartLegend(input: LegendInput): LegendRun[] {
       tone: change >= 0 ? 'up' : 'down',
     })
   }
+  // The engine draws the price tag and the BUY / SELL buttons and takes no mark on
+  // them, so the readout above them carries it. A crosshair on an older bar passes false.
+  if (input.stale) runs.push({ text: '* old price', tone: 'meta' })
   return runs
 }
 
