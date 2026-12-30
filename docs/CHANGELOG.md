@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: pressing Close again before the reply no longer sends the exit twice
+
+- On the Positions page, the chart's trading dock and its menu, a second Close of a position whose first Close has
+  no reply yet is not sent, and says so. A reply that does not come within 30 seconds stops holding the next press.
+
 ### Fixed: approving while your broker session has expired keeps the order pending
 
 - Before sending an approved Live order, OpenAlgo asks your broker whether the stored session still works. If the

@@ -35,6 +35,8 @@ client = None
 # yet", and a sale already made may not be in it.
 BOOK_LAG_SECONDS = 60
 RETRY_SECONDS = 5  # after a refused exit
+FILL_WAIT_SECONDS = 30  # then the current price stands in for an unread fill price
+WARN_EVERY_SECONDS = 60
 # What this script bought, kept for a restart by /python.
 STATE_FILE = Path(__file__).with_suffix(".state.json")
 trade = {}
@@ -61,6 +63,78 @@ def remember_entry(price):
     )
     set_levels(price)
     save_state()
+
+
+def remember_order(order_id):
+    """Saved as soon as the entry is accepted, so a restart while its fill is unread does not buy again."""
+    trade.clear()
+    trade.update(
+        contract=[SYMBOL, EXCHANGE, PRODUCT],
+        day=date.today().isoformat(),
+        order_id=order_id,
+        filled_at=time.time(),
+        sold=0,
+    )
+    STATE_FILE.write_text(json.dumps(trade))
+
+
+def read_order(order_id):
+    """(order status, average fill price); ("", 0) for what cannot be read."""
+    try:
+        data = client.orderstatus(order_id=order_id, strategy=STRATEGY).get("data") or {}
+        status = str(data.get("order_status") or "").lower()
+        return status, float(data.get("average_price") or 0)
+    except Exception as e:
+        print(f"[ERROR] Order status not read: {e}")
+        return "", 0.0
+
+
+def last_price():
+    try:
+        return float(client.quotes(symbol=SYMBOL, exchange=EXCHANGE)["data"]["ltp"])
+    except Exception as e:
+        print(f"[ERROR] Price not read: {e}")
+        return 0.0
+
+
+def wait_for_fill():
+    """The price to set the stop from, or None when the order is over and nothing is held.
+
+    Never gives up while a position may exist: a script that exits here leaves it with no stop.
+    """
+    order_id = trade.get("order_id")
+    warn_at = 0
+    while True:
+        status, price = read_order(order_id)
+        if status == "complete" and price > 0:
+            return price
+        held = held_quantity(client, STRATEGY, SYMBOL, EXCHANGE, PRODUCT)
+        has_position = held is not None and held > 0
+        waited = time.time() - trade["filled_at"]
+        over = status == "rejected" or (
+            status in ("cancelled", "complete") and held == 0 and waited > BOOK_LAG_SECONDS
+        )
+        if over and not has_position:
+            print(f"Order {order_id} is {status} and no {SYMBOL} is held: nothing to protect.")
+            forget_state()
+            return None
+        # ponytail: the current price stands in for the unread fill price, and is not corrected
+        # later. A filled order or a held position is needed first.
+        if waited >= FILL_WAIT_SECONDS and (status == "complete" or has_position):
+            price = last_price()
+            if price > 0:
+                print(
+                    f"WARNING: the fill price of order {order_id} is not read. The stop is set "
+                    f"from the current price {price}, NOT from what you paid: check it."
+                )
+                return price
+        if time.time() >= warn_at:
+            warn_at = time.time() + WARN_EVERY_SECONDS
+            print(
+                f"WARNING: {SYMBOL} has NO stop yet: order {order_id} fill not read (status "
+                f"{status or 'unreadable'}). Still asking. Check the order book and positions."
+            )
+        time.sleep(1)
 
 
 def saved_entry():
@@ -122,20 +196,6 @@ def place_entry_order():
     print(f"Entry Order Response: {response}")
     stop_if_queued(response)
     return response
-
-
-def get_fill_price(order_id):
-    """Get average fill price from order status"""
-    # Wait a moment for order to fill
-    time.sleep(1)
-
-    response = client.orderstatus(order_id=order_id, strategy=STRATEGY)
-    print(f"Order Status: {response}")
-
-    # average_price is nested inside 'data'
-    data = response.get("data", {})
-    avg_price = float(data.get("average_price", 0))
-    return avg_price
 
 
 def held_quantity(client, strategy, symbol, exchange, product):
@@ -239,7 +299,11 @@ def refuse_if_held():
     state = saved_entry()
     if state:
         fresh = time.time() - state["filled_at"] < BOOK_LAG_SECONDS
-        if held is None or held > 0 or (held == 0 and fresh):
+        pending = "entry_price" not in state  # accepted, fill price not read yet
+        # An order of an earlier day is no longer in the order book.
+        today = state["day"] == date.today().isoformat()
+        waiting = pending and today and (held is None or held >= 0)
+        if waiting or (not pending and (held is None or held > 0 or (held == 0 and fresh))):
             if state.get("exit_unanswered"):
                 message = (
                     "No entry: an exit was sent with no clear answer before the restart. Check "
@@ -248,7 +312,8 @@ def refuse_if_held():
                 print(message)
                 raise SystemExit(message)
             trade.update(state)
-            set_levels(state["entry_price"])
+            if not pending:
+                set_levels(state["entry_price"])
             print(f"Watching the {SYMBOL} position bought before the restart. No new entry.")
             return True
     if held != 0:
@@ -284,15 +349,14 @@ def main():
 
         order_id = entry_response.get("orderid")
         print(f"Order ID: {order_id}")
+        remember_order(order_id)
 
+    if "entry_price" not in trade:
         # Step 2: Get fill price from order status
         print("\nFetching fill price from order status...")
-        fill_price = get_fill_price(order_id)
-
-        if fill_price <= 0:
-            print("Failed to get fill price. Exiting.")
+        fill_price = wait_for_fill()
+        if fill_price is None:
             return
-
         remember_entry(fill_price)
 
         print(f"\nEntry Price: {entry_price:.2f}")
