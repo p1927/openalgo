@@ -377,13 +377,17 @@ export function orderFeedFetch(isPaper: () => boolean, closes = false): typeof f
             .json()
             .catch(() => null)
         )
+    } else if (isPaper() && /\/api\/v1\/(cancelorder|modifyorder)$/.test(String(input))) {
+      // Trade: a cancel or modify from an Analyze chart says so too, as a new order does.
+      const paper = { ...JSON.parse(String(init?.body)), require_analyze: true }
+      res = await fetch(input, { ...init, body: JSON.stringify(paper) })
     } else {
       res = await fetch(
         input,
         read ? { ...init, signal: AbortSignal.timeout(READ_TIMEOUT_MS) } : init
       )
     }
-    if (newOrder && res.status === 409) void useThemeStore.getState().syncAppMode()
+    if ((newOrder || isPaper()) && res.status === 409) void useThemeStore.getState().syncAppMode()
     if (newOrder && res.ok) {
       const body = await res
         .clone()
