@@ -92,6 +92,7 @@ function IndicatorIcon({ className }: { className?: string }) {
   )
 }
 
+import { useStaleContracts } from '@/hooks/useLivePrice'
 import { simNowEpochSec, useReplayRewinds, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
 import type { IntervalGroup } from '@/lib/trading/intervals'
 import { lotInfoText } from '@/lib/trading/legend'
@@ -742,6 +743,15 @@ export function ChartPane({
     // the effect above that constructs it), not just when isSimulator flips.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isSimulator, paneId, apiKey, wsUrl, linkGroup, initialWorkspacePane])
+
+  // An old replay price is marked on the readout (D752). Only the simulator serves one.
+  const priced = sym && !sym.synthetic ? [sym] : []
+  const isStale = useStaleContracts(priced, isSimulator)
+  const priceStale = priced.length > 0 && isStale(sym!.symbol, sym!.exchange)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a recreated terminal loads a new `sym`, and needs the flag again
+  useEffect(() => {
+    terminalRef.current?.setPriceStale(priceStale)
+  }, [priceStale, sym])
 
   const rewinds = useReplayRewinds(isSimulator ? clock : null)
   useEffect(() => {
