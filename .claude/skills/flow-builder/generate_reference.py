@@ -84,13 +84,15 @@ def executor_keys() -> dict[str, list[str]]:
     """Which `data` keys each node's executor actually reads."""
     src = EXECUTOR.read_text(encoding="utf-8")
     dispatch = dict(
-        re.findall(r'node_type == "([a-zA-Z]+)":\s*\n\s*result = executor\.(\w+)\(', src)
+        re.findall(
+            # an order node's call sits inside `with stop_guard(...)`
+            r'node_type == "([a-zA-Z]+)":\s*\n(?:\s*with [^\n]*\n)?\s*result = executor\.(\w+)\(',
+            src,
+        )
     )
     lines = src.split("\n")
     starts = [
-        (i, m.group(1))
-        for i, line in enumerate(lines)
-        if (m := re.match(r"    def (\w+)\(", line))
+        (i, m.group(1)) for i, line in enumerate(lines) if (m := re.match(r"    def (\w+)\(", line))
     ]
     bodies: dict[str, str] = {}
     for idx, (i, name) in enumerate(starts):
@@ -107,7 +109,7 @@ def executor_keys() -> dict[str, list[str]]:
         # method body reported action, quantity, product and priceType as read
         # by nothing -- which is the exact warning this reference exists to make
         # trustworthy. One level is enough for every node here.
-        for helper in set(re.findall(r'self\.(\w+)\(\s*node_data', body)):
+        for helper in set(re.findall(r"self\.(\w+)\(\s*node_data", body)):
             keys |= keys_in(bodies.get(helper, ""))
         out[node] = sorted(keys)
 
@@ -124,7 +126,9 @@ def leg_keys() -> list[str]:
     src = EXECUTOR.read_text(encoding="utf-8")
     body = re.search(r"def execute_options_multi_order\(.*?\n    def ", src, re.S)
     if body is None:
-        raise SystemExit(f"execute_options_multi_order is not in {EXECUTOR.name}; update this script")
+        raise SystemExit(
+            f"execute_options_multi_order is not in {EXECUTOR.name}; update this script"
+        )
     text = body.group(0)
     keys = set(
         re.findall(rf"\bleg_values\.(?:text|enum|integer|number|value)\(\s*{KEY}", text)
@@ -156,7 +160,8 @@ def kind(node: str) -> str:
     return "action"
 
 
-def main() -> None:
+def render() -> str:
+    """The reference as it should read now."""
     keys = executor_keys()
     missing_from_executor = sorted(VALID_NODE_TYPES - set(keys) - TRIGGERS - GATES)
 
@@ -210,19 +215,19 @@ Matching is case-insensitive: a payload sending `buy` is accepted for `BUY`.
 
 | Field | Accepted |
 |---|---|
-| `action` | {', '.join(f'`{v}`' for v in sorted(VALID_ACTIONS))} |
-| `exchange` | {', '.join(f'`{v}`' for v in sorted(VALID_EXCHANGES))} |
-| `product` | {', '.join(f'`{v}`' for v in sorted(VALID_PRODUCTS))} |
-| `priceType` | {', '.join(f'`{v}`' for v in sorted(VALID_PRICE_TYPES))} |
-| `optionType` | {', '.join(f'`{v}`' for v in sorted(VALID_OPTION_TYPES))} |
-| `expiryType` | {', '.join(f'`{v}`' for v in sorted(VALID_EXPIRY_TYPES))}, or a `DDMMMYY` date |
-| leg `strikeMode` | {', '.join(f'`{v}`' for v in sorted(VALID_LEG_STRIKE_MODES))} |
+| `action` | {", ".join(f"`{v}`" for v in sorted(VALID_ACTIONS))} |
+| `exchange` | {", ".join(f"`{v}`" for v in sorted(VALID_EXCHANGES))} |
+| `product` | {", ".join(f"`{v}`" for v in sorted(VALID_PRODUCTS))} |
+| `priceType` | {", ".join(f"`{v}`" for v in sorted(VALID_PRICE_TYPES))} |
+| `optionType` | {", ".join(f"`{v}`" for v in sorted(VALID_OPTION_TYPES))} |
+| `expiryType` | {", ".join(f"`{v}`" for v in sorted(VALID_EXPIRY_TYPES))}, or a `DDMMMYY` date |
+| leg `strikeMode` | {", ".join(f"`{v}`" for v in sorted(VALID_LEG_STRIKE_MODES))} |
 | `offset` | `ATM`, `ITM1`-`ITM50`, `OTM1`-`OTM50` |
 
 ## Leg keys
 
 Each entry of an `optionsMultiOrder` `legs` list is read for
-{', '.join(f'`{k}`' for k in leg_keys())}. A leg's `expiry` and `expiryType`
+{", ".join(f"`{k}`" for k in leg_keys())}. A leg's `expiry` and `expiryType`
 override the node's.
 
 ## Conditionally required
@@ -244,9 +249,9 @@ These rules live in code rather than in a table, so `validate.py` is the check:
 
 ## Kinds
 
-- **trigger** ({', '.join(f'`{t}`' for t in sorted(TRIGGERS))}) - a workflow needs
+- **trigger** ({", ".join(f"`{t}`" for t in sorted(TRIGGERS))}) - a workflow needs
   exactly one, and it is the single execution root. Of these,
-  {', '.join(f'`{n}`' for n in sorted(set(BRANCHING_NODE_TYPES) & TRIGGERS))}
+  {", ".join(f"`{n}`" for n in sorted(set(BRANCHING_NODE_TYPES) & TRIGGERS))}
   also branches like a condition.
 - **condition** - fans out into TRUE and FALSE branches. An edge leaving one
   sets `sourceHandle` to `true` or `false` (`yes` and `no` also work); an edge
@@ -255,18 +260,22 @@ These rules live in code rather than in a table, so `validate.py` is the check:
   firing once, then branches like a condition. Edges into `andGate` and
   `orGate` may name a slot as `targetHandle` `input-0`, `input-1` and so on.
 - **order** - reaches a broker. An unresolved `{{{{reference}}}}` in an
-  order-defining field ({', '.join(f'`{f}`' for f in sorted(ORDER_CRITICAL_FIELDS))})
+  order-defining field ({", ".join(f"`{f}`" for f in sorted(ORDER_CRITICAL_FIELDS))})
   fails the node instead of becoming a default. Label fields such as
   `strategyTag` and `outputVariable` are not checked.
 - **action** - everything else: data, utility, streaming.
 
 ## Nodes with no executor branch
 
-{', '.join(f'`{n}`' for n in missing_from_executor) or 'None.'}
+{", ".join(f"`{n}`" for n in missing_from_executor) or "None."}
 
 These are handled inline or by the graph walk rather than by a node method.
 """
-    OUT.write_text(body, encoding="utf-8")
+    return body
+
+
+def main() -> None:
+    OUT.write_text(render(), encoding="utf-8")
     print(f"wrote {OUT.relative_to(ROOT)} covering {len(VALID_NODE_TYPES)} node types")
 
 
