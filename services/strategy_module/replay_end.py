@@ -153,7 +153,8 @@ def _close_leg(
     token = claim["claim_token"] if superseded else claim["exit_claim_token"]
     quantity = int(owner["qty"])
     action = order_dispatch.exit_action(owner["position"])
-    prefix = "EXPIRY" if kind == "exit_expiry" else "REPLAYEND"  # as the Trade Book names these closes
+    # As the Trade Book names these closes.
+    prefix = "EXPIRY" if kind == "exit_expiry" else "REPLAYEND"
     broker_order_id = f"{prefix}-{run_id}-{state.new_position_ref()}"
     row = store.record_order(
         run_id,
