@@ -1427,6 +1427,10 @@ export default function StrategyBuilder() {
     }
   }, [chargeRequestKey, hasNoLegs, connectedBroker, setIsChargesLoading, setPlanCharges])
 
+  // Old replay prices the backfill below took, by symbol: such a leg is outside the loaded chain,
+  // so nothing else says so until its first tick (D752).
+  const [staleBackfill, setStaleBackfill] = useState<Record<string, number>>({})
+
   // Backfill price for legs that were added without one (typically the far-
   // expiry leg of a calendar/diagonal — the loaded chain only covers the
   // near expiry, so those legs start at price=0 and we need /multiquotes
@@ -1445,7 +1449,11 @@ export default function StrategyBuilder() {
         const res = await queuedFetch(() =>
           apiClient.post<{
             status: string
-            results?: Array<{ symbol: string; exchange: string; data?: { ltp?: number } }>
+            results?: Array<{
+              symbol: string
+              exchange: string
+              data?: { ltp?: number; stale?: boolean }
+            }>
           }>('/multiquotes', {
             apikey: apiKey,
             symbols: needs.map((l) => ({ symbol: l.symbol, exchange })),
@@ -1460,6 +1468,13 @@ export default function StrategyBuilder() {
             }
           }
           if (Object.keys(priceBySymbol).length === 0) return
+          const old = res.data.results.filter((r) => r.data?.stale && priceBySymbol[r.symbol])
+          if (old.length > 0) {
+            setStaleBackfill((prev) => ({
+              ...prev,
+              ...Object.fromEntries(old.map((r) => [r.symbol, priceBySymbol[r.symbol]])),
+            }))
+          }
           setLegs((prev) =>
             prev.map((l) => {
               if (l.price > 0 || l.marketPrice !== undefined) return l
@@ -1508,9 +1523,13 @@ export default function StrategyBuilder() {
       const price = priceByContract.get(contractPriceKey(leg.exchange, leg.symbol))
       if (price !== undefined) map[leg.id] = price
       if (staleContracts.has(contractPriceKey(leg.exchange, leg.symbol))) old.add(leg.id)
+      if (price === undefined && staleBackfill[leg.symbol] !== undefined) {
+        map[leg.id] = staleBackfill[leg.symbol]
+        old.add(leg.id)
+      }
     }
     return out
-  }, [activeChain, legs])
+  }, [activeChain, legs, staleBackfill])
 
   // Add legs from a template
   const handleTemplatePick = useCallback(

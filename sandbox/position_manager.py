@@ -811,6 +811,7 @@ class PositionManager:
                         else None,
                         "total_pnl_today": float(position_total_pnl_today),
                         "lot_size": pos_cv,  # contract_value multiplier (e.g. 0.01 for ETHUSD.P)
+                        **({"stale": True} if getattr(position, "price_stale", False) else {}),
                         # The replayed day these figures are of; absent in live time
                         **({"trading_day": day.isoformat()} if day else {}),
                     }
@@ -931,6 +932,8 @@ class PositionManager:
                     ltp = Decimal(str(quote.get("ltp", 0)))
                     if ltp > 0:
                         position.ltp = ltp
+                        # Not a column: said for this read only (D752)
+                        position.price_stale = bool(quote.get("stale"))
                         if position.quantity == 0:  # its pnl is the realized figure: price only
                             position.updated_at = SandboxPositions.updated_at
                             continue
@@ -980,6 +983,7 @@ class PositionManager:
                 ltp = Decimal(str(quote.get("ltp", 0)))
                 if ltp > 0:
                     position.ltp = ltp
+                    position.price_stale = bool(quote.get("stale"))
 
                     # Calculate current unrealized P&L for open position
                     cv = self._get_contract_value(position.symbol, position.exchange)
@@ -1073,7 +1077,7 @@ class PositionManager:
                         ltp = ltp_data.get("value") if isinstance(ltp_data, dict) else None
 
                         if ltp and ltp > 0:
-                            quote_cache[(symbol, exchange)] = {"ltp": ltp}
+                            quote_cache[(symbol, exchange)] = {"ltp": ltp, "stale": ltp_data.get("stale")}
                     else:
                         logger.debug(f"WebSocket data stale for {symbol} (age: {age:.1f}s)")
 

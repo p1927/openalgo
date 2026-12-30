@@ -333,6 +333,8 @@ export interface PositionRow {
   quantity?: number
   average?: number
   ltp?: number
+  /** Replay only: `ltp` was an old price when read (D752). */
+  stale?: boolean
   pnl?: number
 }
 
@@ -351,6 +353,7 @@ export function readPositions(snapshot: Snapshot): Book<PositionRow> | null {
         quantity: amount(row.quantity),
         average: nonZero(row.average_price),
         ltp: nonZero(row.ltp),
+        stale: row.stale === true || undefined,
         pnl: amount(row.pnl),
       }
     },
@@ -388,6 +391,7 @@ export function readHoldings(snapshot: Snapshot): HoldingsData | null {
         quantity: amount(row.quantity),
         average: nonZero(row.average_price),
         ltp: nonZero(row.ltp),
+        stale: row.stale === true || undefined,
         pnl: amount(row.pnl),
         pnlPercent: amount(row.pnlpercent),
       }
