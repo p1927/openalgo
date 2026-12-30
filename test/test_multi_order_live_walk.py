@@ -30,14 +30,14 @@ class Broker:
 
 
 @pytest.fixture
-def live(monkeypatch):
+def live(monkeypatch, module_sleep):
     broker = Broker()
     for module in (basket, split, multi, place):
         monkeypatch.setattr(module, "get_analyze_mode", lambda: False)
     for module in (basket, split, place):
         monkeypatch.setattr(module, "import_broker_module", lambda name: broker)
         monkeypatch.setattr(module.bus, "publish", lambda event: None)
-    monkeypatch.setattr(split.time, "sleep", lambda s: None)
+    module_sleep(split, lambda s: None)
     return broker
 
 
