@@ -17,6 +17,7 @@ from flask import Flask
 import database.auth_db as auth_db
 import utils.session as session_utils
 from database import device_auth_db as db
+from database.auth_db import ApiKeyUnreadable
 from services import device_auth_service as svc
 from test.test_device_auth_db import bind_device_db, store_device_settings
 from test.test_device_auth_tokens import oauth_store  # noqa: F401
@@ -380,6 +381,19 @@ def test_the_catalogue_says_when_there_is_no_api_key_or_the_check_is_stale(app, 
     assert body["has_api_key"] is False
     assert body["password_fresh"] is False
     assert body["password_needs_totp"] is True
+
+
+def test_an_unreadable_api_key_does_not_fail_the_catalogue(app, monkeypatch):
+    """The page loads its device list, and so Revoke, only after the catalogue."""
+
+    def unreadable(username):
+        raise ApiKeyUnreadable("could not be decrypted")
+
+    monkeypatch.setattr(svc, "_has_api_key", unreadable)
+    client = app.test_client()
+    _sign_in(client)
+    body = _send(client, "GET", "/devices/api/catalogue").get_json()
+    assert body["has_api_key"] is True
 
 
 # --- lookup -------------------------------------------------------------------------------

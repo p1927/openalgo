@@ -578,6 +578,14 @@ def export_positions():
         return "Error exporting positions", 500
 
 
+def _key_after_send(username: str) -> str | None:
+    """The key, once an order may be at the broker: unreadable costs the log, not the reply."""
+    try:
+        return get_api_key_for_tradingview(username)
+    except ApiKeyUnreadable:
+        return None
+
+
 @orders_bp.route("/close_position", methods=["POST"])
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
@@ -685,10 +693,7 @@ def close_position():
 
         def log_failed_exit(message, response_data):
             """A refused, partly sent or unanswered Exit belongs in the API log, as placesmartorder's does."""
-            try:
-                api_key = get_api_key_for_tradingview(login_username)
-            except ApiKeyUnreadable:
-                return  # the log entry is lost, the refusal reply must not be
+            api_key = _key_after_send(login_username)
             if not api_key:
                 return
             from events import OrderFailedEvent
@@ -724,7 +729,7 @@ def close_position():
             status_code = 200
 
             # Publish event for logging, socketio, and telegram (fixes missing API log)
-            api_key = get_api_key_for_tradingview(login_username)
+            api_key = _key_after_send(login_username)
             from services.reduce_only_service import leftover_stops
 
             warning = leftover_stops(
@@ -764,7 +769,7 @@ def close_position():
 
                 response_data["closed_quantity"] = response["closed_quantity"]
                 name_stops_after_partial(
-                    response_data, get_api_key_for_tradingview(login_username),
+                    response_data, _key_after_send(login_username),
                     auth_token, broker_name, False, order_data,
                 )
             if res and hasattr(res, "status") and isinstance(res.status, int) and res.status >= 400:
