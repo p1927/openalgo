@@ -116,7 +116,7 @@ def create_pending_order(user_id, api_type, order_data):
             user_id=user_id,
             api_type=api_type,
             order_data=order_data_json,
-            # Fork (Trade D848): to the microsecond and on approved_at's clock, so the
+            # Fork (Trade D849): to the microsecond and on approved_at's clock, so the
             # twin check can tell which came first (func.now() is to the second on SQLite).
             created_at=datetime.utcnow(),
             created_at_ist=get_ist_timestamp(),
@@ -137,7 +137,7 @@ def create_pending_order(user_id, api_type, order_data):
         return None
 
 
-# Fork (Trade D848): two rows with the same content.
+# Fork (Trade D849): two rows with the same content.
 
 
 def _stored(row):

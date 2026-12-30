@@ -27,7 +27,7 @@ INVALID_API_KEY_MESSAGE = "Invalid openalgo apikey"
 
 OrderResponse = tuple[bool, dict[str, Any], int]
 
-#: Looking for a resend and writing the row are one step (Trade D848).
+#: Looking for a resend and writing the row are one step (Trade D849).
 _queue_lock = threading.Lock()
 
 
@@ -220,7 +220,7 @@ def queue_order(
             logger.exception("Could not read the Sandbox/Live mode of the order being queued")
             order_data_clean["queued_analyze"] = "unknown"
 
-        # Fork (Trade D848): a resend under its idempotency key is the order already waiting.
+        # Fork (Trade D849): a resend under its idempotency key is the order already waiting.
         with _queue_lock:
             waiting_id = find_waiting_repeat(user_id, api_type, order_data_clean)
             if waiting_id is None:
