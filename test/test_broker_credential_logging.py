@@ -326,3 +326,24 @@ def test_account_masking_leaves_ordinary_messages_readable():
         "Request mobile: not set",
     ):
         assert redact_text(line) == line
+
+
+def test_no_adapter_log_line_passes_a_value_its_format_cannot_take():
+    """``logger.debug("Token : ", token)`` raises inside logging and writes a traceback instead."""
+    broken = []
+    for path in sorted((PROJECT_ROOT / "broker").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            func = node.func
+            if func.attr not in _LOG_METHODS or "log" not in ast.unparse(func.value).lower():
+                continue
+            if len(node.args) < 2:
+                continue
+            first = node.args[0]
+            is_text = isinstance(first, ast.JoinedStr) or (
+                isinstance(first, ast.Constant) and isinstance(first.value, str)
+            )
+            if is_text and "%" not in ast.unparse(first):
+                broken.append(f"{path.relative_to(PROJECT_ROOT).as_posix()}:{node.lineno}")
+    assert not broken, f"log calls whose values have no %s to go in: {broken}"
