@@ -6,6 +6,7 @@
  * ponytail: the unanswered keys live in this tab's memory, so a reload after a lost reply forgets them.
  */
 import { webClient } from '@/api/client'
+import { useThemeStore } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
 
 /** How long after a send with no clear answer an identical one counts as its retry. */
@@ -21,6 +22,18 @@ const newKey = (): string =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
     b.toString(16).padStart(2, '0')
   ).join('')
+
+/** The mode the screen shows, as a session route reads it: it refuses (409) when in the other. */
+export const screenMode = (): 'live' | 'sandbox' =>
+  useThemeStore.getState().appMode === 'analyzer' ? 'sandbox' : 'live'
+
+/** After such a refusal the badge is stale: read the server's mode again. */
+export function syncIfModeChanged(err: unknown): void {
+  const reply = err as { response?: { status?: number; data?: { code?: string } } } | null
+  if (reply?.response?.status === 409 && reply.response.data?.code === 'mode_changed') {
+    void useThemeStore.getState().syncAppMode()
+  }
+}
 
 /** What identifies an intent: the request without the live price the scalping page adds. */
 export const intentOf = (path: string, body: object): string =>
@@ -87,16 +100,20 @@ function unansweredExit(err: unknown): boolean {
 
 /** The one send of an exit, a cancel or a change from the web screens, under its intent's key. */
 export async function postKeyed<T>(path: string, body: object): Promise<T> {
+  // A body that names a book's mode keeps it; any other says what the screen shows.
+  const named = (body as { mode?: string }).mode
+  const sent = { ...body, mode: named ?? screenMode() }
   try {
     const response = await sendKeyed(
-      intentOf(path, body),
-      (key) => webClient.post<T>(path, { ...body, idempotency_key: key }),
+      intentOf(path, sent),
+      (key) => webClient.post<T>(path, { ...sent, idempotency_key: key }),
       () => false,
       unansweredExit
     )
     sayIfReplayed(response.data)
     return response.data
   } catch (err) {
+    syncIfModeChanged(err)
     sayIfReplayed((err as { response?: { data?: unknown } } | null)?.response?.data)
     throw err
   }
