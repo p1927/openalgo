@@ -17,7 +17,8 @@ def _settle(monkeypatch, symbol, close, simulator=True, ltp=100):
     monkeypatch.setattr(pm, "get_config", lambda k, d=None: d)
     monkeypatch.setattr(stock_simulator_session, "forces_sandbox_routing", lambda: simulator)
 
-    def close_on(underlying, day, **_):
+    def close_on(underlying, day, **kwargs):
+        assert kwargs == {"exact_day": True}  # settlement is permanent: never an earlier day's close
         if close is None:
             raise LookupError("no close")
         assert underlying == "NIFTY" and day.isoformat() == "2026-03-24"
@@ -56,3 +57,13 @@ def test_a_recent_expiry_without_its_close_is_left_to_retry(monkeypatch):
     monkeypatch.setattr(expiry_reference, "expiry_reference_now", lambda *a, **k: dt.datetime(2026, 3, 25, 10, 0))
     with pytest.raises(LookupError):
         _settle(monkeypatch, "NIFTY24MAR2624000CE", None)
+
+
+def test_a_settlement_left_to_the_replay_releases_its_claim(monkeypatch):
+    """The claim UPDATE holds SQLite's write lock until the session is rolled back."""
+    rolled = []
+    monkeypatch.setattr(pm, "claim_position_for_settlement", lambda *args: True)
+    monkeypatch.setattr("sandbox.replay_pass.may_settle_expired", lambda position: False)
+    monkeypatch.setattr(pm.db_session, "rollback", lambda: rolled.append(True))
+    assert pm.settle_expired_position(SimpleNamespace(symbol="ZEEL", quantity=1)) is False
+    assert rolled
