@@ -35,6 +35,7 @@ def fill(norenordno, trantype, qty, flqty, flprc, avgprc, **extra):
         "fillshares": str(qty),
         "avgprc": str(avgprc),
         "norentm": "13:09:10 17-11-2026",
+        "fltm": "17-11-2026 13:09:10",
     }
     if flqty is not None:
         row["flqty"] = str(flqty)
