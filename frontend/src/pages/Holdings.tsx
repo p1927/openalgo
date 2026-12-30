@@ -253,7 +253,7 @@ export default function Holdings() {
     <EmptyState
       icon={Wallet}
       title="No holdings found"
-      description="Connect a broker to start tracking your portfolio."
+      description="Delivery (CNC) holdings appear here once they settle."
     />
   )
 

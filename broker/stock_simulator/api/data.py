@@ -302,14 +302,14 @@ class BrokerData:
             return []
         daily = (
             day_frame.sort_values("ts_ist")
-            .assign(volume=lambda f: pd.to_numeric(f["volume"], errors="coerce").fillna(0))
+            .assign(volume=lambda f: pd.to_numeric(f["volume"], errors="coerce"))
             .groupby("day", sort=True)
             .agg(
                 open=("open", "first"),
                 high=("high", "max"),
                 low=("low", "min"),
                 close=("close", "last"),
-                volume=("volume", "sum"),
+                volume=("volume", lambda v: v.sum(min_count=1)),  # all unknown stays unknown, not 0
             )
         )
         return [
@@ -319,7 +319,7 @@ class BrokerData:
                 "high": float(row["high"]),
                 "low": float(row["low"]),
                 "close": float(row["close"]),
-                "volume": int(row["volume"]),
+                "volume": int(row["volume"]) if pd.notna(row["volume"]) else None,
                 "oi": 0,
             }
             for day, row in daily.iterrows()
@@ -365,7 +365,7 @@ class BrokerData:
                     high=("high", "max"),
                     low=("low", "min"),
                     close=("close", "last"),
-                    volume=("volume", "sum"),
+                    volume=("volume", lambda v: v.sum(min_count=1)),
                     ts_ist=("bucket", "first"),  # a candle is stamped with its start
                 )
             )
@@ -380,7 +380,7 @@ class BrokerData:
                     "high": float(hit["high"]),
                     "low": float(hit["low"]),
                     "close": float(hit["close"]),
-                    "volume": int(vol) if vol is not None and pd.notna(vol) else 0,
+                    "volume": int(vol) if vol is not None and pd.notna(vol) else None,
                     "oi": 0,
                 }
             )
