@@ -8,6 +8,18 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: logging in to another account of the same broker no longer leaves stops silently dropped
+
+- While Live strategies, OpenScript runs, Python strategies or scalping protection run, a login to a different account
+  of the same broker is now refused, as a login to another broker already is. Stop them first, then switch.
+- Applies where the broker reports the account at login. Signing out keeps the last account for this check.
+
+### Fixed: a cancel or modify reply that cannot be read is no longer reported as done
+
+- Arrow, Alpaca, Sahi, Dhan, Dhan sandbox, Nubra and Angel count a cancel only when the reply confirms it. A gateway
+  page or an error body on a 200 now returns an error, so the order is treated as still resting.
+- Nubra and Sahi modify follow the same rule.
+
 ### Strategies: an unexplained holding no longer proves a cancel filled nothing
 
 - **A cancel with no filled quantity and no trade is read as zero only when the
