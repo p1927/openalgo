@@ -1384,11 +1384,16 @@ def _unfilled_earlier_buys(user_id: str) -> list[tuple[str, int]]:
         ids = str(row.broker_order_id or "").split(",")
         sent = [book[i] for i in ids if i in book]
         sent = [o for o in sent if str(o.get("action") or "").upper() == "BUY"]
+        unlisted = any(i not in book for i in ids)  # an order not shown is not shown filled
         for leg in buys:
             symbol = leg.get("symbol")
             mine = [o for o in sent if o.get("symbol") == symbol] if symbol else sent
-            if len(mine) < (1 if symbol else len(buys)) or any(
-                str(o.get("order_status") or "").lower() != "complete" for o in mine
+            if (
+                unlisted
+                or len(mine) < (1 if symbol else len(buys))
+                or any(str(o.get("order_status") or "").lower() != "complete" for o in mine)
+                # A smart order's quantity is not what it sends: it goes by its target.
+                or (row.api_type != "smartorder" and not _covers_queued(mine, buys, symbol))
             ):
                 unfilled.append((_underlying(leg, data), row.id))
     return unfilled
@@ -1422,6 +1427,16 @@ def _hedge_warning(order_id: int, user_id: str) -> str:
     return f"Warning: {why}. Check your positions for an uncovered short" if why else ""
 
 
+def _covers_queued(sent: list[dict], buys: list[dict], symbol: str | None) -> bool:
+    """Whether the filled orders ``sent`` add up to what was queued for ``symbol`` (every buy
+    when None): a split or sliced buy partly refused leaves complete orders for only part of it."""
+    try:
+        wanted = sum(float(b["quantity"]) for b in buys if not symbol or b.get("symbol") == symbol)
+        return sum(float(o["quantity"]) for o in sent) >= wanted
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def _order_book_by_id(user_id: str) -> dict:
     """This user's order book (sandbox or live, as the mode says) by order id; empty if unread."""
     try:
@@ -1440,7 +1455,8 @@ def _buy_order_ids(order, response_data) -> list:
     rows = response_data.get("results")
     if not isinstance(rows, list):
         order_id = response_data.get("orderid") or response_data.get("broker_order_id")
-        return [order_id] if order_id else []
+        # Freeze slices: every one of them, not the first alone.
+        return response_data.get("orderids") or ([order_id] if order_id else [])
     if order.api_type == "basketorder":
         wanted = {
             leg.get("symbol")
