@@ -477,8 +477,15 @@ def test_a_square_off_names_the_hand_stop_it_leaves_resting_and_cancels_nothing(
 def test_a_part_close_names_a_stop_larger_than_what_is_left(world):
     placed(world, "1", "BUY", 10)
     world.account["SBIN"] = 15  # five of it are not the strategy's
-    world.gtts = [{"trigger_id": "g1", "symbol": "SBIN", "exchange": "NSE", "status": "ACTIVE",
-                   "legs": [{"action": "SELL", "quantity": 15, "product": "MIS"}]}]
+    world.gtts = [
+        {
+            "trigger_id": "g1",
+            "symbol": "SBIN",
+            "exchange": "NSE",
+            "status": "ACTIVE",
+            "legs": [{"action": "SELL", "quantity": 15, "product": "MIS"}],
+        }
+    ]
 
     square_off()
 

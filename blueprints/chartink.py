@@ -844,7 +844,11 @@ def _resting_behind(api_key, mode, closed):
     try:
         auth_token, broker = get_auth_token_broker(api_key)
         book = (api_key, auth_token, broker, mode == SANDBOX)
-        whole = [(symbol, exchange, product) for symbol, exchange, product, _side, rest in closed if rest <= 0]
+        whole = [
+            (symbol, exchange, product)
+            for symbol, exchange, product, _side, rest in closed
+            if rest <= 0
+        ]
         texts = [leftover_stops(*book, "", "", "", legs=whole)] if whole else []
         texts += [
             leftover_stops(*book, symbol, exchange, product, side=side, remaining=rest)
