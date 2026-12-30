@@ -572,6 +572,7 @@ jobs:
             test/test_pending_order_expiry.py \
             test/test_pending_order_status.py \
             test/test_pending_repeat_orders.py \
+            test/test_semi_auto_queued_reply.py \
             test/test_portfolio_ledger_restx.py \
             test/test_portfolio_ledger_routes.py \
             test/test_portfolio_ledger_service.py \
