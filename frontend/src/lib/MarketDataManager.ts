@@ -509,7 +509,9 @@ export class MarketDataManager {
    * Keeps subscriptions in memory for resume
    */
   pauseConnection(): void {
-    if (this.connectionState === 'paused' || this.connectionState === 'disconnected') {
+    // Disconnected with a retry pending still has something to pause
+    const idle = this.connectionState === 'disconnected' && !this.reconnectTimeout
+    if (this.connectionState === 'paused' || idle) {
       return
     }
 
@@ -585,7 +587,8 @@ export class MarketDataManager {
             bid_size: marketDataPayload.bid_size ?? newData.bid_size,
             ask_size: marketDataPayload.ask_size ?? newData.ask_size,
             depth: marketDataPayload.depth ?? newData.depth,
-            simulated: marketDataPayload.simulated ?? newData.simulated,
+            // Never carried over: a tick without the flag (a real broker's) is not a replay tick
+            simulated: marketDataPayload.simulated,
           })
 
           const updatedSymbolData: SymbolData = {
