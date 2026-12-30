@@ -8,6 +8,20 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: exits, cancels and GTT changes are not repeated by a resend
+
+- The cancel, cancel all, modify, close and GTT APIs take `idempotency_key` too, and the web screens send it on
+  Exit, Close All, cancel, modify, GTT and Scalping's closes.
+- A second exit of a position while the first is still being sent is refused.
+- A Positions Exit whose broker reply was lost says the outcome is unknown, not that it was refused.
+
+### Changed: Approve All leaves a queued short pending when the buy queued beside it was lost
+
+- A derivative sell is not sent by Approve All when a buy on the same underlying that waited with it was
+  rejected or expired, or was approved on an earlier day and never read filled, unless the positions show the
+  sell covered. Approving the sell by itself still sends it and now warns. That lost buy cannot be deleted
+  while the sell waits.
+
 ### Fixed: Sandbox orders fill in the special sessions a Trade replay trades
 
 - With Trade installed, the market calendar now holds the NSE special sessions Trade publishes (short Saturdays,

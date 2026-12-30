@@ -403,3 +403,50 @@ def test_two_sells_cannot_both_be_the_exit_of_one_long(semi_auto, monkeypatch):
     monkeypatch.setattr(reduce_only, "_positions", lambda *a: held)
     semi_auto.run(_leg("a", HEDGE, "SELL"), _leg("b", HEDGE, "SELL"), GATE, _leg("c", SHORT, "BUY"))
     assert semi_auto.waiting() == 1
+
+
+# --- Trade D856: a hedge rejected before the run queued its short -------------------------------
+
+
+def _reject_buys(semi_auto, monkeypatch, positions):
+    """The trader rejects each queued BUY at once, while the run is still going."""
+    import services.order_router_service as router
+    import services.pending_order_hedge as hedge
+    import services.reduce_only_service as reduce_only
+
+    def reject(user_id, order_id, data, api_type):
+        if data.get("action") == "BUY":
+            assert semi_auto.db.reject_pending_order(order_id, "no", user_id, user_id)
+
+    def read(*_):
+        if positions is None:
+            raise RuntimeError("unread")
+        return positions
+
+    monkeypatch.setattr(router, "_ping_approval", reject)
+    monkeypatch.setattr(hedge, "_venue", lambda data, user: ("k", "t", "fake", False))
+    monkeypatch.setattr(reduce_only, "_positions", read)
+
+
+@pytest.mark.parametrize("positions", [[], None], ids=["flat", "unread"])
+def test_a_short_is_not_queued_once_its_hedge_was_rejected(semi_auto, monkeypatch, positions):
+    _reject_buys(semi_auto, monkeypatch, positions)
+    result = semi_auto.run(_leg("a", HEDGE, "BUY"), _leg("b", SHORT, "SELL"))
+    assert semi_auto.waiting() == 0
+    assert "NOT queued" in result["message"] and "rejected" in result["message"]
+
+
+def test_a_sell_the_positions_cover_is_queued_after_a_rejected_buy(semi_auto, monkeypatch):
+    held = [{"symbol": HEDGE, "exchange": "NFO", "product": "NRML", "quantity": 1}]
+    _reject_buys(semi_auto, monkeypatch, held)
+    semi_auto.run(_leg("a", HEDGE, "BUY"), _leg("b", SHORT, "SELL"))
+    assert [o["action"] for o in _queued(semi_auto)] == ["BUY", "SELL"]
+    assert semi_auto.waiting() == 1
+
+
+def test_a_buy_rejected_before_the_run_does_not_hold_its_short(semi_auto, monkeypatch):
+    _reject_buys(semi_auto, monkeypatch, [])
+    semi_auto.run(_leg("a", HEDGE, "BUY"))
+    semi_auto.run(_leg("b", SHORT, "SELL"))
+    assert [o["action"] for o in _queued(semi_auto)] == ["BUY", "SELL"]
+    assert semi_auto.waiting() == 1

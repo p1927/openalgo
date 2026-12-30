@@ -233,7 +233,7 @@ The **Alerts** page (`/alerts`) switches each channel on or off and chooses whic
 
 ## Retrying an order safely (`idempotency_key`)
 
-`placeorder`, `placesmartorder`, `basketorder`, `splitorder`, `optionsorder` and `optionsmultiorder` take an optional `idempotency_key` (1 to 128 characters). Make one for each order you intend, and send the same one again only when you got no clear answer.
+`placeorder`, `placesmartorder`, `basketorder`, `splitorder`, `optionsorder`, `optionsmultiorder`, `modifyorder`, `cancelorder`, `cancelallorder`, `closeposition`, `placegttorder`, `modifygttorder` and `cancelgttorder` take an optional `idempotency_key` (1 to 128 characters). Make one for each request you intend, and send the same one again only when you got no clear answer.
 
 - The first request with a key places the order. A repeat places nothing and is answered with the first reply, marked `"replayed": true`.
 - While the first is still running, or if its outcome was never stored, a repeat gets HTTP 503 with `"outcome_unknown": true`. Check the order book.
@@ -241,6 +241,8 @@ The **Alerts** page (`/alerts`) switches each channel on or off and chooses whic
 - The same key with a different order is refused (HTTP 409).
 - Keys are kept for 24 hours, across restarts.
 - Without a key nothing changes: two identical requests place two orders.
+
+A second exit of one position that arrives while the first is still being sent (a `placesmartorder` with `position_size` 0 and `quantity` 0, the Positions Exit button, or Flow's Close Positions) is refused with HTTP 409 and sends nothing. Send it again if the position is still open. This does not catch a second exit sent after the first was answered but before the broker's position book shows it: check the order book first.
 
 ## WebSocket Protocol
 

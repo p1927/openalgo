@@ -8,6 +8,7 @@ from database.settings_db import get_analyze_mode
 from events import OrderFailedEvent
 from utils.event_bus import bus
 from limiter import limiter
+from restx_api.idempotency_key import idempotent
 from restx_api.schemas import ModifyOrderSchema
 from services.modify_order_service import emit_analyzer_error, modify_order
 from utils.logging import get_logger
@@ -25,6 +26,7 @@ modify_order_schema = ModifyOrderSchema()
 @api.route("/", strict_slashes=False)
 class ModifyOrder(Resource):
     @limiter.limit(ORDER_RATE_LIMIT)
+    @idempotent("modifyorder")
     def post(self):
         """Modify an existing order"""
         try:

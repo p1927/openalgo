@@ -14,6 +14,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { makeFormatCurrency } from '@/lib/utils'
+import { winRateText } from '@/lib/winRateEvidence'
 import { useAuthStore } from '@/stores/authStore'
 
 export default function PortfolioLedger() {
@@ -187,6 +188,20 @@ export default function PortfolioLedger() {
         </CardHeader>
         <CardContent>
           {performanceQuery.isLoading && <Skeleton className="h-24 w-full" />}
+          {performanceQuery.isSuccess &&
+          performance?.status === 'success' &&
+          performance.trade_count ? (
+            <p className="text-muted-foreground mb-3 text-xs">
+              Behind the win rate:{' '}
+              {winRateText(
+                performance.trading_days,
+                performance.win_rate_ci_low,
+                performance.win_rate_ci_high,
+                performance.breakeven_win_rate
+              ) || 'not recorded'}
+              . Trades of one day count as one observation; open positions are not included.
+            </p>
+          ) : null}
           {performanceQuery.isSuccess && performance?.status === 'success' && (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
               <Field
