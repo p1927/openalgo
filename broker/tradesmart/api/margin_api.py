@@ -25,14 +25,18 @@ def calculate_margin_api(positions, auth):
 
     total_margin = 0.0
     last_response = None
-    priced_any = False
     uid = resolve_uid(auth)
 
-    for position in positions:
-        payload = build_order_margin_payload(position, uid=uid)
-        if not payload:
-            continue
+    # Every leg is mapped before any is priced: one that cannot be is not left
+    # out, because the rest is not the basket's margin.
+    payloads = [build_order_margin_payload(position, uid=uid) for position in positions]
+    if not all(payloads):
+        return _MockResponse(400), {
+            "status": "error",
+            "message": "No valid positions to calculate margin. Check if symbols are valid.",
+        }
 
+    for payload in payloads:
         safe_payload = {k: v for k, v in payload.items() if k not in ("uid", "actid")}
         logger.info(f"TradeSmart order margin payload: {safe_payload}")
 
@@ -56,7 +60,6 @@ def calculate_margin_api(positions, auth):
                 return _MockResponse(400), {"status": "error", "message": error_message}
 
             total_margin += leg_margin
-            priced_any = True
 
         except Exception as e:
             logger.error(f"Error calling GetOrderMargin: {e}")
@@ -65,16 +68,9 @@ def calculate_margin_api(positions, auth):
                 "message": f"Failed to calculate margin: {str(e)}",
             }
 
-    if not priced_any:
-        return _MockResponse(400), {
-            "status": "error",
-            "message": "No valid positions to calculate margin. Check if symbols are valid.",
-        }
+    last_response.status = last_response.status_code
 
-    response_obj = last_response if last_response is not None else _MockResponse(200)
-    response_obj.status = getattr(response_obj, "status_code", 200)
-
-    return response_obj, {
+    return last_response, {
         "status": "success",
         "data": {
             "total_margin_required": total_margin,

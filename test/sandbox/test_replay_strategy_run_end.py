@@ -235,7 +235,9 @@ def test_a_stop_after_the_replay_clock_squared_the_leg_off_ends_the_run(market, 
     key = "k" * 64
     auth_db.upsert_api_key(USER, key)
     monkeypatch.setattr(engine, "_api_key_for", lambda _user: key)
-    _strategy_id, run_id = _run_holding_a_leg("batch", product="MIS")
+    with monkeypatch.context() as entry:  # bought in market hours, whatever the hour this runs at
+        entry.setattr(OrderManager, "_mis_after_square_off_refusal", lambda *a, **k: None)
+        _strategy_id, run_id = _run_holding_a_leg("batch", product="MIS")
     # Entry and square-off are hours apart in life; trade times have second resolution.
     for trade in SandboxTrades.query.filter_by(user_id=USER):
         trade.trade_timestamp -= timedelta(minutes=1)
