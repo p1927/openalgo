@@ -120,14 +120,21 @@ def of_this_pass(row, run_id: str | None) -> bool:
     return run_id is None or row.replay_run_id == run_id
 
 
+def current_run_id() -> str | None:
+    """The pass now running (``_current_run_id``)."""
+    return _current_run_id()
+
+
 def of_current_pass(row) -> bool:
     return of_this_pass(row, _current_run_id())
 
 
-def may_settle_expired(row) -> bool:
+def may_settle_expired(row, run_id: str | None) -> bool:
     """May this expired position be settled now? A row of the running pass, or a live-made one while the simulator
-    is ``off`` (stopped, market closed): the clock is then the wall clock and no replay runs to protect it from."""
-    run_id = _current_run_id()
+    is ``off`` (stopped, market closed): the clock is then the wall clock and no replay runs to protect it from.
+
+    ``run_id`` is ``current_run_id()``, asked before the caller claims the row: asking stores the replay's last
+    instant on its own connection, which a caller already writing would block until SQLite gives up."""
     if of_this_pass(row, run_id):
         return True
     if run_id != FALLBACK or row.replay_run_id is not None:
