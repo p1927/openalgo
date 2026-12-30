@@ -5,6 +5,7 @@ import time
 
 import httpx
 
+from broker.mstock.mapping.order_data import map_broker_exchange_to_openalgo
 from broker.mstock.mapping.transform_data import (
     get_mstock_symbol,
     map_product_type,
@@ -240,8 +241,13 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
         for position in positions_data["data"]:
             # Match using symboltoken instead of tradingsymbol (which is empty in mStock API)
             if (
-                position.get("symboltoken") == token
-                and position.get("exchange") == exchange
+                str(position.get("symboltoken")) == str(token)
+                # mStock reports an F&O row as NSE/BSE plus an instrumenttype;
+                # fold it to NFO/BFO as the position book does.
+                and map_broker_exchange_to_openalgo(
+                    position.get("exchange"), position.get("instrumenttype", "")
+                )
+                == exchange
                 and position.get("producttype") == producttype
             ):
                 net_qty = position.get("netqty", "0")

@@ -8,6 +8,7 @@ import httpx
 
 from broker.wisdom.baseurl import INTERACTIVE_URL
 from broker.wisdom.mapping.transform_data import (
+    map_exchange,
     map_product_type,
     reverse_map_product_type,
     transform_data,
@@ -21,6 +22,7 @@ from utils.logging import get_logger
 from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
+from utils.xts_order_data import position_rows
 
 logger = get_logger(__name__)
 
@@ -127,42 +129,32 @@ def _invalidate_position_cache(auth):
 
 
 def get_open_position(tradingsymbol, exchange, producttype, auth):
-    """Net quantity of one position, as text ("0" when none is held).
+    # Convert Trading Symbol from OpenAlgo Format to Broker Format Before Search in OpenPosition
 
-    XTS answers {"type": "success", "result": {"positionList": [...]}} with
-    rows keyed TradingSymbol, ExchangeSegment, ExchangeInstrumentId and
-    ProductType. XTS names an F&O position its own way, not as the contract
-    list does, so a row is matched by instrument and falls back to the name
-    only when it carries no instrument id.
-    """
     token = get_token(tradingsymbol, exchange)
-    br_symbol = get_br_symbol(tradingsymbol, exchange)
-    xts_exchange = {
-        "NSE": "NSECM",
-        "BSE": "BSECM",
-        "NFO": "NSEFO",
-        "BFO": "BSEFO",
-        "MCX": "MCXFO",
-        "CDS": "NSECD",
-    }.get(exchange, exchange)
+    tradingsymbol = get_br_symbol(tradingsymbol, exchange)
     positions_data = _get_cached_positions(auth)
+    segment = map_exchange(exchange)
 
     net_qty = "0"
-    if not _position_book_ok(positions_data):
-        return net_qty
 
-    for position in (positions_data.get("result") or {}).get("positionList") or []:
-        pos_token = position.get("ExchangeInstrumentId", position.get("ExchangeInstrumentID"))
-        if pos_token not in (None, "") and token:
-            same_instrument = str(pos_token) == str(token)
+    # The XTS shape the position book and close all read:
+    # {"type": "success", "result": {"positionList": [...]}}
+    for position in position_rows(positions_data, "wisdom")["positionList"]:
+        row_token = position.get("ExchangeInstrumentId", position.get("ExchangeInstrumentID"))
+        # XTS may name a contract differently from the master contract, so the
+        # instrument id decides whenever the row carries one.
+        if row_token not in (None, "") and token:
+            same_instrument = str(row_token) == str(token)
         else:
-            same_instrument = position.get("TradingSymbol") == br_symbol
+            same_instrument = position.get("TradingSymbol") == tradingsymbol
         if (
             same_instrument
-            and position.get("ExchangeSegment") == xts_exchange
+            and position.get("ExchangeSegment") == segment
             and position.get("ProductType") == producttype
         ):
-            net_qty = str(position.get("Quantity", 0))
+            # No default: a row without a quantity is unreadable, not flat.
+            net_qty = str(position.get("Quantity"))
             break
 
     return net_qty
