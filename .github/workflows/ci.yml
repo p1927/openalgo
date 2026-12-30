@@ -435,6 +435,7 @@ jobs:
             test/test_multileg_hedge_guard.py \
             test/test_multileg_hedge_adversarial.py \
             test/test_signal_and_account_hedge_holds.py \
+            test/test_tradebook_order_time.py \
             test/sandbox/test_expiry_reference_cache.py \
             test/sandbox/test_carried_expiry_day_margin.py \
             test/test_eval_gate_fork_fixes.py \

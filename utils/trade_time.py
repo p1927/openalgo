@@ -1,0 +1,34 @@
+"""The trade-book time formats the broker plugins emit, and a strict reading of one."""
+
+import re
+from datetime import date, datetime
+from typing import Any
+
+TRADE_TIME_FORMATS = (
+    "%d-%b-%Y %H:%M:%S",  # AngelOne: "17-Dec-2025 10:54:03"
+    "%H:%M:%S %d-%m-%Y",  # Noren (Flattrade, Firstock): "09:41:01 17-12-2025"
+    "%d-%m-%Y %H:%M:%S",  # XTS, Pocketful: "17-12-2025 09:41:01"
+    "%d/%m/%Y %H:%M:%S",  # Tradejini: "17/12/2025 09:41:01"
+)
+_ISO = re.compile(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d")
+
+
+def parse_exact_trade_time(value: Any) -> tuple[Any, datetime] | None:
+    """(which format, when) for a time in a known format, else None; nothing is guessed. Only two
+    times of the same format may be ordered. A time with no date is put on today."""
+    text = str(value or "").strip()
+    try:
+        if _ISO.match(text):
+            when = datetime.fromisoformat(text)
+            return ("iso", when.tzinfo is None), when
+        if len(text) <= 8:
+            clock = datetime.strptime(text, "%H:%M:%S").time()
+            return "%H:%M:%S", datetime.combine(date.today(), clock)
+    except ValueError:
+        return None
+    for fmt in TRADE_TIME_FORMATS:
+        try:
+            return fmt, datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return None

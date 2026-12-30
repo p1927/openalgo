@@ -705,3 +705,62 @@ def test_a_held_long_does_not_say_there_is_no_short_to_buy_back(broker):
     [out] = engine._exit_legs(_run_id(sid), strategy, [1], "exit_sl", "sandbox", "k", USER)
 
     assert out["held_back"] and "offsets it, or it was closed outside" in out["error"]
+
+
+def _proof(broker, monkeypatch, entry, sale, sale_order="M1", **entry_extra):
+    """D771's proof for a long bought today, against a trade book with these two times."""
+    broker.fill_at_once = True
+    sid = _long_only(broker)
+    run_id = _run_id(sid)
+    row = {"symbol": LONG, "exchange": "NFO", "product": "NRML", "quantity": 65}
+    rows = [
+        {**row, "orderid": "H1", "action": "BUY", "timestamp": entry, **entry_extra},
+        {**row, "orderid": sale_order, "action": "SELL", "timestamp": sale},
+    ]
+    monkeypatch.setattr(order_dispatch, "fetch_tradebook", lambda *a: (True, {"data": rows}))
+    leg = state.get_run_state(run_id)["legs"]["1"]
+    return engine._closed_outside_in_trades(run_id, leg, "sandbox", "k", None)
+
+
+@pytest.mark.parametrize(
+    "entry, sale, proven",
+    [
+        ("10:05:00", "10:20:00", True),
+        ("9:20:00", "10:05:00", True),
+        ("30-Dec-2026 10:05:00", "30-Dec-2026 10:20:00", True),
+        ("2026-12-30T10:05:00Z", "2026-12-30T10:20:00.5Z", True),
+        ("10:05:00", "9:20:00", False),  # an unpadded hour sorts after "10" as text
+        ("2026-12-30 10:05:00", "30-12-2026 09:00:00", False),  # two formats in one book
+        ("2026-12-30 10:05:00", "Invalid date format", False),  # fivepaisa's fallback
+        ("10:05:00", "02:20:00 PM", False),
+        ("2026-12-30", "2026-12-30", False),  # a date and no time
+    ],
+)
+def test_a_hand_close_is_proven_only_by_times_that_can_be_ordered(
+    broker, monkeypatch, entry, sale, proven
+):
+    assert _proof(broker, monkeypatch, entry, sale) is proven
+
+
+def test_an_order_time_does_not_prove_a_hand_close(broker, monkeypatch):
+    """The entry order was made at 10:00; a sale at 10:01 may still be before its fill."""
+    assert _proof(broker, monkeypatch, "10:00:00", "10:01:00", order_time=True) is False
+
+
+def test_a_failed_order_lookup_does_not_make_a_strategy_order_a_hand_order(broker, monkeypatch):
+    real = store.db_session.query
+
+    def query(*entities):
+        found = real(*entities)
+        filter_by = found.filter_by
+
+        def failing(**criteria):
+            if "broker_order_id" in criteria:
+                raise RuntimeError("database is locked")
+            return filter_by(**criteria)
+
+        found.filter_by = failing
+        return found
+
+    monkeypatch.setattr(store.db_session, "query", query)
+    assert _proof(broker, monkeypatch, "10:05:00", "10:20:00") is False
