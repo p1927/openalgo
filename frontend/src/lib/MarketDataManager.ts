@@ -509,7 +509,9 @@ export class MarketDataManager {
    * Keeps subscriptions in memory for resume
    */
   pauseConnection(): void {
-    if (this.connectionState === 'paused' || this.connectionState === 'disconnected') {
+    // Disconnected with a retry pending still has something to pause
+    const idle = this.connectionState === 'disconnected' && !this.reconnectTimeout
+    if (this.connectionState === 'paused' || idle) {
       return
     }
 

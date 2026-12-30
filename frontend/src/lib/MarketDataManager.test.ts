@@ -163,6 +163,18 @@ describe('MarketDataManager reconnect', () => {
     expect(FakeSocket.opened).toHaveLength(2)
   })
 
+  it('pauses a pending retry, so a hidden tab stops knocking', async () => {
+    stubServer()
+    const manager = MarketDataManager.getInstance()
+    await manager.connect()
+    FakeSocket.opened[0].onclose?.({ code: 1001, wasClean: true })
+    manager.pauseConnection()
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(FakeSocket.opened).toHaveLength(1)
+    await manager.resumeConnection()
+    expect(FakeSocket.opened).toHaveLength(2)
+  })
+
   it('takes the replay mark from the latest tick only', async () => {
     stubServer()
     const manager = MarketDataManager.getInstance()
