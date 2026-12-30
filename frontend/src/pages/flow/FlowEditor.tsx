@@ -14,6 +14,7 @@ import {
 } from '@xyflow/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
+import { failedRequest } from '@/lib/basketExecution'
 import { showToast } from '@/utils/toast'
 import '@xyflow/react/dist/style.css'
 import '@/components/flow/flowCanvas.css'
@@ -299,9 +300,22 @@ function FlowEditorContent() {
     }
   }, [saveMutation])
 
+  // A save that fails sends nothing: its own words stand, not "may have gone through".
+  const saveFirst = useCallback(
+    () =>
+      saveIfDirty().catch((e) => {
+        throw Object.assign(e, { outcomeUnknown: false })
+      }),
+    [saveIfDirty]
+  )
+  const failedFlowChange = (error: Error) => {
+    queryClient.invalidateQueries({ queryKey: flowQueryKeys.workflow(Number(id)) })
+    return failedRequest(error, error.message)
+  }
+
   const activateMutation = useMutation({
     mutationFn: async () => {
-      await saveIfDirty()
+      await saveFirst()
       return activateWorkflow(Number(id))
     },
     onSuccess: () => {
@@ -310,13 +324,13 @@ function FlowEditorContent() {
       showToast.success('Workflow activated', 'flow')
     },
     onError: (error: Error) => {
-      showToast.error(error.message, 'flow')
+      showToast.error(failedFlowChange(error), 'flow')
     },
   })
 
   const deactivateMutation = useMutation({
     mutationFn: async () => {
-      await saveIfDirty()
+      await saveFirst()
       return deactivateWorkflow(Number(id))
     },
     onSuccess: () => {
@@ -325,13 +339,13 @@ function FlowEditorContent() {
       showToast.success('Workflow deactivated', 'flow')
     },
     onError: (error: Error) => {
-      showToast.error(error.message, 'flow')
+      showToast.error(failedFlowChange(error), 'flow')
     },
   })
 
   const executeMutation = useMutation({
     mutationFn: async () => {
-      await saveIfDirty()
+      await saveFirst()
       setExecutionStatus('running')
       setExecutionLogs([])
       setShowLogPanel(true)
@@ -359,9 +373,11 @@ function FlowEditorContent() {
       }
     },
     onError: (error: Error) => {
+      // No clear answer: the run may have placed its orders, so Run Now again could repeat them.
+      const message = failedFlowChange(error)
       setExecutionStatus('error')
-      setExecutionLogs([{ time: new Date().toISOString(), message: error.message, level: 'error' }])
-      showToast.error(error.message, 'flow')
+      setExecutionLogs([{ time: new Date().toISOString(), message, level: 'error' }])
+      showToast.error(message, 'flow')
     },
     // A run, finished or not, changes the last result the workflow list shows.
     // Only the list: refetching this workflow would add nothing to the canvas.

@@ -519,6 +519,7 @@ export function StrategiesPanel({ getChartContext }: Props) {
         setRevision((n) => n + 1)
       } catch (error) {
         setProblem(error instanceof Error ? error.message : String(error))
+        await refresh() // the run may have started or stopped anyway
       } finally {
         setBusy(null)
       }
