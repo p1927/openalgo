@@ -26,7 +26,7 @@ from sandbox import price_bands
 from services.market_data_service import get_market_data_service
 from services.websocket_service import subscribe_to_symbols, unsubscribe_from_symbols
 from utils import real_threading as _real_threading
-from utils.db_sessions import session_cleanup
+from utils.db_sessions import releases_scoped_sessions, session_cleanup
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -187,7 +187,7 @@ class WebSocketExecutionEngine:
         # Subscribe to MarketDataService with CRITICAL priority for immediate processing
         try:
             self._subscriber_id = self.market_data_service.subscribe_critical(
-                callback=self._on_market_data,
+                callback=releases_scoped_sessions(self._on_market_data),
                 filter_symbols=None,  # All symbols - we filter in callback
                 name="sandbox_websocket_execution_engine",
             )
@@ -707,7 +707,8 @@ class WebSocketExecutionEngine:
 
             while self._fallback_running and self._running:
                 try:
-                    run_execution_engine_once()
+                    with session_cleanup():
+                        run_execution_engine_once()
                 except Exception as e:
                     logger.exception(f"Error in fallback polling: {e}")
 
