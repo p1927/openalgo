@@ -246,8 +246,6 @@ class Stock_simulatorWebSocketAdapter(BaseBrokerWebSocketAdapter):
             "sim_source": "live" if is_live else "replay",
             "sim_ts": quote.get("sim_ts"),
         }
-        if quote.get("stale"):
-            market_data["stale"] = True
         if quote.get("bid") and quote.get("ask"):  # an LTP subscriber's market order still pays the spread
             market_data.update({"bid": float(quote["bid"]), "ask": float(quote["ask"])})
         if mode >= 2:
@@ -278,6 +276,11 @@ class Stock_simulatorWebSocketAdapter(BaseBrokerWebSocketAdapter):
                 "buy": [{"price": bid, "quantity": 100}],
                 "sell": [{"price": ask, "quantity": 100}],
             }
+        if quote.get("stale"):
+            # An earlier session's close has no book (D671): said as zeros, so a subscriber's cached one clears.
+            market_data.update(stale=True, bid=0.0, ask=0.0, bid_price=0.0, ask_price=0.0, bid_size=0, ask_size=0)
+            if mode >= 3:
+                market_data["depth"] = {"buy": [], "sell": []}
         mode_str = _MODE_LABEL.get(mode, "QUOTE")
         topic = f"{exchange}_{symbol}_{mode_str}"
         self.publish_market_data(topic, market_data)

@@ -177,7 +177,11 @@ def catch_up_mis_squareoff():
     try:
         from database.sandbox_db import SandboxPositions, db_session
         from sandbox.fund_manager import FundManager
-        from sandbox.position_manager import claim_position_for_settlement, tell_strategy_book
+        from sandbox.position_manager import (
+            PositionManager,
+            claim_position_for_settlement,
+            tell_strategy_book,
+        )
         from sandbox.session_boundary import last_session_expiry_utc
 
         session_expiry_str = os.getenv("SESSION_EXPIRY_TIME", "03:00")
@@ -195,6 +199,7 @@ def catch_up_mis_squareoff():
             return
 
         from sandbox.squareoff_manager import SquareOffManager, _resting_exits
+        from utils.square_off import SquareOff, hedge_held_message
 
         squareoff_manager = SquareOffManager()
         configured_exchanges = set(squareoff_manager.square_off_times)
@@ -221,7 +226,7 @@ def catch_up_mis_squareoff():
 
         # Process each stale MIS position manually (not through normal close flow)
         # This ensures we don't add to today_realized_pnl
-        for position in stale_mis_positions:
+        for position in SquareOff(stale_mis_positions, lambda p: p.quantity, lambda p: p.exchange):
             if position.exchange not in configured_exchanges:
                 logger.debug(
                     f"Catch-up: skipping {position.symbol} on {position.exchange} "
@@ -233,6 +238,12 @@ def catch_up_mis_squareoff():
             exits = _resting_exits(position)
             covered = sum(o.pending_quantity for o in exits)
             if covered >= abs(position.quantity):
+                continue
+            # Nor is a hedge sold while the short it covers waits for that exit (D743).
+            if PositionManager(position.user_id).short_covered_by(
+                position.symbol, position.exchange, position.product
+            ):
+                logger.warning(f"Catch-up: {hedge_held_message(position.symbol)}")
                 continue
 
             try:

@@ -31,8 +31,9 @@ from services.option_chain_service import get_option_chain
 from services.option_symbol_service import no_underlying_future_message, resolve_underlying_quote
 from utils.latency_monitor import track_latency
 from utils.logging import get_logger
+from utils.order_outcome import FILL_WAITS_S
 from utils.session import check_session_validity
-from utils.square_off import SquareOff
+from utils.square_off import SquareOff, hedge_held_message, option_group
 
 # Note: order/close/cancel services are imported lazily inside their routes to
 # avoid a circular import at module load (mirrors blueprints/orders.py).
@@ -903,7 +904,20 @@ def close_all():
     if not tracked:
         return jsonify({"status": "success", "message": "No scalping positions to close", "results": []})
 
-    from services.scalping_exit import Leg, read_positions_in_time
+    # Live Close All and this one never run beside each other: each would sell what the other does (D746).
+    from services.close_position_service import CLOSE_ALL_UNDER_WAY, scalping_close_all_claim
+
+    if mode != "live":
+        return _close_tracked(auth_token, broker, api_key, mode, tracked)
+    with scalping_close_all_claim(broker) as is_ours:
+        if not is_ours:
+            return jsonify({"status": "error", "message": CLOSE_ALL_UNDER_WAY}), 409
+        return _close_tracked(auth_token, broker, api_key, mode, tracked)
+
+
+def _close_tracked(auth_token, broker, api_key, mode, tracked):
+    """The body of Scalping's Close All, run under its guard."""
+    from services.scalping_exit import Leg, read_open_quantity_in_time, read_positions_in_time
     from services.scalping_risk_monitor_service import (
         CLOSE_UNDER_WAY,
         BookRead,
@@ -929,8 +943,8 @@ def close_all():
         for p in positions:
             key = (p.get("symbol"), (p.get("exchange") or "").upper(), (p.get("product") or "").upper())
             try:
-                posmap[key] = int(float(p.get("quantity") or 0))
-            except (TypeError, ValueError):
+                posmap[key] = int(float(p.get("quantity")))
+            except (TypeError, ValueError, OverflowError):  # unreadable, which is not flat
                 posmap[key] = None
                 problem = problem or f"the broker gave no quantity for {p.get('symbol')}"
 
@@ -942,9 +956,44 @@ def close_all():
             elif netqty == 0 and not problem:
                 monitor.call_off(leg, mode)
 
+    def leg_key(leg):
+        return (leg.symbol, leg.exchange.upper(), leg.product.upper())
+
+    bought_back: dict[tuple, bool] = {}
+
+    def short_still_open(long_leg) -> bool:
+        """Whether a short of the account this long covers is not shown bought back (D743, D746).
+
+        Under any product, tracked or not. One of a size nobody can read counts as open. Only a
+        short this Close All buys back is waited for, as D714 does.
+        """
+        group = option_group(long_leg.symbol, long_leg.exchange)
+        if group is None:
+            return False
+        if group not in bought_back:
+            shorts = [
+                Leg(*key)
+                for key, quantity in posmap.items()
+                if option_group(key[0], key[1]) == group and (quantity is None or quantity < 0)
+            ]
+            ours = {leg_key(s) for s in legs}
+            for pause in FILL_WAITS_S if all(leg_key(s) in ours for s in shorts) else ():
+                time.sleep(pause)
+                left = [read_open_quantity_in_time(s, auth) for s in shorts]
+                shorts = [s for s, q in zip(shorts, left, strict=True) if q is None or q < 0]
+                if not shorts:
+                    break
+            bought_back[group] = not shorts
+        return not bought_back[group]
+
     left_out = [leg.symbol for leg in closes.left_out]
-    # Buy-backs first (Trade D714). sent() is not called, so nothing is held back.
+    # Buy-backs first (Trade D714), and no hedge is sold over a short still open (D743).
     for leg, netqty in SquareOff(open_legs, lambda o: o[1], lambda o: o[0].exchange):
+        if netqty > 0 and short_still_open(leg):
+            results.append(
+                {"symbol": leg.symbol, "status": "error", "message": hedge_held_message(leg.symbol)}
+            )
+            continue
         answer = monitor.close_after_read(leg, mode, netqty, read, auth)
         if answer is None:
             left_out.append(leg.symbol)

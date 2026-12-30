@@ -40,6 +40,17 @@ def exit_slices(symbol: str, exchange: str, quantity: int) -> list[int]:
     return [size] * full + ([rest] if rest else [])
 
 
+def _with_lot_note(response: Any, symbol: str, exchange: str) -> Any:
+    """A refused slice of a contract whose lot size is unknown says so: the parts may not be whole lots."""
+    if getattr(get_symbol_info(symbol, exchange), "lotsize", 0):
+        return response
+    reason = str(response.get("message") or refusal_reason(response) or "The order was refused").rstrip(".")
+    return {**response, "message": (
+        f"{reason}. The lot size of {symbol} is unknown, so the parts it was sent in may not be whole lots: "
+        "download the master contract before closing the rest."
+    )}
+
+
 def partly_sent(response: Any) -> bool:
     """Whether ``response`` is the report of a sliced exit of which some is, or may be, at the broker."""
     return isinstance(response, dict) and "closed_quantity" in response
@@ -66,6 +77,8 @@ def place_paper_slices(place: Callable, order_data: dict[str, Any], sizes: list[
                     "closed_quantity": closed,
                     "orderids": orderids,
                 }
+            if len(sizes) > 1:
+                response = _with_lot_note(response, order_data.get("symbol"), order_data.get("exchange"))
             return success, response, status
         closed += size
         orderids.append(response.get("orderid"))
@@ -101,6 +114,8 @@ def send_exit_slices(place: Callable, order_data: dict[str, Any], auth: str, siz
         if not orderids and (
             len(sizes) == 1 or status not in (200, 201) or refused_reply(response, orderid)
         ):
+            if len(sizes) > 1:
+                response = _with_lot_note(response, order_data.get("symbol"), order_data.get("exchange"))
             return res, response, orderid
         why = refusal_reason(response) if not (status in (200, 201) and response.get("status") == "success") else ""
         # Only a definite refusal is one: a timeout or a server error may have been placed.
@@ -125,6 +140,7 @@ def send_exit_slices(place: Callable, order_data: dict[str, Any], auth: str, siz
     )
     logger.error(f"{order_data.get('symbol')}: {message}")
     report = {"status": "error", "message": message, "closed_quantity": sent, "orderids": orderids}
+    report = _with_lot_note(report, order_data.get("symbol"), order_data.get("exchange"))
     return SimpleNamespace(status=502), report, None
 
 

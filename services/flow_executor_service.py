@@ -1764,6 +1764,15 @@ class NodeExecutor:
         With no symbol set the behaviour is unchanged: close everything.
         """
         symbol = self._supplied(node_data, "symbol")
+        # A filled-in symbol that resolves to nothing must not widen into "close everything".
+        if str(node_data.get("symbol") or "").strip() and (not symbol or "{{" in symbol):
+            result = {
+                "status": "error",
+                "message": f"Symbol '{node_data['symbol']}' did not resolve: nothing was closed",
+            }
+            self.log(result["message"], "error")
+            self.store_output(node_data, result)
+            return result
         if not symbol:
             self.log("Closing all positions")
             result = self.client.close_all_positions()
