@@ -1,4 +1,4 @@
-"""Resends of exit, cancel, change and GTT requests (Trade D851): a close is never sent twice over.
+"""Resends of exit, cancel, change and GTT requests (Trade D857): a close is never sent twice over.
 
 The real routes, schemas, key store and close services; the broker is a fake, so no order leaves.
 """

@@ -59,7 +59,7 @@ def scalping_close_all_claim(broker: str) -> Iterator[bool]:
                     _closing_all[broker].release()
 
 
-# Fork (Trade D851): one one-symbol exit of a position in flight per account. Each sizes itself from the position
+# Fork (Trade D857): one one-symbol exit of a position in flight per account. Each sizes itself from the position
 # book, so a second one that runs before the first is answered sends the same quantity again and reverses it.
 # The second is refused at once, never queued, and may be sent again as soon as the first has its answer.
 # ponytail: in this process (one gunicorn worker), and only while the first is in flight. An exit sent after the
