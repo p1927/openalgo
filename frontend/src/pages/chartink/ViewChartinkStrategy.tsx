@@ -32,6 +32,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { failedRequest } from '@/lib/basketExecution'
 import { cn } from '@/lib/utils'
 import type { ChartinkStrategy, ChartinkSymbolMapping } from '@/types/chartink'
 import { showToast } from '@/utils/toast'
@@ -136,8 +137,13 @@ export default function ViewChartinkStrategy() {
       } else {
         showToast.error(response.message || 'Failed to toggle strategy', 'chartink')
       }
-    } catch (_error) {
-      showToast.error('Failed to toggle strategy', 'chartink')
+    } catch (error) {
+      showToast.error(failedRequest(error, 'Failed to toggle strategy'), 'chartink')
+      // The flip may have happened: show the server's state, or a second press flips it back.
+      chartinkApi
+        .getStrategy(strategy.id)
+        .then((data) => setStrategy(data.strategy))
+        .catch(() => undefined)
     } finally {
       setToggling(false)
     }

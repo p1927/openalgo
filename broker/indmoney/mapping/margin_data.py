@@ -157,7 +157,9 @@ def parse_margin_response(response_data):
         data = response_data.get("data", {})
 
         # Extract only the three required values as per OpenAlgo API specification
-        total_margin = data.get("total_margin", 0)
+        total_margin = data.get("total_margin")
+        if total_margin is None:  # unknown, never a free order
+            return {"status": "error", "message": "IndMoney returned no total_margin"}
         span_margin = data.get("span_margin", 0)
         exposure_margin = data.get("exposure_margin", 0)
 

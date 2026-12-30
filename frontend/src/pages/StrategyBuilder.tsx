@@ -214,6 +214,7 @@ export default function StrategyBuilder() {
 
   const [editLegId, setEditLegId] = useState<string | null>(null)
   const [marginRequired, setMarginRequired] = useState<number | null>(null)
+  const [marginIsEstimate, setMarginIsEstimate] = useState(false)
   const [isMarginLoading, setIsMarginLoading] = useState(false)
   // null = unknown yet; true/false once we've probed the broker.
   const [marginSupported, setMarginSupported] = useState<boolean | null>(null)
@@ -1290,6 +1291,7 @@ export default function StrategyBuilder() {
               total_margin_required?: number
               total_margin?: number
               margin_required?: number
+              estimate?: boolean
             }
             message?: string
           }>(
@@ -1307,8 +1309,10 @@ export default function StrategyBuilder() {
           res.data?.data?.total_margin ??
           res.data?.data?.margin_required ??
           null
-        if (res.status === 200 && res.data.status === 'success' && typeof total === 'number') {
+        // A new basket never needs none: 0 is a figure the broker did not give.
+        if (res.status === 200 && res.data.status === 'success' && typeof total === 'number' && total > 0) {
           setMarginRequired(total)
+          setMarginIsEstimate(res.data.data?.estimate === true)
           marginSupportedRef.current = true
           setMarginSupported(true)
         } else {
@@ -2313,6 +2317,7 @@ export default function StrategyBuilder() {
               netCredit={credit}
               estPremium={premium}
               marginRequired={marginIsPartial ? null : marginRequired}
+              marginIsEstimate={marginIsEstimate}
               now={new Date(marketClock)}
               isMarginLoading={isMarginLoading}
               marginSupported={marginSupported}

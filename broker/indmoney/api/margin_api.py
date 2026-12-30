@@ -30,7 +30,7 @@ def calculate_margin_api(positions, auth):
     # Transform positions to IndMoney format
     transformed_positions = transform_margin_positions(positions)
 
-    if not transformed_positions:
+    if len(transformed_positions) != len(positions):
         error_response = {
             "status": "error",
             "message": "No valid positions to calculate margin. Check if symbols are valid.",
@@ -112,10 +112,11 @@ def calculate_margin_api(positions, auth):
             continue
 
     # Prepare final response
-    if successful_count == 0:
+    # The legs that did answer are not the basket's margin.
+    if successful_count != len(transformed_positions):
         error_response = {
             "status": "error",
-            "message": f"Failed to calculate margin for all positions. Failed: {', '.join(failed_positions)}",
+            "message": f"No margin: IndMoney did not price: {', '.join(map(str, failed_positions))}",
         }
 
         class MockResponse:

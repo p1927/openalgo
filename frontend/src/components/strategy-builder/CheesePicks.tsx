@@ -121,6 +121,7 @@ function ComboCard({
         <span>
           PoP {fmtPct(m.pop)}
           {m.iv_assumed ? ' (IV assumed 18%)' : ''}
+          {m.carry_source === 'assumed_rate_no_dividend' ? ' (carry assumed 7%, no dividend)' : ''}
         </span>
         <span>Max profit {money(m.max_profit)}</span>
         <span>Max loss {money(m.max_loss)}</span>
