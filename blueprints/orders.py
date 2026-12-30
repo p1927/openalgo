@@ -32,6 +32,7 @@ from utils import runtime
 from utils.freeze_slices import partly_sent
 from utils.latency_monitor import track_latency
 from utils.logging import get_logger
+from utils.order_outcome import leg_accepted
 from utils.position_read import says_no_positions
 from utils.session import check_session_validity
 
@@ -1172,6 +1173,10 @@ def _pending_order_already_handled(order_id, login_username):
     return bool(order is not None and order.user_id == login_username and order.status != "pending")
 
 
+#: What to do after an approval that was placed only in part.
+_CHECK_WHAT_IS_OPEN = "Check the order book and positions before sending anything again"
+
+
 @orders_bp.route("/action-center/approve/<int:order_id>", methods=["POST"])
 @check_session_validity
 @limiter.limit(API_RATE_LIMIT)
@@ -1234,10 +1239,16 @@ def approve_pending_order_route(order_id):
         )
 
         if exec_success:
+            not_placed = response_data.get("not_placed")
             return jsonify(
                 {
-                    "status": "success",
-                    "message": "Order approved and executed successfully"
+                    "status": "warning" if not_placed else "success",
+                    "message": (
+                        f"Order approved, but not all of it was placed. {not_placed}. "
+                        + _CHECK_WHAT_IS_OPEN
+                        if not_placed
+                        else "Order approved and executed successfully"
+                    )
                     + (f". {response_data['warning']}" if response_data.get("warning") else ""),
                     "broker_order_id": response_data.get("broker_order_id")
                     or response_data.get("orderid")
@@ -1412,7 +1423,7 @@ def _buy_order_ids(order, response_data) -> list:
     elif order.api_type == "optionsmultiorder":
         rows = [row for row in rows if str(row.get("action") or "").upper() == "BUY"]
     rows = [leaf for row in rows for leaf in row.get("split_results") or [row]]
-    if not all(row.get("status") == "success" and row.get("orderid") for row in rows):
+    if not all(map(leg_accepted, rows)):
         return []
     return [order_id for row in rows for order_id in row.get("orderids") or [row["orderid"]]]
 
@@ -1458,6 +1469,7 @@ def approve_all_pending_orders():
     # Track results
     approved_count = 0
     executed_count = 0
+    partial = []  # executed, but not every leg of it was placed
     failed_executions = []
     # Fork: entries past their expiry are withdrawn first and never sent.
     waiting = []
@@ -1539,6 +1551,8 @@ def approve_all_pending_orders():
 
         if exec_success:
             executed_count += 1
+            if response_data.get("not_placed"):
+                partial.append((order.id, response_data["not_placed"]))
             if "BUY" in sides:
                 ids = _buy_order_ids(order, response_data)
                 buy_failed = buy_failed or not ids
@@ -1564,6 +1578,13 @@ def approve_all_pending_orders():
             "none were sent again. Check the Action Center."
         )
         status = "warning"
+    elif partial:
+        message = (
+            f"Approved {approved_count} orders. {executed_count} sent to the broker, "
+            f"{len(partial)} of them only in part"
+            + (f", {len(failed_executions)} failed" if failed_executions else "")
+        )
+        status = "warning"
     elif approved_count == executed_count and not failed_executions:
         message = f"Successfully approved and executed all {approved_count} orders"
         status = "success"
@@ -1585,6 +1606,12 @@ def approve_all_pending_orders():
         )
 
     # The page shows only ``message``, so every failure says why here; a long batch is capped.
+    for order_id, not_placed in partial[:5]:
+        message += f". Order {order_id}: {not_placed}"
+    if len(partial) > 5:
+        message += f". {len(partial) - 5} more placed only in part"
+    if partial:
+        message += f". {_CHECK_WHAT_IS_OPEN}"
     for failed in failed_executions[:5]:
         message += f". Order {failed['order_id']}: {str(failed['error']).rstrip('.')}"
     if len(failed_executions) > 5:

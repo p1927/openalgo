@@ -207,6 +207,8 @@ class HoldingsManager:
                 from sandbox.fund_manager import FundManager
 
                 fund_manager = FundManager(self.user_id)
+                reserved = Decimal(str(position.margin_blocked or 0))
+                cost = (abs(position.quantity) * position.average_price).quantize(Decimal("0.01"))
 
                 # Check if holding already exists
                 holding = SandboxHoldings.query.filter_by(
@@ -231,27 +233,17 @@ class HoldingsManager:
                             else holding.average_price
                         )
 
-                        # Transfer margin from used_margin to holdings (don't credit available_balance)
-                        margin_amount = abs(position.quantity) * position.average_price
-                        fund_manager.stage_transfer_margin_to_holdings(
-                            margin_amount, f"T+1 settlement: {position.symbol} BUY → Holdings"
-                        )
-                        logger.debug(
-                            f"Added to holding: {position.symbol}, Qty: {holding.quantity}, Margin transferred: ₹{margin_amount}"
-                        )
+                        self._pay_delivery(fund_manager, reserved, cost, position.symbol)
+                        logger.debug(f"Added to holding: {position.symbol}, Qty: {holding.quantity}")
 
                     else:
                         # Reducing holding (SELL)
+                        sold = min(-position.quantity, holding.quantity)
+                        profit = (
+                            (position.average_price - holding.average_price) * sold
+                        ).quantize(Decimal("0.01"))
                         holding.quantity += position.quantity
-
-                        # Credit sale proceeds to available balance
-                        sale_proceeds = abs(position.quantity) * position.average_price
-                        fund_manager.stage_credit_sale_proceeds(
-                            sale_proceeds, f"T+1 settlement: {position.symbol} SELL from Holdings"
-                        )
-                        logger.debug(
-                            f"Reduced holding: {position.symbol}, Qty: {holding.quantity}, Sale proceeds: ₹{sale_proceeds}"
-                        )
+                        self._book_sale(fund_manager, position, cost, profit)
 
                     if position.replay_run_id is None:
                         holding.replay_run_id = None  # anything live in it makes it live
@@ -280,19 +272,16 @@ class HoldingsManager:
                     )
                     db_session.add(holding)
 
-                    # Transfer margin from used_margin to holdings (don't credit available_balance)
-                    margin_amount = abs(position.quantity) * position.average_price
-                    fund_manager.stage_transfer_margin_to_holdings(
-                        margin_amount, f"T+1 settlement: {position.symbol} → Holdings"
-                    )
-                    logger.debug(
-                        f"Created new holding: {position.symbol}, Qty: {position.quantity}, Margin transferred: ₹{margin_amount}"
-                    )
+                    self._pay_delivery(fund_manager, reserved, cost, position.symbol)
+                    logger.debug(f"Created new holding: {position.symbol}, Qty: {position.quantity}")
 
                 # Delete the position after settling
                 db_session.delete(position)
                 settled_count += 1
 
+            from sandbox.fund_manager import FundManager
+
+            FundManager(self.user_id).stage_unrealized_pnl()  # the settled rows' P&L left the positions
             db_session.commit()
 
             logger.debug(f"Settled {settled_count} CNC positions for user {self.user_id}")
@@ -322,6 +311,29 @@ class HoldingsManager:
             db_session.rollback()
             logger.exception(f"Error processing T+1 settlement for user {self.user_id}: {e}")
             return False, f"Settlement error: {str(e)}"
+
+    @staticmethod
+    def _pay_delivery(fund_manager, reserved, cost, symbol):
+        """The bought shares are paid for: from the margin the position reserved, the rest from cash."""
+        ok, message = fund_manager.stage_transfer_margin_to_holdings(
+            reserved, f"T+1 settlement: {symbol} → Holdings", cost=cost
+        )
+        if not ok:
+            raise RuntimeError(f"T+1 {symbol}: {message}")
+
+    @staticmethod
+    def _book_sale(fund_manager, position, proceeds, profit):
+        """Credit a holding sale and book its P&L to the session the shares were sold in."""
+        from sandbox.book_day import booking_at, last_fill_at, live_session_day, session_day
+
+        sold_at = last_fill_at(position)
+        earlier = sold_at is not None and session_day(sold_at) != live_session_day()
+        with booking_at(sold_at if earlier else None):
+            ok, message = fund_manager.stage_credit_sale_proceeds(
+                proceeds, f"T+1 settlement: {position.symbol} SELL from Holdings", realized_pnl=profit
+            )
+        if not ok:
+            raise RuntimeError(f"T+1 {position.symbol}: {message}")
 
     def _update_holdings_mtm(self, holdings):
         """Update MTM for all holdings with live quotes using batch multiquotes"""

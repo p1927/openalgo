@@ -510,11 +510,12 @@ def catch_up_daily_pnl_snapshot():
 
         from sqlalchemy import func
 
+        from sandbox.book_day import mark_account
+
         from database.sandbox_db import (
             SandboxDailyPnL,
+            SandboxDayFigures,
             SandboxFunds,
-            SandboxHoldings,
-            SandboxPositions,
             SandboxTrades,
             db_session,
         )
@@ -547,15 +548,13 @@ def catch_up_daily_pnl_snapshot():
                 logger.debug(f"Catch-up: Yesterday's snapshot already exists for user {user_id}")
                 continue
 
-            # Calculate yesterday's P&L from available data
-            # Since we don't have exact yesterday's values, use what we can reconstruct:
-            # - All-time realized - today's realized = yesterday's (approximate)
-            all_time_realized = Decimal(str(funds.realized_pnl or 0))
-            today_realized = Decimal(str(funds.today_realized_pnl or 0))
-
-            # Yesterday's realized = All-time - Today's
-            # This is approximate but better than nothing
-            yesterday_realized = all_time_realized - today_realized
+            # Each booking is also added to its session day's own row (sandbox/book_day.py)
+            figures = (
+                SandboxDayFigures.query.filter_by(user_id=user_id, day=yesterday)
+                .populate_existing()
+                .first()
+            )
+            yesterday_realized = Decimal(str(figures.realized_pnl if figures else 0))
 
             # For unrealized, we can't know yesterday's values accurately
             # So we'll set them to 0 (positions may have changed)
@@ -580,7 +579,7 @@ def catch_up_daily_pnl_snapshot():
 
             # Only create snapshot if there was some activity. A day of buying
             # only realizes nothing and still paid charges.
-            if yesterday_realized != 0 or all_time_realized != 0 or yesterday_charges != 0:
+            if yesterday_realized != 0 or funds.realized_pnl or yesterday_charges != 0:
                 snapshot = SandboxDailyPnL(
                     user_id=user_id,
                     date=yesterday,
@@ -591,7 +590,7 @@ def catch_up_daily_pnl_snapshot():
                     charges=yesterday_charges,
                     available_balance=funds.available_balance,
                     used_margin=funds.used_margin,
-                    portfolio_value=funds.available_balance + funds.used_margin,
+                    portfolio_value=mark_account(funds)[3],
                 )
                 db_session.add(snapshot)
                 logger.info(

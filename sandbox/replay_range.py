@@ -215,10 +215,11 @@ def _rank(at_open: bool, is_stop: bool) -> tuple[bool, bool]:
 
 def _order_rank(order, bar) -> tuple[bool, bool]:
     buy, open_ = order.action == "BUY", Decimal(str(bar["open"]))
-    is_stop = order.order_status == "trigger pending" or order.price_type == "SL-M"
-    level = order.trigger_price if is_stop else order.price
-    # a stop waits for the price to come to it from the other side than a limit does
-    return _rank(open_ >= level if buy == is_stop else open_ <= level, is_stop)
+    triggering = order.order_status == "trigger pending" or order.price_type == "SL-M"
+    level = order.trigger_price if triggering else order.price
+    # a trigger waits for the price to come to it from the other side than a limit does
+    at_open = open_ >= level if buy == triggering else open_ <= level
+    return _rank(at_open, order.price_type in ("SL", "SL-M"))  # a released SL limit is still the stop
 
 
 def _book(price: Decimal) -> tuple[float, float]:

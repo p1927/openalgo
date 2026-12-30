@@ -31,7 +31,10 @@ def _in_the_runs_mode(send):
 def _may_be_sent(result: dict[str, Any]) -> bool:
     """Whether an order send's answer leaves an order at the broker, or possibly there."""
     from services.basket_order_service import leg_accepted, refused_by
+    from utils.freeze_slices import partly_sent
 
+    if partly_sent(result):  # a paper exit part-placed answers with the refused slice's 4xx
+        return True
     rows = [
         row for leg in result.get("results") or [] for row in leg.get("split_results") or [leg]
     ]
@@ -104,6 +107,7 @@ class FlowOpenAlgoClient:
                     response.get("message", "Unknown error"), self.api_key
                 ),
                 "code": status_code,
+                **{k: response[k] for k in ("closed_quantity",) if k in response},
             }
 
     def _handle_legs_response(
@@ -115,7 +119,7 @@ class FlowOpenAlgoClient:
         held back or unanswered, and the run would go on to its next order node. It is a
         success only when the broker accepted every order (split slices included).
         """
-        from services.basket_order_service import leg_accepted
+        from utils.order_outcome import leg_accepted, shortfall
 
         result = self._handle_response(success, response, status_code)
         if result["status"] != "success":
@@ -130,14 +134,8 @@ class FlowOpenAlgoClient:
 
         def what(row: dict[str, Any]) -> str:
             name = row.get("symbol") or response.get("symbol") or f"leg {row.get('leg', '?')}"
-            if row.get("not_sent"):
-                state = "not sent"
-            elif row.get("outcome_unknown"):
-                state = "no clear answer, may be at the broker"
-            else:
-                state = "not placed"
             size = f" x{row['quantity']}" if row.get("quantity") else ""
-            return f"{name}{size} {state} ({row.get('message') or 'no reason'})"
+            return f"{name}{size} {shortfall(row)}"
 
         result["status"] = "error"
         result["message"] = (

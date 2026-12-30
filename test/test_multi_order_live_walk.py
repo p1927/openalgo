@@ -161,3 +161,30 @@ def test_an_approved_sliced_order_records_every_slice_id(monkeypatch):
     execution.execute_approved_order(7)
 
     assert updates[-1][1] == "a,b"
+
+
+def test_a_split_leg_with_a_refused_slice_is_not_reported_placed(live, monkeypatch):
+    events = []
+    monkeypatch.setattr(multi.bus, "publish", events.append)
+    monkeypatch.setattr(multi, "get_underlying_ltp", lambda *a: (True, 24000.0, ""))
+
+    def reply():  # the broker refuses the second send only
+        if len(live.sent) == 2:
+            return SimpleNamespace(status=400), {"status": "error", "message": "RMS: margin"}, None
+        return SimpleNamespace(status=200), {"status": "success"}, f"id{len(live.sent)}"
+
+    live.reply = reply
+    leg = {**_leg("BUY", quantity=130), "splitsize": 65, "option_type": "CE"}
+    data = {
+        "underlying": "NIFTY",
+        "exchange": "NSE_INDEX",
+        "strategy": "s",
+        "legs": [leg, {**leg, "symbol": "NIFTYY", "option_type": "PE"}],
+    }
+
+    _, response, _ = multi.process_multiorder_with_auth(data, "auth", "zerodha", "k", dict(data))
+
+    short, whole = response["results"]
+    assert (short["status"], whole["status"]) == ("error", "success")
+    assert "65 of 130 placed" in short["message"] and "RMS: margin" in short["message"]
+    assert (events[-1].successful_legs, events[-1].failed_legs) == (1, 1)
