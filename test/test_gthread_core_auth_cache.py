@@ -145,7 +145,13 @@ def test_a_toggle_during_a_cache_fill_is_not_undone(monkeypatch):
     )
     monkeypatch.setattr(settings_db.Settings, "query", staged)
     try:
-        thread, result = _run_reader(staged, settings_db.get_analyze_mode, settings_db.db_session)
+        def read():
+            # A thread an earlier test left running can refill the cache after the clear above; the
+            # reader would then answer from it and never reach the staged query.
+            settings_db.clear_settings_cache()
+            return settings_db.get_analyze_mode()
+
+        thread, result = _run_reader(staged, read, settings_db.db_session)
 
         # The operator switches to analyzer mode while the read is in flight.
         settings_db.set_analyze_mode(True)
@@ -451,3 +457,11 @@ def test_invalidate_user_auth_cache_reports_and_never_raises(user):
     assert auth_db.invalidate_user_auth_cache(user) == ["auth_cache", "feed_token_cache"]
     assert auth_db.invalidate_user_auth_cache(user) == []
     assert auth_db.auth_cache.get(f"auth-{user}") is None
+
+
+def test_a_missing_or_numeric_password_is_a_wrong_password():
+    """``/auth/change`` without ``old_password`` reached ``None + pepper`` and answered 500."""
+    from database.user_db import User
+
+    assert User().check_password(None) is False
+    assert User().check_password(5) is False

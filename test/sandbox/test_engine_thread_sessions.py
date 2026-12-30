@@ -3,7 +3,6 @@
 A sandbox reset frees row ids from another thread. A session kept across passes can still hold the
 old row under such an id, and the next flush then fails ('NoneType' object has no '__dict__')."""
 
-import time
 
 from database.sandbox_db import SandboxOrders, db_session
 from sandbox import execution_engine, execution_thread
@@ -29,7 +28,7 @@ def test_the_polling_thread_releases_its_session(monkeypatch):
     assert not db_session.registry.has()
 
 
-def test_the_fallback_thread_releases_its_session(monkeypatch):
+def test_the_fallback_thread_releases_its_session(monkeypatch, module_sleep):
     engine = ws.WebSocketExecutionEngine()
     engine._running = True
     held = []
@@ -41,7 +40,7 @@ def test_the_fallback_thread_releases_its_session(monkeypatch):
         _use_session()
 
     monkeypatch.setattr(execution_engine, "run_execution_engine_once", one_pass)
-    monkeypatch.setattr(time, "sleep", lambda s: None)
+    module_sleep(ws, lambda s: None)
     monkeypatch.setattr("database.sandbox_db.get_config", lambda *a: "1")
     engine._start_fallback()
     engine._fallback_thread.join(timeout=10)

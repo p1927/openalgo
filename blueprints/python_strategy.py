@@ -51,6 +51,7 @@ from database.market_calendar_db import (
 from utils import runtime, stream_registry
 from utils.constants import CRYPTO_EXCHANGES
 from utils.db_sessions import releases_scoped_sessions
+from utils.logging import redact_text
 from utils.session import check_session_validity, is_session_expiry_disabled
 from utils.shutdown import register_shutdown_hook
 
@@ -3541,7 +3542,6 @@ def save_strategy(strategy_id):
 # Cleanup on shutdown
 def cleanup_on_exit():
     """Clean up all running processes on application exit"""
-    logger.info("Cleaning up running strategies...")
     # Snapshot under the lock, stop outside it: stop_strategy_process takes the
     # lock itself and waits for each process, so holding it across the loop
     # would serialise shutdown behind every termination in turn. Starts are
@@ -3549,6 +3549,11 @@ def cleanup_on_exit():
     with PROCESS_LOCK:
         _SHUTTING_DOWN.set()
         strategy_ids = list(RUNNING_STRATEGIES.keys())
+    # Nothing to stop logs nothing: this also runs at the exit of a process that only imported the
+    # module, where the log stream may already be closed (a test run's captured stderr).
+    if not strategy_ids:
+        return
+    logger.info("Cleaning up running strategies...")
     keep_record = _SHUTDOWN_KEEPS_RECORDS.is_set()
     for strategy_id in strategy_ids:
         try:
@@ -3791,7 +3796,8 @@ def _mark_restart_failed(strategy_id: str, config: dict, error_message: str) -> 
             return False
         config["is_running"] = False
         config["is_error"] = True
-        config["error_message"] = error_message
+        # Stored and shown on the page: a broker error may carry a key or a token.
+        config["error_message"] = redact_text(error_message)
         config["error_time"] = get_ist_time().isoformat()
         config["pid"] = None
     return True

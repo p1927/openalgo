@@ -209,7 +209,8 @@ def test_the_child_needs_only_its_two_names_and_on_windows_systemroot(bridge):
             assert client.initialize()["result"]["serverInfo"]["name"] == "openalgo"
             assert client.list_tools()
         finally:
-            assert client.close() == 0
+            code = client.close()
+            assert code == 0, client.stderr[-2000:]
 
 
 def test_a_child_with_a_wrong_token_is_refused_and_exits(bridge):

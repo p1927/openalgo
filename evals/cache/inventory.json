@@ -2038,6 +2038,11 @@
    "crosses_processes": false
   },
   {
+   "id": "services/strategy_module/ack_reconciliation.py:_last_polled",
+   "role": "throttle",
+   "why": "When each working order was last read from the broker, so it is read at most once in ORDER_POLL_EVERY_S."
+  },
+  {
    "id": "services/strategy_module/broadcast.py:_last_delta_at",
    "role": "throttle",
    "why": "When each strategy's last delta was admitted."
