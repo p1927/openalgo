@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import atexit
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
@@ -509,11 +510,19 @@ def _exit_owner_still_held(
 
 
 def position_and_ledger(
-    row: Any, exchange: str, product: str, mode: str, api_key: str, binding: Any
-) -> tuple[float, int] | None:
-    """The position book's net of the row's contract, and what the open runs of this mode hold of it.
+    row: Any,
+    exchange: str,
+    product: str,
+    mode: str,
+    api_key: str,
+    binding: Any,
+    is_stuck: Callable[[int], bool] = lambda _exit_row_id: False,
+) -> tuple[float, int, list[int]] | None:
+    """The position book's net of the row's contract, and what the open runs of this mode hold of it
+    under the same product.
 
-    Both signed (long positive). None when the position book cannot be read.
+    All signed (long positive). The list is the part of that holding whose exit order ``is_stuck``.
+    None when the position book cannot be read.
     """
     from services.strategy_module import engine, state
 
@@ -525,14 +534,20 @@ def position_and_ledger(
         for p in positions["data"]
         if (p.get("symbol"), p.get("exchange"), p.get("product")) == (row.symbol, exchange, product)
     )
-    ledger = 0
+    ledger, stuck = 0, []
     # Every open run of this mode, as D690 subtracts the other holders: a sibling run's
     # quantity must not stand in for what this order traded.
-    legs = [
-        leg
-        for open_run in [int(r.id) for r in store.list_open_runs() if r.mode == mode]
-        for leg in ((state.get_run_state(open_run) or {}).get("legs") or {}).values()
-    ]
+    legs = []
+    for open_run in [int(r.id) for r in store.list_open_runs() if r.mode == mode]:
+        # The book nets per product, so a run trading this contract under another is not in it.
+        products = {
+            o["product"]
+            for o in store.list_orders(open_run)
+            if o["product"] and (o["symbol"], o["exchange"]) == (row.symbol, exchange)
+        }
+        if products and product not in products:
+            continue
+        legs += ((state.get_run_state(open_run) or {}).get("legs") or {}).values()
     for leg in legs:
         if (leg.get("symbol"), leg.get("exchange")) != (row.symbol, exchange):
             continue
@@ -543,8 +558,12 @@ def position_and_ledger(
             sides.append(leg["superseded"])
         for held in sides:
             quantity = int(held.get("qty") or 0)
-            ledger += quantity if held.get("position") == "B" else -quantity
-    return net, ledger
+            signed = quantity if held.get("position") == "B" else -quantity
+            ledger += signed
+            exit_row_id = held.get("exit_order_id")
+            if exit_row_id and exit_row_id != row.id and is_stuck(exit_row_id):
+                stuck.append(signed)
+    return net, ledger, stuck
 
 
 def _proven_fill(row: Any) -> int | None:
@@ -580,7 +599,7 @@ def _proven_fill(row: Any) -> int | None:
         held = position_and_ledger(row, exchange, product, mode, api_key, binding)
         if held is None:
             return None
-        net, ledger = held
+        net, ledger, _ = held
         # Equality, not "at least": a holding no run owns hides a fill, so it proves nothing.
         return 0 if net == ledger else None
     except Exception:
