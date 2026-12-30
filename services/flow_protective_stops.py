@@ -12,8 +12,9 @@ against what the failed node's and the run's earlier entries are shown to have F
 through the same proof. A run with no entry at all sizes them by the proof alone. No entry is
 sent again and no other order node runs.
 
-A stop with no clear answer (or waiting for approval) is in no book, so no later stop of the run
-counts the fill it may cover: only what the entries hold beyond it is stopped again.
+A stop with no clear answer (or waiting for approval) is in no book, so the proof cannot count
+it. From then on a later stop for that leg goes only for what the entries hold beyond every stop
+the run has sent there; with no entry, none goes.
 """
 
 import copy
@@ -159,21 +160,20 @@ def _order_ids(result: dict) -> tuple[list[str], list[str]]:
 
 
 def _note_unanswered(context: Any, order: dict, result: dict) -> None:
-    """Keep a stop that may rest at the broker under no order id (a lost reply, or one waiting
-    in the Action Center): no book lists it, so no later proof can count it."""
+    """Keep what a stop send put, or may have put, at the broker. ``unclear`` is one under no
+    order id (a lost reply, or waiting in the Action Center): no book lists it."""
     legs = result.get("results") or [result]
     rows = [{**leg, **row} for leg in legs for row in leg.get("split_results") or [leg]]
     for row in rows:
-        if row.get("orderid") or row.get("orderids"):
-            continue
+        accepted = bool(row.get("orderid") or row.get("orderids"))
         if result.get("results"):
-            unclear = row.get("outcome_unknown")
+            unclear = bool(row.get("outcome_unknown"))
         else:  # one order: an answer without a code or success is our own refusal
             sent = result.get("status") == "success" or "code" in result
-            unclear = sent and _may_be_sent(result)
-        if not unclear:
-            continue
+            unclear = not accepted and sent and _may_be_sent(result)
         symbol = row.get("symbol") or order.get("symbol")
+        if not (unclear or (accepted and symbol)):
+            continue
         action = row.get("action") or order.get("action")
         size = _size(row.get("quantity") or order.get("quantity"))
         context.unanswered_stops.append(
@@ -181,17 +181,20 @@ def _note_unanswered(context: Any, order: dict, result: dict) -> None:
                 str(symbol).upper() if symbol else None,  # unknown contract: any of them
                 str(action or "").upper(),
                 size if symbol else float("inf"),
+                unclear,
             )
         )
 
 
 def _unanswered(context: Any, symbol: str, action: str) -> float:
-    """How much of ``symbol`` stops with no clear answer may already cover."""
-    return sum(
-        size
-        for name, side, size in context.unanswered_stops
+    """0, or with a stop of no clear answer on ``symbol``, the size of every stop sent there:
+    the proof counts only those in the book, so it cannot add them up itself."""
+    mine = [
+        (size, unclear)
+        for name, side, size, unclear in context.unanswered_stops
         if name in (symbol, None) and side in (action, "")
-    )
+    ]
+    return sum(size for size, _ in mine) if any(unclear for _, unclear in mine) else 0
 
 
 def _read_orders(client: FlowOpenAlgoClient, ids: list[str]) -> dict[str, dict]:
@@ -289,6 +292,11 @@ class _StopsOnly:
         key = (symbol, exchange, product, _OPPOSITE.get(action, ""))
         filled = float("inf") if self.fills is None else self.fills.get(key, 0.0)
         size = min(_size(quantity), filled)
+        if self.fills is None and _unanswered(self.context, symbol, action):
+            return self._refuse(
+                f"{action} stop on {symbol} not sent: an earlier one had no clear answer and may "
+                "cover it, check the order book"
+            )
         if not size:
             return self._refuse(f"{action} stop on {symbol} not sent: nothing filled to protect")
         api_key = self.client.api_key
@@ -340,7 +348,7 @@ class _StopsOnly:
             except Exception:
                 logger.exception("Protective stop send failed")
                 self._spend((symbol, exchange, product, action), key, size)
-                self.context.unanswered_stops.append((symbol, action, size))
+                self.context.unanswered_stops.append((symbol, action, size, True))
                 return self._refuse(
                     f"{action} stop {_qty(size)} {symbol}: no clear answer, check the order book"
                 )
@@ -576,8 +584,11 @@ class _StopGuard:
             sides = {str(leg["action"]).upper() for leg in stops}
             rows = result.get("results")
             mine = [r for r in rows or [] if str(r.get("action", "")).upper() in sides]
-            if mine or (stops and not rows):
+            if mine:
                 self._noted({}, {**result, "results": mine})
+            elif not rows:  # no leg is named: each stop leg's side, contract unknown
+                for leg in stops:
+                    self._noted({"action": leg["action"]}, {**result, "results": []})
             return result
         rows = []
         for leg in stops:
@@ -608,8 +619,8 @@ class _StopGuard:
         if not stops or not self._guarding():
             result = self._unproven(self.client.basket_order(orders, strategy=strategy))
             rows = result.get("results")
-            for symbol, o in {o["symbol"]: o for o in stops}.items():
-                mine = [r for r in rows or [] if r.get("symbol") == symbol]
+            for o in {o["symbol"]: o for o in stops}.values() if rows else stops:
+                mine = [r for r in rows or [] if r.get("symbol") == o["symbol"]]
                 if mine or not rows:
                     self._noted(o, {**result, "results": mine})
             return result
@@ -743,8 +754,8 @@ def run_later_stops(
             fills[key] = max(filled - covered, 0.0)
             own.pop(key, None)  # not "NO stop": it may have one
             notes.append(
-                f"a stop on {key[0]} had no clear answer and may cover {_qty(min(covered, filled))}"
-                " of it, check the order book"
+                f"a stop on {key[0]} had no clear answer: stops already sent may cover "
+                f"{_qty(min(covered, filled))} of it, check the order book"
             )
     gate = _StopsOnly(executor.client, None if no_entry else fills, context)
     before = copy.deepcopy(context.variables)

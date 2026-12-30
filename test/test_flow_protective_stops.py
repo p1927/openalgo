@@ -647,6 +647,60 @@ def test_a_guarded_stop_keeps_its_split_size(monkeypatch, kind):
     assert stops == [(CE, 65), (CE, 65)]
 
 
+def test_no_second_stop_later_in_a_chain_with_no_entry(monkeypatch):
+    """The stops run after a refused one must not repeat an unanswered one of the run."""
+    sent = _book(monkeypatch, lambda action, symbol: False, _short(CE))
+    _lose_first_stop(monkeypatch, sent)
+    _flow(
+        [_stop("c", CE), _stop("b", CE), _stop("p", CE)],
+        [("s", "c"), ("s", "b"), ("b", "p")],
+    )
+    assert sent.count(("BUY", CE)) == 1
+
+
+def test_stops_after_an_unanswered_one_never_add_up_past_the_entry(monkeypatch):
+    _book(monkeypatch, lambda action, symbol: False, _short(CE))
+    resting: list = []
+    monkeypatch.setattr(reduce_only, "_orders", lambda *a: resting)
+    fake = place.import_broker_module("zerodha")
+    accept, stops = fake.place_order_api, []
+
+    def rests(data, auth):
+        response = accept(data, auth)
+        if data["action"] != "BUY":
+            return response
+        stops.append(int(data["quantity"]))
+        if len(stops) == 1:  # at the broker, in no book, its answer lost
+            raise TimeoutError("timeout")
+        resting.append({**LEG, **data, "orderid": response[2], "order_status": "open"})
+        return response
+
+    fake.place_order_api = rests
+    _flow(
+        [_entry("a", CE), *(_stop(n, CE, quantity=65) for n in ("c", "d", "p"))],
+        [("s", "a"), ("a", "c"), ("a", "d"), ("a", "p")],
+    )
+    assert stops == [65, 65]
+
+
+def test_an_unanswered_multi_stop_blocks_only_its_own_side(monkeypatch):
+    far_long = [{**LEG, "symbol": FAR, "quantity": 130}]
+    sent = _book(monkeypatch, lambda action, symbol: False, far_long)
+    monkeypatch.setattr(
+        FlowOpenAlgoClient,
+        "options_multi_order",
+        lambda self, **order: {"status": "error", "error": "timeout", "code": 500},
+    )
+    leg = {**SL, "offset": "ATM", "optionType": "CE", "action": "BUY", "quantity": 2}
+    data = {"underlying": "NIFTY", "expiryDate": "30DEC30", "strategy": "custom", "legs": [leg]}
+    monkeypatch.setattr(flow.NodeExecutor, "_resolve_lot_size", lambda *a: 65)
+    _flow(
+        [{"id": "m", "type": "optionsMultiOrder", "data": data}, _stop("p", FAR, action="SELL")],
+        [("s", "m"), ("s", "p")],
+    )
+    assert sent.count(("SELL", FAR)) == 1
+
+
 def test_stale_legs_do_not_make_a_generated_strategy_a_stop():
     node = {
         "id": "m",
