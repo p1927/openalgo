@@ -792,6 +792,9 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
                     f"get_open_position - Checking OpenAlgo position: {pos_symbol} on {pos_exch}, qty: {pos_qty}"
                 )
 
+                if str(position.get("product", "")).upper() != reverse_map_product_type(mapped_product):
+                    continue
+
                 if pos_exch == exchange and pos_symbol == tradingsymbol and pos_qty != 0:
                     logger.debug(
                         f"get_open_position - Found matching OpenAlgo position: {pos_symbol} with quantity {pos_qty}"
@@ -849,6 +852,11 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
 
                 # First check if exchange matches
                 if pos_exch != exchange:
+                    continue
+
+                # Another product's row is another position: never size a close from it.
+                row_product = reverse_map_product_type(position.get("product", "")) or "MIS"
+                if row_product != reverse_map_product_type(mapped_product):
                     continue
 
                 # Check all possible symbol matches

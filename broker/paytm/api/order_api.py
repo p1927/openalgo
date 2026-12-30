@@ -367,16 +367,17 @@ def get_open_position(tradingsymbol, exchange, producttype, auth):
             )
 
             # Multiple ways to match a position:
+            # Another product's row is another position: never size a close from it.
+            if pos_product != {"CNC": "C", "MIS": "I", "MARGIN": "M", "NRML": "M"}.get(producttype):
+                continue
+
             # 1. Direct security_id match
             security_id_match = str(pos_security_id) == str(target_security_id)
 
             # 2. Symbol-based match for derivatives (using target_symbol)
             # Clean up display name for comparison (remove spaces)
             clean_display_name = "".join(pos_display_name.split())
-            symbol_match = (
-                target_symbol.upper() in clean_display_name.upper()
-                or target_symbol.upper() in str(pos_security_id).upper()
-            )
+            symbol_match = target_symbol.upper() == clean_display_name.upper()
 
             # 3. Exchange match
             exchange_match = internal_exchange == original_exchange
@@ -440,7 +441,7 @@ def place_smartorder_api(data, auth):
 
         # Get current open position for the symbol
         current_position = int(
-            get_open_position(symbol, exchange, map_product_type(product), AUTH_TOKEN)
+            get_open_position(symbol, exchange, product, AUTH_TOKEN)
         )
 
         logger.debug(f"position_size: {position_size}")

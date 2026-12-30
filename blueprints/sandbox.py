@@ -31,7 +31,7 @@ from database.sandbox_db import (
 )
 from database.strategy_book_db import clear_sandbox_book
 from limiter import limiter
-from sandbox.book_day import of_another_day, replay_day, today_figures
+from sandbox.book_day import daily_pnl_records, of_another_day, replay_day, today_figures
 from utils.logging import get_logger
 from utils.runtime import gthread_active
 from utils.session import check_session_validity
@@ -688,17 +688,8 @@ def api_my_pnl_data():
             )
 
         # Get date-wise P&L history (last 30 days)
-        from database.sandbox_db import SandboxDailyPnL
-
-        daily_pnl_records = (
-            SandboxDailyPnL.query.filter_by(user_id=user_id)
-            .order_by(SandboxDailyPnL.date.desc())
-            .limit(30)
-            .all()
-        )
-
         daily_pnl_list = []
-        for record in daily_pnl_records:
+        for record in daily_pnl_records(user_id, limit=30):
             daily_pnl_list.append(
                 {
                     "date": record.date.strftime("%Y-%m-%d"),
@@ -874,17 +865,8 @@ def my_pnl():
             )
 
         # Get date-wise P&L history (last 30 days)
-        from database.sandbox_db import SandboxDailyPnL
-
-        daily_pnl_records = (
-            SandboxDailyPnL.query.filter_by(user_id=user_id)
-            .order_by(SandboxDailyPnL.date.desc())
-            .limit(30)
-            .all()
-        )
-
         daily_pnl_list = []
-        for record in daily_pnl_records:
+        for record in daily_pnl_records(user_id, limit=30):
             daily_pnl_list.append(
                 {
                     "date": record.date.strftime("%Y-%m-%d"),
@@ -1063,7 +1045,7 @@ def sanitize_csv_value(value):
     return str_value
 
 
-def generate_daily_pnl_csv(daily_pnl_records):
+def generate_daily_pnl_csv(records):
     """Generate CSV from daily P&L records"""
     output = io.StringIO()
     writer = csv.writer(output)
@@ -1083,7 +1065,7 @@ def generate_daily_pnl_csv(daily_pnl_records):
     writer.writerow(headers)
 
     # Write data rows
-    for record in daily_pnl_records:
+    for record in records:
         row = [
             sanitize_csv_value(record.date.strftime("%Y-%m-%d") if record.date else ""),
             float(record.realized_pnl or 0),
@@ -1226,21 +1208,15 @@ def generate_trades_csv(trades):
 def export_daily_pnl():
     """Export date-wise P&L data as CSV"""
     try:
-        from database.sandbox_db import SandboxDailyPnL
-
         user_id = session.get("user")
 
         # Get all daily P&L records for the user (no limit for export)
-        daily_pnl_records = (
-            SandboxDailyPnL.query.filter_by(user_id=user_id)
-            .order_by(SandboxDailyPnL.date.desc())
-            .all()
-        )
+        records = daily_pnl_records(user_id)
 
-        if not daily_pnl_records:
+        if not records:
             return jsonify({"status": "error", "message": "No daily P&L data to export"}), 404
 
-        csv_data = generate_daily_pnl_csv(daily_pnl_records)
+        csv_data = generate_daily_pnl_csv(records)
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         response = Response(csv_data, mimetype="text/csv")

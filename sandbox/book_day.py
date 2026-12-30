@@ -11,9 +11,15 @@ and arming a replay resets nothing of the live day's.
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import insert, update
+from sqlalchemy import func, insert, update
 
-from database.sandbox_db import SandboxDayFigures, SandboxTrades, db_session
+from database.sandbox_db import (
+    SandboxDailyPnL,
+    SandboxDayFigures,
+    SandboxFunds,
+    SandboxTrades,
+    db_session,
+)
 from sandbox import replay_range
 from services.strategy_module.session import IST, session_day
 
@@ -24,6 +30,39 @@ def replay_day() -> date | None:
     """The replayed trading day, or None in live time."""
     now = replay_range.replay_now()
     return None if now is None else session_day(datetime.fromtimestamp(now, IST))
+
+
+def stamped_on(broker_stamp, wall_stamp, day: date):
+    """SQL: is this order or fill of replay ``day``, by the broker's clock (the replay's)?"""
+    return func.date(func.coalesce(broker_stamp, wall_stamp)) == day.isoformat()
+
+
+def daily_pnl_records(user_id: str, limit: int | None = None) -> list[SandboxDailyPnL]:
+    """The dated P&L history, newest first: the live snapshots, or under a replay the replayed days
+    up to the one on the clock. Those are unsaved rows built from the day figures: realized and
+    charges, nothing unrealized, and today's portfolio value (as the missed-snapshot catch-up does)."""
+    day = replay_day()
+    if day is None:
+        query = SandboxDailyPnL.query.filter_by(user_id=user_id).order_by(SandboxDailyPnL.date.desc())
+        return query.limit(limit).all()
+    funds = SandboxFunds.query.filter_by(user_id=user_id).first()
+    held = (funds.available_balance + funds.used_margin) if funds else ZERO
+    query = SandboxDayFigures.query.filter(
+        SandboxDayFigures.user_id == user_id, SandboxDayFigures.day <= day
+    ).order_by(SandboxDayFigures.day.desc())
+    return [
+        SandboxDailyPnL(
+            user_id=user_id,
+            date=row.day,
+            realized_pnl=row.realized_pnl,
+            positions_unrealized_pnl=ZERO,
+            holdings_unrealized_pnl=ZERO,
+            total_mtm=row.realized_pnl,
+            charges=row.charges,
+            portfolio_value=held,
+        )
+        for row in query.limit(limit).populate_existing().all()
+    ]
 
 
 def record_day_figures(user_id: str, realized: Decimal, charges: Decimal) -> None:

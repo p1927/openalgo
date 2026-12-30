@@ -126,46 +126,43 @@ def _invalidate_position_cache(auth):
 
 
 def get_open_position(tradingsymbol, exchange, producttype, auth):
-    # Convert Trading Symbol from OpenAlgo Format to Broker Format Before Search in OpenPosition
-    tradingsymbol = get_br_symbol(tradingsymbol, exchange)
-    positions_data = _get_cached_positions(auth)
+    """Net quantity of one position, as text ("0" when none is held).
 
-    # Map exchange from OpenAlgo format to XTS format
-    exchange_mapping = {
+    XTS answers {"type": "success", "result": {"positionList": [...]}} with
+    rows keyed TradingSymbol, ExchangeSegment, ExchangeInstrumentId and
+    ProductType. XTS names an F&O position its own way, not as the contract
+    list does, so a row is matched by instrument and falls back to the name
+    only when it carries no instrument id.
+    """
+    token = get_token(tradingsymbol, exchange)
+    br_symbol = get_br_symbol(tradingsymbol, exchange)
+    xts_exchange = {
         "NSE": "NSECM",
         "BSE": "BSECM",
         "NFO": "NSEFO",
         "BFO": "BSEFO",
         "MCX": "MCXFO",
         "CDS": "NSECD",
-    }
-    xts_exchange = exchange_mapping.get(exchange, exchange)
+    }.get(exchange, exchange)
+    positions_data = _get_cached_positions(auth)
 
     net_qty = "0"
+    if not _position_book_ok(positions_data):
+        return net_qty
 
-    logger.debug(
-        f"Looking for position: symbol={tradingsymbol}, exchange={xts_exchange}, product={producttype}"
-    )
-    logger.debug(f"Positions data: {positions_data}")
-
-    # XTS returns {"type": "success", "result": {"positionList": [...]}}
-    if positions_data and positions_data.get("type") == "success":
-        position_list = positions_data.get("result", {}).get("positionList", [])
-        for position in position_list:
-            pos_symbol = position.get("TradingSymbol", "")
-            pos_exchange = position.get("ExchangeSegment", "")
-            pos_product = position.get("ProductType", "")
-            logger.debug(
-                f"Checking position: symbol={pos_symbol}, exchange={pos_exchange}, product={pos_product}"
-            )
-            if (
-                pos_symbol == tradingsymbol
-                and pos_exchange == xts_exchange
-                and pos_product == producttype
-            ):
-                net_qty = str(position.get("Quantity", 0))
-                logger.debug(f"Found matching position. Net Quantity: {net_qty}")
-                break
+    for position in (positions_data.get("result") or {}).get("positionList") or []:
+        pos_token = position.get("ExchangeInstrumentId", position.get("ExchangeInstrumentID"))
+        if pos_token not in (None, "") and token:
+            same_instrument = str(pos_token) == str(token)
+        else:
+            same_instrument = position.get("TradingSymbol") == br_symbol
+        if (
+            same_instrument
+            and position.get("ExchangeSegment") == xts_exchange
+            and position.get("ProductType") == producttype
+        ):
+            net_qty = str(position.get("Quantity", 0))
+            break
 
     return net_qty
 
