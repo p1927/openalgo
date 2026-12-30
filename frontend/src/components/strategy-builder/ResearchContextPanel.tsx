@@ -106,6 +106,10 @@ export function ResearchContextPanel({
 
       {open && (
         <div className="space-y-4 border-t px-4 py-4 text-[12px]">
+          <p className="text-[11px] text-muted-foreground">
+            Model estimates, not a proven edge: PoP and expected value leave out slippage, and a
+            2007-2026 test of capped-loss NIFTY option selling lost money on average after costs.
+          </p>
           {(recommendedRationale || recommendedTier || recommendedScore !== undefined) && (
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">

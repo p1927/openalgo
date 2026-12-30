@@ -1,11 +1,13 @@
 """A send meant for the Sandbox never reaches a broker (Trade's paper/live separation)."""
 
 import ast
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from marshmallow import ValidationError
+from sqlalchemy import text
 
 from database import settings_db
 from openscript_host import openscript_runner as runner
@@ -24,6 +26,7 @@ from services import (
     sandbox_service,
     split_order_service,
 )
+from upgrade import migrate_smtp_simple
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -120,6 +123,9 @@ def test_a_gtt_modify_asserted_as_sandbox_is_refused_in_live_mode(live) -> None:
             dict(GTT), "t", "zerodha", dict(ORDER)
         ),
         lambda: cancel_gtt_order_service.cancel_gtt_order_with_auth("T1", "t", "zerodha", dict(ORDER)),
+        lambda: close_position_service.close_position_with_auth(
+            {"apikey": "k"}, "t", "zerodha", {"apikey": "k"}
+        ),
     ],
 )
 def test_a_paper_context_on_a_live_platform_reaches_only_the_sandbox(live, monkeypatch, send) -> None:
@@ -224,3 +230,28 @@ def test_an_openscript_order_on_a_sandbox_position_asserts_it(
     session._route(intent, quantity=1)
 
     assert session.client.sent[0].get("require_analyze") is asserted
+
+
+@pytest.mark.parametrize("stored", ["NULL", "no row"])
+def test_a_mode_nobody_chose_reads_as_sandbox(live, stored) -> None:
+    with settings_db.engine.begin() as conn:
+        conn.execute(
+            text("UPDATE settings SET analyze_mode = NULL" if stored == "NULL" else "DELETE FROM settings")
+        )
+    settings_db._settings_cache.invalidate("analyze_mode")
+    settings_db.db_session.remove()
+
+    assert settings_db.get_analyze_mode() is True
+
+
+def test_a_database_made_by_the_upgrade_scripts_starts_in_sandbox_mode(tmp_path, monkeypatch) -> None:
+    """``start.sh`` runs the migrations before the app, so they make the first settings row."""
+    path = tmp_path / "fresh.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{path}")
+
+    assert migrate_smtp_simple.add_smtp_columns() is True
+
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT analyze_mode FROM settings").fetchall() == [(1,)]
+        conn.execute("INSERT INTO settings DEFAULT VALUES")  # and the column's own default
+        assert conn.execute("SELECT analyze_mode FROM settings ORDER BY id").fetchall()[-1] == (1,)

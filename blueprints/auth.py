@@ -36,6 +36,7 @@ from database.user_db import (  # Import the function
 )
 from extensions import socketio
 from limiter import limiter  # Import the limiter instance
+from utils.broker_session_refused import check_token
 from utils.config import build_external_url
 from utils.email_debug import debug_smtp_connection
 from utils.email_utils import send_password_reset_email, send_test_email
@@ -313,32 +314,6 @@ def check_setup_required():
     return jsonify({"status": "success", "needs_setup": needs_setup})
 
 
-def _broker_validation_failure_reason(funds_data):
-    """Return a reason when a broker funds response represents auth/API failure."""
-    if not funds_data:
-        return "empty funds response"
-
-    if not isinstance(funds_data, dict):
-        return None
-
-    status = str(funds_data.get("status", "")).lower()
-    if status in {"error", "failed", "failure"}:
-        return str(
-            funds_data.get("message")
-            or funds_data.get("errorMessage")
-            or funds_data.get("errors")
-            or funds_data.get("error")
-            or "broker returned error status"
-        )
-
-    for key in ("errorType", "errorCode", "errorMessage", "errors", "error"):
-        value = funds_data.get(key)
-        if value:
-            return str(value)
-
-    return None
-
-
 def _try_resume_broker_session(username):
     """
     Check if the user has an existing valid broker session in the DB.
@@ -400,7 +375,7 @@ def _try_resume_broker_session(username):
             g.broker_resume_outcome = "ended"
             return None
 
-        outcome, detail = _token_check(broker, auth_token)
+        outcome, detail = check_token(broker, auth_token)
         if outcome == "refused":
             logger.info(f"{broker} refused the stored token of {username}: {detail}")
             _revoke_dead_session(username, broker, auth_token, "broker_refused")
@@ -473,42 +448,6 @@ def _stored_session_unchanged(username, broker, auth_token):
         and row.auth
         and decrypt_token(row.auth) == auth_token
     )
-
-
-def _token_check(broker: str, auth_token: str) -> tuple[str, str]:
-    """Ask the broker whether ``auth_token`` still works, with a funds call.
-
-    The plugins return the same empty or error result for a refused token and
-    for a timeout or an outage, so the broker's own answers are watched
-    (utils.httpx_client.watch_for_refused_token): a failed check is a refusal
-    only when the broker said so.
-
-    Returns:
-        ("valid" | "refused" | "unknown", why the check failed).
-    """
-    import importlib
-
-    from utils.httpx_client import watch_for_refused_token
-
-    failure = None
-    with watch_for_refused_token() as refused:
-        try:
-            broker_module = importlib.import_module(f"broker.{broker}.api.funds")
-            if hasattr(broker_module, "test_auth_token"):
-                is_valid, error_message = broker_module.test_auth_token(auth_token)
-                if not is_valid:
-                    failure = str(error_message or "the token test failed")
-            if failure is None:
-                failure = _broker_validation_failure_reason(
-                    broker_module.get_margin_data(auth_token)
-                )
-        except Exception as e:
-            # A plugin raises whatever its client raised: a boundary.
-            logger.exception(f"Could not check the stored {broker} token")
-            failure = f"{type(e).__name__}: {e}"
-    if failure is None:
-        return "valid", ""
-    return ("refused" if refused else "unknown"), failure
 
 
 def _revoke_dead_session(username: str, broker: str, auth_token: str, reason: str) -> bool:

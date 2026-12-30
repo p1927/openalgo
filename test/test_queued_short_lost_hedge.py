@@ -73,12 +73,12 @@ def _pair():
     return _queue(HEDGE, "BUY"), _queue(SHORT, "SELL")
 
 
-def _view(monkeypatch, view, *args, method="POST"):
+def _view(monkeypatch, view, *args, method="POST", reply=None):
     sent = []
 
     def _send(order_id):
         sent.append(order_id)
-        return True, {"status": "success", "orderid": str(order_id)}, 200
+        return reply or (True, {"status": "success", "orderid": str(order_id)}, 200)
 
     monkeypatch.setattr(execution, "execute_approved_order", _send)
     app = Flask(__name__)
@@ -220,3 +220,14 @@ def test_the_lost_hedge_cannot_be_deleted_while_its_short_waits(monkeypatch):
     assert _status(buy) == "rejected"
     assert db.reject_pending_order(short, "no", "alice", "alice")
     assert _view(monkeypatch, delete, buy, method="DELETE")[1]["status"] == "success"
+
+
+def test_approve_all_does_not_count_a_returned_order_as_approved(monkeypatch):
+    _queue(HEDGE, "BUY")
+    reply = (False, {"message": "Back in the pending list.", execution.RETURNED_TO_PENDING: True}, 403)
+
+    _sent, body = _view(monkeypatch, orders_bp_module.approve_all_pending_orders, reply=reply)
+
+    assert body["approved_count"] == 0 and body["executed_count"] == 0
+    assert body["message"].startswith("No order was sent")
+    assert "Back in the pending list" in body["message"]
