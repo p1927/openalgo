@@ -80,7 +80,7 @@ def mark_account(funds, live=True) -> tuple[Decimal, Decimal, Decimal, Decimal]:
     if live:
         positions = [p for p in positions if not is_explicit(p.replay_run_id)]
     holdings = {
-        (h.symbol, h.exchange): h
+        (h.symbol, h.exchange, "CNC"): h  # a holding is a delivery position
         for h in SandboxHoldings.query.filter_by(**mine).filter(SandboxHoldings.quantity != 0)
     }
     unrealized = sum((Decimal(str(p.pnl or 0)) for p in positions), ZERO)
@@ -88,8 +88,8 @@ def mark_account(funds, live=True) -> tuple[Decimal, Decimal, Decimal, Decimal]:
     cost = sum((h.quantity * h.average_price for h in holdings.values()), ZERO)
     sold_today = sold_earlier = ZERO
     for p in positions:
-        h = holdings.get((p.symbol, p.exchange))
-        if p.product != "CNC" or p.quantity >= 0 or h is None:
+        h = holdings.get((p.symbol, p.exchange, p.product))
+        if p.quantity >= 0 or h is None:
             continue
         sold = min(-p.quantity, h.quantity)
         profit = ((p.average_price - h.average_price) * sold).quantize(ZERO)

@@ -117,7 +117,8 @@ def transform_order_data(orders):
 
     transformed_orders = []
 
-    status_map = {2: "complete", 5: "rejected", 4: "trigger pending", 6: "open", 1: "cancelled"}
+    # 7 is expired (the order-update adapter's table).
+    status_map = {2: "complete", 5: "rejected", 4: "trigger pending", 6: "open", 1: "cancelled", 7: "cancelled"}
     side_map = {1: "BUY", -1: "SELL"}
     type_map = {1: "LIMIT", 2: "MARKET", 3: "SL-M", 4: "SL"}
     product_map = {"CNC": "CNC", "INTRADAY": "MIS", "MARGIN": "NRML", "CO": "CO", "BO": "BO"}
@@ -160,6 +161,7 @@ def transform_order_data(orders):
             "product": producttype,
             "orderid": order.get("id", ""),
             "order_status": order_status,
+            "filled_quantity": order.get("filledQty"),
             "timestamp": order.get("orderDateTime", ""),
         }
         transformed_orders.append(transformed_order)

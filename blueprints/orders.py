@@ -33,6 +33,7 @@ from utils.freeze_slices import partly_sent
 from utils.latency_monitor import track_latency
 from utils.logging import get_logger
 from utils.order_outcome import leg_accepted
+from utils.order_status import normalise_book_rows
 from utils.position_read import says_no_positions
 from utils.session import check_session_validity
 
@@ -458,7 +459,7 @@ def export_orderbook():
                 return redirect(url_for("auth.logout"))
 
             order_data = mapping_funcs["map_order_data"](order_data=order_data)
-            order_data = mapping_funcs["transform_order_data"](order_data)
+            order_data = normalise_book_rows(mapping_funcs["transform_order_data"](order_data))
 
         csv_data = generate_orderbook_csv(order_data)
         return Response(

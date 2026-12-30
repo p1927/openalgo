@@ -354,7 +354,7 @@ def map_order_data(order_data):
             "producttype": reverse_map_product_type(order.get("deliveryType", "")),
             "ordertype": ordertype,
             "quantity": order.get("orderQty", 0) or 0,
-            "filledshares": order.get("filledQty", 0) or 0,
+            "filledshares": order.get("filledQty"),
             "averageprice": filled_price_paise / 100 if filled_price_paise else 0.0,
             "price": order_price_paise / 100 if order_price_paise else 0.0,
             "triggerprice": trigger_paise / 100 if trigger_paise else 0.0,
@@ -452,6 +452,7 @@ def transform_order_data(orders):
             "product": order.get("producttype", ""),
             "orderid": order.get("orderid", ""),
             "order_status": order.get("status", ""),
+            "filled_quantity": order.get("filledshares"),
             "timestamp": order.get("updatetime", ""),
         })
 

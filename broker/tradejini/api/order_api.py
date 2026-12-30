@@ -219,7 +219,7 @@ def get_order_book(auth):
                             "avg_price": order.get("avgPrice", 0),
                             "limit_price": order.get("limitPrice", 0),
                             "trigger_price": order.get("trigPrice", 0),
-                            "fill_quantity": order.get("fillQty", 0),
+                            "fill_quantity": order.get("fillQty"),
                             "pending_quantity": order.get("pendingQty", 0),
                             "validity": order.get("validity", ""),
                             "valid_till": order.get("validTill", ""),
