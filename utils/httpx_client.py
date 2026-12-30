@@ -222,16 +222,26 @@ class _Unreadable(list):
     def __init__(self) -> None:
         super().__init__()
         self._requests: list[tuple] = []
+        self._statuses: list[int | None] = []
 
-    def add(self, request: httpx.Request, body: bytes) -> None:
+    def add(self, request: httpx.Request, body: bytes, status: int | None = None) -> None:
         self.append(body)
         self._requests.append(_request_key(request))
+        self._statuses.append(status)
+
+    def unanswered(self) -> list[bytes]:
+        """The bodies where the broker did not answer: no reply, a rate limit or a server fault."""
+        return [
+            body
+            for body, status in zip(self, self._statuses, strict=True)
+            if status is None or status == 429 or status >= 500
+        ]
 
     def answered(self, request: httpx.Request) -> None:
         key = _request_key(request)
         for index in reversed(range(len(self))):
             if self._requests[index] == key:
-                del self[index], self._requests[index]
+                del self[index], self._requests[index], self._statuses[index]
 
 
 def _request_key(request: httpx.Request) -> tuple:
@@ -354,10 +364,10 @@ def _note_refused_token(response: httpx.Response) -> None:
     if unreadable is not None and response.status_code != 204:
         body = _leading_body(response)
         if response.status_code >= 400:
-            unreadable.add(response.request, body or b"")
+            unreadable.add(response.request, body or b"", response.status_code)
         elif body is not None:
             if not body.lstrip().startswith((b"{", b"[")) or _says_it_failed(body):
-                unreadable.add(response.request, body)
+                unreadable.add(response.request, body, response.status_code)
             else:
                 unreadable.answered(response.request)
     refused = getattr(_watch, "refused", None)

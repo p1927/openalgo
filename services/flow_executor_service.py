@@ -36,7 +36,13 @@ from services.flow_node_contracts import (
     select_expiry,
 )
 from services.flow_openalgo_client import FlowOpenAlgoClient, get_flow_client
-from services.flow_protective_stops import _is_stop, note_entry, run_later_stops, stop_guard
+from services.flow_protective_stops import (
+    _is_stop,
+    note_entry,
+    run_later_stops,
+    stop_guard,
+    tell_owner_unprotected,
+)
 from services.flow_queued_legs import (
     ShortHold,
     is_queued,
@@ -4746,6 +4752,9 @@ def execute_node_chain(
             if report:
                 executor.log(report, "error")
                 executor.errors[-1]["message"] = f"{message} {report}"
+            # Fork (Trade): the trader is told of these after the run.
+            if report or node_type == "closePositions" or _is_stop(node, context):
+                executor.errors[-1]["unprotected"] = True
             return
 
     note_entry(node, result, context)  # Fork (Trade D816)
@@ -5209,6 +5218,7 @@ def _execute_workflow_locked(
         graph = (nodes, edge_map, BRANCHING_NODE_TYPES)
         queue_held_shorts(executor, context, *graph, start_node["id"])
 
+        tell_owner_unprotected(client, workflow_id, workflow.name, executor.errors)
         if executor.errors:
             summary = "; ".join(f"{e['type']}: {e['message']}" for e in executor.errors)
             update_execution_status(execution.id, "failed", error=summary, logs=logs)

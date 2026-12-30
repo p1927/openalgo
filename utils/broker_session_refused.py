@@ -141,6 +141,10 @@ def guard_book_read(book: str) -> Callable:
             if response.get("mode") == "analyze" or status == 429:
                 return success, response, status
             data = response.get("data")
+            # Fork (Trade): funds are one figure built from several reads; a part that was
+            # not answered leaves a 0 in it. A part the broker refused is its answer.
+            if success and book == "funds" and unread_book_message(broker, book, bad.unanswered()):
+                return False, {"status": "error", "message": _unread_message(broker, book)}, 500
             if success and not _is_blank(data):
                 return success, response, status
             if refused:
