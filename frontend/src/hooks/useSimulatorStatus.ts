@@ -99,6 +99,23 @@ export function useReplayDayChanges(): number {
   return changes
 }
 
+/** Bumps when the replay clock moves to another day or back in time (a restart, a seek, a new
+ * pass), so a chart holding bars it has read loads them again. The first clock seen is not a change.
+ * A small step back (a speed change) is ignored. */
+export function useReplayRewinds(clock: SimulatorClock | null): number {
+  const [rewinds, setRewinds] = useState(0)
+  const seen = useRef<{ day: string; at: number } | null>(null)
+  useEffect(() => {
+    const at = simNowEpochSec(clock)
+    if (at === null) return
+    const day = String(clock?.replay_date ?? '')
+    const last = seen.current
+    seen.current = { day, at }
+    if (last && (last.day !== day || last.at - at > 60)) setRewinds((n) => n + 1)
+  }, [clock])
+  return rewinds
+}
+
 /** `clock.sim_now` (ISO, IST) as epoch seconds, for feeding TradingTerminal's
  * setTimeSource() so replayed charts don't stamp candles with wall-clock
  * time. Null when the simulator isn't reporting a clock. */

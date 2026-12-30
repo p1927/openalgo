@@ -399,7 +399,7 @@ def sandbox_close_position(
                 pos_symbol = pos.get("symbol")
                 pos_exchange = pos.get("exchange")
                 pos_product = pos.get("product")
-                if position_manager.short_covered_by(pos_symbol, pos_exchange):
+                if position_manager.short_covered_by(pos_symbol, pos_exchange, pos_product):
                     failed.append(hedge_held_message(pos_symbol))
                     continue
 
