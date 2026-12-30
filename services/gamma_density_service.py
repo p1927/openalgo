@@ -29,7 +29,7 @@ from datetime import date, datetime
 from typing import Any
 
 from services.oi_units import units_per_oi
-from services.option_chain_service import get_option_chain, priced_ltp
+from services.option_chain_service import chain_warnings, get_option_chain, priced_ltp
 from services.option_greeks_service import (
     DEFAULT_INTEREST_RATES,
     _resolve_forward_price,
@@ -376,6 +376,7 @@ def calculate_gamma_density(
                 "missing_oi_legs": sum(
                     row[key] is None for row in density_chain for key in ("ce_oi", "pe_oi")
                 ),
+                **chain_warnings(chain_response),
             },
             200,
         )

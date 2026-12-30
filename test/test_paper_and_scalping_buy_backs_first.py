@@ -85,7 +85,8 @@ def test_mis_square_off_keeps_the_hedge_until_the_short_is_bought_back(monkeypat
         for i, (s, q) in enumerate(((LONG, 65), (SHORT, -65), (OTHER, 65)))
     ]
 
-    failed = squareoff.SquareOffManager._square_off_positions(None, rows)
+    manager = SimpleNamespace(_told_held=set(), _newly_held=[], _replay_clock=None)
+    failed = squareoff.SquareOffManager._square_off_positions(manager, rows)
 
     assert Positions.sent == sent
     assert failed == {"refused": {0, 1}, "rests": {0}, "filled": set()}[buy_back]

@@ -2,6 +2,7 @@ import { Check, ChevronsUpDown } from 'lucide-react'
 import type * as PlotlyTypes from 'plotly.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type GEXDataResponse, gexApi } from '@/api/gex'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   AutoToggle,
   BODY_ROW,
@@ -585,6 +586,8 @@ export default function GEXDashboard() {
           {isLoading ? 'Loading...' : 'Refresh'}
         </Button>
       </ToolBand>
+
+      <DataWarnings warnings={gexData?.warnings} />
 
       {/* Readouts */}
       {gexData && gexData.status === 'success' && (

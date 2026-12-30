@@ -2,6 +2,7 @@ import { Check, ChevronDown } from 'lucide-react'
 import type * as PlotlyTypes from 'plotly.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type MaxPainResponse, oiTrackerApi } from '@/api/oi-tracker'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   TOOL_COMBOBOX,
   TOOL_COMBOBOX_VALUE,
@@ -402,6 +403,8 @@ export default function MaxPain() {
           </Button>
         }
       />
+
+      <DataWarnings warnings={maxPainData?.warnings} />
 
       {/* Figures, Max Pain given its weight */}
       {maxPainData && maxPainData.status === 'success' && (

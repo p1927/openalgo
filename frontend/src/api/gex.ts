@@ -13,6 +13,7 @@ export interface GEXChainItem {
 }
 
 export interface GEXDataResponse {
+  warnings?: string[]
   status: 'success' | 'error'
   message?: string
   underlying?: string

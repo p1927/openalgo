@@ -1,4 +1,5 @@
 export interface OptionChainResponse {
+  warnings?: string[]
   status: 'success' | 'error'
   underlying: string
   /** Exact market-data reference resolved by the backend for the underlying quote. */

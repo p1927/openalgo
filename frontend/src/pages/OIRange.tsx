@@ -2,6 +2,7 @@ import { Check, ChevronDown, Minus, Plus, RotateCcw } from 'lucide-react'
 import type * as PlotlyTypes from 'plotly.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type OIDataResponse, oiTrackerApi } from '@/api/oi-tracker'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   TOOL_COMBOBOX,
   TOOL_COMBOBOX_VALUE,
@@ -698,6 +699,8 @@ export default function OIRange() {
           </div>
         </div>
       </div>
+
+      <DataWarnings warnings={oiData?.warnings} />
 
       {/* Figures for the strikes in range */}
       {hasData && (
