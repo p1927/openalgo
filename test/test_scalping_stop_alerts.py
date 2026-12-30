@@ -554,7 +554,7 @@ def test_what_every_channel_says(needs_trader, title, mode) -> None:
         (["fill", "no_id"], "No clear answer from the broker: 1", "rejected"),
         (["refused", "lost_before"], "No clear answer from the broker: 1", "rejected"),
         (["refused", "refused"], "All orders rejected", "No clear answer"),
-        (["fill", "refused"], "Partial fill", "No clear answer"),
+        (["fill", "refused"], "Partly placed", "No clear answer"),
     ],
 )
 def test_the_alert_about_a_split_exit_calls_no_unclear_order_rejected(
@@ -568,7 +568,9 @@ def test_the_alert_about_a_split_exit_calls_no_unclear_order_rejected(
     (event, *_later) = [event for event in published if isinstance(event, SplitCompletedEvent)]
     message = build_message("splitorder", event.request_data, event.response_data)
     TelegramChannel().deliver(replace(alert_for(event), username="trader"))
-    title = "Split Order Needs You" if "No clear" in said else "Split Order Executed"
+    title = "Split Order Needs You" if "No clear" in said else (
+        "Split Order Not Placed" if said == "All orders rejected" else "Split Order Sent"
+    )
     assert message.title == title
     assert telegram_messages[0][1].startswith(f"*{title}*")
     for text in ("\n".join(message.lines), telegram_messages[0][1]):
