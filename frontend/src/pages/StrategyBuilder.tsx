@@ -98,12 +98,14 @@ import {
   isLegExecutable,
   nearestLegDays,
   netCredit,
+  openLegs,
   payoffPriceRange,
   probabilityOfProfit,
   type ScenarioState,
   type StrategyLeg,
   totalPnlAt,
   totalPremium,
+  unpricedLegs,
 } from '@/lib/strategyMath'
 import type { Direction, StrategyTemplate } from '@/lib/strategyTemplates'
 import { normalizeExpiryCode } from '@/lib/templateResolution'
@@ -1347,11 +1349,9 @@ export default function StrategyBuilder() {
 
   // What the charge answer depends on; live greeks and ticks replace `legs` without changing it.
   const chargeRequestKey = useMemo(() => {
-    const active = legs.filter(
-      (l) => l.active && l.price > 0 && !(l.exitPrice !== undefined && l.exitPrice > 0)
-    )
+    const active = legs.filter((l) => l.active && l.price > 0 && !isLegClosed(l))
     const spot = spotPrice ?? 0
-    const closed = legs.filter((l) => l.active && l.price > 0 && (l.exitPrice ?? 0) > 0)
+    const closed = legs.filter((l) => l.active && l.price > 0 && isLegClosed(l))
     return JSON.stringify({
       closed: legsToChargeInput(closed).map((leg, i) => ({
         ...leg,
@@ -1728,7 +1728,19 @@ export default function StrategyBuilder() {
     return Object.keys(out).length > 0 ? out : undefined
   }, [planCharges, legs])
 
+  // A held leg with no entry price makes every profit figure wrong by its premium.
+  const hasUnpricedLeg = useMemo(() => unpricedLegs(legs).length > 0, [legs])
+
   const payoff = useMemo(() => {
+    if (hasUnpricedLeg) {
+      return {
+        samples: [],
+        maxProfit: Number.NaN,
+        maxLoss: Number.NaN,
+        breakevens: [],
+        zeroCrossings: [],
+      }
+    }
     if (scenario.spot <= 0) {
       return {
         samples: [],
@@ -1757,19 +1769,30 @@ export default function StrategyBuilder() {
       scenario.valuationTime,
       perLegCharges ? { perLegCharges } : {}
     )
-  }, [legs, scenario, nearestDays, ivShiftPct, atmIv, simulatedYearsToNearExpiry, perLegCharges])
+  }, [
+    legs,
+    scenario,
+    nearestDays,
+    ivShiftPct,
+    atmIv,
+    simulatedYearsToNearExpiry,
+    perLegCharges,
+    hasUnpricedLeg,
+  ])
 
   const pop = useMemo(() => {
-    if (scenario.spot <= 0 || scenario.iv <= 0 || simulatedYearsToNearExpiry <= 0) return null
+    if (hasUnpricedLeg || scenario.spot <= 0 || scenario.iv <= 0 || simulatedYearsToNearExpiry <= 0)
+      return null
     return probabilityOfProfit(
       payoff.samples,
       scenario.spot,
       scenario.iv,
       simulatedYearsToNearExpiry
     )
-  }, [payoff.samples, scenario.spot, scenario.iv, simulatedYearsToNearExpiry])
+  }, [payoff.samples, scenario.spot, scenario.iv, simulatedYearsToNearExpiry, hasUnpricedLeg])
 
   const totalPnlNow = useMemo(() => {
+    if (hasUnpricedLeg) return Number.NaN
     if (scenario.spot <= 0) return 0
     return totalPnlAt(
       legs,
@@ -1779,10 +1802,19 @@ export default function StrategyBuilder() {
       atmIv ?? 0,
       scenario.valuationTime
     )
-  }, [legs, scenario, ivShiftPct, atmIv])
+  }, [legs, scenario, ivShiftPct, atmIv, hasUnpricedLeg])
 
-  const credit = useMemo(() => netCredit(legs), [legs])
-  const premium = useMemo(() => totalPremium(legs), [legs])
+  const credit = useMemo(
+    () => (hasUnpricedLeg ? Number.NaN : netCredit(legs)),
+    [legs, hasUnpricedLeg]
+  )
+  const premium = useMemo(
+    () => (hasUnpricedLeg ? Number.NaN : totalPremium(legs)),
+    [legs, hasUnpricedLeg]
+  )
+  // The margin request holds only executable legs: with a held leg left out of it, the answer is
+  // for another position.
+  const marginIsPartial = openLegs(legs).some((leg) => !isLegExecutable(leg))
 
   // Handlers
   const toggleLeg = useCallback((id: string) => {
@@ -2280,7 +2312,8 @@ export default function StrategyBuilder() {
               totalPnl={totalPnlNow}
               netCredit={credit}
               estPremium={premium}
-              marginRequired={marginRequired}
+              marginRequired={marginIsPartial ? null : marginRequired}
+              now={new Date(marketClock)}
               isMarginLoading={isMarginLoading}
               marginSupported={marginSupported}
               planCharges={planCharges}

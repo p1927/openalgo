@@ -1710,7 +1710,11 @@ class OptionVizToolkit(OpenAlgoToolkit):
             contract = resolve_contract(self.service_call, symbol, exchange, None)
             lot_size = contract["lotSize"]
             contract["side"] = _BUY if quantity > 0 else _SELL
-            contract["lots"] = max(1, int(round(abs(quantity) / lot_size))) if lot_size else 1
+            # The size held, exactly: rounding to whole lots charts another position.
+            held = int(abs(quantity))
+            whole = bool(lot_size) and held % lot_size == 0
+            contract["lots"] = held // lot_size if whole else held
+            contract["lotSize"] = lot_size if whole else 1
             contract["origin"] = "position"
             average = as_number(row.get("average_price"))
             if average is not None and average > 0:
@@ -1801,12 +1805,17 @@ class OptionVizToolkit(OpenAlgoToolkit):
             market = quotes.get((leg["symbol"], leg["exchange"]))
             entry = as_number(leg.get("entry_price"))
             price = entry if entry is not None else market
-            if price is None:
+            if price is None or price <= 0:
                 notices.append(
                     f"{leg['symbol']} is not quoting, so it could not be priced and is not on "
                     "the curve. The diagram is therefore incomplete."
                 )
                 continue
+            if entry is None and leg.get("origin") == "position":
+                notices.append(
+                    f"{leg['symbol']} shows no average price, so it is charted from its current "
+                    "price: the profit and loss shown is from now, not from the entry."
+                )
 
             if leg["segment"] == _SEGMENT_OPTION and as_number(leg.get("strike")) is None:
                 notices.append(

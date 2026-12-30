@@ -1840,6 +1840,52 @@ describe('StrategyBuilder identity orchestration', () => {
     ).not.toHaveLength(0)
   })
 
+  it('shows no margin when a held leg is left out of the margin request', async () => {
+    const saved = savedRelianceStrategy()
+    saved.legs.push({
+      ...saved.legs[0],
+      id: 'unresolved-short',
+      side: 'SELL',
+      expiry: '13AUG26',
+      symbol: 'RELIANCE13AUG262500CE',
+    })
+    mocks.getPortfolioEntry.mockResolvedValue(saved)
+    mocks.getOptionChain.mockImplementation(async (_apiKey, underlying, _exchange, expiry) => {
+      const chain = chainFixture(underlying, expiry)
+      if (expiry === '13AUG26') chain.chain = []
+      return chain
+    })
+
+    renderBuilder('/strategybuilder?load=17')
+
+    // The long leg alone resolves and is priced by the broker at 10,000.
+    await waitFor(() => expect(requests('/api/v1/margin').length).toBeGreaterThan(0), {
+      timeout: ASYNC_READY_TIMEOUT,
+    })
+    const tile = (await screen.findByText('Margin Req.')).closest('div')
+    await waitFor(() => expect(tile).toHaveTextContent('--'))
+    expect(tile).not.toHaveTextContent('10,000')
+  })
+
+  it('charges a leg closed at zero as closed, not as still held', async () => {
+    const charges = vi.spyOn(webClient, 'post').mockResolvedValue({
+      status: 200,
+      data: { status: 'success', charges: { per_leg: [], total: { total_charges: 1 } } },
+    })
+    const saved = savedRelianceStrategy()
+    saved.legs[0].exitPrice = 0
+    mocks.getPortfolioEntry.mockResolvedValue(saved)
+
+    renderBuilder('/strategybuilder?load=17')
+
+    await waitFor(
+      () => expect(charges.mock.calls.some(([url]) => url === '/api/trade-charges')).toBe(true),
+      { timeout: ASYNC_READY_TIMEOUT }
+    )
+    const [, body] = charges.mock.calls.find(([url]) => url === '/api/trade-charges') ?? []
+    expect(body).toMatchObject({ legs: [], closed_legs: [{ exit_price: 0 }] })
+  })
+
   it('does not retry an unchanged failed far contract on live chain refreshes', async () => {
     const saved = savedRelianceStrategy()
     saved.legs.push({
