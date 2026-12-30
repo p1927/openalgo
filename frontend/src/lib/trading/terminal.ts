@@ -227,6 +227,7 @@ export interface DrawStats {
 }
 
 import type { AgentChartCommand } from '@/lib/agent/stream'
+import { intentOf, sayIfReplayed, sendKeyed } from '@/lib/orderIdempotency'
 import { type AppMode, type ThemeMode, useThemeStore } from '@/stores/themeStore'
 import {
   type AlertChart,
@@ -359,14 +360,29 @@ export function orderFeedFetch(isPaper: () => boolean, closes = false): typeof f
       // A queued close is checked against the position again when it is approved.
       ...(closes && { reduce_only: true }),
     }
-    const res = await fetch(
-      input,
-      newOrder && Object.keys(extra).length
-        ? { ...init, body: JSON.stringify({ ...JSON.parse(String(init?.body)), ...extra }) }
-        : read
-          ? { ...init, signal: AbortSignal.timeout(READ_TIMEOUT_MS) }
-          : init
-    )
+    let res: Response
+    if (newOrder) {
+      const order = { ...JSON.parse(String(init?.body)), ...extra }
+      res = await sendKeyed(
+        intentOf('/api/v1/placeorder', order),
+        (key) =>
+          fetch(input, { ...init, body: JSON.stringify({ ...order, idempotency_key: key }) }),
+        (reply) => reply.status >= 500 || reply.status === 408,
+        () => true // fetch throws only when no reply arrived
+      )
+      if (res.ok)
+        sayIfReplayed(
+          await res
+            .clone()
+            .json()
+            .catch(() => null)
+        )
+    } else {
+      res = await fetch(
+        input,
+        read ? { ...init, signal: AbortSignal.timeout(READ_TIMEOUT_MS) } : init
+      )
+    }
     if (newOrder && res.status === 409) void useThemeStore.getState().syncAppMode()
     if (newOrder && res.ok) {
       const body = await res

@@ -1,0 +1,126 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { executeWorkflow } from '@/api/flow'
+import { sendConfirmedOrder } from '@/api/trading'
+import { orderFeedFetch } from '@/lib/trading/terminal'
+import { showToast } from '@/utils/toast'
+import { apiClient, webClient } from './client'
+
+vi.mock('./client', () => ({ apiClient: { post: vi.fn() }, webClient: { post: vi.fn() } }))
+vi.mock('@/utils/toast', () => ({ showToast: { info: vi.fn(), error: vi.fn() } }))
+
+const post = vi.mocked(apiClient.post)
+const lost = () => Object.assign(new Error('Network Error'), { response: undefined })
+const status = (code: number, data: object = {}) =>
+  Object.assign(new Error(), { response: { status: code, data } })
+const ok = (data: object = {}) => ({ data: { status: 'success', ...data } })
+const keys = () =>
+  post.mock.calls.map((call) => (call[1] as { idempotency_key: string }).idempotency_key)
+
+let symbol = 0
+const order = () => ({ symbol: `S${symbol}`, action: 'BUY', quantity: 1 })
+const send = () => sendConfirmedOrder('/placeorder', order())
+
+beforeEach(() => {
+  symbol += 1
+  post.mockReset()
+  vi.mocked(showToast.info).mockReset()
+})
+
+describe('idempotency key per order intent', () => {
+  it.each([
+    ['no reply', lost()],
+    ['a lost broker reply', status(502)],
+  ])('goes again under the same key after %s', async (_name, error) => {
+    post.mockRejectedValueOnce(error).mockResolvedValue(ok({ replayed: true }))
+    await expect(send()).rejects.toThrow()
+    await send()
+    expect(keys()[1]).toBe(keys()[0])
+    expect(showToast.info).toHaveBeenCalledOnce()
+    await send() // the replay was read: the next one is a new order
+    expect(keys()[2]).not.toBe(keys()[0])
+  })
+
+  it('takes a new key for every order that was answered, refused ones included', async () => {
+    post.mockResolvedValueOnce(ok()).mockRejectedValueOnce(status(400)).mockResolvedValue(ok())
+    await send()
+    await expect(send()).rejects.toThrow()
+    await send()
+    expect(new Set(keys()).size).toBe(3)
+    expect(keys()[0]).toBeTruthy()
+  })
+
+  it('never gives two sends running at once the same key', async () => {
+    post.mockResolvedValue(ok())
+    await Promise.all([send(), send()])
+    expect(new Set(keys()).size).toBe(2)
+  })
+
+  it('keeps the key when a basket reply leaves a leg unclear', async () => {
+    post.mockResolvedValue(ok({ results: [{ status: 'error', outcome_unknown: true }] }))
+    const basket = () => sendConfirmedOrder('/basketorder', { orders: [order()] })
+    await basket()
+    await basket()
+    expect(keys()[0]).toBeTruthy()
+    expect(keys()[1]).toBe(keys()[0])
+  })
+
+  it('counts a scalping retry at a new price as the same order', async () => {
+    const web = vi.mocked(webClient.post)
+    web.mockReset().mockRejectedValueOnce(lost()).mockResolvedValue(ok())
+    const scalp = (ltp: number) =>
+      sendConfirmedOrder('/scalping/api/order', { ...order(), ltp }, webClient)
+    await expect(scalp(10)).rejects.toThrow()
+    await scalp(11)
+    const sent = web.mock.calls.map((c) => (c[1] as { idempotency_key: string }).idempotency_key)
+    expect(sent[0]).toBeTruthy()
+    expect(sent[1]).toBe(sent[0])
+  })
+
+  it('adds no key to a route whose server takes none', async () => {
+    post.mockResolvedValue(ok())
+    await sendConfirmedOrder('/placegttorder', order())
+    await send()
+    expect(keys()[0]).toBeUndefined()
+    expect(keys()[1]).toBeTruthy()
+  })
+})
+
+describe('Flow Run Now', () => {
+  const web = vi.mocked(webClient.post)
+  const sent = () =>
+    web.mock.calls.map((c) => (c[1] as { idempotency_key: string }).idempotency_key)
+
+  it('repeats its key only while the run itself was never read', async () => {
+    web
+      .mockReset()
+      .mockRejectedValueOnce(lost())
+      .mockRejectedValueOnce(status(502, { status: 'error', logs: [] }))
+      .mockResolvedValue(ok())
+    await expect(executeWorkflow(7)).rejects.toThrow()
+    await expect(executeWorkflow(7)).rejects.toThrow()
+    await executeWorkflow(7)
+    expect(sent()[1]).toBe(sent()[0])
+    expect(sent()[2]).not.toBe(sent()[0])
+  })
+})
+
+describe('the chart trade feed', () => {
+  it('sends a placeorder again under the same key after no reply', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValue(new Response(JSON.stringify({ status: 'success', orderid: '1' })))
+    vi.stubGlobal('fetch', fetchMock)
+    const place = () =>
+      orderFeedFetch(() => false)('/api/v1/placeorder', {
+        method: 'POST',
+        body: JSON.stringify(order()),
+      })
+    await expect(place()).rejects.toThrow()
+    await place()
+    const sent = fetchMock.mock.calls.map((c) => JSON.parse(c[1].body).idempotency_key)
+    expect(sent[0]).toBeTruthy()
+    expect(sent[1]).toBe(sent[0])
+    vi.unstubAllGlobals()
+  })
+})
