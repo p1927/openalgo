@@ -22,7 +22,8 @@
  *   the message carries what is pending, and `confirm()` resumes it in place.
  * - **Aborting the fetch does not stop the run.** `stop()` aborts locally for
  *   an immediate stop to the UI, and posts the cancel route so the model stops
- *   being billed.
+ *   being billed. Before the `start` frame there is no run id to post, so the
+ *   page follows until that frame names one; a second press gives up at once.
  * - **A chat answer outlives the page.** The server reads each chat turn to
  *   its end and stores it, so leaving a chat, or reloading, only stops
  *   following it. `rejoin()` follows it again, replayed from its first frame.
@@ -490,6 +491,8 @@ export function useAgentStream(options: UseAgentStreamOptions = {}): UseAgentStr
 
   const runningRef = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
+  /** The stream Stop was pressed on before its `start` frame. */
+  const stopAskedRef = useRef<AbortController | null>(null)
 
   // The streaming message, mutated in place. Nothing in React state points at
   // this object: `flushNow` commits a copy, so a render never observes a half
@@ -532,6 +535,17 @@ export function useAgentStream(options: UseAgentStreamOptions = {}): UseAgentStr
       flushNow()
     })
   }, [flushNow])
+
+  const stopRun = useCallback(async (runId: string | null) => {
+    abortRef.current?.abort()
+    if (!runId) return
+    try {
+      await cancelRun(runId)
+    } catch {
+      // Best effort, and deliberately silent: an error about a turn the
+      // operator has already stopped is noise on top of what they asked for.
+    }
+  }, [])
 
   const handleFrame = useCallback(
     (frame: AgentFrame) => {
@@ -580,6 +594,9 @@ export function useAgentStream(options: UseAgentStreamOptions = {}): UseAgentStr
             })
           }
           scheduleFlush()
+          if (stopAskedRef.current && stopAskedRef.current === abortRef.current) {
+            void stopRun(frame.run_id)
+          }
           break
         }
         case 'token': {
@@ -802,7 +819,7 @@ export function useAgentStream(options: UseAgentStreamOptions = {}): UseAgentStr
           break
       }
     },
-    [scheduleFlush]
+    [scheduleFlush, stopRun]
   )
 
   /**
@@ -950,15 +967,13 @@ export function useAgentStream(options: UseAgentStreamOptions = {}): UseAgentStr
 
   const stop = useCallback(async () => {
     const runId = draftRef.current?.runId ?? null
-    abortRef.current?.abort()
-    if (!runId) return
-    try {
-      await cancelRun(runId)
-    } catch {
-      // Best effort, and deliberately silent: an error about a turn the
-      // operator has already stopped is noise on top of what they asked for.
+    // Aborting now would leave a turn the server has not named yet running.
+    if (!runId && abortRef.current && stopAskedRef.current !== abortRef.current) {
+      stopAskedRef.current = abortRef.current
+      return
     }
-  }, [])
+    await stopRun(runId)
+  }, [stopRun])
 
   const rejoin = useCallback(async () => {
     const id = conversationIdRef.current

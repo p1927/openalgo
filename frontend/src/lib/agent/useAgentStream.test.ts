@@ -4,6 +4,13 @@ import type { UsageBilling } from '@/api/agent'
 import type { AgentFrame, AgentStreamRequest, EngineRequestFrame, UsageFrame } from './stream'
 import { type AgentMessage, createAgentMessage, useAgentStream } from './useAgentStream'
 
+const cancelRun = vi.hoisted(() => vi.fn(async () => ({})))
+
+vi.mock('@/api/agent', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/agent')>()),
+  cancelRun,
+}))
+
 /** A frame to deliver, or a wait the stream holds open on before the next one. */
 type Step = AgentFrame | ((signal?: AbortSignal) => Promise<void>)
 
@@ -65,6 +72,7 @@ async function answerWith(frames: AgentFrame[]) {
 beforeEach(() => {
   replies = []
   requests.length = 0
+  cancelRun.mockClear()
 })
 
 describe('useAgentStream usage', () => {
@@ -536,5 +544,49 @@ describe('prose on either side of a tool call', () => {
 
     expect(answer?.content).toBe("Hello, on guesses.\n\nI've drawn it.")
     expect(answer?.tools[0].at).toBe('Hello, on guesses.'.length)
+  })
+})
+
+describe('useAgentStream stop before the start frame', () => {
+  it('cancels the run once the start frame names it, then stops following', async () => {
+    let release = () => {}
+    let aborted = false
+    replies = [
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve
+        }),
+      { type: 'start', run_id: 'run-1', session_id: 'session-1', conversation_id: 7 },
+      async (signal) => {
+        aborted = signal?.aborted ?? false
+      },
+    ]
+    const { result } = renderHook(() => useAgentStream())
+
+    await act(async () => {
+      const sent = result.current.send('hi')
+      await result.current.stop()
+      expect(cancelRun).not.toHaveBeenCalled()
+      release()
+      await sent
+    })
+
+    expect(cancelRun).toHaveBeenCalledWith('run-1')
+    expect(aborted).toBe(true)
+    expect(result.current.running).toBe(false)
+  })
+
+  it('stops following at once on a second press, with no start frame yet', async () => {
+    replies = [untilAborted]
+    const { result } = renderHook(() => useAgentStream())
+
+    await act(async () => {
+      const sent = result.current.send('hi')
+      await result.current.stop()
+      await result.current.stop()
+      await sent
+    })
+
+    expect(result.current.running).toBe(false)
   })
 })
