@@ -47,7 +47,12 @@ def _part_filled_run():
     order_id = store.list_orders(run_id)[0]["id"]
     store.update_order(order_id, status="open", filled_qty=25, avg_fill_price=100.0)
     engine.apply_fill(
-        run_id, 1, 100.0, is_entry=True, filled_qty=25, cumulative_filled_qty=25,
+        run_id,
+        1,
+        100.0,
+        is_entry=True,
+        filled_qty=25,
+        cumulative_filled_qty=25,
         order_terminal=False,
     )
     leg = state.get_run_state(run_id)["legs"]["1"]
@@ -58,8 +63,13 @@ def _part_filled_run():
 def _status(order_status, filled):
     return SimpleNamespace(
         ok=True,
-        order={"orderid": "SB-1", "order_status": order_status, "filled_quantity": filled,
-               "average_price": 100.0, "rejection_reason": ""},
+        order={
+            "orderid": "SB-1",
+            "order_status": order_status,
+            "filled_quantity": filled,
+            "average_price": 100.0,
+            "rejection_reason": "",
+        },
         error=None,
     )
 
@@ -74,8 +84,9 @@ def test_a_stop_on_a_part_filled_entry_cancels_the_rest_and_exits_what_filled(ap
 
     with (
         patch.object(engine.order_dispatch, "cancel_order", return_value=OK) as cancel,
-        patch.object(engine.order_dispatch, "fetch_order_status",
-                     return_value=_status("cancelled", 25)),
+        patch.object(
+            engine.order_dispatch, "fetch_order_status", return_value=_status("cancelled", 25)
+        ),
         patch.object(engine.order_dispatch, "dispatch_order", side_effect=place),
     ):
         engine.process_tick(SYMBOL, "NFO", 121.0)

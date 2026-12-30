@@ -4,10 +4,10 @@ import json
 from typing import Any
 
 from database.action_center_db import (
-    find_sent_twin,
     NO_ACTION,
     SUBMITTING,
     claim_pending_order_for_execution,
+    find_sent_twin,
     get_pending_order_by_id,
     return_approved_order_to_pending,
     update_broker_status,
@@ -138,7 +138,9 @@ def _not_placed(api_type: str, order_data: dict[str, Any], response: dict[str, A
     """Every leg of an approved batch that is not confirmed placed, one clause each."""
     rows = [row for row in response["results"] if isinstance(row, dict)]
     if api_type in ("splitorder", "optionsorder"):  # the rows are slices of one order
-        rows = [{"symbol": response.get("symbol") or order_data.get("symbol"), "split_results": rows}]
+        rows = [
+            {"symbol": response.get("symbol") or order_data.get("symbol"), "split_results": rows}
+        ]
     return missed_legs(rows)
 
 
@@ -467,7 +469,9 @@ def execute_approved_order(pending_order_id: int) -> tuple[bool, dict[str, Any],
                 # A leg whose reply was lost may be at the broker: never "no_orders", never "partial"
                 # (which reads a leg without an order id as not sent).
                 lost = any(result.get("outcome_unknown") for result in leaf_results)
-                order_ids = [order_id for result in leaf_results for order_id in _leg_order_ids(result)]
+                order_ids = [
+                    order_id for result in leaf_results for order_id in _leg_order_ids(result)
+                ]
 
                 if not order_ids:
                     # Every basket leg was refused: what a direct basket order reports as

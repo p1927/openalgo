@@ -3256,13 +3256,13 @@ def _process_tick_for_run(run_id: int, symbol: str, exchange: str, ltp: float) -
             if run_due:
                 attempted.append(f"run:{stop_reason}")
             event = (
-                    {
-                        "overall_sl": "overall_sl_hit",
-                        "overall_target": "overall_target_hit",
-                        "lock_profit": "lock_profit_triggered",
-                    }[stop_reason],
-                    aggregate.detail,
-                    {"severity": "warn", "payload": breach_payload},
+                {
+                    "overall_sl": "overall_sl_hit",
+                    "overall_target": "overall_target_hit",
+                    "lock_profit": "lock_profit_triggered",
+                }[stop_reason],
+                aggregate.detail,
+                {"severity": "warn", "payload": breach_payload},
             )
             if run_due == "new":
                 events.append(event)
