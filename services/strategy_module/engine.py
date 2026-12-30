@@ -2302,6 +2302,8 @@ def stop_run(run_id: int, user_id: str, reason: str = "manual") -> dict[str, Any
         }
 
     if still_held:
+        if recorded == "new":
+            _report_stop_waiting_on_lost_reply(run_id, strategy_id, user_id)
         return {"ok": True, "stop_pending": True, "exits": exits}
 
     # Revalidate under the live run lock immediately before the terminal
@@ -2339,6 +2341,34 @@ def stop_run(run_id: int, user_id: str, reason: str = "manual") -> dict[str, Any
             "exits": exits,
         }
     return {"ok": True, "stop_pending": False, "exits": exits}
+
+
+def _report_stop_waiting_on_lost_reply(run_id: int, strategy_id: int, user_id: str) -> None:
+    """A stop cannot touch an order whose reply was lost (no order id): say what it waits for."""
+    legs = (state.get_run_state(run_id) or {}).get("legs") or {}
+    waiting = [
+        row
+        for row in store.list_orders(run_id)
+        if row["status"] == "pending"
+        and not row["broker_order_id"]
+        # An entry still being sent has not been bound to its leg yet.
+        and (
+            row["kind"] != "entry"
+            or (legs.get(str(row["leg_id"])) or {}).get("entry_order_id") == row["id"]
+        )
+    ]
+    if not waiting:
+        return
+    names = ", ".join(f"{row['action']} {row['qty']} {row['symbol']}" for row in waiting)
+    _emit(
+        strategy_id,
+        user_id,
+        "run_stop_failed",
+        f"Stop is waiting: the reply for {names} was lost, so it may be at the broker. Check the "
+        "order book, then press Resolve on that order in the Orders tab.",
+        run_id=run_id,
+        severity="critical",
+    )
 
 
 def _finish_flat_stop(run_id: int, strategy_id: int, user_id: str, reason: str) -> dict[str, Any]:

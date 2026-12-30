@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: a lost or withheld order is not called rejected
+
+- **The start warning tells lost replies and unsent legs apart from rejections**,
+  a signal entry with a lost reply says the order may be at the broker, and a
+  stop waiting on such an order says to Resolve it.
+
 ### Strategies: Close leg says what really happened
 
 - **Closing the last open leg no longer reports the run stopped** while another

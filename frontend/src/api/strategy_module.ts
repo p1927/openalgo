@@ -153,6 +153,8 @@ export interface StartedRun {
     status?: string
     error?: string | null
     broker_order_id?: string | null
+    /** The reply was lost: the order may be at the broker. */
+    unknown?: boolean
   }>
 }
 

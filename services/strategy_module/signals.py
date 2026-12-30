@@ -986,15 +986,21 @@ def _place(
         )
         reconcile_rejected_entry_stop = not result.ok
 
+    lost = result.unknown is True
+    what = f"Signal {action} {leg.get('quantity') or leg.get('qty')} {leg['symbol']}"
     store.record_event(
         strategy_id,
         user_id,
-        "leg_exit_placed" if exiting else "leg_entry_placed",
-        f"Signal {action} {leg.get('quantity') or leg.get('qty')} {leg['symbol']}"
-        + ("" if result.ok else f" rejected: {result.error}"),
+        # A lost reply is not a rejection: the order may be live, and saying so reaches the owner.
+        ("leg_exit_rejected" if exiting else "leg_entry_rejected")
+        if lost
+        else ("leg_exit_placed" if exiting else "leg_entry_placed"),
+        f"Reply lost on {what}: it may be at the broker. Check the order book; nothing is re-sent."
+        if lost
+        else what + ("" if result.ok else f" rejected: {result.error}"),
         run_id=run_id,
         leg_id=leg["leg_id"],
-        severity="info" if result.ok else "warn",
+        severity="info" if result.ok else "critical" if lost else "warn",
     )
 
     if row_id is not None and result.ok:
