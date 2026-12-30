@@ -24,7 +24,8 @@ def _settle(monkeypatch, symbol, close, simulator=True, ltp=100):
         return close
 
     monkeypatch.setattr(quotes, "close_on", close_on)
-    return pm.get_expiry_settlement_price(SimpleNamespace(symbol=symbol, ltp=ltp, average_price=100))
+    position = SimpleNamespace(symbol=symbol, ltp=ltp, average_price=100)
+    return pm.get_expiry_settlement_price(position, pm.read_settlement_close(symbol))
 
 
 @pytest.mark.parametrize(

@@ -1,4 +1,4 @@
-"""Fork (Trade D853): Approve All leaves a queued short pending once its queued hedge is lost.
+"""Fork (Trade D854): Approve All leaves a queued short pending once its queued hedge is lost.
 
 Approving the short by itself stays the owner's choice (D714(4)), with a warning.
 """

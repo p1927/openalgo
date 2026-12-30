@@ -1,4 +1,4 @@
-"""Fork (Trade D853, sidecar): a queued short whose queued hedge was lost.
+"""Fork (Trade D854, sidecar): a queued short whose queued hedge was lost.
 
 Queued rows are not linked, so a derivative BUY counts as the hedge of a queued sell-only row when
 it is on the same underlying, in the same mode, and was still waiting (or was queued) after the

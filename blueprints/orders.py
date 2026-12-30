@@ -1202,7 +1202,7 @@ def approve_pending_order_route(order_id):
     if expired:
         return jsonify({"status": "error", "message": expired}), 409
 
-    # Fork (Trade D853): read before the send changes what the books show.
+    # Fork (Trade D854): read before the send changes what the books show.
     hedge_warning = _hedge_warning(order_id, login_username)
 
     # Approve the order
@@ -1314,7 +1314,7 @@ def delete_pending_order_route(order_id):
     from database.action_center_db import delete_pending_order
     from extensions import socketio
 
-    # Fork (Trade D853): the record of a lost hedge stays while its sell waits.
+    # Fork (Trade D854): the record of a lost hedge stays while its sell waits.
     if keeps_lost_hedge(order_id, login_username):
         return jsonify(
             {
@@ -1403,7 +1403,7 @@ def _missing_hedge(order: PendingOrder, user_id: str, unfilled_earlier: list[tup
     for bought, row_id in unfilled_earlier:
         if sold and (not bought or "" in sold or bought in sold):
             return f"a buy approved earlier today (order {row_id}) is not shown filled"
-    return lost_hedge(order, user_id)  # Fork (Trade D853)
+    return lost_hedge(order, user_id)  # Fork (Trade D854)
 
 
 def _hedge_warning(order_id: int, user_id: str) -> str:
