@@ -41,6 +41,10 @@ def platform(monkeypatch):
     monkeypatch.setattr(agent_db, "any_paper_bot", lambda: False)
     monkeypatch.setattr(analyzer_service.bus, "publish", seen["heard"].append)
     yield seen
+    # the database outlives this file: a position left here is squared off by later tests
+    for model in (SandboxOrders, SandboxPositions, SandboxGTT):
+        model.query.delete()
+    db_session.commit()
     release_sessions()
 
 
