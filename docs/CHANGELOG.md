@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: a failed scheduled start is on the Events tab
+
+- **A scheduled start that fails before a run exists** now writes why to the
+  strategy's Events.
+
 ### Strategies: a lost or withheld order is not called rejected
 
 - **The start warning tells lost replies and unsent legs apart from rejections**,

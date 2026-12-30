@@ -634,6 +634,7 @@ def run_scheduled_start(strategy_id: int) -> None:
 
     job_id = start_job_id(strategy_id)
     append_log(job_id, f"scheduled start fired for strategy {strategy_id}")
+    row_user_id = None
     try:
         row = store.get_strategy_unscoped(strategy_id)
         if row is None:
@@ -688,7 +689,8 @@ def run_scheduled_start(strategy_id: int) -> None:
 
         from services.strategy_module import engine
 
-        result = engine.start_run(strategy_id, row.user_id, mode, trigger_source="scheduler")
+        row_user_id = str(row.user_id)  # start_run releases the session ``row`` is bound to
+        result = engine.start_run(strategy_id, row_user_id, mode, trigger_source="scheduler")
         if getattr(result, "ok", False):
             logger.info(
                 "Scheduled start of strategy %s opened run %s in %s mode",
@@ -708,13 +710,30 @@ def run_scheduled_start(strategy_id: int) -> None:
                 error,
             )
             append_log(job_id, f"failed: {error}")
+            # A start that opened a run has its own events; this one left none.
+            if getattr(result, "run_id", None) is None:
+                _record_start_failure(strategy_id, row_user_id, mode, error)
     except Exception as exc:
         logger.exception("Scheduled start failed for strategy %s", strategy_id)
         append_log(job_id, f"failed: {exc}")
+        if row_user_id is not None:
+            _record_start_failure(strategy_id, row_user_id, None, "an internal error")
     finally:
         from utils.db_sessions import remove_all_scoped_sessions
 
         remove_all_scoped_sessions()
+
+
+def _record_start_failure(strategy_id: int, user_id: str, mode: str | None, error: str) -> None:
+    """On the strategy's Events: a schedule that quietly does nothing has to be visible."""
+    store.record_event(
+        strategy_id,
+        user_id,
+        "leg_entry_rejected",
+        f"Scheduled start did not happen: {error}",
+        severity="warn",
+        payload={"trigger_source": "scheduler", "mode": mode},
+    )
 
 
 def run_scheduled_stop(strategy_id: int) -> None:
