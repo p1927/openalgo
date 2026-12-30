@@ -253,7 +253,7 @@ export function groupToolSteps(
       items.push({ kind: 'app', tool, app: tool.app, used })
       continue
     }
-    if (tool.ok === true) {
+    if (tool.ok === true && !tool.failed) {
       run.push(tool)
       continue
     }
