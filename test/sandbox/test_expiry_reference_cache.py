@@ -15,7 +15,12 @@ def test_a_stamp_ahead_of_the_clock_is_not_served(monkeypatch):
 
 def test_a_replay_instant_is_asked_each_time(monkeypatch):
     """A replay pauses and seeks: an instant remembered and aged by the wall clock is not its clock's."""
-    ticks = iter([datetime(2026, 6, 29, 9, 15, tzinfo=er._IST), datetime(2026, 6, 29, 15, 30, tzinfo=er._IST)])
+    ticks = iter(
+        [
+            datetime(2026, 6, 29, 9, 15, tzinfo=er._IST),
+            datetime(2026, 6, 29, 15, 30, tzinfo=er._IST),
+        ]
+    )
     monkeypatch.setattr(er, "_NOW_CACHE", {})
     monkeypatch.setattr(er, "_broker_is_stock_simulator", lambda _key: True)
     monkeypatch.setattr(er, "simulator_now", lambda: next(ticks))
