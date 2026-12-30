@@ -2,8 +2,25 @@ import json
 
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
+from utils.position_read import says_no_positions
 
 logger = get_logger(__name__)
+
+
+def says_empty_book(response) -> bool:
+    """Whether a failure envelope only says the book has nothing in it."""
+    message = str(response.get("emsg") or response.get("message") or "").lower()
+    return says_no_positions(response) or "no order" in message or "no trade" in message
+
+
+def _require_book(response, book):
+    """Raise for an answer that is a failed read, so it never shows as an empty book."""
+    if not isinstance(response, dict):
+        return
+    failed = response.get("stat") == "Not_Ok" or response.get("status") == "ERROR"
+    if failed and not says_empty_book(response):
+        reason = response.get("emsg") or response.get("message") or "no reason given"
+        raise ValueError(f"Definedge did not return your {book}: {reason}")
 
 
 def map_order_data(order_data):
@@ -16,6 +33,7 @@ def map_order_data(order_data):
     Returns:
     - The modified order_data with updated 'tradingsymbol' fields
     """
+    _require_book(order_data, "orders")
     # Handle DefinedGe API response structure
     if isinstance(order_data, dict):
         if order_data.get("status") == "SUCCESS" and "orders" in order_data:
@@ -193,6 +211,7 @@ def map_trade_data(trade_data):
     Returns:
     - The modified trade_data with updated 'tradingsymbol' and 'product' fields
     """
+    _require_book(trade_data, "trades")
     # Handle DefinedGe API response structure for trades
     if isinstance(trade_data, dict):
         if trade_data.get("status") == "SUCCESS" and "trades" in trade_data:
@@ -308,6 +327,7 @@ def map_position_data(position_data):
     Returns:
     - The modified position_data with updated 'tradingsymbol' and 'product_type' fields
     """
+    _require_book(position_data, "positions")
     # Handle DefinedGe API response structure for positions
     if isinstance(position_data, dict):
         if position_data.get("status") == "SUCCESS" and "positions" in position_data:

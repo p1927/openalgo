@@ -137,7 +137,8 @@ def get_order_book(auth):
         # V2 API returns error message when there are no orders
         # Treat "Failed to retrieve" as empty, not an error
         msg = response.get("message", "")
-        if "Failed to retrieve" in msg or "No orders" in msg.lower():
+        # EC916 is the empty book; EC915 "Failed to retrieve" is a failed read.
+        if "no orders" in describe(msg).lower() and not msg.startswith(_REQUEST_FAILURE_PREFIXES):
             logger.debug(f"No orders found: {msg}")
             return []
         return {"stat": "Not_Ok", "emsg": msg or "Failed to fetch order book"}
@@ -160,7 +161,10 @@ def get_trade_book(auth):
         # V2 API returns error message when there are no trades
         # Treat "No trades found" as empty, not an error
         msg = response.get("message", "")
-        if "No trades" in msg or "not found" in msg.lower():
+        said = describe(msg).lower()
+        if ("no trades" in said or "not found" in said) and not msg.startswith(
+            _REQUEST_FAILURE_PREFIXES
+        ):
             logger.debug(f"No trades found: {msg}")
             return []
         return {"stat": "Not_Ok", "emsg": msg or "Failed to fetch trade book"}
@@ -593,7 +597,7 @@ def cancel_order(orderid, auth):
             return {
                 "status": "error",
                 "message": response_data.get("message", "Failed to cancel order"),
-            }, response.status_code
+            }, response.status_code if response.status_code != 200 else 400
 
     except httpx.HTTPError as e:
         logger.error(f"HTTP error during cancel order: {str(e)}")
@@ -638,7 +642,7 @@ def modify_order(data, auth):
             return {
                 "status": "error",
                 "message": response_data.get("message", "Failed to modify order"),
-            }, response.status_code
+            }, response.status_code if response.status_code != 200 else 400
 
     except httpx.HTTPError as e:
         logger.error(f"HTTP error during modify order: {str(e)}")
@@ -657,11 +661,11 @@ def cancel_all_orders_api(data, auth):
 
     if isinstance(order_book_response, dict):
         if order_book_response.get("stat") == "Not_Ok":
-            return [], []
+            raise RuntimeError("Order book not read, no order cancelled")
 
     # Filter orders that are in 'open' or 'trigger pending' state
     orders_to_cancel = [
-        order for order in order_book_response if order.get("Status") in ["open", "trigger pending"]
+        order for order in order_book_response if order.get("Status") in ["open", "new", "replaced", "trigger pending", "trigger_pending"]
     ]
     logger.debug(f"{orders_to_cancel}")
     canceled_orders = []

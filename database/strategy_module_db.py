@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import threading
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -161,6 +162,8 @@ ORDER_KINDS = (
     "exit_close_all",
     "exit_leg_manual",
     "exit_recovery",
+    # The end of a replay closed the position; no order was sent.
+    "exit_replay_end",
     # Signal mode: an exit driven by a long_exit / short_exit alert rather than
     # by a rule. Its own kind, so the audit trail can tell an operator-driven
     # exit from a rule-driven one from a signal-driven one.
@@ -1719,6 +1722,9 @@ def _books(book_days: str | None) -> set[str]:
     return set(book_days.split(",")) if book_days else {"live"}
 
 
+_run_book_lock = threading.Lock()
+
+
 def note_run_book(run_id: int) -> None:
     """Record that a running run is in the current book (the replayed day, or live).
 
@@ -1729,19 +1735,22 @@ def note_run_book(run_id: int) -> None:
     book = day.isoformat() if day else "live"
     if _noted_run_books.get((run_id, book)):
         return
-    try:
-        run = db_session.query(SmStrategyRun).filter_by(id=run_id).first()
-        if run is None:
-            return
-        if book not in _books(run.book_days):
-            run.book_days = ",".join(sorted(_books(run.book_days) | {book}))
-            strategy_id = run.strategy_id
-            db_session.commit()
-            _forget_session_pnl(strategy_id)
-        _noted_run_books[(run_id, book)] = True
-    except Exception:
-        db_session.rollback()
-        logger.exception("Could not record the book of run %s", run_id)
+    # One lock from the read to the commit, or two ticks of different books each drop the other's.
+    with _run_book_lock:
+        try:
+            db_session.expire_all()
+            run = db_session.query(SmStrategyRun).filter_by(id=run_id).first()
+            if run is None:
+                return
+            if book not in _books(run.book_days):
+                run.book_days = ",".join(sorted(_books(run.book_days) | {book}))
+                strategy_id = run.strategy_id
+                db_session.commit()
+                _forget_session_pnl(strategy_id)
+            _noted_run_books[(run_id, book)] = True
+        except Exception:
+            db_session.rollback()
+            logger.exception("Could not record the book of run %s", run_id)
 
 
 def realized_pnl_since(

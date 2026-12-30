@@ -51,3 +51,11 @@ def test_with_no_recorded_book_the_one_level_book_stays_marked_synthetic(monkeyp
     depth = _broker(monkeypatch, []).get_depth("SBIN", "NSE")
     assert depth["synthetic_book"] is True
     assert (depth["totalbuyqty"], depth["totalsellqty"]) == (100, 100)
+
+
+def test_a_stale_quotes_depth_says_so(monkeypatch):
+    """D752: the depth card marks an old price, so the read carries the flag."""
+    broker = _broker(monkeypatch, [])
+    monkeypatch.setattr(BrokerData, "get_quotes", lambda self, s, e: {**_QUOTE, "stale": True})
+    depth = broker.get_depth("SBIN", "NSE")
+    assert depth["stale"] is True and depth["bids"] == [] and depth["asks"] == []

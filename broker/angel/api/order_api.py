@@ -519,8 +519,8 @@ def cancel_order(orderid, auth):
 
     data = json.loads(response.text)
 
-    # Check if the request was successful
-    if data.get("status"):
+    # Check if the request was successful. A refusal can carry the text "error" as its status.
+    if data.get("status") in (True, "true") and 200 <= response.status < 300:
         # Return a success response
         return {"status": "success", "orderid": orderid}, 200
     else:
@@ -528,7 +528,7 @@ def cancel_order(orderid, auth):
         return {
             "status": "error",
             "message": data.get("message", "Failed to cancel order"),
-        }, response.status
+        }, response.status if response.status != 200 else 400
 
 
 def modify_order(data, auth):
@@ -577,7 +577,7 @@ def modify_order(data, auth):
         return {
             "status": "error",
             "message": data.get("message", "Failed to modify order"),
-        }, response.status
+        }, response.status if response.status != 200 else 400
 
 
 def cancel_all_orders_api(data, auth):
@@ -587,14 +587,23 @@ def cancel_all_orders_api(data, auth):
 
     order_book_response = get_order_book(AUTH_TOKEN)
     # logger.debug(f"{order_book_response}")
-    if order_book_response["status"] != True:
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+    if order_book_response.get("status") is not True:
+        raise RuntimeError("Order book not read, no order cancelled")
 
     # Filter orders that are in 'open' or 'trigger_pending' state
     orders_to_cancel = [
         order
         for order in order_book_response.get("data", [])
-        if order["status"] in ["open", "trigger pending"]
+        if str(order["status"]).lower()
+        in [
+            "open",
+            "pending",
+            "open pending",
+            "trigger pending",
+            "modified",
+            "modify pending",
+            "after market order req received",
+        ]
     ]
     # logger.debug(f"{orders_to_cancel}")
     canceled_orders = []

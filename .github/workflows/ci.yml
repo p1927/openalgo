@@ -165,6 +165,7 @@ jobs:
             test/test_position_read_failure.py \
             test/test_paytm_cancel_order_errors.py \
             test/test_flow_scheduler_resilience.py \
+            test/test_scheduled_paths.py \
             test/test_latency_groups.py \
             test/sandbox/test_charges.py \
             test/test_migrate_sandbox_charges.py \
@@ -254,6 +255,14 @@ jobs:
             test/test_migrate_agent_mcp_connectors.py \
             test/test_attribution_names.py \
             test/test_outbound_chat_redaction.py \
+            test/test_broker_order_ops_a_to_j.py \
+            test/test_broker_order_ops_k_to_z.py \
+            test/test_cancel_all_partial_is_not_success.py \
+            test/test_empty_order_book_wording.py \
+            test/test_broker_close_matching_k_to_z.py \
+            test/test_broker_close_matching_a_to_j.py \
+            test/test_close_one_matches_exactly.py \
+            test/test_replay_books_follow_day.py \
             test/test_redaction_review.py \
             test/test_analyze_switch_warning.py \
             test/test_flow_close_unresolved_symbol.py \
@@ -386,6 +395,7 @@ jobs:
             test/test_scalping_stop_changes.py \
             test/test_scalping_stop_alerts.py \
             test/test_scalping_stop_close.py \
+            test/test_scalping_stop_keeps_hedge.py \
             test/test_scalping_stop_press.py \
             test/test_scalping_stop_runs.py \
             -v --timeout=60
@@ -404,15 +414,13 @@ jobs:
             test/test_rmoney_history_slices.py test/test_rmoney_margin_api.py \
             test/test_rmoney_master_contract.py test/test_rmoney_order_adapter.py \
             -v --timeout=60
-      # Own process: with test_multileg_hedge_guard first in a shared one, the sandbox fill tests
-      # that follow see their orders rejected.
-      - name: Run the multi-leg hedge guard tests in their own process
-        if: matrix.part == '1/2'
-        run: uv run pytest test/test_multileg_hedge_guard.py test/test_multileg_hedge_adversarial.py test/test_signal_and_account_hedge_holds.py -v --timeout=60
       - name: Run the fork's Trade tests in their own process
         if: matrix.part == '1/2'
         run: |
           uv run pytest \
+            test/test_multileg_hedge_guard.py \
+            test/test_multileg_hedge_adversarial.py \
+            test/test_signal_and_account_hedge_holds.py \
             test/sandbox/test_expiry_reference_cache.py \
             test/sandbox/test_carried_expiry_day_margin.py \
             test/test_eval_gate_fork_fixes.py \
@@ -431,9 +439,11 @@ jobs:
             test/test_paper_and_scalping_buy_backs_first.py \
             test/test_close_one_and_close_all_once.py \
             test/test_close_all_guard_gaps.py \
+            test/test_close_all_repeat_and_hedge.py \
             test/test_close_event_carries_warning.py \
             test/test_fractional_order_size.py \
             test/test_hedge_refused_replies.py \
+            test/test_broker_session_expired_reads.py \
             test/test_indmoney_book_reads.py \
             test/test_indmoney_broker_fixes.py \
             test/test_indmoney_funds_failed_read.py \
@@ -443,6 +453,7 @@ jobs:
             test/test_live_exit_freeze_slices.py \
             test/test_ui_exit_failure_log.py \
             test/test_live_freeze_slicing.py \
+            test/test_multi_order_live_walk.py \
             test/test_max_pain_keeps_simulated_label.py \
             test/test_notify_needs_you.py \
             test/test_portfolio_ledger_money.py \
@@ -457,10 +468,12 @@ jobs:
             test/test_upstox_gtt_book_direction.py \
             test/sandbox/test_expiry_settled_once.py \
             test/sandbox/test_failed_fill.py \
+            test/sandbox/test_stale_book_flag.py \
             test/sandbox/test_fill_margin.py \
             test/sandbox/test_margin_open_loss.py \
             test/sandbox/test_fill_price_realism.py \
             test/sandbox/test_depth_part_fill.py \
+            test/sandbox/test_engine_thread_sessions.py \
             test/sandbox/test_margin_one_rule.py \
             test/sandbox/test_margin_reconcile_race.py \
             test/sandbox/test_margin_sibling_races.py \
@@ -468,6 +481,8 @@ jobs:
             test/sandbox/test_order_races.py \
             test/sandbox/test_order_timestamp_session_boundary.py \
             test/sandbox/test_replay_range.py \
+            test/sandbox/test_replay_strategy_run_end.py \
+            test/test_live_status_read_under_analyzer.py \
             test/sandbox/test_session_expiry_timezone.py \
             test/sandbox/test_squareoff_replay_clock.py \
             test/sandbox/test_triggered_sl_limit.py \
@@ -486,6 +501,7 @@ jobs:
             test/test_broker_env_sync_master_contract.py \
             test/test_broker_env_sync_stock_simulator.py \
             test/test_broker_switch_while_logged_in.py \
+            test/test_cancel_reply_is_the_brokers_answer.py \
             test/test_cancel_rejected_is_still_live.py \
             test/test_chart_window_replay_clock.py \
             test/test_default_broker.py \

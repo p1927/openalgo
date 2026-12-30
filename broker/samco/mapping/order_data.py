@@ -2,6 +2,7 @@ import json
 
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
+from utils.position_read import says_no_positions
 
 logger = get_logger(__name__)
 
@@ -65,6 +66,16 @@ def map_order_status(status):
     return mapped
 
 
+def _require_read(response):
+    """Samco says "Failure" (capitalised, which the book services do not catch) or sends nothing."""
+    response = response or {}
+    if str(response.get("status", "")).lower() != "success" and not (
+        response.get("orderBookDetails") or response.get("tradeBookDetails")
+    ):
+        if not says_no_positions(response, ("statusMessage",), orders=True):
+            raise ValueError(f"Samco did not return the book: {response.get('statusMessage')}")
+
+
 def map_order_data(order_data):
     """
     Processes and modifies a list of order dictionaries based on specific conditions.
@@ -75,6 +86,7 @@ def map_order_data(order_data):
     Returns:
     - The modified order_data with updated 'tradingSymbol' and 'productCode' fields.
     """
+    _require_read(order_data)
     # Check if order_data is empty or doesn't have 'orderBookDetails' key
     if (
         not order_data
@@ -241,6 +253,7 @@ def map_trade_data(trade_data):
     Returns:
     - The modified trade_data with updated 'tradingSymbol' and 'productCode' fields.
     """
+    _require_read(trade_data)
     # Check if 'tradeBookDetails' is None or missing
     if (
         not trade_data

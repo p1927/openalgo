@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { StaleMark } from '@/components/ui/stale-mark'
 import { compact, RangeBar, Stat, TONE } from '../cards'
 import { Unreadable } from '../live'
 import { nearMonthHeading } from '../nearMonth'
@@ -79,6 +80,7 @@ export function QuoteCard({ snapshot, title, source, className, onGoLive }: Snap
             ) : (
               <span className="font-mono text-2xl leading-none font-semibold tabular-nums text-foreground">
                 {price(ltp)}
+                <StaleMark stale={quote.stale} />
               </span>
             )}
             <ChangeChip change={change} changePercent={changePercent} format={price} />

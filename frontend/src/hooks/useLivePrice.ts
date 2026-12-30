@@ -12,6 +12,8 @@ export interface PriceableItem {
   symbol: string
   exchange: string
   ltp?: number
+  /** Replay only: `ltp` is an old price; P&L is still marked on it (D671). */
+  stale?: boolean
   pnl?: number
   pnlpercent?: number
   quantity?: number
@@ -234,9 +236,12 @@ export function useLivePrice<T extends PriceableItem>(
       // Determine the best available LTP source
       let currentLtp: number | undefined
       let dataSource: 'websocket' | 'multiquotes' | 'rest' = 'rest'
+      // The position book carries no flag: its price is as old as the quote says
+      let stale = mqData?.stale
 
       if (hasWsData && wsData?.data?.ltp) {
         currentLtp = wsData.data.ltp
+        stale = wsData.data.stale
         dataSource = 'websocket'
       } else if (hasMqData && mqData?.ltp) {
         currentLtp = mqData.ltp
@@ -258,6 +263,7 @@ export function useLivePrice<T extends PriceableItem>(
           ...item,
           // Keep item.ltp from REST API - don't update with live data
           // This prevents P&L% from recalculating with changing LTP
+          stale: mqData?.stale,
           _dataSource: 'rest',
         } as T & { _dataSource: string }
       }
@@ -297,6 +303,7 @@ export function useLivePrice<T extends PriceableItem>(
       return {
         ...item,
         ltp: currentLtp,
+        stale,
         pnl: calculatedPnl,
         pnlpercent: calculatedPnlPercent,
         _dataSource: dataSource,
@@ -314,6 +321,41 @@ export function useLivePrice<T extends PriceableItem>(
     multiQuotes,
     refreshMultiQuotes: fetchMultiQuotes,
   }
+}
+
+/**
+ * Which of these contracts' prices are old (D752), for a row whose price comes from a source that
+ * carries no flag: the strategy book, the engine's leg frame, the sandbox P&L. Only the flag is
+ * taken; the row keeps its own price.
+ */
+export function useStaleContracts(
+  contracts: ReadonlyArray<{ symbol?: string | null; exchange?: string | null }>,
+  enabled = true
+): (symbol: string, exchange: string) => boolean {
+  const key = [
+    ...new Set(
+      contracts.flatMap((c) => (c.symbol && c.exchange ? [`${c.exchange}:${c.symbol}`] : []))
+    ),
+  ]
+    .sort()
+    .join(',')
+  // Stable while the set of contracts is: a new array each live frame would refetch every frame.
+  const items = useMemo<PriceableItem[]>(
+    () =>
+      key
+        ? key.split(',').map((one) => {
+            const at = one.indexOf(':')
+            return { exchange: one.slice(0, at), symbol: one.slice(at + 1) }
+          })
+        : [],
+    [key]
+  )
+  const { data } = useLivePrice(items, { enabled: enabled && items.length > 0 })
+  return useCallback(
+    (symbol: string, exchange: string) =>
+      data.some((d) => d.symbol === symbol && d.exchange === exchange && !!d.stale),
+    [data]
+  )
 }
 
 /**

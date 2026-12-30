@@ -19,6 +19,7 @@ from broker.zerodha.mapping.transform_data import (
     transform_data,
     transform_modify_order_data,
 )
+from broker.zerodha.mapping.order_data import map_order_status
 from database.auth_db import get_auth_token
 from database.token_db import get_br_symbol, get_oa_symbol
 from utils.freeze_slices import place_exit
@@ -539,13 +540,13 @@ def cancel_order(orderid, auth):
         logger.debug(f"Cancel order response: {data}")
 
         # Check if the request was successful
-        if data.get("status"):
+        if data.get("status") == "success":
             return {"status": "success", "orderid": data["data"]["order_id"]}, 200
         else:
             return {
                 "status": "error",
                 "message": data.get("message", "Failed to cancel order"),
-            }, response.status_code
+            }, response.status_code if response.status_code != 200 else 400
 
     except Exception as e:
         error_msg = str(e)
@@ -614,7 +615,7 @@ def modify_order(data, auth):
         return {
             "status": "error",
             "message": response_data.get("message", "Failed to modify order"),
-        }, response.status_code
+        }, response.status_code if response.status_code != 200 else 400
 
 
 def cancel_all_orders_api(data, auth):
@@ -622,13 +623,15 @@ def cancel_all_orders_api(data, auth):
     # Get the order book
     order_book_response = get_order_book(AUTH_TOKEN)
     if order_book_response["status"] != "success":
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+        raise RuntimeError(
+            f"Zerodha did not return the order book: {order_book_response.get('message')}"
+        )
 
     # Filter orders that are in 'open' or 'trigger_pending' state
     orders_to_cancel = [
         order
         for order in order_book_response.get("data", [])
-        if order["status"] in ["OPEN", "TRIGGER PENDING"]
+        if map_order_status(order["status"]) in ("open", "trigger pending")
     ]
     logger.debug(f"{orders_to_cancel}")
     canceled_orders = []
