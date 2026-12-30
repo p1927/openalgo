@@ -1211,6 +1211,11 @@ def test_a_square_off_missed_across_a_restart_runs_and_respects_the_position_boo
         live["legs"]["1"].update(
             status="open", entry_status="complete", entry_order_id=entry.id, entry_avg=100.0
         )
+    # Entered in an earlier session, so an empty book alone proves the square-off.
+    store.db_session.query(store.SmStrategyOrder).filter_by(id=entry.id).update(
+        {"placed_at": store.utcnow() - timedelta(days=3)}
+    )
+    store.db_session.commit()
     orders = []
 
     def place(**kw):
