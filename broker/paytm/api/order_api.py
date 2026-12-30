@@ -811,8 +811,9 @@ def modify_order(data, auth):
 def cancel_all_orders_api(data, auth):
     # Get the order book
     order_book_response = get_order_book(auth)
-    if order_book_response["status"] != "success":
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+    if order_book_response.get("status") != "success":
+        # "Nothing cancelled" would read as success while the orders stay working.
+        raise RuntimeError("Order book not read, no order cancelled")
 
     # Filter orders that are in 'open' or 'trigger_pending' state
     orders_to_cancel = [

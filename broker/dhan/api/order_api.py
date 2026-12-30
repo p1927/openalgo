@@ -19,6 +19,7 @@ from database.token_db import get_br_symbol, get_oa_symbol, get_symbol, get_toke
 from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
+from utils.order_outcome import says_failed
 from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
@@ -445,16 +446,16 @@ def cancel_order(orderid, auth):
     data = json.loads(res.text)
 
     # Check if the request was successful
-    refused = not isinstance(data, dict) or (
-        data.get("errorType") or data.get("errorCode") or data.get("status") in ("error", "failed")
-    )
-    if data and not refused and 200 <= res.status < 300:
+    # Only a reply naming the order is a cancel; an error envelope or a foreign body is not.
+    refused = not isinstance(data, dict) or says_failed(data)
+    if not refused and data.get("orderId") and 200 <= res.status < 300:
         return {"status": "success", "orderid": orderid}, 200
     else:
         # Return an error response
         return {
             "status": "error",
-            "message": data.get("errorMessage") or data.get("message", "Failed to cancel order"),
+            "message": (data.get("errorMessage") or data.get("message") if isinstance(data, dict) else None)
+            or "Failed to cancel order",
         }, res.status if res.status >= 300 else 400
 
 

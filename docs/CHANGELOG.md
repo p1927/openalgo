@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: a cancel or modify reply that cannot be read is no longer reported as done
+
+- Arrow, Alpaca, Sahi, Dhan, Dhan sandbox, Nubra and Angel count a cancel only when the reply confirms it. A gateway
+  page or an error body on a 200 now returns an error, so the order is treated as still resting.
+- Nubra and Sahi modify follow the same rule.
+
 ### Strategies: an unexplained holding no longer proves a cancel filled nothing
 
 - **A cancel with no filled quantity and no trade is read as zero only when the
@@ -37,6 +43,16 @@ fix, live in [docs/releases](releases/).
 - **The start warning tells lost replies and unsent legs apart from rejections**,
   a signal entry with a lost reply says the order may be at the broker, and a
   stop waiting on such an order says to Resolve it.
+
+### Strategies: settle a cancelled order by hand
+
+- **A too-high filled quantity is refused:** the position book must show what the strategies would
+  hold. If it shows more, settling needs you to say you hold the difference outside them.
+
+- **A cancelled order whose filled quantity the broker does not state** can now be
+  Resolved in the Orders tab: check the order in the broker's app and enter what
+  filled (0 to the order quantity). A figure the trade or position book
+  contradicts is refused. Nothing is sent by resolving.
 
 ### Strategies: Close leg says what really happened
 
