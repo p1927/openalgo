@@ -34,6 +34,7 @@ from typing import Any
 
 from database import strategy_module_db as store
 from sandbox.book_day import replay_day
+from services.analyzer_service import run_sandbox_for_run
 from services.reduce_only_service import book_cover, uncovered_increase
 from services.strategy_module import (
     broker_binding,
@@ -388,6 +389,7 @@ def start_run(
         # Capture the scalar immediately; even an ORM primary key can be
         # expired by a store commit and detached while dispatch is in flight.
         run_id = int(run.id)
+        run_sandbox_for_run(mode)
 
         if not store.set_strategy_status(strategy_id, "running", run_id):
             cleaned = store.finish_unlinked_run_and_release_claim(

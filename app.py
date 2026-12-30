@@ -1142,10 +1142,10 @@ def setup_environment(app):
 
             # Auto-start analyzer mode services (depends on DB being ready)
             try:
-                from database.agent_db import any_paper_bot
                 from database.settings_db import get_analyze_mode
+                from services.analyzer_service import paper_still_trades
 
-                if get_analyze_mode() or any_paper_bot():
+                if get_analyze_mode() or paper_still_trades():
                     from sandbox.execution_thread import start_execution_engine
                     from sandbox.squareoff_thread import start_squareoff_scheduler
 
