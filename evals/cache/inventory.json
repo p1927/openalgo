@@ -765,6 +765,16 @@
    ]
   },
   {
+   "id": "database/strategy_module_db.py:_noted_run_books",
+   "role": "throttle",
+   "why": "(run, book) already recorded on the run row, so a tick reads the row at most once a minute (Trade D747)."
+  },
+  {
+   "id": "database/strategy_module_db.py:_owner_told",
+   "role": "throttle",
+   "why": "The day each stop alert was last sent, so a retried stop is said once a day."
+  },
+  {
    "id": "database/strategy_module_db.py:_session_pnl_cache",
    "role": "cache",
    "owner": "strategy daily loss limit",
@@ -1032,6 +1042,11 @@
     "portfolio/data.py:clear_price_cache"
    ],
    "crosses_processes": false
+  },
+  {
+   "id": "sandbox/replay_pass.py:_last_seen",
+   "role": "state",
+   "why": "Last instant of each replay run's clock seen by this process, to book an ended pass's close to its day (Trade D749)."
   },
   {
    "id": "services/agent/channel_approvals.py:_held",
@@ -1856,6 +1871,16 @@
    "why": "A log-once gate."
   },
   {
+   "id": "services/close_position_service.py:_closing_all",
+   "role": "locks",
+   "why": "One Close All in flight per broker account (Trade D743); one lock per broker plugin."
+  },
+  {
+   "id": "services/close_position_service.py:_scalping_closes",
+   "role": "state",
+   "why": "Scalping Close Alls under way per broker, sharing the one claim (Trade D746); counted up and down under a lock."
+  },
+  {
    "id": "services/device_auth_service.py:_touched",
    "role": "throttle",
    "why": "Coalesces last-use writes per device."
@@ -1992,6 +2017,11 @@
    ]
   },
   {
+   "id": "services/order_router_service.py:_reping_day",
+   "role": "throttle",
+   "why": "The day each pending order was last pinged again."
+  },
+  {
    "id": "services/order_update_service.py:_ADAPTERS",
    "role": "registry",
    "why": "The live order-update adapter per user."
@@ -2008,14 +2038,39 @@
    "crosses_processes": false
   },
   {
+   "id": "services/strategy_module/ack_reconciliation.py:_last_polled",
+   "role": "throttle",
+   "why": "When each working order was last read from its broker."
+  },
+  {
    "id": "services/strategy_module/broadcast.py:_last_delta_at",
    "role": "throttle",
    "why": "When each strategy's last delta was admitted."
   },
   {
+   "id": "services/strategy_module/engine.py:_blind_said",
+   "role": "throttle",
+   "why": "The day each leg's missing price was last said."
+  },
+  {
+   "id": "services/strategy_module/engine.py:_held_hedges",
+   "role": "throttle",
+   "why": "The day each held hedge was last reported."
+  },
+  {
+   "id": "services/strategy_module/engine.py:_unactionable_day",
+   "role": "throttle",
+   "why": "The day each run's inability to act was last said."
+  },
+  {
    "id": "services/strategy_module/order_events.py:_pending_updates",
    "role": "state",
    "why": "Order updates held until their row exists."
+  },
+  {
+   "id": "services/strategy_module/signals.py:_held_shorts",
+   "role": "throttle",
+   "why": "A warn-once mark per short entry held back."
   },
   {
    "id": "services/strategy_module/state.py:_run_state",

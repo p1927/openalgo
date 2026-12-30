@@ -50,6 +50,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from datetime import time as dt_time
 from typing import Any
 
@@ -362,18 +363,81 @@ def _planned_jobs(row: store.SmStrategy) -> list[dict[str, Any]]:
     if stop_at is None:
         logger.debug("%s has no auto stop time and no exit_time; no stop job installed", label)
     else:
+        # The days limit the automatic start only. An intraday run opened on another day
+        # (Start button, webhook) still has to be flat at its time (PRD FR6.2).
+        stop_days = day_of_week
+        if row.strategy_type == "intraday":
+            stop_days = ",".join(
+                day
+                for day in _CRON_WEEK_ORDER
+                if day in _WEEKDAYS.split(",") or day in day_of_week.split(",")
+            )
         planned.append(
             {
                 "job_id": stop_job_id(row.id),
                 "name": f"Strategy {row.id} scheduled square-off ({stop_source})",
                 "func": run_scheduled_stop,
-                "day_of_week": day_of_week,
+                "day_of_week": stop_days,
                 "hour": stop_at[0],
                 "minute": stop_at[1],
             }
         )
 
     return planned
+
+
+def _now_ist() -> datetime:
+    return datetime.now(IST)
+
+
+def squareoff_due(row: store.SmStrategy, since: datetime) -> datetime | None:
+    """The first weekday square-off after ``since`` (naive UTC, as stored), or None if it has none."""
+    job = next((j for j in _planned_jobs(row) if j["func"] is run_scheduled_stop), None)
+    if job is None:
+        return None
+    start = since.replace(tzinfo=UTC).astimezone(IST)
+    at = dt_time(job["hour"], job["minute"])
+    day = start.date()
+    while True:
+        due = IST.localize(datetime.combine(day, at))
+        if due > start and due.weekday() < 5:
+            return due
+        day += timedelta(days=1)
+
+
+def square_off_missed_runs() -> None:
+    """Square off an intraday run still open after its square-off time (PRD FR6.2).
+
+    The cron job lives in memory, so a restart across the exit time, or a job dropped as
+    misfired, leaves nothing to fire until the next day's.
+    """
+    late = timedelta(seconds=JOB_DEFAULTS["misfire_grace_time"])
+    # Ids and times first: run_scheduled_stop releases the session the rows are bound to.
+    runs = [
+        (run.id, run.strategy_id, run.started_at)
+        for run in store.list_open_runs()
+        if run.stop_requested_reason is None
+    ]
+    for run_id, strategy_id, started_at in runs:
+        try:
+            row = store.get_strategy_unscoped(strategy_id)
+            if row is None or row.strategy_type != "intraday" or row.current_run_id != run_id:
+                continue
+            due = squareoff_due(row, started_at)
+            if due is None or _now_ist() < due + late:
+                continue
+            store.record_event(
+                strategy_id,
+                row.user_id,
+                "run_stop_failed",
+                f"The {due:%d %b %H:%M} IST square-off did not run (OpenAlgo was down or busy). "
+                "Squaring off now.",
+                run_id=run_id,
+                severity="critical",
+            )
+            run_scheduled_stop(strategy_id)
+        except Exception:
+            logger.exception("Could not square off the overdue run %s", run_id)
 
 
 # ---------------------------------------------------------------------------
@@ -570,6 +634,7 @@ def run_scheduled_start(strategy_id: int) -> None:
 
     job_id = start_job_id(strategy_id)
     append_log(job_id, f"scheduled start fired for strategy {strategy_id}")
+    row_user_id = None
     try:
         row = store.get_strategy_unscoped(strategy_id)
         if row is None:
@@ -624,7 +689,8 @@ def run_scheduled_start(strategy_id: int) -> None:
 
         from services.strategy_module import engine
 
-        result = engine.start_run(strategy_id, row.user_id, mode, trigger_source="scheduler")
+        row_user_id = str(row.user_id)  # start_run releases the session ``row`` is bound to
+        result = engine.start_run(strategy_id, row_user_id, mode, trigger_source="scheduler")
         if getattr(result, "ok", False):
             logger.info(
                 "Scheduled start of strategy %s opened run %s in %s mode",
@@ -644,13 +710,30 @@ def run_scheduled_start(strategy_id: int) -> None:
                 error,
             )
             append_log(job_id, f"failed: {error}")
+            # A start that opened a run has its own events; this one left none.
+            if getattr(result, "run_id", None) is None:
+                _record_start_failure(strategy_id, row_user_id, mode, error)
     except Exception as exc:
         logger.exception("Scheduled start failed for strategy %s", strategy_id)
         append_log(job_id, f"failed: {exc}")
+        if row_user_id is not None:
+            _record_start_failure(strategy_id, row_user_id, None, "an internal error")
     finally:
         from utils.db_sessions import remove_all_scoped_sessions
 
         remove_all_scoped_sessions()
+
+
+def _record_start_failure(strategy_id: int, user_id: str, mode: str | None, error: str) -> None:
+    """On the strategy's Events: a schedule that quietly does nothing has to be visible."""
+    store.record_event(
+        strategy_id,
+        user_id,
+        "leg_entry_rejected",
+        f"Scheduled start did not happen: {error}",
+        severity="warn",
+        payload={"trigger_source": "scheduler", "mode": mode},
+    )
 
 
 def run_scheduled_stop(strategy_id: int) -> None:
@@ -749,6 +832,21 @@ def reconcile_pending_stops() -> dict[str, int]:
             reping_waiting_stops()
         except Exception:
             logger.exception("Could not re-ping the stop orders waiting for approval")
+
+        try:
+            square_off_missed_runs()
+        except Exception:
+            logger.exception("Could not check for missed square-offs")
+
+        try:
+            from services.strategy_module import engine
+
+            # Not at the frame itself: a later, higher fill fact for the same order still has a
+            # few seconds to reach a live run.
+            for run_id in [run.id for run in store.list_open_runs()]:
+                engine.finish_rejected_run(run_id)
+        except Exception:
+            logger.exception("Could not close the runs with every entry rejected")
 
         pending_runs = [
             run.id

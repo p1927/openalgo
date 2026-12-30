@@ -26,6 +26,7 @@ from utils.position_read import (
 )
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
+from broker.definedge.mapping.order_data import says_empty_book
 
 logger = get_logger(__name__)
 
@@ -202,7 +203,17 @@ def get_open_position(tradingsymbol, exchange, product, auth):
             if positions_list:
                 logger.debug(f"Using {len(positions_list)} positions despite missing status")
 
+    # The position book shows a NORMAL row on a cash exchange as CNC (see
+    # map_position_data), so a CNC close must find it. An exact row wins.
+    wanted = [product]
+    if product == "CNC" and exchange in ("NSE", "BSE"):
+        wanted.append("NORMAL")
+
     if positions_list:
+        positions_list = sorted(
+            positions_list,
+            key=lambda row: (row.get("product") or row.get("product_type")) != product,
+        )
         for position in positions_list:
             # Log each position for debugging
             pos_symbol = position.get("tradingsymbol")
@@ -223,7 +234,7 @@ def get_open_position(tradingsymbol, exchange, product, auth):
             if (
                 pos_symbol == tradingsymbol
                 and pos_exchange == exchange
-                and position_product == product
+                and position_product in wanted
             ):
                 net_qty = pos_netqty
                 logger.debug(f"MATCH FOUND! Net Quantity: {net_qty}")
@@ -775,8 +786,10 @@ def cancel_all_orders_api(data, auth):
     order_book_response = get_order_book(auth)
 
     # Check if order book was retrieved successfully
-    if not order_book_response:
+    if not order_book_response and order_book_response != []:
         logger.error("Failed to retrieve order book - response is None")
+        raise RuntimeError("Order book not read, no order cancelled")
+    if order_book_response == []:
         return [], []
 
     # Check for successful response based on Definedge format
@@ -793,7 +806,9 @@ def cancel_all_orders_api(data, auth):
         )
         logger.error(f"Failed to retrieve order book: {error_msg}")
         logger.error(f"Full response: {order_book_response}")
-        return [], []
+        if says_empty_book(order_book_response):
+            return [], []
+        raise RuntimeError(f"Order book not read, no order cancelled: {error_msg}")
 
     # Get orders data - check different possible field names
     orders_data = order_book_response.get(

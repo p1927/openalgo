@@ -2,8 +2,17 @@ import json
 
 from database.token_db import get_oa_symbol, get_symbol
 from utils.logging import get_logger
+from utils.position_read import says_no_positions
 
 logger = get_logger(__name__)
+
+
+def _require_book(response, book):
+    """Raise for an answer that is a failed read, so it never shows as an empty book."""
+    if isinstance(response, dict) and response.get("status") != "success":
+        if not says_no_positions(response):
+            reason = response.get("error") or response.get("message") or "no reason given"
+            raise ValueError(f"Firstock did not return your {book}: {reason}")
 
 
 def map_order_data(order_data):
@@ -17,6 +26,7 @@ def map_order_data(order_data):
     Returns:
     - List of mapped orders in OpenAlgo format
     """
+    _require_book(order_data, "orders")
     # If it's a list, data is already mapped
     if isinstance(order_data, list):
         return order_data
@@ -209,6 +219,7 @@ def map_trade_data(trade_data):
     Returns:
     - List of mapped trades in OpenAlgo format
     """
+    _require_book(trade_data, "trades")
     # If it's a list, data is already mapped
     if isinstance(trade_data, list):
         return trade_data
@@ -507,6 +518,7 @@ def map_position_data(position_data):
     Returns:
     - List of mapped positions in OpenAlgo format
     """
+    _require_book(position_data, "positions")
     # If it's a list, data is already mapped
     if isinstance(position_data, list):
         logger.debug("Position data is already mapped, returning as is")

@@ -35,6 +35,7 @@ from database.sandbox_db import (
 )
 from database.token_db import get_symbol_info
 from sandbox import depth_fill, replay_range, session_boundary
+from sandbox.book_day import roll_position_day
 from sandbox.price_bands import circuit_locked
 from sandbox.charges import CHARGE_COLUMNS, NO_CHARGES, Charges
 from sandbox.replay_pass import (
@@ -765,6 +766,8 @@ class ExecutionEngine:
 
     def _reject_unfunded(self, order, reason):
         """Reject a pending order the account cannot carry, giving back what it had reserved."""
+        from sandbox.order_manager import margin_unchanged
+
         db_session.refresh(order)
         held = order.margin_blocked
         rejected = db_session.execute(
@@ -772,6 +775,8 @@ class ExecutionEngine:
             .where(
                 SandboxOrders.id == order.id,
                 SandboxOrders.order_status.in_(PENDING_ORDER_STATUSES),
+                # A modify since the read moved the margin: the next price decides again
+                margin_unchanged(held),
             )
             .values(
                 order_status="rejected",
@@ -813,7 +818,10 @@ class ExecutionEngine:
             # close but swept after it is cancelled too; pass the bar's instant here to fill those.
             from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 
-            now = expiry_reference_now()
+            from sandbox.book_day import booking_instant
+
+            # A replayed bar of a finished day fills as of its own instant
+            now = booking_instant() or expiry_reference_now()
             if day_order_lapsed(order, now):
                 from sandbox.order_manager import OrderManager
 
@@ -913,6 +921,15 @@ class ExecutionEngine:
             # saved on /sandbox/commissions.
             charges = self._charges_for_fill(order, execution_price, quantity)
 
+            held = SandboxPositions.query.filter_by(
+                user_id=order.user_id,
+                symbol=order.symbol,
+                exchange=order.exchange,
+                product=order.product,
+            ).first()
+            if held:  # before this fill's trade row, which would say the row is today's
+                roll_position_day(held)
+
             # Create trade record
             trade = SandboxTrades(
                 tradeid=tradeid,
@@ -926,6 +943,7 @@ class ExecutionEngine:
                 product=order.product,
                 strategy=order.strategy,
                 trade_timestamp=datetime.now(pytz.timezone("Asia/Kolkata")),
+                broker_timestamp=now.astimezone(pytz.timezone("Asia/Kolkata")),
                 **charges.as_columns(),
             )
 
@@ -1349,7 +1367,9 @@ class ExecutionEngine:
                         reduction_proportion = Decimal(str(reduced_quantity)) / Decimal(
                             str(abs(old_quantity))
                         )
-                        margin_to_release = current_margin * reduction_proportion
+                        margin_to_release = (current_margin * reduction_proportion).quantize(
+                            Decimal("0.01")
+                        )
                     else:
                         margin_to_release = Decimal("0.00")
 

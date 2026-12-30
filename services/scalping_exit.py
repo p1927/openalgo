@@ -564,12 +564,14 @@ def _broker_of(api_key: str) -> str:
     return broker or ""
 
 
-def read_open_quantity(leg: Leg, auth: Auth) -> int | None:
+def read_open_quantity(leg: Leg, auth: Auth, book: list | None = None) -> int | None:
     """The leg's signed open quantity, or None when it could not be read.
 
-    None is not flat.
+    None is not flat. ``book`` gets the rows that were read.
     """
     rows, problem = read_positions(auth)
+    if book is not None:
+        book[:] = rows
     wanted = (leg.symbol, leg.exchange.upper(), leg.product.upper())
     for row in rows:
         if wanted == (

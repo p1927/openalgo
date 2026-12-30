@@ -94,6 +94,12 @@ ADDED_COLUMNS = (
         "broker_account",
         "VARCHAR(255)",
     ),
+    # Which books a run was in; NULL reads as "live only", true of every old row.
+    (
+        "sm_strategy_run",
+        "book_days",
+        "TEXT",
+    ),
 )
 
 

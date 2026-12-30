@@ -435,6 +435,8 @@ class MarketDataService:
                         "timestamp": market_data.get("timestamp", timestamp),
                         "volume": market_data.get("volume", 0),
                     }
+                    if market_data.get("stale"):  # replay: an old price (D752)
+                        cache_entry["ltp"]["stale"] = True
                 elif mode == 2:  # Quote
                     cache_entry["quote"] = {
                         "open": market_data.get("open", 0),
@@ -453,6 +455,8 @@ class MarketDataService:
                         "timestamp": market_data.get("timestamp", timestamp),
                         "volume": market_data.get("volume", 0),
                     }
+                    if market_data.get("stale"):  # replay: an old price (D752)
+                        cache_entry["ltp"]["stale"] = True
                 elif mode == 3:  # Depth
                     depth_obj = market_data.get("depth") or {}
                     depth_buy = depth_obj.get("buy", []) if isinstance(depth_obj, dict) else []
@@ -484,6 +488,8 @@ class MarketDataService:
                             "timestamp": market_data.get("timestamp", timestamp),
                             "volume": market_data.get("volume", 0),
                         }
+                        if market_data.get("stale"):  # replay: an old price (D752)
+                            cache_entry["ltp"]["stale"] = True
 
                 cache_entry["last_update"] = timestamp
                 self.metrics["total_updates"] += 1

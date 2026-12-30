@@ -32,6 +32,7 @@ def get_capital_account(user_id: str) -> dict[str, Any] | None:
     `FundManager.get_funds()`'s own not-found behavior rather than
     initializing one as a side effect of a read)."""
     from database.sandbox_db import SandboxFunds
+    from sandbox.book_day import today_figures
 
     funds = SandboxFunds.query.filter_by(user_id=user_id).first()
     if funds is None:
@@ -42,7 +43,7 @@ def get_capital_account(user_id: str) -> dict[str, Any] | None:
         "used_margin": float(funds.used_margin or 0),
         "realized_pnl": float(funds.realized_pnl or 0),
         "total_charges": float(funds.total_charges or 0),
-        "today_realized_pnl": float(funds.today_realized_pnl or 0),
+        "today_realized_pnl": float(today_figures(funds)[0]),
         "unrealized_pnl": float(funds.unrealized_pnl or 0),
         "total_pnl": float(funds.total_pnl or 0),
     }

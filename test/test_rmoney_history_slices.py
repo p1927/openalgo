@@ -72,6 +72,10 @@ def _history(rows):
         return b.get_history("NIFTY", "NSE_INDEX", "D", "2025-08-01", "2025-08-20")
 
 
+def test_a_history_whose_every_bar_is_dropped_is_empty_not_an_error():
+    assert _history(["1755648000|0|0|0|155.2|0"]).empty
+
+
 def test_a_candle_whose_close_is_outside_its_range_is_dropped():
     df = _history(
         [

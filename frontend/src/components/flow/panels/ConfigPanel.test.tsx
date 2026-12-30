@@ -281,3 +281,30 @@ describe.each([
     ).toBeInTheDocument()
   })
 })
+
+describe('schedule market-hours switch', () => {
+  beforeEach(() => useFlowWorkflowStore.getState().resetWorkflow())
+
+  it('shows off for a node the scheduler does not gate', () => {
+    useFlowWorkflowStore.setState({
+      nodes: [
+        {
+          id: 'start',
+          type: 'start',
+          position: { x: 0, y: 0 },
+          data: { scheduleType: 'daily', time: '09:20' },
+        },
+      ],
+      selectedNodeId: 'start',
+    })
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient()}>
+          <ConfigPanel />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    expect(screen.getByRole('switch')).not.toBeChecked()
+  })
+})

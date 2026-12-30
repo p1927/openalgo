@@ -480,6 +480,28 @@ def fetch_positions(
     return ok, response
 
 
+def fetch_tradebook(
+    mode: str, api_key: str, binding: BrokerBinding | None = None
+) -> tuple[bool, Any]:
+    """The trade book of the run's own pipe, as ``(ok, response)``; ``binding`` as for ``fetch_positions``."""
+    if mode == "sandbox":
+        from services.sandbox_service import sandbox_get_tradebook
+
+        ok, response, _status = sandbox_get_tradebook(api_key, {"apikey": api_key})
+        return ok, response
+
+    auth_token, broker, error = (
+        resolve_bound_auth(api_key, binding) if binding else resolve_live_auth(api_key)
+    )
+    if error:
+        return False, {"status": "error", "message": error}
+
+    from services.tradebook_service import get_tradebook_with_auth
+
+    ok, response, _status = get_tradebook_with_auth(auth_token, broker, None)
+    return ok, response
+
+
 def fetch_order_status(
     *,
     mode: str,
@@ -622,6 +644,14 @@ def _dispatch_live(
         return DispatchResult(ok=False, error="Live order placement failed", unknown=True)
 
     result = _normalise(ok, response)
+    if ok and not result.broker_order_id:
+        # Success with no order id can never be matched, cancelled or resolved as accepted.
+        return replace(
+            result,
+            ok=False,
+            unknown=True,
+            error="The broker reported success but gave no order id; it may be at the broker",
+        )
     if not ok and not refused_by(_status):
         return replace(result, unknown=True)
     return result

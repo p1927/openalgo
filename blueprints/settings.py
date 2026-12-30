@@ -32,8 +32,9 @@ def set_mode(mode):
         # Set the mode and start or stop the execution engine to match, as
         # one step. This route has only ever managed the engine, not the
         # square-off scheduler or the settlement catch-up, and still does not.
+        warnings: list[str] = []
         try:
-            apply_analyze_mode(bool(mode), with_scheduler=False, catchup=False)
+            apply_analyze_mode(bool(mode), with_scheduler=False, catchup=False, warnings=warnings)
         except LockBusy:
             return jsonify({"error": MODE_BUSY_MESSAGE}), 409
         mode_name = "Analyze" if mode else "Live"
@@ -43,6 +44,7 @@ def set_mode(mode):
                 "success": True,
                 "analyze_mode": bool(mode),
                 "message": f"Switched to {mode_name} Mode",
+                "warning": warnings[0] if warnings else None,
             }
         )
     except Exception as e:

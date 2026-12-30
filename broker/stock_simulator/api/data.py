@@ -112,6 +112,8 @@ class BrokerData:
             "mode": quote.get("mode"),
             "replay_date": quote.get("replay_date"),
         }
+        if quote.get("stale"):  # an earlier session's close: nobody to trade with (D671)
+            return {**depth, "stale": True, "totalbuyqty": 0, "totalsellqty": 0, "bids": [], "asks": []}
         rows = self._recorded_book(symbol, exchange, quote.get("sim_ts"))
         sides = {
             side: [
@@ -170,7 +172,10 @@ class BrokerData:
         # option-chain candles aren't exposed by INDmoney's historical
         # endpoint, so options always fall through to the replay catalog
         # even when the broker is otherwise in live mode.
-        is_option = exchange.upper() in {"NFO", "BFO"} or parse_openalgo_option_symbol(symbol)
+        # NFO/BFO hold options and futures; a future has its own bar tape, like an index or equity
+        is_option = parse_openalgo_option_symbol(symbol) or (
+            exchange.upper() in {"NFO", "BFO"} and not symbol.upper().endswith("FUT")
+        )
         live_fetch_failed = False
         if not is_option and self._mode()["mode"] == "live":
             try:

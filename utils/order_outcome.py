@@ -324,7 +324,7 @@ def _read(answer: BrokerAnswer, is_book: bool = False) -> tuple[_Reading, str]:
         return _Reading.NOTHING, ""
     if is_book and isinstance(payload, list) and status < 400:
         row = _first(payload)
-        if not isinstance(row, dict) or not _says_failed(row):
+        if not isinstance(row, dict) or not says_failed(row):
             return _Reading.OK, ""
     payload = _first(payload)
     if not isinstance(payload, dict):
@@ -370,16 +370,17 @@ def _texts(node: Any) -> Iterator[str]:
 
 def _failed_node(payload: dict) -> dict | None:
     """The part of an answer that says the request failed, or None."""
-    if _says_failed(payload):
+    if says_failed(payload):
         return payload
     for key in _INNER_KEYS:
         inner = _first(_lowered(payload).get(key))
-        if isinstance(inner, dict) and _says_failed(inner):
+        if isinstance(inner, dict) and says_failed(inner):
             return inner
     return None
 
 
-def _says_failed(node: dict) -> bool:
+def says_failed(node: dict) -> bool:
+    """Whether a broker's JSON envelope says the request failed."""
     values = _lowered(node)
     statuses = [values[key] for key in _STATUS_KEYS if key in values]
     words = {str(status).lower() for status in statuses}

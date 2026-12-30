@@ -115,7 +115,7 @@ export function IndMoneyTokenGate({ children }: { children: ReactNode }) {
                         id="indmoney-token"
                         value={token}
                         type={showToken ? 'text' : 'password'}
-                        autoComplete="off"
+                        autoComplete="new-password"
                         className="pr-10 font-mono text-xs"
                         placeholder="Paste your access token"
                         onChange={(e) => setToken(e.target.value)}

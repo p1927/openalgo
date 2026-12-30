@@ -30,6 +30,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/page-loader'
+import { StaleMark } from '@/components/ui/stale-mark'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useMarketData } from '@/hooks/useMarketData'
 import { isLegClosed } from '@/lib/strategyMath'
@@ -150,7 +151,7 @@ function useFlashOnChange(value: number | undefined): 'up' | 'down' | null {
   return flash
 }
 
-function PriceCell({ value }: { value: number | undefined }) {
+function PriceCell({ value, stale }: { value: number | undefined; stale?: boolean }) {
   const flash = useFlashOnChange(value)
   if (value === undefined) {
     return <span className="text-text-3">--</span>
@@ -164,6 +165,7 @@ function PriceCell({ value }: { value: number | undefined }) {
       )}
     >
       ₹{value.toFixed(2)}
+      <StaleMark stale={stale} />
     </span>
   )
 }
@@ -214,11 +216,12 @@ function LegStatus({ isClosed, legExpired }: { isClosed: boolean; legExpired: bo
 interface LegRowProps {
   leg: PortfolioLeg
   currentLtp: number | undefined
+  stale: boolean
   clockOffsetMs: number
 }
 
 /** One leg below 768: symbol, side and P&L; then Qty and Entry; then Current, Exit and status. */
-function LegListItem({ leg, currentLtp, clockOffsetMs }: LegRowProps) {
+function LegListItem({ leg, currentLtp, stale, clockOffsetMs }: LegRowProps) {
   const isClosed = isLegClosed(leg)
   const legExpired = !isClosed && isExpired(leg, new Date(Date.now() + clockOffsetMs))
   const qty = leg.lots * leg.lotSize
@@ -263,7 +266,7 @@ function LegListItem({ leg, currentLtp, clockOffsetMs }: LegRowProps) {
               <span className="font-mono">--</span>
             ) : (
               <span className="text-foreground">
-                <PriceCell value={currentLtp} />
+                <PriceCell value={currentLtp} stale={stale} />
               </span>
             )}
           </span>
@@ -281,7 +284,7 @@ function LegListItem({ leg, currentLtp, clockOffsetMs }: LegRowProps) {
 }
 
 /** One leg from 768: the expanded table's row, expiry inline after the symbol. */
-function LegTableRow({ leg, currentLtp, clockOffsetMs }: LegRowProps) {
+function LegTableRow({ leg, currentLtp, stale, clockOffsetMs }: LegRowProps) {
   const isClosed = isLegClosed(leg)
   const legExpired = !isClosed && isExpired(leg, new Date(Date.now() + clockOffsetMs))
   const qty = leg.lots * leg.lotSize
@@ -314,7 +317,11 @@ function LegTableRow({ leg, currentLtp, clockOffsetMs }: LegRowProps) {
       </td>
       <td className="px-3 py-2 text-right font-mono tabular-nums">₹{leg.price.toFixed(2)}</td>
       <td className="px-3 py-2 text-right">
-        {isClosed ? <span className="text-text-3">--</span> : <PriceCell value={currentLtp} />}
+        {isClosed ? (
+          <span className="text-text-3">--</span>
+        ) : (
+          <PriceCell value={currentLtp} stale={stale} />
+        )}
       </td>
       <td className={cn('px-3 py-2 text-right font-mono tabular-nums', !isClosed && 'text-text-3')}>
         {isClosed ? `₹${(leg.exitPrice ?? 0).toFixed(2)}` : '--'}
@@ -379,6 +386,7 @@ export default function StrategyPortfolio() {
   // show "—" while waiting for the first WebSocket tick. Overridden by
   // WS ticks the moment they arrive.
   const [seedPrices, setSeedPrices] = useState<Record<string, number>>({})
+  const [seedStale, setSeedStale] = useState<Set<string>>(new Set())
   // Delete confirmation dialog state. null = closed.
   const [pendingDelete, setPendingDelete] = useState<PortfolioEntry | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
@@ -461,7 +469,7 @@ export default function StrategyPortfolio() {
       try {
         const res = await apiClient.post<{
           status: string
-          results?: Array<{ symbol: string; data?: { ltp?: number } }>
+          results?: Array<{ symbol: string; data?: { ltp?: number; stale?: boolean } }>
         }>(
           '/multiquotes',
           { apikey: apiKey, symbols: symbolsToStream },
@@ -470,12 +478,15 @@ export default function StrategyPortfolio() {
         if (cancelled) return
         if (res.data.status === 'success' && res.data.results) {
           const map: Record<string, number> = {}
+          const old = new Set<string>()
           for (const r of res.data.results) {
             if (r.data?.ltp !== undefined && r.data.ltp > 0) {
               map[r.symbol] = r.data.ltp
+              if (r.data.stale) old.add(r.symbol)
             }
           }
           setSeedPrices(map)
+          setSeedStale(old)
         }
       } catch {
         /* non-fatal — rows fall back to "—" until the WS tick arrives */
@@ -488,8 +499,9 @@ export default function StrategyPortfolio() {
 
   // Merged price map: WebSocket LTP takes priority; falls back to the
   // REST seed for the ~200–500ms before the first tick lands.
-  const pricesBySymbol = useMemo(() => {
+  const { pricesBySymbol, staleSymbols } = useMemo(() => {
     const m: Record<string, number> = { ...seedPrices }
+    const old = new Set(seedStale)
     for (const entry of [...myTrades, ...simulation]) {
       const ex = optionExchangeFor(entry.exchange)
       for (const leg of entry.legs) {
@@ -497,11 +509,13 @@ export default function StrategyPortfolio() {
         const ws = marketData.get(`${ex}:${leg.symbol}`)
         if (ws?.data?.ltp !== undefined && ws.data.ltp > 0) {
           m[leg.symbol] = ws.data.ltp
+          if (ws.data.stale) old.add(leg.symbol)
+          else old.delete(leg.symbol)
         }
       }
     }
-    return m
-  }, [marketData, seedPrices, myTrades, simulation])
+    return { pricesBySymbol: m, staleSymbols: old }
+  }, [marketData, seedPrices, seedStale, myTrades, simulation])
 
   const streamingState: 'streaming' | 'paused' | 'fallback' | 'connecting' | 'idle' =
     symbolsToStream.length === 0
@@ -882,6 +896,7 @@ export default function StrategyPortfolio() {
                                     key={i}
                                     leg={leg}
                                     currentLtp={pricesBySymbol[leg.symbol]}
+                                    stale={staleSymbols.has(leg.symbol)}
                                     clockOffsetMs={clockOffsetMs}
                                   />
                                 ))}
@@ -920,6 +935,7 @@ export default function StrategyPortfolio() {
                                         key={i}
                                         leg={leg}
                                         currentLtp={pricesBySymbol[leg.symbol]}
+                                        stale={staleSymbols.has(leg.symbol)}
                                         clockOffsetMs={clockOffsetMs}
                                       />
                                     ))}

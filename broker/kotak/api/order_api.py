@@ -19,7 +19,13 @@ from database.token_db import get_br_symbol, get_symbol, get_token
 from utils.freeze_slices import place_exit
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
-from utils.position_read import refuse_close_all_on_read_failure, read_position_book, refuse_smart_order_on_read_failure
+from utils.position_read import (
+    EMPTY_BOOK_MESSAGE_FIELDS,
+    read_position_book,
+    refuse_close_all_on_read_failure,
+    refuse_smart_order_on_read_failure,
+    says_no_positions,
+)
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.square_off import SquareOff
 from utils.thread_safe_cache import LockedTTLCache
@@ -663,7 +669,7 @@ def cancel_order(orderid, auth_token):
         return {
             "status": "error",
             "message": response_data.get("emsg", "Failed to cancel order"),
-        }, response.status_code
+        }, response.status_code if response.status_code != 200 else 400
     except httpx.HTTPError as e:
         logger.error(f"HTTP error in cancel_order: {e}")
         return {"status": "error", "message": str(e)}, 500
@@ -720,7 +726,7 @@ def modify_order(data, auth_token):
         return {
             "status": "error",
             "message": response_data.get("emsg", "Failed to modify order"),
-        }, response.status_code
+        }, response.status_code if response.status_code != 200 else 400
     except httpx.HTTPError as e:
         logger.error(f"HTTP error in modify_order: {e}")
         return {"status": "error", "message": f"HTTP error: {str(e)}"}, 500
@@ -732,18 +738,36 @@ def modify_order(data, auth_token):
         return {"status": "error", "message": str(e)}, 500
 
 
+# Every state the order stream reads as still working (streaming/kotak_order_adapter.py).
+_WORKING_STATUSES = (
+    "open",
+    "trigger pending",
+    "put order req received",
+    "validation pending",
+    "open pending",
+    "modified",
+    "modify validation pending",
+    "modify pending",
+    "after market order req received",
+    "modify after market order req received",
+)
+
+
 def cancel_all_orders_api(data, auth_token):
     # Get the order book
     order_book_response = get_order_book(auth_token)
 
-    if order_book_response["data"] is None:
-        return [], []  # Return empty lists indicating failure to retrieve the order book
+    if order_book_response.get("data") is None:
+        if says_no_positions(order_book_response, EMPTY_BOOK_MESSAGE_FIELDS["kotak"]):
+            return [], []
+        # "Nothing cancelled" would read as success while the orders stay working.
+        raise RuntimeError(f"Kotak did not return the order book: {order_book_response.get('emsg')}")
 
     # Filter orders that are in 'open' or 'trigger_pending' state
     orders_to_cancel = [
         order
         for order in order_book_response.get("data", [])
-        if order["ordSt"] in ["open", "trigger pending"]
+        if order["ordSt"] in _WORKING_STATUSES
     ]
     # logger.debug(f"{orders_to_cancel}")
     canceled_orders = []

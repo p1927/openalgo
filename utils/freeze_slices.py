@@ -1,5 +1,5 @@
 """Fork (Trade D667, D676): an order that only reduces a position is never held back by the exchange's freeze
-quantity; it goes in whole-lot slices, each within it. Shared by paper (services/sandbox_service.py) and every
+quantity; it goes in whole-lot slices, each within it. Shared by paper (its smart order and position close) and every
 Indian broker plugin's exit paths (place_exit). Entries are not sliced: the freeze quantity still limits them.
 """
 
@@ -19,6 +19,8 @@ logger = get_logger(__name__)
 
 # Square-off orders the broker did not take, collected for the caller of a plugin's close-all.
 _NOT_CLOSED: ContextVar[list[str] | None] = ContextVar("exit_not_closed", default=None)
+# What a close-all may send (services/reduce_only_service.CloseAllGuard), None to send it all.
+_GUARD: ContextVar[Any] = ContextVar("exit_guard", default=None)
 
 
 def _lot_size(symbol: str, exchange: str) -> int:
@@ -40,6 +42,17 @@ def exit_slices(symbol: str, exchange: str, quantity: int) -> list[int]:
     return [size] * full + ([rest] if rest else [])
 
 
+def _with_lot_note(response: Any, symbol: str, exchange: str) -> Any:
+    """A refused slice of a contract whose lot size is unknown says so: the parts may not be whole lots."""
+    if getattr(get_symbol_info(symbol, exchange), "lotsize", 0):
+        return response
+    reason = str(response.get("message") or refusal_reason(response) or "The order was refused").rstrip(".")
+    return {**response, "message": (
+        f"{reason}. The lot size of {symbol} is unknown, so the parts it was sent in may not be whole lots: "
+        "download the master contract before closing the rest."
+    )}
+
+
 def partly_sent(response: Any) -> bool:
     """Whether ``response`` is the report of a sliced exit of which some is, or may be, at the broker."""
     return isinstance(response, dict) and "closed_quantity" in response
@@ -49,6 +62,31 @@ def unanswered_message(response: Any) -> str:
     """For a lost reply: what a partly sent exit already says went must not be replaced by it."""
     said = f"{response.get('message')} " if partly_sent(response) else ""
     return said + UNANSWERED_ORDER_MESSAGE
+
+
+def place_paper_slices(place: Callable, order_data: dict[str, Any], sizes: list[int]):
+    """Paper's `send_exit_slices`: `place(order) -> (success, response, status)`, one slice at a time,
+    stopping at the first refused one. A partial answer says how much went."""
+    orderids: list[Any] = []
+    closed = 0
+    for size in sizes:
+        success, response, status = place({**order_data, "quantity": size})
+        if not success:
+            if closed:
+                response = {
+                    **response,
+                    "message": f"Exit only partly placed: {closed} of {sum(sizes)}. {response.get('message', '')}",
+                    "closed_quantity": closed,
+                    "orderids": orderids,
+                }
+            if len(sizes) > 1:
+                response = _with_lot_note(response, order_data.get("symbol"), order_data.get("exchange"))
+            return success, response, status
+        closed += size
+        orderids.append(response.get("orderid"))
+    if len(sizes) > 1:
+        response = {**response, "orderids": orderids}
+    return success, response, status
 
 
 def send_exit_slices(place: Callable, order_data: dict[str, Any], auth: str, sizes: list[int]):
@@ -78,6 +116,8 @@ def send_exit_slices(place: Callable, order_data: dict[str, Any], auth: str, siz
         if not orderids and (
             len(sizes) == 1 or status not in (200, 201) or refused_reply(response, orderid)
         ):
+            if len(sizes) > 1:
+                response = _with_lot_note(response, order_data.get("symbol"), order_data.get("exchange"))
             return res, response, orderid
         why = refusal_reason(response) if not (status in (200, 201) and response.get("status") == "success") else ""
         # Only a definite refusal is one: a timeout or a server error may have been placed.
@@ -102,6 +142,7 @@ def send_exit_slices(place: Callable, order_data: dict[str, Any], auth: str, siz
     )
     logger.error(f"{order_data.get('symbol')}: {message}")
     report = {"status": "error", "message": message, "closed_quantity": sent, "orderids": orderids}
+    report = _with_lot_note(report, order_data.get("symbol"), order_data.get("exchange"))
     return SimpleNamespace(status=502), report, None
 
 
@@ -117,12 +158,18 @@ def place_exit(place: Callable, order_data: dict[str, Any], auth: str, held: Any
         held = float(held)
         selling = str(order_data.get("action", "")).upper() == "SELL"
         reducing = float(order_data["quantity"]) <= abs(held) and selling == (held > 0)
+    guard = _GUARD.get() if squaring_off else None
+    answer = None
+    if guard is not None:
+        answer, order_data, place = guard.claim(place, order_data)
     sizes = (
         exit_slices(order_data.get("symbol"), order_data.get("exchange"), int(float(order_data["quantity"])))
-        if reducing
+        if reducing and answer is None
         else []
     )
-    if len(sizes) > 1:
+    if answer is not None:  # nothing goes to the broker
+        res, response, orderid = answer
+    elif len(sizes) > 1:
         res, response, orderid = send_exit_slices(place, order_data, auth, sizes)
     else:
         res, response, orderid = place(order_data, auth)
@@ -139,7 +186,8 @@ def place_native_exit(place: Callable, payload: dict[str, Any], auth: str, quant
     def send(data, auth):
         return place({**payload, quantity_key: data["quantity"]}, auth)
 
-    return place_exit(send, {**exit_order, "quantity": payload[quantity_key]}, auth)
+    product = payload.get("productType") or payload.get("product")
+    return place_exit(send, {"product": product, **exit_order, "quantity": payload[quantity_key]}, auth)
 
 
 XTS_SEGMENT_EXCHANGE = {
@@ -164,10 +212,14 @@ def place_xts_exit(place: Callable, payload: dict[str, Any], auth: str):
 
 
 @contextmanager
-def exit_report():
-    """Collects what a close-all did not close, since many plugins drop the broker's answer in that loop."""
+def exit_report(guard: Any = None):
+    """Collects what a close-all did not close, since many plugins drop the broker's answer in that loop.
+
+    `guard` decides what each of its square-off orders may send."""
     token = _NOT_CLOSED.set([])
+    guarded = _GUARD.set(guard)
     try:
         yield _NOT_CLOSED.get()
     finally:
+        _GUARD.reset(guarded)
         _NOT_CLOSED.reset(token)

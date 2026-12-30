@@ -1504,8 +1504,9 @@ def toggle_analyzer_mode_session():
         # Toggle the current mode and start or stop the execution engine and
         # square-off scheduler to match, as one step: the current mode is read
         # under the same lock, so two clicks cannot both toggle from one value.
+        warnings: list[str] = []
         try:
-            new_mode = apply_analyze_mode(toggle=True)
+            new_mode = apply_analyze_mode(toggle=True, warnings=warnings)
         except LockBusy:
             return jsonify({"status": "error", "message": MODE_BUSY_MESSAGE}), 409
 
@@ -1516,6 +1517,7 @@ def toggle_analyzer_mode_session():
                     "mode": "analyze" if new_mode else "live",
                     "analyze_mode": new_mode,
                     "message": f"Switched to {'Analyze' if new_mode else 'Live'} mode",
+                    "warning": warnings[0] if warnings else None,
                 },
             }
         )

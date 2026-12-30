@@ -662,8 +662,12 @@ export default function Scalping() {
   // Position book: derived rows from positions + today's trades + SL,
   // with realtime LTP from the live feed (recomputes on each tick).
   const positionRows = useMemo(
-    () => buildPositionRows(positions, trades, slMap, liveLtp, trackedKeys),
-    [positions, trades, slMap, liveLtp, trackedKeys]
+    () =>
+      buildPositionRows(positions, trades, slMap, liveLtp, trackedKeys).map((row) => ({
+        ...row,
+        stale: getTick(row.symbol, row.exchange)?.stale,
+      })),
+    [positions, trades, slMap, liveLtp, getTick, trackedKeys]
   )
   // Summary reflects the displayed rows (scalping book), not raw account totals.
   const netQty = positionRows.reduce((a, r) => a + r.netQty, 0)
@@ -1297,6 +1301,7 @@ export default function Scalping() {
       title="Call (CE)"
       symbol={ceLeg?.symbol}
       ltp={ceTick?.ltp}
+      stale={ceTick?.stale}
       change={ceTick?.change}
       changePercent={ceTick?.change_percent}
       open={ceTick?.open}
@@ -1317,6 +1322,7 @@ export default function Scalping() {
       title={phone ? 'Underlying' : underlying || 'Underlying'}
       showSymbol={false}
       ltp={underlyingTick?.ltp}
+      stale={underlyingTick?.stale}
       change={underlyingTick?.change}
       changePercent={underlyingTick?.change_percent}
       open={underlyingTick?.open}
@@ -1338,6 +1344,7 @@ export default function Scalping() {
       title="Put (PE)"
       symbol={peLeg?.symbol}
       ltp={peTick?.ltp}
+      stale={peTick?.stale}
       change={peTick?.change}
       changePercent={peTick?.change_percent}
       open={peTick?.open}
@@ -1355,6 +1362,7 @@ export default function Scalping() {
         title={segment === 'EQUITY' ? 'Equity' : 'Futures'}
         symbol={singleLeg?.symbol}
         ltp={singleTick?.ltp}
+        stale={singleTick?.stale}
         change={singleTick?.change}
         changePercent={singleTick?.change_percent}
         open={singleTick?.open}
@@ -1823,6 +1831,7 @@ export default function Scalping() {
         entryPrice={slDialogEntry}
         quantity={slDialogQty}
         ltp={slDialogTick?.ltp}
+        stale={slDialogTick?.stale}
         existing={slDialogExisting}
         onSave={(sl: SLState) => setSL(sl)}
         onClear={

@@ -123,6 +123,16 @@ import dotenv
 
 dotenv.load_dotenv = lambda *args, **kwargs: False
 dotenv.main.load_dotenv = dotenv.load_dotenv
+# Trade's own switch for a checkout's .env files: with it, a test's broker login never
+# writes its key into the checkout's .env (trade_integrations sync_openalgo_api_key), and
+# nothing reads the operator's into this process or a child of it.
+os.environ["TRADE_NO_DOTENV"] = "1"
+
+# This checkout's Trade sidecar ahead of whatever copy the environment has installed, from
+# the start: otherwise the first test to ask decided which one every later test got.
+from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path  # noqa: E402
+
+ensure_trade_integrations_path()
 
 # One fresh directory per pytest process - concurrent runs never share a file.
 _TEST_DB_DIR = tempfile.mkdtemp(prefix="openalgo-test-db-")
@@ -145,6 +155,9 @@ os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB_DIR}/openalgo-test.db"
 os.environ["SANDBOX_DATABASE_URL"] = f"sqlite:///{_TEST_DB_DIR}/sandbox-test.db"
 os.environ["LOGS_DATABASE_URL"] = f"sqlite:///{_TEST_DB_DIR}/logs-test.db"
 os.environ["LATENCY_DATABASE_URL"] = f"sqlite:///{_TEST_DB_DIR}/latency-test.db"
+# Importing database/historify_db creates the file: not in the checkout.
+os.environ["HISTORIFY_DATABASE_PATH"] = f"{_TEST_DB_DIR}/historify-test.duckdb"
+os.environ["WS_PROXY_STATS_FILE"] = f"{_TEST_DB_DIR}/ws_proxy_stats.json"
 
 # Same isolation reasoning applies to logging: utils/logging.setup_logging()
 # always writes ERROR+ entries to `{LOG_DIR}/errors.jsonl`, defaulting to the
@@ -155,6 +168,8 @@ os.environ["LATENCY_DATABASE_URL"] = f"sqlite:///{_TEST_DB_DIR}/latency-test.db"
 # passing test look like a live outage. Scoped into the same per-process tmp
 # dir for the same concurrent-session reason as the DB paths above.
 os.environ["LOG_DIR"] = os.path.join(_TEST_DB_DIR, "log")
+# And the Trade hub (market data, ledgers): never the one the shell or a .env names.
+os.environ["TRADE_STACK_HUB_DIR"] = os.path.join(_TEST_DB_DIR, "hub")
 
 # The agent's own key goes to an owner-only file beside the test database,
 # never into the developer's Windows Credential Manager or macOS Keychain.
@@ -468,9 +483,7 @@ def _no_module_loaded_under_two_names():
 # Reassigned rather than configured, because these are not settings: nothing an
 # operator installs should have a knob for where a trader's strategies live.
 def _isolate_openscript_state() -> None:
-    from pathlib import Path
-
-    here = Path("strategies") / "test"
+    here = Path(_TEST_DB_DIR) / "strategies"
     here.mkdir(parents=True, exist_ok=True)
 
     from services import openscript_commands, openscript_run_config, openscript_running
@@ -485,6 +498,31 @@ def _isolate_openscript_state() -> None:
 
 
 _isolate_openscript_state()
+
+
+#: Other files a run would leave in the checkout, by the module constant that names each.
+_CHECKOUT_FILES = (
+    ("services.agent.builder", "SESSION_DB_PATH", Path),
+    ("blueprints.python_strategy", "CONFIG_FILE", Path),
+    ("broker.rmoney.api.auth_api", "_SESSION_FILE", str),
+)
+
+
+@pytest.fixture(autouse=True)
+def _state_files_out_of_the_checkout():
+    """Point each file above at the test directory once a test has imported its module.
+
+    A test that needs its own file still patches the constant, after this.
+    """
+    import sys
+
+    for name, attribute, kind in _CHECKOUT_FILES:
+        module = sys.modules.get(name)
+        current = getattr(module, attribute, None)
+        if current is not None:
+            checkout = Path(__file__).resolve().parents[1]
+            if (checkout / current).is_relative_to(checkout):
+                setattr(module, attribute, kind(Path(_TEST_DB_DIR) / Path(current).name))
 
 
 # A fake sleep for one module, never for the whole interpreter.
@@ -524,6 +562,38 @@ def module_sleep(monkeypatch):
         return fake
 
     return patch
+
+
+@pytest.fixture(autouse=True)
+def _rate_limits_start_empty():
+    """No test is refused for requests an earlier test made.
+
+    The limiter is one per process: once any test has bound it to an app it
+    counts every later test's requests from 127.0.0.1 too.
+    """
+    import sys
+
+    module = sys.modules.get("limiter")
+    if module is None:
+        yield
+        return
+    limiter = module.limiter
+    enabled = limiter.enabled
+    if limiter.initialized:
+        limiter.reset()
+    yield
+    limiter.enabled = enabled
+
+
+@pytest.fixture(autouse=True)
+def _queued_reports_dropped():
+    """No report a test queued is sent into the next test's chat apps or webhooks."""
+    yield
+    import sys
+
+    module = sys.modules.get("services.agent.report_delivery")
+    if module is not None:
+        module.forget_waiting()
 
 
 def pytest_configure(config):

@@ -15,6 +15,7 @@ import threading
 import time
 
 from database.sandbox_db import get_config
+from utils.db_sessions import session_cleanup
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -48,7 +49,9 @@ class ExecutionEngineThread(threading.Thread):
 
         while not self.stop_event.is_set():
             try:
-                engine.check_and_execute_pending_orders()
+                # A session kept across passes meets the row ids a sandbox reset frees.
+                with session_cleanup():
+                    engine.check_and_execute_pending_orders()
             except Exception as e:
                 logger.exception(f"Error in execution engine thread: {e}")
 
@@ -103,14 +106,15 @@ class GTTMaintenanceThread(threading.Thread):
             try:
                 from sandbox import gtt_manager
 
-                gtt_manager.reclaim_stranded_legs()
+                with session_cleanup():
+                    gtt_manager.reclaim_stranded_legs()
 
-                seconds_since_expiry_sweep += self.RECLAIM_INTERVAL_SEC
-                if seconds_since_expiry_sweep >= self.EXPIRY_INTERVAL_SEC:
-                    seconds_since_expiry_sweep = 0
-                    expired = gtt_manager.expire_due_gtts()
-                    if expired:
-                        logger.info(f"Expired {expired} GTT(s) past their expiry")
+                    seconds_since_expiry_sweep += self.RECLAIM_INTERVAL_SEC
+                    if seconds_since_expiry_sweep >= self.EXPIRY_INTERVAL_SEC:
+                        seconds_since_expiry_sweep = 0
+                        expired = gtt_manager.expire_due_gtts()
+                        if expired:
+                            logger.info(f"Expired {expired} GTT(s) past their expiry")
             except Exception as e:
                 logger.exception(f"Error in GTT maintenance thread: {e}")
 

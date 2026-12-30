@@ -118,6 +118,7 @@ def _stage_square_off_fill(position, quantity, price, when):
         replay_run_id=position.replay_run_id,
         order_timestamp=when,
         update_timestamp=when,
+        broker_timestamp=when,
         **fill,
     )
     db_session.add(order)
@@ -128,6 +129,7 @@ def _stage_square_off_fill(position, quantity, price, when):
             orderid=orderid,
             price=price,
             trade_timestamp=when,
+            broker_timestamp=when,
             **fill,
             **charges.as_columns(),
         )
@@ -175,7 +177,12 @@ def catch_up_mis_squareoff():
     try:
         from database.sandbox_db import SandboxPositions, db_session
         from sandbox.fund_manager import FundManager
-        from sandbox.position_manager import claim_position_for_settlement, tell_strategy_book
+        from sandbox.position_manager import (
+            PositionManager,
+            claim_position_for_settlement,
+            tell_strategy_book,
+        )
+        from sandbox.replay_pass import is_explicit
         from sandbox.session_boundary import last_session_expiry_utc
 
         session_expiry_str = os.getenv("SESSION_EXPIRY_TIME", "03:00")
@@ -193,6 +200,7 @@ def catch_up_mis_squareoff():
             return
 
         from sandbox.squareoff_manager import SquareOffManager, _resting_exits
+        from utils.square_off import SquareOff, hedge_held_message
 
         squareoff_manager = SquareOffManager()
         configured_exchanges = set(squareoff_manager.square_off_times)
@@ -208,6 +216,9 @@ def catch_up_mis_squareoff():
             )
             .all()
         )
+        # Fork (Trade): an explicit replay's row is squared off by its own clock (squareoff_manager) and
+        # ended with its pass; the machine's day says nothing about it.
+        stale_mis_positions = [p for p in stale_mis_positions if not is_explicit(p.replay_run_id)]
 
         if not stale_mis_positions:
             logger.debug("Catch-up: No stale MIS positions found")
@@ -219,7 +230,7 @@ def catch_up_mis_squareoff():
 
         # Process each stale MIS position manually (not through normal close flow)
         # This ensures we don't add to today_realized_pnl
-        for position in stale_mis_positions:
+        for position in SquareOff(stale_mis_positions, lambda p: p.quantity, lambda p: p.exchange):
             if position.exchange not in configured_exchanges:
                 logger.debug(
                     f"Catch-up: skipping {position.symbol} on {position.exchange} "
@@ -231,6 +242,12 @@ def catch_up_mis_squareoff():
             exits = _resting_exits(position)
             covered = sum(o.pending_quantity for o in exits)
             if covered >= abs(position.quantity):
+                continue
+            # Nor is a hedge sold while the short it covers waits for that exit (D743).
+            if PositionManager(position.user_id).short_covered_by(
+                position.symbol, position.exchange, position.product
+            ):
+                logger.warning(f"Catch-up: {hedge_held_message(position.symbol)}")
                 continue
 
             try:
@@ -382,9 +399,17 @@ def stage_daily_pnl_reset(before=None):
     The one reset, for the 03:00 job and its catch-up; the caller commits. A position's updated_at is
     its last fill, which a reset must not move. Returns (funds rows, position rows).
     """
+    from sqlalchemy import or_
+
     from database.sandbox_db import SandboxFunds, SandboxPositions
 
+    from sandbox.replay_pass import FALLBACK
+
     funds, positions = SandboxFunds.query, SandboxPositions.query
+    # Fork (Trade): an explicit replay's row keeps the figure of its replayed day
+    positions = positions.filter(
+        or_(SandboxPositions.replay_run_id.is_(None), SandboxPositions.replay_run_id == FALLBACK)
+    )
     if before is not None:
         funds = funds.filter(SandboxFunds.updated_at < before)
         positions = positions.filter(SandboxPositions.updated_at < before)

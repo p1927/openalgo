@@ -5,6 +5,7 @@ export interface Position {
   quantity: number
   average_price: number
   ltp?: number
+  stale?: boolean // set by useLivePrice: `ltp` is an old replay price
   pnl: number
   pnlpercent: number
   lot_size?: number // contract_value multiplier (e.g. 0.01 for ETHUSD.P)
@@ -81,6 +82,8 @@ export interface Order {
   orderid: string
   order_status: 'complete' | 'rejected' | 'cancelled' | 'open' | 'pending' | 'trigger pending'
   timestamp: string
+  /** The broker's clock: the replayed instant under the stock simulator. */
+  broker_timestamp?: string
   rejection_reason?: string
 }
 
@@ -94,6 +97,7 @@ export interface Trade {
   product: string
   orderid: string
   timestamp: string
+  broker_timestamp?: string
 }
 
 export interface Holding {
@@ -104,6 +108,7 @@ export interface Holding {
   pnl: number
   pnlpercent: number
   ltp?: number
+  stale?: boolean // set by useLivePrice: `ltp` is an old replay price
   average_price?: number
 }
 

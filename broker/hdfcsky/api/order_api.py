@@ -449,11 +449,11 @@ def cancel_all_orders_api(data, auth):
         payload = _request("GET", "/oapi/v1/orders", auth, params={"type": "pending"})
     except Exception as e:
         logger.exception(f"Error fetching HDFC Sky order book for cancel-all: {e}")
-        return [], []
+        raise RuntimeError("Order book not read, no order cancelled")
 
-    if payload.get("status") == "error":
+    if payload.get("status") != "success":
         logger.error(f"HDFC Sky order book error: {payload.get('message')}")
-        return [], []
+        raise RuntimeError("Order book not read, no order cancelled")
 
     orders = (payload.get("data") or {}).get("orders") or []
     orders_to_cancel = [
