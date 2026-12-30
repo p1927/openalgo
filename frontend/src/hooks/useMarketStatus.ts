@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { API_BASE_URL } from '@/api/basePath'
 import { fetchCSRFToken } from '@/api/client'
+import { istDay } from '@/lib/agent/timeStamps'
 import { readJsonReply } from '@/lib/jsonReply'
 
 interface MarketTiming {
@@ -60,9 +61,14 @@ export function useMarketStatus() {
     error: null,
   })
 
-  // react-doctor-disable-next-line react-doctor/no-fetch-in-effect -- runs once on mount with no dependencies, so no stale reply can overwrite a newer one, and a reply after unmount only sets state that is gone
+  // The timings are one day's session instants and the holidays one year's list, so
+  // a tab left open asks again each time the day in India changes.
+  // react-doctor-disable-next-line react-doctor/no-fetch-in-effect -- one timer owned by this effect, stopped with it; a reply after unmount only sets state that is gone
   useEffect(() => {
+    let loadedDay = ''
     const fetchMarketData = async () => {
+      const day = istDay(Date.now())
+      if (day === loadedDay) return
       try {
         const csrfToken = await fetchCSRFToken()
         const headers = {
@@ -79,6 +85,11 @@ export function useMarketStatus() {
 
         const timingsData = await readJsonReply(timingsRes)
         const holidaysData = await readJsonReply(holidaysRes)
+
+        // The server's day, so a browser clock a little ahead of it asks again.
+        if (timingsData.status === 'success' && holidaysData.status === 'success') {
+          loadedDay = timingsData.today || day
+        }
 
         setState({
           // Use market_status field which contains epoch timestamps for market open checks
@@ -97,6 +108,8 @@ export function useMarketStatus() {
     }
 
     fetchMarketData()
+    const timer = setInterval(fetchMarketData, 60_000)
+    return () => clearInterval(timer)
   }, [])
 
   // Check if today is a holiday for a specific exchange
@@ -106,7 +119,7 @@ export function useMarketStatus() {
       // Crypto exchanges have no holidays
       if (CRYPTO_EXCHANGES.has(exchange)) return false
 
-      const today = new Date().toISOString().split('T')[0] // YYYY-MM-DD format
+      const today = istDay(Date.now())
       const todayHoliday = state.holidays.find((h) => h.date === today)
 
       if (!todayHoliday) return false

@@ -8,6 +8,7 @@ import uuid
 from collections import defaultdict, deque
 from datetime import datetime, time, timedelta
 from time import time
+from types import SimpleNamespace
 
 import pytz
 import requests
@@ -24,7 +25,7 @@ from flask import (
     url_for,
 )
 
-from database import action_center_db
+from database import action_center_db, chartink_db
 from database.auth_db import get_api_key_for_tradingview, get_auth_token_broker
 from database.chartink_db import (
     ChartinkStrategy,
@@ -52,8 +53,8 @@ from services import webhook_alert_dedupe
 from utils import runtime
 from utils.db_sessions import releases_scoped_sessions, remove_all_scoped_sessions
 from utils.event_bus import bus
-from utils.httpx_client import UNANSWERED_ORDER_MESSAGE
 from utils.logging import get_logger
+from utils.order_outcome import may_be_sent
 from utils.session import check_session_validity, get_exchange_date
 
 logger = get_logger(__name__)
@@ -413,6 +414,8 @@ def restore_squareoff_jobs(any_runtime: bool = False) -> bool:
         read yet and a later call should try again.
     """
     global _squareoffs_restored
+    if any_runtime:  # the one call of each server start
+        _report_unconfirmed_exits()
     if not (any_runtime or runtime.gthread_active()):
         return True
     if _squareoffs_restored:
@@ -456,6 +459,25 @@ def restore_squareoff_jobs(any_runtime: bool = False) -> bool:
         if restored:
             logger.info(f"Put back the square-off time of {restored} Chartink strategies")
         return all_registered
+
+
+def _report_unconfirmed_exits() -> None:
+    """Tell the owner, once per server start, of today's exits that never got an answer."""
+    try:
+        rows = chartink_db.unconfirmed_exits(get_exchange_date())
+        by_strategy = defaultdict(list)
+        for row in rows:
+            by_strategy[row.strategy_id, row.user_id, row.strategy_name].append(
+                f"{row.symbol}: a closing order for {row.quantity} was sent and no answer is "
+                "recorded; it may be at the broker and will not be sent again today"
+            )
+        for (_id, user_id, name), left in by_strategy.items():
+            owner = SimpleNamespace(user_id=user_id, name=name)
+            _tell_left_open(owner, "; ".join(left), "exit before the restart")
+    except Exception:
+        logger.exception("Could not report the Chartink exits that got no answer")
+    finally:
+        chartink_db.db_session.remove()
 
 
 def _report_passed_squareoff(strategy) -> None:
@@ -566,30 +588,18 @@ def squareoff_positions(strategy_id):
 #: An order in one of these can fill no more. Any other status, known or not, still waits.
 _ENDED = ("complete", "rejected", "cancelled", "canceled")
 
-#: (strategy id, contract) -> the exchange day on which an exit of it was sent with no
-#: answer, or only partly: it may be at the broker under no order id.
-# ponytail: in memory, so a restart forgets it; a table keyed the same if that bites.
-_unconfirmed_exits: dict[tuple, str] = {}
-
-
-def _may_be_sent(detail):
-    """Whether a failed order may have reached the broker all the same."""
-    text = str(detail)
-    return any(
-        said in text
-        for said in (UNANSWERED_ORDER_MESSAGE, "only partly sent", "only partly placed")
-    )
+_MAY_BE_AT_BROKER = "an earlier exit may already be at the broker, so none was sent"
 
 
 def _waiting_exits(strategy, api_key, mode):
-    """``(quantity still to fill by (contract, side), contracts where that is not known)``.
+    """``(still to fill by (contract, side), its broker orders, why it is not known by contract)``.
 
     What the strategy's own orders still have to do, at the broker or in the Action Center.
     Raises when either cannot be read.
     """
     from services.orderbook_service import get_orderbook
 
-    waiting, unknown = defaultdict(float), set()
+    waiting, named, unknown = defaultdict(float), defaultdict(list), {}
     orders = get_strategy_orders(strategy.user_id, strategy.name, mode)
     if orders:
         ok, answer, _status = get_orderbook(api_key=api_key)
@@ -602,7 +612,10 @@ def _waiting_exits(strategy, api_key, mode):
             if row is None:
                 # An earlier day's day order is over; one of today must be listed.
                 if order["placed_today"]:
-                    unknown.add(contract)
+                    unknown[contract] = (
+                        "an order of this strategy is not in the order book, so it cannot be "
+                        "told whether an exit still waits"
+                    )
             elif str(row.get("order_status") or "").strip().lower() not in _ENDED:
                 # What the book booked is already off the strategy's figure; in Live
                 # what it has not is netted from the order book by `strategy_positions`.
@@ -610,17 +623,35 @@ def _waiting_exits(strategy, api_key, mode):
                 if not done and mode == LIVE:
                     done = float(row.get("filled_quantity") or 0)
                 side = str(row.get("action") or "").upper()
-                waiting[contract, side] += max(float(row.get("quantity") or 0) - done, 0.0)
+                left = max(float(row.get("quantity") or 0) - done, 0.0)
+                waiting[contract, side] += left
+                if left:
+                    kind = str(row.get("pricetype") or "").upper()
+                    named[contract, side].append(f"{order['orderid']} {kind}".strip())
     for data in action_center_db.get_unsent_orders(strategy.user_id):
-        if data.get("strategy") != strategy.name or not data.get("symbol"):
+        if data.get("strategy") != strategy.name:
             continue
         # Queued in the other mode, approving it is refused.
         if data.get("queued_analyze") in (True, False):
             if data["queued_analyze"] != (mode == SANDBOX):
                 continue
-        contract = position_contract(data["symbol"], data["exchange"], data["product"], mode)
-        waiting[contract, str(data.get("action") or "").upper()] += float(data["quantity"])
-    return waiting, unknown
+        # A basket waits leg by leg; every other order names its symbol itself.
+        for leg in data.get("orders") or [data]:
+            if not leg.get("symbol"):
+                continue
+            contract = position_contract(
+                leg["symbol"], leg["exchange"], leg.get("product") or "MIS", mode
+            )
+            if data.get("unconfirmed"):
+                unknown[contract] = _MAY_BE_AT_BROKER
+            elif "position_size" in leg:
+                unknown[contract] = (
+                    "a smart order of this strategy waits in the Action Center, and what it "
+                    "will buy or sell is not known until it is sent"
+                )
+            else:
+                waiting[contract, str(leg.get("action") or "").upper()] += float(leg["quantity"])
+    return waiting, named, unknown
 
 
 def _close_own(strategy_id, asked, alert=None, symbols=None):
@@ -629,7 +660,7 @@ def _close_own(strategy_id, asked, alert=None, symbols=None):
     The one exit of a Chartink strategy: the square-off (every mapped symbol) and the SELL
     and COVER alerts (``alert``, on their ``symbols``; Trade D941). A target of no position would close whatever is held on a mapped symbol, the strategy's
     or not. The strategy book says what is the strategy's. An exit of its own that still
-    waits is not sent again (Trade D947). Where either is not known, nothing is sent, and the trader is
+    waits is not sent again (Trade D949). Where either is not known, nothing is sent, and the trader is
     told what was left open.
     """
     from services.scheduler_run_log_buffer import append_log
@@ -649,7 +680,7 @@ def _close_own(strategy_id, asked, alert=None, symbols=None):
         mode = SANDBOX if get_analyze_mode() else LIVE
         try:
             account, held = _holdings(strategy, api_key, mode)
-            waiting, unknown = _waiting_exits(strategy, api_key, mode)
+            waiting, named, unknown = _waiting_exits(strategy, api_key, mode)
         except Exception as e:
             logger.exception(f"{what} of strategy {strategy_id}: holdings could not be read")
             names = ", ".join(sorted({m.chartink_symbol for m in mappings}))
@@ -673,24 +704,35 @@ def _close_own(strategy_id, asked, alert=None, symbols=None):
                 continue
             done.add(contract)
             side = "SELL" if position > 0 else "BUY"
-            if _unconfirmed_exits.get((strategy.id, contract)) == get_exchange_date():
+            try:
+                unconfirmed = chartink_db.exit_is_unconfirmed(
+                    strategy.id, contract, mode, get_exchange_date()
+                )
+            except Exception as e:
+                logger.exception(f"{what} of strategy {strategy_id}: sent exits could not be read")
                 left.append(
-                    f"{symbol} {position:g}: an earlier exit may already be at the broker, "
-                    "so none was sent"
+                    f"{symbol} {position:g}: it could not be checked whether an exit was already "
+                    f"sent ({e}), so none was sent"
                 )
                 continue
-            if contract in unknown:
-                left.append(
-                    f"{symbol} {position:g}: an order of this strategy is not in the order book, "
-                    "so it cannot be told whether an exit still waits"
-                )
+            if unconfirmed or contract in unknown:
+                why = _MAY_BE_AT_BROKER if unconfirmed else unknown[contract]
+                left.append(f"{symbol} {position:g}: {why}")
                 continue
             pending = waiting.get((contract, side), 0.0)
             if pending:
-                left.append(
+                orders = ", ".join(named.get((contract, side), []))
+                note = (
                     f"{symbol}: an exit of this strategy for {pending:g} is still waiting (order "
-                    "book or Action Center), so that much was not sent again"
+                    f"book or Action Center{': ' + orders if orders else ''}), so that much was "
+                    "not sent again"
                 )
+                if not alert:  # nothing later closes it (Trade D949: not cancelled either)
+                    note += (
+                        "; the square-off did not cancel it and it may never fill, so cancel it "
+                        "and close by hand to be flat today"
+                    )
+                left.append(note)
             legs = [
                 leg
                 for leg in held["legs"] + held["undecided"]
@@ -721,14 +763,30 @@ def _close_own(strategy_id, asked, alert=None, symbols=None):
                     "pricetype": "MARKET",
                     "quantity": f"{close:.10g}",
                 }
+                # Recorded before the send: a restart before the answer must not resend it.
+                try:
+                    chartink_db.remember_exit(
+                        strategy, contract, mode, payload["quantity"], get_exchange_date()
+                    )
+                except Exception as e:
+                    logger.exception(f"{what} of strategy {strategy_id}: {symbol} not recorded")
+                    left.append(
+                        f"{symbol} {position:g}: the closing order could not be recorded ({e}), "
+                        "so it was not sent"
+                    )
+                    continue
                 try:
                     ok, detail = _place("placeorder", payload, asked)
-                    maybe = not ok and _may_be_sent(detail)
+                    maybe = not ok and may_be_sent(detail)
                 except Exception as e:
                     logger.exception(f"{what} of strategy {strategy_id}: no answer for {symbol}")
                     ok, detail, maybe = False, e, True
+                if not maybe:
+                    try:
+                        chartink_db.forget_exit(strategy.id, contract, mode)
+                    except Exception:  # stays unconfirmed: blocked and told, never resent
+                        logger.exception(f"Could not clear the sent exit of {symbol}")
                 if maybe:
-                    _unconfirmed_exits[strategy.id, contract] = get_exchange_date()
                     left.append(
                         f"{symbol} {position:g}: the closing order may already be at the broker "
                         f"({detail}); it will not be sent again today"

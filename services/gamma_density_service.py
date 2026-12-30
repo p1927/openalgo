@@ -54,9 +54,6 @@ _DAYS_PER_YEAR = 365.0
 # wall" the convexity zone is meant to surface.
 _INTRADAY_T_YEARS = 1.0 / _DAYS_PER_YEAR
 
-# Fallback IV (decimal) used only if every strike's IV inversion fails
-# (e.g. a fully stale chain with no usable premiums). Keeps the curves drawable.
-_FALLBACK_IV = 0.15
 
 _MONTH_MAP = {
     "JAN": 1,
@@ -276,16 +273,18 @@ def calculate_gamma_density(
                 }
             )
 
-        # ATM IV fallback: median of valid strike IVs, else a sane default.
+        # ATM IV: the at-the-money strike's, else the median of the strikes that have one. None at all is no answer.
         if atm_iv is None:
-            if valid_ivs:
-                s = sorted(valid_ivs)
-                atm_iv = s[len(s) // 2]
-            else:
-                atm_iv = _FALLBACK_IV
-                logger.warning(
-                    f"No invertible IV for {underlying} {expiry_date}; using fallback IV {_FALLBACK_IV}"
+            if not valid_ivs:
+                return (
+                    False,
+                    {
+                        "status": "error",
+                        "message": f"No current option prices for {underlying} {expiry_date}: implied volatility unknown",
+                    },
+                    404,
                 )
+            atm_iv = sorted(valid_ivs)[len(valid_ivs) // 2]
 
         # 4. Pass two: gamma at both horizons -> Γ×OI density
         density_chain: list[dict[str, Any]] = []

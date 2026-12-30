@@ -678,6 +678,10 @@ as `{{webhook.orderid}}`, `{{webhook.symbol}}`, `{{webhook.order_status}}`,
 `{{webhook.filled_quantity}}`, `{{webhook.average_price}}`,
 `{{webhook.rejection_reason}}`.
 
+The fill of an order this workflow sent itself never runs it again. An
+`every_time` watch that starts 10 runs within 10 minutes is stopped and the
+workflow deactivated, with a "Needs you" alert (`FLOW_ORDER_UPDATE_MAX_RUNS`).
+
 ```json
 {
   "id": "node_1",
