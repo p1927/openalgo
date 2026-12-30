@@ -325,8 +325,9 @@ SETTLEMENT_CLOSE_WAIT_DAYS = 5
 
 
 def _simulator_index_intrinsic(symbol):
-    """An index option's final settlement under stock_simulator, as the exchange does it: intrinsic value on
-    the underlying's close of the expiry day. None for another broker, a non-index contract, or an expiry
+    """An index option's or future's final settlement under stock_simulator, as the exchange does it: intrinsic
+    value (a future: the index itself) on the underlying's close of the expiry day. None for another broker, a
+    non-index contract, or an expiry
     whose close the store does not hold (the caller then settles at the last LTP, which nothing refreshes
     for a position nobody looked at)."""
     from utils.stock_simulator_session import forces_sandbox_routing
@@ -337,11 +338,14 @@ def _simulator_index_intrinsic(symbol):
     from broker.stock_simulator.api.expiry_reference import expiry_reference_now
 
     ensure_trade_integrations_path()
+    from trade_integrations.stock_simulator.hf_paths import FUTURE_SYMBOL_RE
     from trade_integrations.stock_simulator.lot_sizes import LOT_UNDERLYINGS
     from trade_integrations.stock_simulator.master_contract import parse_openalgo_option_symbol
     from trade_integrations.stock_simulator.quotes import close_on
 
     parsed = parse_openalgo_option_symbol(symbol)
+    if parsed is None and (future := FUTURE_SYMBOL_RE.match(symbol)):
+        parsed = {"base": future[1], "expiry": datetime.strptime(future[2], "%d%b%y").date()}
     if parsed is None or parsed["base"] not in LOT_UNDERLYINGS:
         return None
     try:
@@ -351,6 +355,8 @@ def _simulator_index_intrinsic(symbol):
             raise  # settlement is permanent: leave the position open and retry until the day's close is in
         logger.warning(f"No settlement close for {symbol}: {exc}")
         return None
+    if "option_type" not in parsed:
+        return Decimal(str(round(close, 2)))
     sign = 1 if parsed["option_type"] == "CE" else -1
     return Decimal(str(max(0.0, round(sign * (close - parsed["strike"]), 2))))
 
@@ -367,7 +373,8 @@ def get_expiry_settlement_price(position):
         being zeroed. Falls back to 0 when no LTP was ever stored.
       - ``zero``: legacy behaviour -- every option expires worthless.
 
-    Futures: last stored LTP, falling back to average price (unchanged).
+    Futures: under stock_simulator an index future settles on the underlying's close of its expiry day; otherwise
+    the last stored LTP, falling back to average price.
     """
     symbol = position.symbol
     is_option = symbol.endswith("CE") or symbol.endswith("PE")
@@ -385,6 +392,10 @@ def get_expiry_settlement_price(position):
         logger.info(f"Option {symbol} expired - settling at 0 (worthless)")
         return Decimal("0")
 
+    close = _simulator_index_intrinsic(symbol)
+    if close is not None:
+        logger.info(f"Future {symbol} expired - settling at the index close: {close}")
+        return close
     if ltp > 0:
         logger.info(f"Future {symbol} expired - settling at last LTP: {ltp}")
         return ltp
