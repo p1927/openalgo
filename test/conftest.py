@@ -23,6 +23,7 @@ import ipaddress
 import os
 import shutil
 import socket
+import sys
 import tempfile
 
 import pytest
@@ -101,9 +102,28 @@ def _refuse_the_network():
 _install_network_refusal = _refuse_the_network()
 
 
+def _stop_background_threads():
+    """A test that saves a paper bot, turns analyzer mode on or starts a strategy run starts
+    the real sandbox engine, square-off scheduler or strategy price feed. Left running they
+    read and write the database, whose row ids later tests reuse, and log after the run."""
+    execution = sys.modules.get("sandbox.execution_thread")
+    if execution and execution.is_execution_engine_running():
+        execution.stop_execution_engine()
+    squareoff = sys.modules.get("sandbox.squareoff_thread")
+    if squareoff and squareoff.is_squareoff_scheduler_running():
+        squareoff.stop_squareoff_scheduler()
+    feeds = sys.modules.get("services.strategy_module.tick_feed")
+    if feeds and feeds._feed is not None:
+        feeds._feed.stop()
+        feeds._feed = None  # it keeps the API key and subscriptions it was given
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_runtest_teardown():
-    """Again after each test: the pytest-socket plugin, where installed, puts the real calls back."""
+    """After each test, once its patches are undone: stop what it left running, and put the
+    network refusal back (the pytest-socket plugin, where installed, puts the real calls back).
+    """
+    _stop_background_threads()
     _install_network_refusal()
 
 
@@ -440,7 +460,6 @@ collect_ignore = [
 # Checked after every test so the failure names the test that caused it.
 # Compared by file, not by name: the pinned `openalgo` SDK package legitimately
 # owns other `openalgo.*` names.
-import sys  # noqa: E402
 
 import pytest  # noqa: E402
 
