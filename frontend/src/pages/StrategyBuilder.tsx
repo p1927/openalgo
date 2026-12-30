@@ -97,6 +97,7 @@ import {
   hasMultipleActiveExpiries,
   isLegClosed,
   isLegExecutable,
+  legsShape,
   nearestLegDays,
   netCredit,
   openLegs,
@@ -259,6 +260,7 @@ export default function StrategyBuilder() {
     executePlanOpen,
     setExecutePlanOpen,
   } = usePlanState()
+  const [planLegsKey, setPlanLegsKey] = useState('')
   const [activeTab, setActiveTab] = useState('payoff')
   // Within the Payoff tab: 'adjust' shows the read-only chart + strike
   // sliders (fine-tuning an existing strategy); 'draw' shows the
@@ -1168,6 +1170,11 @@ export default function StrategyBuilder() {
     return contracts
   }, [activeChain, liveSupplementalChains, requestIdentity, requiredSupplementalChainKeys])
 
+  const shownPlanNetPnl = useMemo(
+    () => (legsShape(legs) === planLegsKey ? planNetPnl : null),
+    [legs, planLegsKey, planNetPnl]
+  )
+
   const greeksByLeg = useMemo<Record<string, LegGreeks>>(() => {
     const greeks: Record<string, LegGreeks> = {}
     for (const leg of legs) {
@@ -2017,6 +2024,7 @@ export default function StrategyBuilder() {
           }
         })
         setLegs(restored)
+        setPlanLegsKey(legsShape(restored))
         setStrikeAdjustBaseline(cloneLegs(restored))
         setLoadedEntry(null)
         setLoadedPlanName(String(rec.name || 'trade_plan'))
@@ -2035,6 +2043,8 @@ export default function StrategyBuilder() {
             score: s.score,
             pop: s.pop,
             rationale: s.rationale,
+            iv_assumed: s.iv_assumed,
+            carry_source: s.carry_source,
           }))
         )
         setPlanScenarios(((plan.scenarios || []) as PlanScenario[]).slice(0, 6))
@@ -2330,7 +2340,7 @@ export default function StrategyBuilder() {
               isMarginLoading={isMarginLoading}
               marginSupported={marginSupported}
               planCharges={planCharges}
-              planNetPnl={planNetPnl}
+              planNetPnl={shownPlanNetPnl}
               isChargesLoading={isChargesLoading}
               atmStrike={atmStrike}
               strikeStep={strikeStep}
@@ -2635,7 +2645,7 @@ export default function StrategyBuilder() {
         planKind={planKind}
         stockOrder={stockOrder}
         charges={planCharges}
-        netPnl={planNetPnl}
+        netPnl={shownPlanNetPnl}
         apiKey={apiKey ?? ''}
       />
     </div>
