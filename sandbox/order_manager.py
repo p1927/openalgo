@@ -683,7 +683,7 @@ class OrderManager:
         if not square_off_time:
             return None
         # The replay clock under stock_simulator, else the wall clock.
-        now = expiry_reference_now()
+        now = booking_instant() or expiry_reference_now()
         if dt_time(9, 0) <= now.time() < square_off_time:  # the market's open to the square-off
             return None
 
