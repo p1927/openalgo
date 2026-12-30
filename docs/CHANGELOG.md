@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Strategies: square-off on every trading day
+
+- **An intraday strategy is squared off on every weekday**, whatever days the
+  scheduler starts it on.
+
 ### Strategies: a breached stop no longer repeats on every tick
 
 - **A stop or target that stays breached is retried at once, then after 1, 2, 4

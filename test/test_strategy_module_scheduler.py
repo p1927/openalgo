@@ -1252,3 +1252,17 @@ def test_an_entry_from_an_earlier_session_counts_as_past_its_square_off():
     )
     store.db_session.commit()
     assert engine._squared_off_mis(run.id, leg) is True
+
+
+def test_an_intraday_square_off_runs_every_trading_day_whatever_the_start_days():
+    # Trade 2026-12-30: with start days MON, a run started on a Tuesday was never squared off.
+    sid = _make(
+        _config(
+            strategy_type="intraday",
+            exit_time=dt_time(15, 15),
+            scheduler=_scheduler_config(days=["MON"]),
+        )
+    )
+    jobs = sched._planned_jobs(store.get_strategy_unscoped(sid))
+    days = {job["job_id"].rsplit(":", 1)[1]: job["day_of_week"] for job in jobs}
+    assert days == {"start": "mon", "stop": "mon,tue,wed,thu,fri"}

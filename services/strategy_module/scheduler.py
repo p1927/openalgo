@@ -363,12 +363,21 @@ def _planned_jobs(row: store.SmStrategy) -> list[dict[str, Any]]:
     if stop_at is None:
         logger.debug("%s has no auto stop time and no exit_time; no stop job installed", label)
     else:
+        # The days limit the automatic start only. An intraday run opened on another day
+        # (Start button, webhook) still has to be flat at its time (PRD FR6.2).
+        stop_days = day_of_week
+        if row.strategy_type == "intraday":
+            stop_days = ",".join(
+                day
+                for day in _CRON_WEEK_ORDER
+                if day in _WEEKDAYS.split(",") or day in day_of_week.split(",")
+            )
         planned.append(
             {
                 "job_id": stop_job_id(row.id),
                 "name": f"Strategy {row.id} scheduled square-off ({stop_source})",
                 "func": run_scheduled_stop,
-                "day_of_week": day_of_week,
+                "day_of_week": stop_days,
                 "hour": stop_at[0],
                 "minute": stop_at[1],
             }
