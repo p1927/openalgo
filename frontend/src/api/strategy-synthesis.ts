@@ -65,6 +65,8 @@ export interface SynthesisResult {
 
 export interface SynthesisData {
   underlying_ltp: number
+  /** False: every win_probability is the 0.5 placeholder. */
+  win_probability_estimated?: boolean
   results: SynthesisResult[]
 }
 

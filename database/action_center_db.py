@@ -263,6 +263,31 @@ def get_user_pending_order(order_id, user_id):
 # returned rowcount says which caller that was.
 
 
+def get_unsent_orders(user_id):
+    """Fork (Trade): the orders that may still be sent: waiting for approval, or approved in the
+    last day and not yet given a broker status. Raises when they cannot be read: an empty
+    answer would say that nothing waits.
+    """
+    try:
+        rows = PendingOrder.query.filter(
+            PendingOrder.user_id == user_id,
+            or_(
+                PendingOrder.status == "pending",
+                and_(
+                    PendingOrder.status == "approved",
+                    PendingOrder.approved_at >= datetime.utcnow() - timedelta(days=1),
+                    or_(
+                        PendingOrder.broker_status.is_(None),
+                        PendingOrder.broker_status == SUBMITTING,
+                    ),
+                ),
+            ),
+        ).all()
+        return [data for data in map(_stored, rows) if data is not None]
+    finally:
+        db_session.remove()
+
+
 def approve_pending_order(order_id, approved_by, user_id):
     """
     Approve a pending order with IST timestamp

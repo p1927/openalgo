@@ -33,6 +33,8 @@ const combo: CheeseCombo = {
     pop: 0.48,
     max_profit: 1200,
     max_loss: -800,
+    net_max_profit: 1110,
+    net_max_loss: -890,
     net_debit_credit: -800,
     round_trip_charges: 90,
     breakevens: [24_580],
@@ -74,7 +76,7 @@ describe('CheesePicks', () => {
     fireEvent.click(screen.getByText('BUY 24500 CE'))
     expect(onPick).toHaveBeenCalledWith(24_500, 'CE', 'BUY')
     expect(screen.getByText(/P\(ITM\) 42%/)).toBeInTheDocument()
-    expect(screen.getByText(/Max loss Rs -800/)).toBeInTheDocument()
+    expect(screen.getByText(/Max loss after charges Rs -890/)).toBeInTheDocument()
     fireEvent.click(screen.getByText('Add combo'))
     expect(onAddCombo).toHaveBeenCalledWith(combo)
   })
