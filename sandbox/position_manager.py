@@ -1174,7 +1174,7 @@ class PositionManager:
         return quote_cache
 
     def short_covered_by(self, symbol, exchange, product=None) -> bool:
-        """Fork (Trade D743, D745): whether the position ``symbol`` under ``product`` is a long option while a
+        """Fork (Trade D743, D746): whether the position ``symbol`` under ``product`` is a long option while a
         short it may cover (same underlying and CE/PE, under any product) is still open: its buy-back was
         refused, rests or is only part filled."""
         group = option_group(symbol, exchange)
