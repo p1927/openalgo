@@ -1,4 +1,4 @@
-"""Fork (Trade D809): the stops behind a part-placed Flow order node still run (fork sidecar).
+"""Fork (Trade D816): the stops behind a part-placed Flow order node still run (fork sidecar).
 
 A failed order node stops its branch, which left the accepted legs of a part-placed basket with
 none of the stops wired after it. Only the SL and SL-M orders later in that branch run here, and

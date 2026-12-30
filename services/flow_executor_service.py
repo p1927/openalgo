@@ -434,7 +434,7 @@ class WorkflowContext:
     def __init__(self, workflow_id: int | None = None):
         self.variables: dict[str, Any] = {}
         self.condition_results: dict[str, bool] = {}
-        self.sent_stop_nodes: set[str] = set()  # Fork (Trade D809)
+        self.sent_stop_nodes: set[str] = set()  # Fork (Trade D816)
         # Which workflow this run belongs to, so a subscription it opens can be
         # released when that workflow is deactivated or deleted.
         self.workflow_id = workflow_id
@@ -4420,7 +4420,7 @@ def execute_node_chain(
         raise Exception(f"Maximum node visits ({MAX_NODE_VISITS}) exceeded")
 
     visited_count[node_id] = visited_count.get(node_id, 0) + 1
-    if node_id in context.sent_stop_nodes:  # Fork (Trade D809): never a second stop from one node
+    if node_id in context.sent_stop_nodes:  # Fork (Trade D816): never a second stop from one node
         return
 
     node = next((n for n in nodes if n["id"] == node_id), None)
@@ -4651,7 +4651,7 @@ def execute_node_chain(
             executor.log(f"{node_type} could not be evaluated ({message})", "error")
         else:
             executor.log(f"Stopping this branch: {node_type} node failed ({message})", "error")
-            # Fork (Trade D809): the stops behind it still run, for what actually filled.
+            # Fork (Trade D816): the stops behind it still run, for what actually filled.
             try:
                 graph = (nodes, edge_map, (*BRANCHING_NODE_TYPES, *GATE_NODE_TYPES))
                 report = run_later_stops(node, result, graph, executor, context)
