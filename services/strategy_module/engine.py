@@ -50,6 +50,7 @@ from utils.logging import get_logger
 from utils.order_outcome import FILL_WAITS_S, all_filled
 from utils.square_off import option_group
 from utils.thread_safe_cache import LockedTTLCache
+from utils.trade_time import parse_exact_trade_time
 
 logger = get_logger(__name__)
 
@@ -1299,21 +1300,23 @@ def _closed_outside_in_trades(
             if (t.get("symbol"), t.get("exchange"), t.get("product"))
             == (leg["symbol"], leg["exchange"], product)
         ]
-        # One broker's book, one format: its own times compare as text, except a 12-hour clock.
-        times = [str(t.get("timestamp") or "") for t in trades]
-        if any(not x or x.upper().endswith("M") for x in times):
+        # Ordering needs fill times, all readable and all in one format; anything else proves nothing.
+        parsed = [parse_exact_trade_time(t.get("timestamp")) for t in trades]
+        if any(t.get("order_time") for t in trades) or None in parsed:
+            return False
+        if len({fmt for fmt, _ in parsed}) > 1:
             return False
         quantity = int(leg.get("qty") or leg.get("quantity") or 0)
         mine = [t for t in trades if str(t.get("orderid")) == str(entry.broker_order_id)]
         if not mine or sum(float(t["quantity"]) for t in mine) < quantity:
             return False
-        entered = max(str(t["timestamp"]) for t in mine)
+        entered = max(parse_exact_trade_time(t["timestamp"])[1] for t in mine)
         closing = order_dispatch.exit_action(leg["position"])
         closed = sum(
             float(t["quantity"]) * (1 if str(t.get("action")).upper() == closing else -1)
             for t in trades
-            if str(t["timestamp"]) > entered
-            and store.get_order_by_broker_id(str(t.get("orderid"))) is None
+            if parse_exact_trade_time(t["timestamp"])[1] > entered
+            and store.get_order_by_broker_id(str(t.get("orderid")), raise_on_error=True) is None
         )
         return closed >= quantity
     except Exception:
