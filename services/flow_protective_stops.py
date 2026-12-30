@@ -49,7 +49,9 @@ def _qty(number: float) -> int | float:
     return int(number) if number == int(number) else number
 
 
-def _later_nodes(node_id: str, nodes: dict, edge_map: dict, branching: frozenset) -> tuple[list, list]:
+def _later_nodes(
+    node_id: str, nodes: dict, edge_map: dict, branching: frozenset
+) -> tuple[list, list]:
     """``(reachable, behind_a_condition)``, nearest first. A condition is not evaluated here, so
     nothing past one runs."""
     reachable, behind, seen = [], [], {node_id}
@@ -152,8 +154,18 @@ class _StopsOnly:
         return {"status": "error", "error": note}
 
     def place_order(
-        self, *, symbol, exchange, action, quantity, price_type="MARKET", product_type="MIS",
-        price=0, trigger_price=0, strategy="flow_workflow", **_,
+        self,
+        *,
+        symbol,
+        exchange,
+        action,
+        quantity,
+        price_type="MARKET",
+        product_type="MIS",
+        price=0,
+        trigger_price=0,
+        strategy="flow_workflow",
+        **_,
     ) -> dict:
         from database.auth_db import verify_api_key
         from services.reduce_only_service import hedge_uncovered_by, send_reduce_only
@@ -174,17 +186,27 @@ class _StopsOnly:
             if held:
                 return self._refuse(f"SELL stop on {symbol} not sent: it covers a short you hold")
         order = {
-            "symbol": symbol, "exchange": exchange, "action": action, "quantity": _qty(size),
-            "product": product, "pricetype": str(price_type).upper(),
+            "symbol": symbol,
+            "exchange": exchange,
+            "action": action,
+            "quantity": _qty(size),
+            "product": product,
+            "pricetype": str(price_type).upper(),
         }
         answer: dict = {}
 
         def send(_analyze):
             answer.update(
                 self.client.place_order(
-                    symbol=symbol, exchange=exchange, action=action, quantity=_qty(size),
-                    price_type=price_type, product_type=product, price=price,
-                    trigger_price=trigger_price, strategy=strategy,
+                    symbol=symbol,
+                    exchange=exchange,
+                    action=action,
+                    quantity=_qty(size),
+                    price_type=price_type,
+                    product_type=product,
+                    price=price,
+                    trigger_price=trigger_price,
+                    strategy=strategy,
                 )
             )
             return answer.get("status") == "success", answer, answer.get("code") or 200
@@ -193,8 +215,14 @@ class _StopsOnly:
             time.sleep(pause)
             try:
                 refused, _result = send_reduce_only(
-                    [order], verify_api_key(api_key), api_key, "", "", send,
-                    market_only=False, expected=self.client.analyze,
+                    [order],
+                    verify_api_key(api_key),
+                    api_key,
+                    "",
+                    "",
+                    send,
+                    market_only=False,
+                    expected=self.client.analyze,
                 )
             except Exception:
                 logger.exception("Protective stop send failed")
@@ -227,9 +255,15 @@ class _StopsOnly:
     def basket_order(self, orders, strategy="flow_workflow") -> dict:
         results = [
             self.place_order(
-                symbol=o["symbol"], exchange=o["exchange"], action=o["action"],
-                quantity=o["quantity"], price_type=o["pricetype"], product_type=o["product"],
-                price=o["price"], trigger_price=o["triggerprice"], strategy=strategy,
+                symbol=o["symbol"],
+                exchange=o["exchange"],
+                action=o["action"],
+                quantity=o["quantity"],
+                price_type=o["pricetype"],
+                product_type=o["product"],
+                price=o["price"],
+                trigger_price=o["triggerprice"],
+                strategy=strategy,
             )
             for o in orders
         ]
@@ -244,9 +278,7 @@ def run_later_stops(
     there is nothing to say."""
     if node.get("type") not in _SENDS_ORDERS:
         return ""
-    reachable, behind = _later_nodes(
-        node["id"], {n["id"]: n for n in nodes}, edge_map, branching
-    )
+    reachable, behind = _later_nodes(node["id"], {n["id"]: n for n in nodes}, edge_map, branching)
     if not any(n.get("type") in _ORDER_NODES for n in reachable + behind):
         return ""
     ids, lost = _order_ids(result)
@@ -273,7 +305,11 @@ def run_later_stops(
         executor.client = gate
         try:
             outcome = getattr(executor, method)(data)
-            if kind in _STOP_NODES and outcome.get("status") == "error" and not outcome.get("results"):
+            if (
+                kind in _STOP_NODES
+                and outcome.get("status") == "error"
+                and not outcome.get("results")
+            ):
                 why = outcome.get("message") or outcome.get("error")
                 if why not in gate.notes:
                     notes.append(f"later {kind} node {later['id']} not run: {why}")

@@ -11,20 +11,46 @@ LEG = {"exchange": "NFO", "quantity": 130, "product": "NRML"}
 
 
 def _stop(node_id, symbol, **data):
-    return {"id": node_id, "type": "placeOrder", "data": {
-        **LEG, "symbol": symbol, "action": "BUY", "priceType": "SL-M", "triggerPrice": 150, **data}}
+    return {
+        "id": node_id,
+        "type": "placeOrder",
+        "data": {
+            **LEG,
+            "symbol": symbol,
+            "action": "BUY",
+            "priceType": "SL-M",
+            "triggerPrice": 150,
+            **data,
+        },
+    }
 
 
-def _run(monkeypatch, filled, later, edges=None, status="complete", refused=(PE,), positions=None, bought=False):
+def _run(
+    monkeypatch,
+    filled,
+    later,
+    edges=None,
+    status="complete",
+    refused=(PE,),
+    positions=None,
+    bought=False,
+):
     """Basket [SELL CE, SELL PE], PE refused; ``filled`` is what the book shows filled of the CE."""
     sent = _fake_broker(monkeypatch, refused)
     stops = []
     side = "BUY" if bought else "SELL"
 
     def order_row(self, order_id):
-        return {"status": "success", "data": {
-            **LEG, "symbol": CE, "action": side, "order_status": status,
-            "filled_quantity": filled}}
+        return {
+            "status": "success",
+            "data": {
+                **LEG,
+                "symbol": CE,
+                "action": side,
+                "order_status": status,
+                "filled_quantity": filled,
+            },
+        }
 
     real = FlowOpenAlgoClient.place_order
 
@@ -41,8 +67,19 @@ def _run(monkeypatch, filled, later, edges=None, status="complete", refused=(PE,
     monkeypatch.setattr("utils.order_outcome.FILL_WAITS_S", (0.0,))
     monkeypatch.setattr("services.flow_protective_stops.FILL_WAITS_S", (0.0,))
 
-    nodes = [{"id": "a", "type": "basketOrder", "data": {"orders": [
-        {**LEG, "symbol": CE, "action": side}, {**LEG, "symbol": PE, "action": "SELL"}]}}, *later]
+    nodes = [
+        {
+            "id": "a",
+            "type": "basketOrder",
+            "data": {
+                "orders": [
+                    {**LEG, "symbol": CE, "action": side},
+                    {**LEG, "symbol": PE, "action": "SELL"},
+                ]
+            },
+        },
+        *later,
+    ]
     wires = edges or [("a", n["id"]) for n in later]
     edge_map = {}
     for source, target in wires:
@@ -70,10 +107,13 @@ def test_a_chain_of_stops_runs_and_is_sized_to_the_fill(monkeypatch):
     assert "65 of 130 filled" in message
 
 
-@pytest.mark.parametrize("filled, status, said", [
-    (0, "open", "0 of 130 filled"),
-    (None, "open", "fill UNKNOWN"),
-])
+@pytest.mark.parametrize(
+    "filled, status, said",
+    [
+        (0, "open", "0 of 130 filled"),
+        (None, "open", "fill UNKNOWN"),
+    ],
+)
 def test_no_stop_without_a_shown_fill(monkeypatch, filled, status, said):
     stops, message = _run(monkeypatch, filled, [_stop("c", CE)], status=status)
     assert stops == []
@@ -117,8 +157,11 @@ def test_a_basket_of_stops_sends_only_the_filled_leg(monkeypatch):
 def test_a_sell_stop_on_a_long_that_covers_a_short_is_not_sent(monkeypatch):
     short = {**LEG, "symbol": "NIFTY30DEC3025000CE", "quantity": -130}
     stops, message = _run(
-        monkeypatch, 130, [_stop("c", CE, action="SELL")],
-        positions=[{**LEG, "symbol": CE, "quantity": 130}, short], bought=True,
+        monkeypatch,
+        130,
+        [_stop("c", CE, action="SELL")],
+        positions=[{**LEG, "symbol": CE, "quantity": 130}, short],
+        bought=True,
     )
     assert stops == []
     assert "covers a short you hold" in message
