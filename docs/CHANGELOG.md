@@ -70,6 +70,7 @@ fix, live in [docs/releases](releases/).
   is empty**: a price of 0 was ignored while the change was reported as made.
 - **A paper order cancelled at the close says why** in the Order Book.
 - **Approve All gives the reason for each order that failed.**
+<<<<<<< HEAD
 - **A paper position close above the freeze quantity goes in whole-lot orders**
   (Close All, row close and square-off), as live exits do.
 - **A paper Close All that leaves a position open answers an error** naming each
@@ -77,6 +78,8 @@ fix, live in [docs/releases](releases/).
 - **A part close names a resting stop or limit order larger than what is left**
   (approved or stop-loss closes, smart orders to a smaller size), and the
   scalping row's Close names what rests on the position. Nothing is cancelled.
+=======
+>>>>>>> origin/claude/socketio-own-origin
 
 ### A queued entry no longer waits for approval forever
 
