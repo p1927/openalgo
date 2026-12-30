@@ -44,3 +44,24 @@ def test_a_single_exit_is_refused_only_while_close_all_sends_that_leg():
     with exit_claim(*LEG) as is_ours:
         assert is_ours
     reset_recent()
+
+
+def test_the_long_stays_while_another_exit_is_buying_back_the_short_it_covers():
+    """A buy-back left to a single exit (or a Scalping stop) is not shown filled: the hedge is not sold."""
+    short = {"symbol": "NIFTY30DEC2626000CE", "exchange": "NFO", "product": "MIS", "action": "BUY", "quantity": "65"}
+    long = {**short, "symbol": "NIFTY30DEC2626100CE", "action": "SELL"}
+    reset_recent()
+    guard = CloseAllGuard("zerodha", "key", "token", False)
+    sent = []
+
+    def place(data, auth):
+        sent.append(data["symbol"])
+        return SimpleNamespace(status=200), {"status": "success"}, "1"
+
+    with exit_claim("zerodha", short["symbol"], "NFO", "MIS"):
+        _answer, order, send = guard.claim(place, dict(short))
+        send(order, "token")
+        answer, _order, _send_long = guard.claim(place, dict(long))
+
+    assert sent == [] and answer is not None and answer[0].status == 409
+    assert f"{long['symbol']}: not sold" in answer[1]["message"]

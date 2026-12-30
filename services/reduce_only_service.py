@@ -1068,6 +1068,8 @@ class CloseAllGuard:
             with exit_claim(self._broker, *key[:3]) as is_ours:
                 if not is_ours:  # a single exit is sending it: left, never waited for (D743(2))
                     self.held_back = True
+                    if group and key[3] == "BUY":  # not shown bought back: the long it covers stays
+                        self._buy_backs.setdefault(group, []).append("")
                     message = EXIT_UNDER_WAY.format(symbol=key[0])
                     return SimpleNamespace(status=409), {"status": "error", "message": message}, None
                 return claimed_send(data, auth)
