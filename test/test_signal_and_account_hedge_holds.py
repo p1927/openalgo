@@ -500,7 +500,7 @@ def test_a_lagging_book_does_not_let_two_exits_close_the_same_quantity(
     assert broker.sent == [("BUY", SHORT)] * (1 if hand_closed else 2)
 
 
-def test_an_expired_exit_still_counts_through_one_sent_after_it(broker, monkeypatch):
+def test_an_expired_filled_exit_still_counts_through_a_later_one(broker, monkeypatch):
     """Trade D771: the later exit read a book that did not show the earlier one, so it keeps counting it."""
     broker.fill_at_once = True
     runs = []
@@ -623,6 +623,42 @@ def test_an_exit_already_sent_does_not_hold_a_position_entered_after_it(broker):
         [out] = engine._exit_legs(_run_id(sid), strategy, [2], "exit_sl", "sandbox", "k", USER)
         assert out["ok"], out
         broker.push()
+
+
+def test_an_exit_sent_on_an_unreadable_book_still_counts(broker, monkeypatch):
+    """Trade D771: the next exit reads a book that does not show it yet."""
+    first, second, third = _short_runs(broker, "first", "second", "third")
+    broker.others = [_other(SHORT, 130)]  # two of the three were bought back by hand
+    _, stale = broker.positions("sandbox", "k")
+
+    broker.readable = False
+    assert _stop_fires(first)["ok"]
+    monkeypatch.setattr(order_dispatch, "fetch_positions", lambda *a: (True, stale))
+
+    assert _stop_fires(second)["held_back"]
+    assert _stop_fires(third)["held_back"]
+    assert broker.sent == [("BUY", SHORT)]
+
+
+def test_a_leg_entered_again_keeps_its_earlier_exit_counted(broker, monkeypatch):
+    """Trade D771: its second exit must not replace the count of its first."""
+    first, second = _short_runs(broker, "first", "second")
+    broker.others = [_other(SHORT, 65)]  # one of the two was bought back by hand
+    broker.fill_at_once = True
+    assert _stop_fires(first)["ok"]
+    broker.push()
+    assert _signal(first[0]["id"], "short_entry", 2).ok
+    broker.push()
+    _, book = broker.positions("sandbox", "k")
+    # The book shows the new entry but not yet the first buy-back.
+    stale = {"data": [*book["data"], _other(SHORT, -65)]}
+    monkeypatch.setattr(order_dispatch, "fetch_positions", lambda *a: (True, stale))
+    assert _stop_fires(first)["ok"]
+    broker.push()
+    broker.sent.clear()
+
+    assert _stop_fires(second)["held_back"]
+    assert broker.sent == []
 
 
 @pytest.mark.parametrize("product", ["NRML", "CNC"])
