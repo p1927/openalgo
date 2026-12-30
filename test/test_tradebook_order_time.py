@@ -15,7 +15,7 @@ XTS = ("compositedge", "iifl", "ibulls", "jainamxts", "rmoney", "wisdom")
         ("fivepaisaxts", {"LastExecutionTransactTime": "30-12-2026 10:00:00"}, False),
         ("fivepaisaxts", {"OrderGeneratedDateTime": "30-12-2026 10:00:00"}, True),
         ("upstox", {"order_timestamp": "2026-12-30 10:00:00"}, True),
-        ("paytm", {"order_date_time": "30-12-2026 10:00:00"}, True),
+        ("paytm", {"order_date_time": "30-12-2026 10:00:00", "display_status": "Successful"}, True),
         ("mstock", {"ORDER_DATE_TIME": "30-12-2026 10:00:00"}, True),
         ("fyers", {"orderDateTime": "30-Dec-2026 10:00:00"}, True),
         *(

@@ -539,7 +539,7 @@ export default function TradeBook() {
                     {formatCurrency(trade.average_price)}
                   </TableCell>
                   <TableCell className="text-right font-mono tabular-nums max-md:order-[3] max-md:ml-auto max-md:font-medium">
-                    {formatCurrency(trade.trade_value)}
+                    {trade.trade_value === null ? '—' : formatCurrency(trade.trade_value)}
                   </TableCell>
                   <TableCell className="text-text-2 font-mono text-xs max-md:order-[10]">
                     {trade.orderid}
