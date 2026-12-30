@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Paper: trade book charges
+
+- **Each paper trade book row states `total_charges`**, what the funds were
+  debited for that fill.
+
 ### Close All order
 
 - **Paper Close All, the MIS square-off and Scalping's Close All buy shorts

@@ -816,3 +816,12 @@ def test_the_books_state_the_replay_instant_each_order_and_trade_was_made_at(mar
     assert [o["broker_timestamp"] for o in orders] == [stamp] == [status["broker_timestamp"]]
     assert [t["broker_timestamp"] for t in trades] == [stamp, stamp]  # the fill and the close
     assert orders[0]["timestamp"] != stamp
+
+
+def test_the_tradebook_states_what_each_fill_was_charged(market):
+    """Trade's execution ledger sums this instead of working the charges a second time."""
+    market.buy()
+    db_session.expire_all()
+    stored = SandboxTrades.query.filter_by(user_id=USER).one()
+    rows = PositionManager(USER).get_tradebook()[1]["data"]
+    assert [r["total_charges"] for r in rows] == [float(stored.total_charges)]
