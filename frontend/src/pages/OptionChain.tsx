@@ -806,8 +806,7 @@ export default function OptionChain() {
 
           {data?.chain.some((s) => s.ce?.stale || s.pe?.stale) && (
             <p className="text-text-2 px-3 py-1 text-xs xl:px-4">
-              * Earlier session's close: that contract has not traded on this day, so it has no
-              current price.
+              * Old price: that contract has no recent trade, so no order fills on it.
             </p>
           )}
 

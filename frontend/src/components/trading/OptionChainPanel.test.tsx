@@ -453,6 +453,6 @@ describe('OptionChainPanel stale leg (replay)', () => {
     useOptionChainLive.mockReturnValue(live({ data }))
     renderPanel()
     expect(await screen.findByText('127.50*')).toBeInTheDocument()
-    expect(screen.getByText(/not traded on this day/i)).toBeInTheDocument()
+    expect(screen.getByText(/no recent trade/i)).toBeInTheDocument()
   })
 })

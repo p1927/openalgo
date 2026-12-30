@@ -35,6 +35,7 @@ from sandbox.book_day import replay_day
 from services.strategy_module import (
     broker_binding,
     order_dispatch,
+    replay_end,
     risk_adapter,
     session,
     state,
@@ -1582,6 +1583,8 @@ def _exit_legs(
     # Doing this in two passes left a window a fill could land in, and a leg
     # that filled inside it appeared in neither list: the run then finalised
     # with the position still open.
+    if mode == "sandbox":
+        replay_end.end_gone_legs(run_id)
     live_targets, unfilled_legs = state.claim_legs_for_exit(run_id, leg_ids, kind)
     targets: list[tuple[dict[str, Any], str]] = [(leg, "live") for leg in live_targets]
 
@@ -1982,6 +1985,12 @@ def stop_run(run_id: int, user_id: str, reason: str = "manual") -> dict[str, Any
     # a signal that has not claimed yet is refused by this flag under the same
     # run lock used to create claims.
     state.mark_stopping(run_id)
+    # Fork: a leg whose replay is over is ended first, or its exit would open a new position.
+    if run_mode == "sandbox":
+        replay_end.end_gone_legs(run_id)
+        ended = store.get_run(run_id)
+        if ended is not None and ended.stopped_at is not None:
+            return {"ok": True, "stop_pending": False, "exits": []}
     # Said once, when the stop is first recorded. A pending stop is retried
     # every few seconds (scheduler.reconcile_pending_stops) and may stay
     # pending for hours, logged in to another broker or with no session, when

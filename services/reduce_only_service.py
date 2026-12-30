@@ -525,6 +525,18 @@ def add_leftover_stops(
         response["warning"] = warning.strip()
 
 
+def shown_open(
+    symbol: str, exchange: str, product: str, api_key: str | None, auth_token: str, broker: str, analyze: bool
+) -> bool:
+    """Whether the position book shows this position open. False when it cannot be read."""
+    try:
+        rows = _positions(api_key, auth_token, broker, analyze)
+        return bool(_held(rows, _text(symbol), _text(exchange), _text(product)))
+    except Exception:
+        logger.exception("Could not read the positions after a close that found nothing")
+        return False
+
+
 def covers_a_short(rows: list[dict[str, Any]], symbol: str, exchange: str, product: str) -> bool:
     """Whether selling the long ``symbol`` under ``product``, going by ``rows``, would leave more short
     options without a long (counted as D703 does). False when ``rows`` cannot be read."""

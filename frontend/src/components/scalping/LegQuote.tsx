@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { StaleMark } from '@/components/ui/stale-mark'
 import { cn } from '@/lib/utils'
 import { MICRO } from './scalpLook'
 
@@ -70,12 +71,14 @@ const SINGLE_AREAS =
  */
 function LastPrice({
   ltp,
+  stale,
   change,
   changePercent,
   decimals,
   single,
 }: {
   ltp?: number
+  stale?: boolean
   change?: number
   changePercent?: number
   decimals: number
@@ -97,6 +100,7 @@ function LastPrice({
         )}
       >
         {ltp != null ? ltp.toFixed(decimals) : '--'}
+        <StaleMark stale={stale} />
       </span>
       {(change != null || changePercent != null) && (
         <span
@@ -118,6 +122,7 @@ interface LegQuoteProps {
   title: string
   symbol?: string
   ltp?: number
+  stale?: boolean
   change?: number
   changePercent?: number
   open?: number
@@ -143,6 +148,7 @@ export function LegQuote({
   title,
   symbol,
   ltp,
+  stale,
   change,
   changePercent,
   open,
@@ -184,6 +190,7 @@ export function LegQuote({
       />
       <LastPrice
         ltp={ltp}
+        stale={stale}
         change={change}
         changePercent={changePercent}
         decimals={decimals}
