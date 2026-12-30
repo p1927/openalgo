@@ -126,8 +126,8 @@ MIGRATIONS = [
     ("migrate_sandbox_average_price.py", "Sandbox Average Price Precision"),
     ("migrate_broker_timestamp.py", "Sandbox DAY Order Session Column"),
     ("migrate_split_adjusted_through.py", "Sandbox Holdings Split/Bonus Watermark"),
-    ("migrate_chart_sync.py", "Chart Sync (web chart setup for devices)"),
     ("migrate_order_idempotency.py", "Order Idempotency Keys"),
+    ("migrate_chart_sync.py", "Chart Sync (web chart setup for devices)"),
 ]
 
 # Legacy migrations historically used non-zero exits for best-effort warnings,
