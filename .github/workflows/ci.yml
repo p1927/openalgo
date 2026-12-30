@@ -165,6 +165,7 @@ jobs:
             test/test_position_read_failure.py \
             test/test_paytm_cancel_order_errors.py \
             test/test_flow_scheduler_resilience.py \
+            test/test_scheduled_paths.py \
             test/test_latency_groups.py \
             test/sandbox/test_charges.py \
             test/test_migrate_sandbox_charges.py \
