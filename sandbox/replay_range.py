@@ -50,8 +50,13 @@ def replay_now() -> float | None:
     status = simulator_status()
     if status.get("mode") != "replay":
         return None
+    return clock_of(status).timestamp()
+
+
+def clock_of(status: dict) -> datetime:
+    """The replay instant a ``replay`` status reply states, zone-aware."""
     stamp = datetime.fromisoformat(status["clock"]["sim_now"])
-    return (stamp if stamp.tzinfo else IST.localize(stamp)).timestamp()
+    return stamp if stamp.tzinfo else IST.localize(stamp)
 
 
 def _terms(order) -> tuple:
