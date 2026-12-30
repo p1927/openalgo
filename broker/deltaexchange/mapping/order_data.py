@@ -248,6 +248,12 @@ def transform_order_data(orders):
                 "timestamp": order.get("updateTime", ""),
             }
 
+            # Delta documents unfilled_size as the size not yet filled, but not what a cancelled
+            # order reports there, so a cancel's fill stays unknown.
+            size, unfilled = order.get("size"), order.get("unfilled_size")
+            if order.get("state") != "cancelled" and type(size) is int and type(unfilled) is int:
+                transformed_order["filled_quantity"] = size - unfilled
+
             transformed_orders.append(transformed_order)
 
         return transformed_orders
