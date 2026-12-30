@@ -629,7 +629,7 @@ def _close_own(strategy_id, asked, alert=None, symbols=None):
     The one exit of a Chartink strategy: the square-off (every mapped symbol) and the SELL
     and COVER alerts (``alert``, on their ``symbols``; Trade D941). A target of no position would close whatever is held on a mapped symbol, the strategy's
     or not. The strategy book says what is the strategy's. An exit of its own that still
-    waits is not sent again (Trade D947). Where either is not known, nothing is sent, and the trader is
+    waits is not sent again (Trade D949). Where either is not known, nothing is sent, and the trader is
     told what was left open.
     """
     from services.scheduler_run_log_buffer import append_log
