@@ -744,7 +744,6 @@ export function ChartPane({
   }, [isSimulator, paneId, apiKey, wsUrl, linkGroup, initialWorkspacePane])
 
   const rewinds = useReplayRewinds(isSimulator ? clock : null)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only a new rewind reloads; `clock` moves every poll
   useEffect(() => {
     // `simNowRef` already holds the new instant (its effect runs first), so the load asks up to it.
     if (rewinds) void terminalRef.current?.reloadAfterRewind()
