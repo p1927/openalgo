@@ -10,7 +10,10 @@ Those marks are stored (``sandbox_replay_marks``), so a restart does not lose wh
 A step or a restart can carry the clock into a later day, so the bars are read from the oldest mark on. An
 order is judged only up to its own session's close, and what an earlier day's bar fills is booked to that day.
 
-# ponytail: the bar already forming when the order is placed, modified or first seen is left to the LTP.
+A stop is also judged on the bar it was placed (or modified) in: when in that minute the range traded is
+unknown, so it is taken as after placement (Trade D797, pessimistic by design). A limit is not.
+
+# ponytail: the placing bar is one minute; a 5-minute archive bar older than that is left to the LTP.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ IST = pytz.timezone("Asia/Kolkata")
 
 #: orderid, or "gtt:<leg id>" -> (terms, replay epoch from which bars may fill it)
 _since: dict[str, tuple[str, float]] = {}
+_PLACING_BAR = 60  # seconds: how far before its mark a stop's bar may start
 _restored = False  # the stored marks have been read by this process
 _MARKS = SandboxReplayMark.__table__
 
@@ -316,7 +320,7 @@ def _sweep(engine) -> None:
         contract = (order.symbol, order.exchange)
         if contract not in bars_by_symbol:
             bars_by_symbol[contract] = _bars(*contract, since_day)
-        queue_next(turn, order, since)
+        queue_next(turn, order, since - _PLACING_BAR if order.order_status == "trigger pending" else since)
 
     gtts: dict[str, list] = {}
     for leg, gtt in legs:
@@ -382,13 +386,13 @@ def _first_gtt_touch(rows: list, now: float, bars_by_symbol: dict, since_day: da
     for bar in bars_by_symbol[contract]:
         touched = []
         for leg, _gtt, since in resting:
-            if not since < bar["timestamp"] <= now:
-                continue
             rising = leg.trigger_direction == "above"
+            is_stop = rising == (leg.action == "BUY")
+            if not (since - _PLACING_BAR if is_stop else since) < bar["timestamp"] <= now:
+                continue
             price = _crossed(leg.trigger_price, rising, bar)
             if price is not None:
                 gapped = price != leg.trigger_price
-                is_stop = rising == (leg.action == "BUY")
                 touched.append((_rank(gapped, is_stop), leg.id, price))
         if touched:
             rank, leg_id, price = min(touched)
