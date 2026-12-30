@@ -4,7 +4,7 @@ A client makes one ``idempotency_key`` per intent and sends the same one again w
 answer. The first request runs; a repeat is answered with the first one's stored reply (marked
 ``replayed``), or "outcome unknown" while there is none, and places nothing. A request that definitely
 did nothing releases its key. No key: nothing here runs. Two different keys always place two orders,
-so an intentional repeat is never blocked (Trade docs/DECISIONS.md D846).
+so an intentional repeat is never blocked (Trade docs/DECISIONS.md D850).
 
 Routes wear :func:`idempotent` under their rate limit; schemas take the field through
 :class:`IdempotencyKeyMixin`, which drops it before the order goes on.
