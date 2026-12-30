@@ -187,9 +187,6 @@ def init_db():
     add_published_sessions()
 
 
-#: What the 2025 calendar shipped for the 21 October Muhurat before the exchanges published it:
-#: 18:00 to 19:15. A row still holding it is moved to the published session.
-_MUHURAT_2025_GUESS = (1761049800000, 1761054300000)
 #: NSE's equity and equity F&O markets, the ones Trade's calendar file speaks for.
 _PUBLISHED_EXCHANGES = ("NSE", "BSE", "NFO", "BFO")
 #: The first year OpenAlgo ships a holiday list for.
@@ -200,8 +197,8 @@ def add_published_sessions() -> None:
     """Fork (Trade D461): add the NSE sessions published in Trade's calendar file that this calendar
     lacks. A replay trades by that file (a short Saturday, a Budget Sunday, a Muhurat hour), so paper
     must too, or it fills nothing then and squares MIS off at the wrong time. For years OpenAlgo ships
-    no list for, the file's holidays are added as well. A stored day is left alone, except the guessed
-    2025 Muhurat hours. OpenAlgo run without Trade keeps only its own calendar.
+    no list for, the file's holidays are added as well. A stored day is left alone. OpenAlgo run without
+    Trade keeps only its own calendar.
     """
     try:
         from nautilus_openalgo_bridge.config import shipped_nse_calendar
@@ -239,18 +236,6 @@ def add_published_sessions() -> None:
                         int(year),
                     )
                     changed += 1
-                elif holiday.holiday_type == "SPECIAL_SESSION" and day_text == "2025-10-21":
-                    changed += HolidayExchange.query.filter(
-                        HolidayExchange.holiday_id == holiday.id,
-                        HolidayExchange.exchange_code.in_(_PUBLISHED_EXCHANGES),
-                        HolidayExchange.start_time == _MUHURAT_2025_GUESS[0],
-                        HolidayExchange.end_time == _MUHURAT_2025_GUESS[1],
-                    ).update(
-                        {HolidayExchange.start_time: start, HolidayExchange.end_time: end},
-                        synchronize_session=False,
-                    )
-        # even with nothing changed: the UPDATE above opened a write transaction, and left open it
-        # locks this database for every later writer (logins included)
         db_session.commit()
         if changed:
             clear_market_calendar_cache()
@@ -367,43 +352,10 @@ def shipped_holidays_2025() -> list[dict]:
             "description": "Diwali Laxmi Pujan (Muhurat Trading)",
             "holiday_type": "SPECIAL_SESSION",
             "closed": [],  # No exchange fully closed - all have special session
+            # The published session; see MUHURAT_2025_SESSION.
             "open": [
-                # Muhurat Trading session - typically 6:00 PM to 7:15 PM IST
-                {
-                    "exchange": "NSE",
-                    "start_time": 1761049800000,
-                    "end_time": 1761054300000,
-                },  # 18:00-19:15
-                {
-                    "exchange": "BSE",
-                    "start_time": 1761049800000,
-                    "end_time": 1761054300000,
-                },  # 18:00-19:15
-                {
-                    "exchange": "NFO",
-                    "start_time": 1761049800000,
-                    "end_time": 1761054300000,
-                },  # 18:00-19:15
-                {
-                    "exchange": "BFO",
-                    "start_time": 1761049800000,
-                    "end_time": 1761054300000,
-                },  # 18:00-19:15
-                {
-                    "exchange": "CDS",
-                    "start_time": 1761049800000,
-                    "end_time": 1761054300000,
-                },  # 18:00-19:15
-                {
-                    "exchange": "BCD",
-                    "start_time": 1761049800000,
-                    "end_time": 1761054300000,
-                },  # 18:00-19:15
-                {
-                    "exchange": "MCX",
-                    "start_time": 1761049800000,
-                    "end_time": 1761072300000,
-                },  # 18:00-00:15 (next day)
+                {"exchange": exchange, "start_time": start, "end_time": end}
+                for exchange, (start, end) in MUHURAT_2025_SESSION.items()
             ],
         },
         {
@@ -437,6 +389,23 @@ def shipped_holidays_2025() -> list[dict]:
     return holidays_2025
 
 
+#: Diwali Muhurat 2025: Tuesday 21 October, 13:45 to 14:45 IST on every segment.
+#: NSE/FAOP/70320, NSE/CD/70321 and NSE/COM/70362 (nsearchives.nseindia.com/
+#: content/circulars/), MCX's 24 September 2025 release as reported by
+#: informistmedia.com/CommodityWire/36253. BCD: broker summaries of the same
+#: hour; BSE's own currency circular has not been read.
+MUHURAT_2025_DATE = date(2025, 10, 21)
+MUHURAT_2025_SESSION = dict.fromkeys(
+    ("NSE", "BSE", "NFO", "BFO", "CDS", "BCD", "MCX", "NCO"), (1761034500000, 1761038100000)
+)
+
+#: What the 2025 seed carried before: 18:00 to 19:15, MCX to 00:15 the next
+#: morning and no NCO row. A row still holding it is moved.
+_MUHURAT_2025_GUESS = {
+    exchange: (1761049800000, 1761072300000 if exchange == "MCX" else 1761054300000)
+    for exchange in ("NSE", "BSE", "NFO", "BFO", "CDS", "BCD", "MCX")
+}
+
 #: Diwali Muhurat 2026: Sunday 8 November, as NSE, BSE and MCX published it on
 #: 19 October (MCX circular MCX/TRD/590/2026). Trading runs 14:20 to 15:30 IST
 #: after a pre-open from 14:05, and equity derivatives run to 15:40, as on any
@@ -466,6 +435,13 @@ _MUHURAT_2026_GUESS = {
     "CDS": (1794141000000, 1794145500000),
     "BCD": (1794141000000, 1794145500000),
     "MCX": (1794141000000, 1794163500000),
+}
+
+
+#: Each Muhurat the calendar once shipped as a guess: (published, guess).
+_MUHURATS = {
+    MUHURAT_2025_DATE: (MUHURAT_2025_SESSION, _MUHURAT_2025_GUESS),
+    MUHURAT_2026_DATE: (MUHURAT_2026_SESSION, _MUHURAT_2026_GUESS),
 }
 
 
@@ -1551,7 +1527,8 @@ def ensure_market_calendar_tables_exists():
     # Seed market timings if not present
     seed_market_timings()
     migrate_fo_close_dec_2026()
-    migrate_muhurat_2026()
+    for day in _MUHURATS:
+        migrate_muhurat(day)
 
 
 def plan_fo_close_dec_2026() -> list[tuple[str, str]] | None:
@@ -1628,8 +1605,8 @@ def migrate_fo_close_dec_2026() -> list[tuple[str, str]] | None:
         return None
 
 
-def plan_muhurat_2026() -> list[tuple[str, str]] | None:
-    """What moving 2026's Muhurat to the published session would do.
+def plan_muhurat(day: date = MUHURAT_2026_DATE) -> list[tuple[str, str]] | None:
+    """What moving ``day``'s Muhurat (2025 or 2026) to the published session would do.
 
     The seed loads only into an empty table, so an existing install keeps
     whatever 2026 row it was seeded with.
@@ -1638,11 +1615,12 @@ def plan_muhurat_2026() -> list[tuple[str, str]] | None:
         One (exchange, action) per exchange in the published session, where
         action is "update" (the row holds the shipped guess), "insert" (the
         row was never shipped), "current" (already published) or "custom" (set
-        or removed by an admin, left alone). None when 8 November 2026 is not
+        or removed by an admin, left alone). None when ``day`` is not
         stored as a special session, which is left to the admin who changed it.
     """
+    session, guess = _MUHURATS[day]
     holiday = (
-        Holiday.query.filter(Holiday.holiday_date == MUHURAT_2026_DATE)
+        Holiday.query.filter(Holiday.holiday_date == day)
         .filter(Holiday.holiday_type == "SPECIAL_SESSION")
         .first()
     )
@@ -1653,15 +1631,15 @@ def plan_muhurat_2026() -> list[tuple[str, str]] | None:
         for row in HolidayExchange.query.filter(HolidayExchange.holiday_id == holiday.id)
     }
     steps = []
-    for exchange, published in MUHURAT_2026_SESSION.items():
+    for exchange, published in session.items():
         row = rows.get(exchange)
         if row is None:
-            action = "custom" if exchange in _MUHURAT_2026_GUESS else "insert"
+            action = "custom" if exchange in guess else "insert"
         else:
             window = (row.start_time, row.end_time) if row.is_open else None
             if window == published:
                 action = "current"
-            elif window is not None and window == _MUHURAT_2026_GUESS.get(exchange):
+            elif window is not None and window == guess.get(exchange):
                 action = "update"
             else:
                 action = "custom"
@@ -1669,28 +1647,29 @@ def plan_muhurat_2026() -> list[tuple[str, str]] | None:
     return steps
 
 
-def migrate_muhurat_2026() -> list[tuple[str, str]] | None:
-    """Move 2026's Muhurat session from the shipped guess to the published one.
+def migrate_muhurat(day: date = MUHURAT_2026_DATE) -> list[tuple[str, str]] | None:
+    """Move ``day``'s Muhurat session from the shipped guess to the published one.
 
     Guarded on the guess, as `migrate_fo_close_dec_2026` is on the old close, so
     a session an admin has already set on the Holidays page stays as it is.
     Runs at startup and from upgrade/migrate_muhurat_2026.py.
 
     Returns:
-        The plan it applied, as `plan_muhurat_2026` describes it.
+        The plan it applied, as `plan_muhurat` describes it.
     """
     try:
-        steps = plan_muhurat_2026()
+        session, guess = _MUHURATS[day]
+        steps = plan_muhurat(day)
         if not steps:
             return steps
         holiday = (
-            Holiday.query.filter(Holiday.holiday_date == MUHURAT_2026_DATE)
+            Holiday.query.filter(Holiday.holiday_date == day)
             .filter(Holiday.holiday_type == "SPECIAL_SESSION")
             .first()
         )
         changed = 0
         for exchange, action in steps:
-            start, end = MUHURAT_2026_SESSION[exchange]
+            start, end = session[exchange]
             if action == "insert":
                 db_session.add(
                     HolidayExchange(
@@ -1703,7 +1682,7 @@ def migrate_muhurat_2026() -> list[tuple[str, str]] | None:
                 )
                 changed += 1
             elif action == "update":
-                guess_start, guess_end = _MUHURAT_2026_GUESS[exchange]
+                guess_start, guess_end = guess[exchange]
                 changed += HolidayExchange.query.filter(
                     HolidayExchange.holiday_id == holiday.id,
                     HolidayExchange.exchange_code == exchange,
@@ -1717,13 +1696,13 @@ def migrate_muhurat_2026() -> list[tuple[str, str]] | None:
             db_session.commit()
             clear_market_calendar_cache()
             logger.info(
-                f"Market Calendar DB: set the 8 November 2026 Muhurat session to the "
+                f"Market Calendar DB: set the {day.isoformat()} Muhurat session to the "
                 f"published timings for {changed} exchange(s)"
             )
         return steps
     except Exception as e:
         db_session.rollback()
-        logger.exception(f"Market Calendar DB: could not update the 2026 Muhurat session: {e}")
+        logger.exception(f"Market Calendar DB: could not update the {day} Muhurat session: {e}")
         return None
 
 
