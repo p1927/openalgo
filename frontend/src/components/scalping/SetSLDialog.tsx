@@ -2,6 +2,7 @@
  * SetSLDialog — configure a leg's stop-loss and optional auto-trailing.
  * Configure a leg's stop-loss: initial stop-loss + trailing step + enable toggle + target.
  */
+
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -15,6 +16,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { KeyValueList } from '@/components/ui/key-value-list'
 import { Label } from '@/components/ui/label'
+import { StaleMark } from '@/components/ui/stale-mark'
 import type { SLState } from '@/hooks/useTrailingSL'
 import { priceDecimals } from '@/lib/scalpingPrice'
 import { cn } from '@/lib/utils'
@@ -37,6 +39,7 @@ interface SetSLDialogProps {
   entryPrice: number | undefined
   quantity: number
   ltp?: number
+  stale?: boolean
   existing?: SLState
   onSave: (sl: SLState) => void
   onClear?: () => void
@@ -51,6 +54,7 @@ export function SetSLDialog({
   entryPrice,
   quantity,
   ltp,
+  stale,
   existing,
   onSave,
   onClear,
@@ -166,7 +170,16 @@ export function SetSLDialog({
             columns={2}
             items={[
               { label: 'Entry', value: entry?.toFixed(decimals) },
-              { label: 'LTP', value: ltp != null ? ltp.toFixed(decimals) : undefined },
+              {
+                label: 'LTP',
+                value:
+                  ltp != null ? (
+                    <>
+                      {ltp.toFixed(decimals)}
+                      <StaleMark stale={stale} />
+                    </>
+                  ) : undefined,
+              },
               { label: 'Side', value: side, tone: side === 'BUY' ? 'buy' : 'sell' },
               { label: 'Qty', value: quantity },
             ]}

@@ -5,6 +5,7 @@ export interface Position {
   quantity: number
   average_price: number
   ltp?: number
+  stale?: boolean // set by useLivePrice: `ltp` is an old replay price
   pnl: number
   pnlpercent: number
   lot_size?: number // contract_value multiplier (e.g. 0.01 for ETHUSD.P)
@@ -107,6 +108,7 @@ export interface Holding {
   pnl: number
   pnlpercent: number
   ltp?: number
+  stale?: boolean // set by useLivePrice: `ltp` is an old replay price
   average_price?: number
 }
 
