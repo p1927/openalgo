@@ -521,7 +521,7 @@ def _forget_finished_locked() -> list[str]:
         if over:
             del RUNNING_RUNS[run_id]
             finished.append(run_id)
-            # Fork (Trade D985): a stop pops its run first, so this one ended by itself.
+            # Fork (Trade D986): a stop pops its run first, so this one ended by itself.
             # An adopted run leaves no exit code, so that counts as a failure.
             code = None if isinstance(process, Adopted) else getattr(process, "poll", lambda: None)()
             if code != 0:
