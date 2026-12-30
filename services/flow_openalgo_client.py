@@ -42,13 +42,28 @@ def _may_be_sent(result: dict[str, Any]) -> bool:
     return result.get("status") == "success" or not refused_by(result.get("code"))
 
 
+def _order_ids(result: dict[str, Any]) -> set[str]:
+    """Every order id a send's answer names (single, split, basket and sliced shapes)."""
+    ids = [result.get("orderid"), *(result.get("orderids") or [])]
+    for leg in result.get("results") or []:
+        ids += [leg.get("orderid"), *(leg.get("orderids") or [])]
+        ids += [row.get("orderid") for row in leg.get("split_results") or []]
+    return {str(i) for i in ids if i}
+
+
 def _notes_a_send(send):
-    """Set ``sent_orders`` once an order of this run is, or may be, at the broker."""
+    """Set ``sent_orders`` once an order of this run is, or may be, at the broker.
+
+    Fork (Trade): ``before_first_send`` is called once, before the first order leaves (a one-shot
+    trigger is spent there), and ``placed_orderids`` keeps the ids this run was given."""
 
     signature = inspect.signature(send)
 
     @functools.wraps(send)
     def noted(self, *args, **kwargs):
+        if self.before_first_send:
+            callback, self.before_first_send = self.before_first_send, None
+            callback()
         # Fork (Trade D851): what was asked, for the legs queued behind it
         asked = dict(signature.bind(self, *args, **kwargs).arguments)
         del asked["self"]
@@ -60,6 +75,7 @@ def _notes_a_send(send):
             raise
         self.sent_orders = self.sent_orders or _may_be_sent(result)
         self._note_own_orders(result)
+        self.placed_orderids |= _order_ids(result)
         return result
 
     return noted
@@ -87,6 +103,8 @@ class FlowOpenAlgoClient:
         # Fork (Trade): set by the executor, so the order-update trigger can leave out
         # the fills of this workflow's own orders.
         self.workflow_id: int | None = None
+        self.before_first_send = None
+        self.placed_orderids: set[str] = set()
 
     def _note_own_orders(self, result: dict[str, Any]) -> None:
         if self.workflow_id is None:

@@ -17,12 +17,13 @@ import atexit
 import logging
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional
 
-from services.flow_node_contracts import VALID_STATUSES, normalize_status
+from services.flow_node_contracts import VALID_STATUSES, normalize_status, spend_one_shot
 from utils.env_config import env_int
 from utils.event_bus import bus
 from utils.logging import get_logger
@@ -60,6 +61,10 @@ class OrderUpdateWatch:
     # another account's watch — see _matches().
     user_id: str | None = None
     triggered: bool = False
+    # Fork (Trade), every_time watches: events waiting for the running one, and the fills already taken
+    # (a postback and the order stream both deliver one fill).
+    pending: deque = field(default_factory=deque)
+    seen: set = field(default_factory=set)
     created_at: datetime = field(default_factory=datetime.now)
     run_starts: list[float] = field(default_factory=list)
 
@@ -173,10 +178,9 @@ class FlowOrderUpdateMonitor:
 
     def note_sent(self, workflow_id: int, result: dict) -> None:
         """Remember every order id a run of this workflow was answered with (legs and slices too)."""
-        rows = [result]
-        for leg in result.get("results") or []:
-            rows += [leg, *(leg.get("split_results") or [])]
-        ids = {str(row["orderid"]) for row in rows if row.get("orderid")}
+        from services.flow_openalgo_client import _order_ids
+
+        ids = _order_ids(result)
         if ids:
             with self._watches_lock:
                 self._sent.setdefault(workflow_id, set()).update(ids)
@@ -216,14 +220,21 @@ class FlowOrderUpdateMonitor:
         The `triggered` claim is made *inside* the lock: the bus dispatches
         callbacks on a pool, so two order events arriving concurrently could
         otherwise both pass a `not w.triggered` check and fire a `once` watch
-        twice (duplicate orders).
+        twice (duplicate orders). An every_time watch queues each new fill, and
+        `triggered` says its queue is being run.
         """
         claimed, runaway = [], []
         now = time.monotonic()
         with self._watches_lock:
             for watch in self._watches.values():
-                if watch.triggered or not self._matches(watch, event):
+                if not self._matches(watch, event):
                     continue
+                if watch.trigger == "every_time":
+                    key = self._fill_key(event)
+                    if key in watch.seen:
+                        continue
+                    if key:
+                        watch.seen.add(key)
                 if self._is_own(watch.workflow_id, event):
                     logger.info(
                         f"Order-update for workflow {watch.workflow_id}: order {event.orderid} "
@@ -231,6 +242,8 @@ class FlowOrderUpdateMonitor:
                     )
                     continue
                 if watch.trigger == "every_time":
+                    # The runaway cap counts every queued fill, not every claim: one claim
+                    # drains the whole queue.
                     watch.run_starts = [
                         t for t in watch.run_starts if now - t < _RUNS_WINDOW_SECONDS
                     ]
@@ -238,6 +251,9 @@ class FlowOrderUpdateMonitor:
                         runaway.append((watch, event))
                         continue
                     watch.run_starts.append(now)
+                    watch.pending.append(event)
+                if watch.triggered:
+                    continue
                 watch.triggered = True  # atomic claim under the lock
                 claimed.append(watch)
         for watch, skipped in runaway:
@@ -274,6 +290,16 @@ class FlowOrderUpdateMonitor:
             logger.exception("The alert channels were not told: %s", text)
 
     @staticmethod
+    def _fill_key(event) -> tuple | None:
+        """What makes two deliveries the same fill: order, status and, while the order can still
+        fill further, the filled quantity. A finished order ends once, whatever each copy states."""
+        if not event.orderid:
+            return None
+        status = normalize_status(event.order_status)
+        done = status in ("complete", "rejected", "cancelled")
+        return (str(event.orderid), status, None if done else event.stated_fill().get("filled_quantity"))
+
+    @staticmethod
     def _event_user_id(event) -> str | None:
         """Owning account of an order event, as set by the order adapters and
         the sandbox engine in `request_data["user_id"]`."""
@@ -303,18 +329,14 @@ class FlowOrderUpdateMonitor:
         return True
 
     def _fire(self, watch: OrderUpdateWatch, event) -> None:
+        """Queue the run(s) a claimed watch owes: this event, or an every_time watch's whole queue."""
         logger.info(
             f"Order-update trigger fired for workflow {watch.workflow_id}: "
             f"orderid={event.orderid} status={event.order_status}"
         )
 
-        # Whether the workflow actually ran. A one-shot watch is only spent by
-        # a run that reached the graph.
-        executed = False
-        unstarted = False  # nothing ran, so it does not count toward the runaway cap
-
-        def run_workflow():
-            nonlocal executed, unstarted
+        def run_one(event) -> dict | None:
+            """Run the workflow for one event; None when the run is dropped or failed to start."""
             try:
                 # A queued run can sit behind a slow execution while the user
                 # deactivates or deletes the workflow. execute_workflow does not
@@ -328,16 +350,15 @@ class FlowOrderUpdateMonitor:
                         f"{watch.workflow_id}: the watch was removed or replaced "
                         "before this run claimed it."
                     )
-                    return
+                    return None
                 if self._is_own(watch.workflow_id, event):  # its id arrived after the claim
-                    unstarted = True
-                    return
+                    return None
                 if not self._workflow_is_active(watch.workflow_id):
                     logger.info(
                         f"Dropping queued order-update run for workflow "
                         f"{watch.workflow_id}: the workflow is no longer active."
                     )
-                    return
+                    return None
 
                 from services.flow_executor_service import execute_workflow
 
@@ -353,35 +374,70 @@ class FlowOrderUpdateMonitor:
                     "rejection_reason": getattr(event, "rejection_reason", ""),
                     "triggered_at": datetime.now().isoformat(),
                 }
+                spend = {}
+                if watch.trigger != "every_time":
+                    def on_first_send():
+                        if self.get_watch(watch.workflow_id) is watch:
+                            spend_one_shot(watch.workflow_id)
+
+                    spend["on_first_send"] = on_first_send
                 result = execute_workflow(
-                    watch.workflow_id, webhook_data=webhook_data, api_key=watch.api_key
+                    watch.workflow_id, webhook_data=webhook_data, api_key=watch.api_key, **spend
                 )
                 logger.info(
                     f"Workflow {watch.workflow_id} execution result: {result.get('status')}"
                 )
-                # `already_running` means this event never reached the graph.
-                executed = not result.get("already_running")
-                unstarted = not executed
+                return result
             except Exception:
                 logger.exception(f"Failed to execute workflow {watch.workflow_id}")
-            finally:
-                if watch.trigger != "every_time":
-                    if executed:
-                        self._retire_one_shot(watch)
-                    else:
-                        # Nothing ran, so the watch must not be consumed. It was
-                        # retired unconditionally, so an order event colliding
-                        # with an in-flight run spent the trigger and
-                        # deactivated its workflow without executing anything.
+                return None
+
+        def run_once():
+            result = run_one(event)
+            # `already_running` means this event never reached the graph.
+            if result is not None and not result.get("already_running"):
+                self._retire_one_shot(watch)
+            else:
+                # Nothing ran, so the watch must not be consumed. It was
+                # retired unconditionally, so an order event colliding
+                # with an in-flight run spent the trigger and
+                # deactivated its workflow without executing anything.
+                watch.triggered = False
+                logger.info(
+                    f"Re-arming one-shot order-update watch for workflow "
+                    f"{watch.workflow_id}: the run did not execute."
+                )
+
+        def run_queued():
+            while True:
+                with self._watches_lock:
+                    if not watch.pending:
                         watch.triggered = False
-                        logger.info(
-                            f"Re-arming one-shot order-update watch for workflow "
-                            f"{watch.workflow_id}: the run did not execute."
-                        )
+                        return
+                    queued = watch.pending.popleft()
+                result = run_one(queued)
+                if result is None:
+                    # An own fill that beat its order's reply is not a run: give the count back.
+                    with self._watches_lock:
+                        if self._is_own(watch.workflow_id, queued) and watch.run_starts:
+                            watch.run_starts.pop()
+                    continue
+                if result.get("already_running"):
+                    # Another trigger holds this workflow: this fill waits its turn, it is not lost.
+                    with self._watches_lock:
+                        watch.pending.appendleft(queued)
+                    time.sleep(1)
+                    continue
+                # ids the run reports that no send noted: their fills do not run it again
+                self.note_sent(watch.workflow_id, result)
+
+        def run_workflow():
+            try:
+                if watch.trigger == "every_time":
+                    run_queued()
                 else:
-                    if unstarted and watch.run_starts:
-                        watch.run_starts.pop()  # still claimed, so the last start is this one
-                    watch.triggered = False
+                    run_once()
+            finally:
                 # No app context here, so teardown_appcontext never runs and
                 # every scoped session this workflow touched would stay bound
                 # to the pool thread, holding its connection indefinitely.

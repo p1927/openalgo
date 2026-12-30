@@ -4848,9 +4848,12 @@ def _already_running(workflow_id: int) -> dict:
 
 
 def execute_workflow(
-    workflow_id: int, webhook_data: dict[str, Any] | None = None, api_key: str = None
+    workflow_id: int,
+    webhook_data: dict[str, Any] | None = None,
+    api_key: str = None,
+    on_first_send=None,
 ) -> dict:
-    """Execute a workflow synchronously"""
+    """Execute a workflow synchronously. ``on_first_send`` is called before the run's first order leaves."""
     lock = get_workflow_lock(workflow_id)
 
     # Try-acquire, not locked()-then-acquire. The two-step form let both callers
@@ -4861,7 +4864,8 @@ def execute_workflow(
         return _already_running(workflow_id)
 
     try:
-        return _execute_workflow_locked(workflow_id, webhook_data, api_key)
+        extra = (on_first_send,) if on_first_send else ()
+        return _execute_workflow_locked(workflow_id, webhook_data, api_key, *extra)
     finally:
         lock.release()
 
@@ -5125,7 +5129,10 @@ def _run_waiting_workflow(
 
 
 def _execute_workflow_locked(
-    workflow_id: int, webhook_data: dict[str, Any] | None = None, api_key: str = None
+    workflow_id: int,
+    webhook_data: dict[str, Any] | None = None,
+    api_key: str = None,
+    on_first_send=None,
 ) -> dict:
     """The body of execute_workflow. The caller holds the workflow's lock."""
     workflow = get_workflow(workflow_id)
@@ -5175,6 +5182,7 @@ def _execute_workflow_locked(
 
         client = get_flow_client(api_key)
         client.workflow_id = workflow_id
+        client.before_first_send = on_first_send
         executor = NodeExecutor(client, context, logs, default_strategy=workflow.name)
         executor.client = ShortHold(client, context)  # Fork (Trade D851)
         logger.info(f"Starting workflow: {workflow.name}")
@@ -5228,11 +5236,13 @@ def _execute_workflow_locked(
                 "execution_id": execution.id,
                 "errors": executor.errors,
                 "orders_sent": getattr(client, "sent_orders", False),
+                "orderids": sorted(getattr(client, "placed_orderids", ())),
                 "logs": logs,
             }
 
         update_execution_status(execution.id, "completed", logs=logs)
         return {
+            "orderids": sorted(getattr(client, "placed_orderids", ())),
             "status": "success",
             "message": "Workflow executed successfully",
             "execution_id": execution.id,
@@ -5254,6 +5264,7 @@ def _execute_workflow_locked(
         update_execution_status(execution.id, "failed", error=message, logs=logs)
         return {
             "orders_sent": getattr(client, "sent_orders", False),
+            "orderids": sorted(getattr(client, "placed_orderids", ())),
             "status": "error",
             "message": message,
             "execution_id": execution.id,
