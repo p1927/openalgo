@@ -24,7 +24,16 @@ import services.cancel_order_service  # noqa: F401
 import services.orderstatus_service  # noqa: F401
 import services.place_order_service  # noqa: F401
 import services.sandbox_service  # noqa: F401
+from database.order_mode import OrderMode
 from services.strategy_module import order_dispatch as od
+
+@pytest.fixture(autouse=True)
+def _auto_order_mode(monkeypatch):
+    """The fake API keys here belong to an account that sends its orders at once."""
+    monkeypatch.setattr(
+        "services.order_router_service.order_mode_for_api_key", lambda _key: OrderMode.AUTO
+    )
+
 
 # ---------------------------------------------------------------------------
 # Exit action
@@ -217,6 +226,43 @@ def test_dispatch_does_not_go_through_the_semi_automatic_approval_queue():
 
     assert live.call_count == 1
     assert queued.call_count == 0
+
+
+@pytest.mark.parametrize("mode", [OrderMode.SEMI_AUTO, OrderMode.UNKNOWN, None])
+def test_an_account_not_known_to_be_auto_sends_no_live_entry(mode):
+    # Fork (Trade D838): the run has no way to hold an entry for approval, so it is not sent.
+    with (
+        patch("database.auth_db.get_auth_token_broker", return_value=("tok", "zerodha")),
+        patch("services.order_router_service.order_mode_for_api_key", return_value=mode),
+        patch("services.place_order_service.place_order_with_auth") as live,
+    ):
+        result = od.dispatch_order(mode="live", api_key="k", order=_order(), binding=ZERODHA)
+
+    assert live.call_count == 0
+    assert result.ok is False and result.unknown is False
+    assert "Semi-Auto" in result.error or "order mode" in result.error
+
+
+def test_a_semi_auto_account_still_sends_a_live_exit_and_a_sandbox_entry():
+    with (
+        patch("database.auth_db.get_auth_token_broker", return_value=("tok", "zerodha")),
+        patch(
+            "services.order_router_service.order_mode_for_api_key",
+            return_value=OrderMode.SEMI_AUTO,
+        ),
+        patch("services.place_order_service.place_order_with_auth") as live,
+        patch("services.sandbox_service.sandbox_place_order") as sandbox,
+    ):
+        live.return_value = (True, {"status": "success", "orderid": "1"}, 200)
+        sandbox.return_value = (True, {"status": "success", "orderid": "SB"}, 200)
+
+        exit_ = od.dispatch_order(
+            mode="live", api_key="k", order=_order(), binding=ZERODHA, closes=True
+        )
+        paper = od.dispatch_order(mode="sandbox", api_key="k", order=_order())
+
+    assert exit_.ok is True and paper.ok is True
+    assert live.call_count == 1
 
 
 # ---------------------------------------------------------------------------

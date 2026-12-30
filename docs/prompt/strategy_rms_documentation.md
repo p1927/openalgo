@@ -527,7 +527,9 @@ Six departures from how the rest of the product places orders:
 - **Action Center is bypassed.** `place_order` routes API-key orders into the
   semi-automatic approval queue when enabled. A stop-loss exit that waits for a
   human to approve it is not a stop loss, so dispatch calls
-  `place_order_with_auth`, the same path without the queue.
+  `place_order_with_auth`, the same path without the queue. That is for exits. A run cannot hold
+  an entry for approval, so a live entry is refused unless the account is known
+  to be in Auto mode (Trade D838); sandbox runs are not affected.
 - **Broker authorisation is resolved per order and never cached in run state.**
   Indian broker tokens expire daily around 3 AM IST and a run can be open across
   that boundary. When authorisation cannot be resolved, the order is refused and

@@ -972,7 +972,9 @@ def _place(
             severity="critical",
         )
 
-    result = order_dispatch.dispatch_order(mode=mode, api_key=api_key, order=order, binding=binding)
+    result = order_dispatch.dispatch_order(
+        mode=mode, api_key=api_key, order=order, binding=binding, closes=exiting
+    )
     if exiting and not result.ok and result.unknown is not True:
         engine.forget_sent_exit(run_id, leg["leg_id"], leg["symbol"], position)
 
