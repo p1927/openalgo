@@ -270,3 +270,37 @@ async function findRow(symbol: string) {
   if (!row) throw new Error(`no row for ${symbol}`)
   return row as HTMLElement
 }
+
+describe('Action Center: a read that failed', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+
+  it.each([
+    ['a rejected request', () => http.get.mockRejectedValue(new Error('down'))],
+    ['an error reply', () => http.get.mockResolvedValue({ data: { status: 'error' } })],
+  ])('does not read as no pending orders after %s', async (_name, fail) => {
+    fail()
+    render(<ActionCenterPage />)
+
+    expect(await screen.findByText('Failed to load action center data')).toBeInTheDocument()
+    expect(screen.queryByText('No orders found')).not.toBeInTheDocument()
+    expect(screen.queryByText('0 orders')).not.toBeInTheDocument()
+    const pending = screen.getByText('Pending Approval').parentElement as HTMLElement
+    expect(pending).toHaveTextContent('--')
+  })
+
+  it('takes the rows off and offers no Approve All when a later read fails', async () => {
+    respondWith([{ id: 2, symbol: 'INFY', status: 'pending', broker_status: null }])
+    render(<ActionCenterPage />)
+    await screen.findByText('INFY')
+
+    http.get.mockRejectedValue(new Error('down'))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+
+    await screen.findByText('Failed to load action center data')
+    expect(screen.queryByText('INFY')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Approve All/ })).not.toBeInTheDocument()
+  })
+})

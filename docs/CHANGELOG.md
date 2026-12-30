@@ -14,6 +14,17 @@ fix, live in [docs/releases](releases/).
   Behind a reverse proxy on a port other than 80 or 443 without https, set
   `HOST_SERVER` to the address you open, or send `Host $http_host` from the proxy.
 
+### Fixed: a refused Analyze-mode order or cancel now says why, and a failed Action Center load no longer reads as empty
+
+- On Scalping and the chart dock, an order, modify, cancel or close refused before it reaches the sandbox (a bad
+  value, a lapsed login, a server fault) shows the reason instead of nothing.
+- Action Center shows the failure, with no counts and no Approve All, when the orders cannot be read, and Refresh no
+  longer reports success.
+
+### Strategies: a run ended by a leg's stop or target says so
+
+- The run's stop reason is `leg_sl`, `leg_target`, `leg_trail` or `expiry` instead of `manual`.
+
 ### Fixed: an expired broker session no longer reads as a price of zero or a sent order
 
 - Quotes, depth and history answered with nothing but zeros after the broker refused the token now say "log in again".

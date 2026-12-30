@@ -120,10 +120,10 @@ def test_write_scope_exceptions_match_the_reviewed_contract():
 
 @pytest.fixture(scope="module")
 def server():
+    """A default load of its own: an earlier test may have left the shared one loaded as the in-app server."""
     _ensure_sdk_openalgo()
-    module = _load_mcpserver_module()
-    assert module is not None, "could not load mcp/mcpserver.py"
-    return module
+    with _fresh_server({}) as module:
+        yield module
 
 
 @pytest.fixture(scope="module")
@@ -148,9 +148,15 @@ def _fresh_server(env_extra: dict[str, str]):
 
     from utils import mcp_tool_registry as registry
 
-    saved_env = {key: os.environ.get(key) for key in env_extra}
+    # Only env_extra decides what differs from a default load: a test that imported blueprints.mcp_http
+    # leaves OPENALGO_MCP_IN_APP behind, which unregisters Trade's tools.
+    names = {key for key in os.environ if key.startswith("OPENALGO_MCP_")} | set(env_extra)
+    names.add("OPENALGO_MCP_HTTP_BOOT")
+    saved_env = {key: os.environ.get(key) for key in names}
     saved_module = sys.modules.get("openalgo_mcp_server")
     saved_cache = getattr(registry._load_mcpserver_module, "_module", None)
+    for key in names:
+        os.environ.pop(key, None)
     os.environ.update({"OPENALGO_MCP_HTTP_BOOT": "1", **env_extra})
     try:
         spec = importlib.util.spec_from_file_location("openalgo_mcp_server", PROJECT_ROOT / "mcp" / "mcpserver.py")

@@ -54,6 +54,7 @@ def test_the_next_alert_that_gets_through_sends_the_recent_ones_that_failed():
     service = telegram.telegram_alert_service
     with (
         patch.object(service, "_get_bot_token", return_value="t"),
+        patch.object(service, "is_bot_active", return_value=True),
         patch.object(telegram._http_client, "post", side_effect=lambda _u, json: sent.append(json["text"]) or _Reply()),
         patch.object(telegram, "get_pending_notifications", return_value=queued),
         patch.object(telegram, "mark_notification_sent", side_effect=lambda i, ok, err=None: marked.append((i, ok))),
@@ -94,6 +95,7 @@ def test_a_critical_alert_is_saved_before_it_is_sent_and_retried_until_it_arrive
     with (
         patches[0], patches[1], patches[2],
         patch.object(service, "_get_bot_token", return_value="t"),
+        patch.object(service, "is_bot_active", return_value=True),
         patch.object(service, "_schedule_retry", lambda: scheduled.append(True)),
         patch.object(telegram._http_client, "post", side_effect=lambda _u, json: replies[0]),
     ):
@@ -105,6 +107,21 @@ def test_a_critical_alert_is_saved_before_it_is_sent_and_retried_until_it_arrive
     assert rows[0]["status"] == "sent"
 
 
+def test_a_stopped_bot_keeps_queued_alerts_and_sends_none():
+    rows, patches = _queue()
+    service = telegram.telegram_alert_service
+    scheduled, posted = [], []
+    with (
+        patches[0], patches[1], patches[2],
+        patch.object(service, "_get_bot_token", return_value="t"),
+        patch.object(service, "is_bot_active", return_value=False),
+        patch.object(service, "_schedule_retry", lambda: scheduled.append(True)),
+        patch.object(telegram._http_client, "post", side_effect=lambda _u, json: posted.append(json)),
+    ):
+        service.keep_and_send(5, "*Trade*\nstop did not run")
+    assert not posted and [r["status"] for r in rows] == ["pending"] and scheduled
+
+
 def test_a_retry_timer_is_set_while_anything_is_still_queued():
     rows, patches = _queue()
     service = telegram.telegram_alert_service
@@ -112,6 +129,7 @@ def test_a_retry_timer_is_set_while_anything_is_still_queued():
     with (
         patches[0], patches[1], patches[2],
         patch.object(service, "_get_bot_token", return_value="t"),
+        patch.object(service, "is_bot_active", return_value=True),
         patch.object(service, "_schedule_retry", lambda: scheduled.append(True)),
         patch.object(telegram._http_client, "post", side_effect=lambda _u, json: _Down()),
     ):

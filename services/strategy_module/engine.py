@@ -1090,6 +1090,12 @@ def _account_uncovers(
     quantity = int(sold.get("qty") or sold.get("quantity") or 0)
     if max(0.0, short - (cover - quantity)) <= max(0.0, short - cover):
         return None
+    if cover < quantity:  # the book nets per contract, so it shows less long than this leg's own
+        return (
+            f"the account shows {short:g} short and only {cover:g} long {group[0]} of {group[2]}, fewer than "
+            f"this leg's {quantity}. Either another strategy's, agent's or manual short of the same contract "
+            "offsets it, or it was closed outside the strategy. Close that short first, or stop the whole run"
+        )
     return (
         f"the account holds {short:g} short and {cover:g} long {group[0]} of {group[2]}, so selling it would "
         "leave a short uncovered. Buy the short back first (stopping the whole run sells this long anyway)"
@@ -1772,7 +1778,7 @@ def _apply_fill(
         logger.debug("Run %s is flat but signal-mode; leaving it open for the session", run_id)
         return True
 
-    final_reason = requested_reason or "manual"
+    final_reason = requested_reason or store.flat_stop_reason(run_id)
     message = f"Run stopped ({final_reason})" if requested_reason else "All legs closed"
     _finalise(run_id, strategy_id, user_id, final_reason, message)
     return True
