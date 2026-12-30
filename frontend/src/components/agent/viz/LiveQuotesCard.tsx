@@ -32,6 +32,7 @@
  */
 
 import { useMemo, useRef } from 'react'
+import { StaleMark } from '@/components/ui/stale-mark'
 import type { SubscriptionMode } from '@/lib/MarketDataManager'
 import { fmtPrice } from '@/lib/trading/format'
 import { cn } from '@/lib/utils'
@@ -455,6 +456,7 @@ export function LiveQuotesCard({ spec, title, source, className }: LiveQuotesCar
                       {price(values.ltp)}
                     </Tick>
                   )}
+                  <StaleMark stale={values.stale} />
                 </span>
                 {entry.change !== undefined && (
                   <span
