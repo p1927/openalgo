@@ -2,6 +2,7 @@ import { Check, ChevronDown } from 'lucide-react'
 import type * as PlotlyTypes from 'plotly.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type OIDataResponse, oiTrackerApi } from '@/api/oi-tracker'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   TOOL_COMBOBOX,
   TOOL_COMBOBOX_VALUE,
@@ -413,6 +414,8 @@ export default function OITracker() {
           </Button>
         }
       />
+
+      <DataWarnings warnings={oiData?.warnings} />
 
       {/* Figures */}
       {oiData && oiData.status === 'success' && (

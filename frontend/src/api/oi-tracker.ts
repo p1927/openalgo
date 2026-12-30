@@ -8,6 +8,7 @@ export interface OIChainItem {
 }
 
 export interface OIDataResponse {
+  warnings?: string[]
   status: 'success' | 'error'
   message?: string
   underlying?: string
@@ -35,6 +36,7 @@ export interface PainDataItem {
 }
 
 export interface MaxPainResponse {
+  warnings?: string[]
   status: 'success' | 'error'
   message?: string
   underlying?: string

@@ -179,7 +179,9 @@ def get_history_with_auth(
         if "oi" not in df.columns:
             df["oi"] = 0
 
-        return True, {"status": "success", "data": _records(df)}, 200
+        # What the broker said about these rows (candles over unrecorded minutes), beside them.
+        said = {key: df.attrs[key] for key in ("warnings", "partial_candles") if key in df.attrs}
+        return True, {"status": "success", "data": _records(df), **said}, 200
     except BrokerBusyError as e:
         return broker_busy_result(e, f"History request for {exchange}:{symbol}")
     except Exception as e:

@@ -6,6 +6,7 @@ import {
   type GammaDensityResponse,
   gammaDensityApi,
 } from '@/api/gamma-density'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   TOOL_COMBOBOX,
   TOOL_COMBOBOX_VALUE,
@@ -458,6 +459,8 @@ export default function GammaDensity() {
           Auto: {autoRefresh ? 'ON' : 'OFF'}
         </Button>
       </ToolControlBand>
+
+      <DataWarnings warnings={data?.warnings} />
 
       {/* Figures */}
       {hasData && (

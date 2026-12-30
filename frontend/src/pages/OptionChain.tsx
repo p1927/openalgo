@@ -15,6 +15,7 @@ import {
   ViewModeToggle,
   widestChainValue,
 } from '@/components/option-chain'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   TOOL_COMBOBOX,
   TOOL_COMBOBOX_VALUE,
@@ -624,6 +625,8 @@ export default function OptionChain() {
           </Sheet>
         </div>
       </ToolControlBand>
+
+      <DataWarnings warnings={data?.warnings} />
 
       {noExpiryFor && noExpiryFor === selectedUnderlying && !selectedExpiry ? (
         <div className="flex flex-col items-center justify-center px-4 py-16 text-center md:py-24">

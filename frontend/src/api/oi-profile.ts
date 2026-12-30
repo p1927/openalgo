@@ -20,6 +20,7 @@ export interface OIProfileChainItem {
 }
 
 export interface OIProfileDataResponse {
+  warnings?: string[]
   status: 'success' | 'error'
   message?: string
   underlying?: string

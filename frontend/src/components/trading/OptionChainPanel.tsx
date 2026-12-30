@@ -24,6 +24,7 @@
 import { ChevronsUpDown } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { scalpingApi } from '@/api/scalping'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import { Button } from '@/components/ui/button'
 import {
   Command,
@@ -644,6 +645,8 @@ export function OptionChainPanel({ apiKey, onPick, activeSymbol }: Props) {
           Puts <span className="normal-case">{metricLabel}</span>
         </span>
       </div>
+
+      <DataWarnings warnings={chain?.warnings} />
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {chainError && rows.length === 0 ? (

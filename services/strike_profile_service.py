@@ -242,6 +242,7 @@ def get_strike_profile(
 
         spot: float | None = None
         expiries_out: list[dict[str, Any]] = []
+        warnings: list[str] = []
         rows_by_expiry: list[dict[float, dict[str, Any]]] = []
         flip_legs: list[tuple[float, float, float, float, float, float]] = []
         all_strikes: set[float] = set()
@@ -306,6 +307,7 @@ def get_strike_profile(
                 else:
                     strike_count = wanted
 
+            warnings += [f"{expiry}: {w}" for w in chain_response.get("warnings") or []]
             years = _expiry_years(chain_response)
             forward = chain_response.get("forward_price") or spot
             expiry_ts = chain_response.get("expiry_ts")
@@ -423,6 +425,7 @@ def get_strike_profile(
                 "call_wall": call_wall,
                 "put_wall": put_wall,
                 "expiries": expiries_out,
+                **({"warnings": warnings} if warnings else {}),
             },
             200,
         )

@@ -2,6 +2,7 @@ import { Check, ChevronsUpDown } from 'lucide-react'
 import type * as PlotlyTypes from 'plotly.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type CandleData, type OIProfileDataResponse, oiProfileApi } from '@/api/oi-profile'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   ChartMessage,
   CONTROL,
@@ -579,6 +580,8 @@ export default function OIProfile() {
           {isLoading ? 'Loading...' : 'Refresh'}
         </Button>
       </ToolBand>
+
+      <DataWarnings warnings={profileData?.warnings} />
 
       {/* Readouts */}
       {profileData && profileData.status === 'success' && (

@@ -2,6 +2,7 @@ import { Check, ChevronsUpDown } from 'lucide-react'
 import type * as PlotlyTypes from 'plotly.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type IVSmileDataResponse, ivSmileApi } from '@/api/iv-smile'
+import { DataWarnings } from '@/components/options-a/DataWarnings'
 import {
   AutoToggle,
   BODY_ROW,
@@ -454,6 +455,8 @@ export default function IVSmile() {
           {isLoading ? 'Loading...' : 'Refresh'}
         </Button>
       </ToolBand>
+
+      <DataWarnings warnings={ivData?.warnings} />
 
       {/* Readouts */}
       {ivData && ivData.status === 'success' && (

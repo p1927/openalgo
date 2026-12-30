@@ -390,6 +390,12 @@ def _attach_chain_greeks(
             leg["vega"] = greeks["vega"]
 
 
+def chain_warnings(answer: dict[str, Any]) -> dict[str, Any]:
+    """What a chain said about itself (old spot, unpriced strikes), to spread into a figure computed from it."""
+    warnings = answer.get("warnings")
+    return {"warnings": warnings} if warnings else {}
+
+
 def get_option_chain(
     underlying: str,
     exchange: str,

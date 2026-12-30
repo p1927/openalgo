@@ -247,10 +247,24 @@ class BrokerData:
 
         if not rows:
             return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume", "oi"])
+        partial = [
+            {"timestamp": _epoch_seconds(row["timestamp"]), "missing_minutes": row.pop("missing_minutes")}
+            for row in rows
+            if "missing_minutes" in row
+        ]
         df = pd.DataFrame(rows)
         df["timestamp"] = df["timestamp"].map(_epoch_seconds)
         if "oi" not in df.columns:
             df["oi"] = 0
+        if partial:
+            # A candle over unrecorded minutes says so: its high, low, volume are of the minutes recorded.
+            df.attrs["partial_candles"] = partial
+            last = pd.Timestamp(partial[-1]["timestamp"], unit="s", tz="Asia/Kolkata")
+            df.attrs["warnings"] = [
+                f"{len(partial)} candle(s) are missing minutes that were never recorded, so their high, low and "
+                f"volume are of the recorded minutes only (latest: {last:%Y-%m-%d %H:%M}, "
+                f"{partial[-1]['missing_minutes']} minute(s))"
+            ]
         return df
 
     def _history_options(
@@ -291,7 +305,7 @@ class BrokerData:
         # A day's candle is the aggregate of that day's minute bars, clipped to the sim clock like the
         # intraday path. It used to be the single 15:25 minute bar (open ~ close, one minute of volume)
         # and ignored the clock, so a replay at 10:00 drew the finished close of its own day.
-        from trade_integrations.stock_simulator.quotes import clip_forming_bars
+        from trade_integrations.stock_simulator.quotes import clip_forming_bars, unrecorded_minutes
 
         frame = catalog.frame(symbol, exchange, through=end)
         if frame.empty:
@@ -321,6 +335,7 @@ class BrokerData:
         for day, total in totals.items():
             if pd.notna(total):
                 daily.loc[day, "volume"] = total
+        missing = unrecorded_minutes(day_frame, exchange, ts_column="ts_ist", bar_minutes=1440, until=until)
         return [
             {
                 "timestamp": day,
@@ -330,6 +345,7 @@ class BrokerData:
                 "close": float(row["close"]),
                 "volume": int(row["volume"]) if pd.notna(row["volume"]) else None,
                 "oi": 0,
+                **({"missing_minutes": missing[day]} if day in missing else {}),
             }
             for day, row in daily.iterrows()
         ]
@@ -355,13 +371,14 @@ class BrokerData:
         # not-yet-reached minutes (the catalog may hold a full day even
         # though sim_now is only partway through it) never render as
         # "future" candles ahead of where the simulator actually is.
-        from trade_integrations.stock_simulator.quotes import clip_forming_bars
+        from trade_integrations.stock_simulator.quotes import clip_forming_bars, unrecorded_minutes
 
         if until is not None:
             day_frame = clip_forming_bars(day_frame, ts_column="ts_ist", until=until)
         if day_frame.empty:
             return []
 
+        missing = unrecorded_minutes(day_frame, exchange, ts_column="ts_ist", bar_minutes=bar_minutes, until=until)
         if bar_minutes > 1:
             from trade_integrations.stock_simulator.options.replay_store import session_bucket
 
@@ -393,4 +410,6 @@ class BrokerData:
                     "oi": 0,
                 }
             )
+            if missing.get(hit["ts_ist"]):
+                rows[-1]["missing_minutes"] = missing[hit["ts_ist"]]
         return rows

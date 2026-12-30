@@ -126,6 +126,20 @@ describe('ScalpChart', () => {
     expect(options.axisChrome).toEqual({ barCountdown: true })
   })
 
+  it('says when the history it draws has candles over missing minutes', async () => {
+    const warning = '1 candle(s) are missing minutes that were never recorded'
+    harness.getHistory.mockResolvedValue({
+      status: 'success',
+      candles: HISTORY,
+      date: '2025-10-27',
+      warnings: [warning],
+    })
+    const { findByText } = render(
+      <ScalpChart symbol="NIFTY28OCT2525000CE" exchange="NFO" interval="5m" />
+    )
+    expect(await findByText(warning)).toBeInTheDocument()
+  })
+
   it('hands the engine real UTC seconds, not the backend shifted base', async () => {
     render(<ScalpChart symbol="NIFTY28OCT2525000CE" exchange="NFO" interval="1m" />)
     await waitFor(() => expect(candles().setData).toHaveBeenLastCalledWith(expect.any(Array)))

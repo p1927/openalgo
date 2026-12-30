@@ -14,7 +14,7 @@ from typing import Any
 from database.auth_db import get_auth_token_broker
 from database.token_db_enhanced import fno_search_symbols
 from services.oi_units import contract_expiry, oi_unit, units_per_oi
-from services.option_chain_service import get_option_chain
+from services.option_chain_service import chain_warnings, get_option_chain
 from services.option_symbol_service import NO_SPOT_EXCHANGES, find_option_contract_futures
 from services.quotes_service import get_quotes, import_broker_module
 from utils.constants import CRYPTO_EXCHANGES, INSTRUMENT_PERPFUT
@@ -238,6 +238,7 @@ def get_oi_data(
                 "chain": oi_chain,
                 # A replayed chain stays labelled for whoever files these figures.
                 **({"simulated": chain_response["simulated"]} if "simulated" in chain_response else {}),
+                **chain_warnings(chain_response),
             },
             200,
         )
@@ -356,6 +357,7 @@ def calculate_max_pain(
                 "expiry_date": expiry_date,
                 "pain_data": pain_data,
                 **({"simulated": oi_response["simulated"]} if "simulated" in oi_response else {}),
+                **chain_warnings(oi_response),
             },
             200,
         )
