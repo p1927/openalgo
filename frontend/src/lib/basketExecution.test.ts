@@ -150,6 +150,22 @@ describe('D5 result matching', () => {
     expect(unfilledSymbols(orders, [ok('A'), err('A')])).toEqual(['A'])
     expect(unfilledSymbols(orders, [ok('A'), ok('A')])).toEqual([])
   })
+  it.each([
+    ['omitted failure', [ok('C'), ok('A')]],
+    ['explicit failure', [ok('C'), ok('A'), err('B')]],
+  ])('reordered successes leave the %s unfilled', (_name, results) => {
+    const orders = [{ symbol: 'A' }, { symbol: 'B' }, { symbol: 'C' }] as never
+    expect(unfilledSymbols(orders, results)).toEqual(['B'])
+  })
+  it('an unknown result does not create an unfilled order', () => {
+    const orders = [{ symbol: 'A' }] as never
+    expect(unfilledSymbols(orders, [ok('A'), ok('Z')])).toEqual([])
+  })
+  it('a noncanonical success status does not count as filled', () => {
+    const orders = [{ symbol: 'A' }] as never
+    const result = { ...ok('A'), status: 'SUCCESS' } as unknown as ReturnType<typeof ok>
+    expect(unfilledSymbols(orders, [result])).toEqual(['A'])
+  })
   it('empty results leave every leg unfilled', async () => {
     place.mockResolvedValue({ status: 'success', results: [] })
     expect((await run(two()))?.unfilled).toEqual(['A', 'B'])
