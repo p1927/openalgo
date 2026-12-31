@@ -168,11 +168,12 @@ def _hook_gtt_read(monkeypatch, action):
     fired = []
 
     class Hooked:
-        def filter_by(self, **kwargs):
+        # Any query method, so the hook survives reconcile changing how it filters.
+        def __getattr__(self, name):
             if not fired:
                 fired.append(1)
                 action()
-            return db_session.query(SandboxGTT).filter_by(**kwargs)
+            return getattr(db_session.query(SandboxGTT), name)
 
     monkeypatch.setattr(SandboxGTT, "query", Hooked())
     return fired
