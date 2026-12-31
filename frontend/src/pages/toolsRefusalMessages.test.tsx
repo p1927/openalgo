@@ -210,3 +210,23 @@ describe.each(PAGES)('$name', ({ load, api, dataMethod, fallback }) => {
     expect(shown).toContain(fallback)
   })
 })
+
+it('shows available OI when the corresponding futures candles are missing', async () => {
+  mocks.oiProfile.getProfileData.mockResolvedValue({
+    status: 'success',
+    futures_symbol: null,
+    candles: [],
+    oi_chain: [{ strike: 24000, ce_oi: 1200, pe_oi: 750, ce_oi_change: 10, pe_oi_change: -5 }],
+  })
+  const { default: Page } = await import('./OIProfile')
+  render(<Page />)
+  expect(
+    await screen.findByText('No matching futures contract was found for this selection.')
+  ).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'CE <-> PE OI' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  expect(screen.queryByRole('button', { name: 'Futures' })).not.toBeInTheDocument()
+  expect(screen.queryByText('No data available')).not.toBeInTheDocument()
+})

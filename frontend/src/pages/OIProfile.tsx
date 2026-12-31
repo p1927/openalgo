@@ -287,12 +287,18 @@ export default function OIProfile() {
     [indianFigures]
   )
 
-  // Build the 3-column plot
-  const profilePlot = useMemo(() => {
-    if (!profileData?.oi_chain || !profileData.candles?.length) return { data: [], layout: {} }
+  const hasFutures = Boolean(profileData?.candles?.length)
+  const activePane = !hasFutures && phonePane === 'futures' ? 'oi' : phonePane
 
-    const candles = profileData.candles
-    const oiChain = profileData.oi_chain
+  // Build the available panes on a shared strike axis.
+  const profilePlot = useMemo(() => {
+    if (!profileData) return { data: [], layout: {} }
+
+    const candles = profileData.candles ?? []
+    const oiChain = profileData.oi_chain ?? []
+    if (!hasFutures && !oiChain.some((row) => row.ce_oi != null || row.pe_oi != null)) {
+      return { data: [], layout: {} }
+    }
     const atmStrike = profileData.atm_strike
 
     // Futures candle time labels (category x-axis)
@@ -425,10 +431,10 @@ export default function OIProfile() {
     // A phone shows the pane its tab names across the full width; the other two
     // panes' axes and traces are hidden, so the strike axis stays shared.
     const pane = (key: string, domain: number[]) =>
-      wide ? { domain } : { domain: [0, 1], visible: phonePane === key }
+      wide ? { domain } : { domain: [0, 1], visible: activePane === key }
     const paneOf = ['futures', 'oi', 'oi', 'change', 'change']
     for (const [i, trace] of data.entries()) {
-      if (!wide && paneOf[i] !== phonePane) (trace as { visible?: boolean }).visible = false
+      if (!wide && paneOf[i] !== activePane) (trace as { visible?: boolean }).visible = false
     }
 
     // The title is drawn in the panel header above the figure; the shared
@@ -443,6 +449,7 @@ export default function OIProfile() {
       xaxis: {
         ...plotAxis(themeColors.look, 'Time'),
         ...pane('futures', [0, 0.48]),
+        ...(hasFutures ? {} : { visible: false }),
         type: 'category' as const,
         tickmode: 'array' as const,
         tickvals: candleTickVals,
@@ -453,7 +460,7 @@ export default function OIProfile() {
       xaxis2: {
         ...plotAxis(themeColors.look, 'CE <-> PE OI'),
         ...(indianFigures ? lakhCroreTicks([...ceOI, ...peOI]) : {}),
-        ...pane('oi', [0.5, 0.74]),
+        ...pane('oi', hasFutures ? [0.5, 0.74] : [0, 0.48]),
         anchor: 'y' as const,
         zeroline: true,
       },
@@ -461,7 +468,7 @@ export default function OIProfile() {
       xaxis3: {
         ...plotAxis(themeColors.look, 'CE <-> PE Change (D)'),
         ...(indianFigures ? lakhCroreTicks([...ceOIChange, ...peOIChange]) : {}),
-        ...pane('change', [0.76, 1]),
+        ...pane('change', hasFutures ? [0.76, 1] : [0.52, 1]),
         anchor: 'y' as const,
         zeroline: true,
       },
@@ -478,8 +485,8 @@ export default function OIProfile() {
       annotations,
     }
 
-    return { data, layout }
-  }, [profileData, themeColors, wide, phonePane, indianFigures])
+    return { data: hasFutures ? data : data.slice(1), layout }
+  }, [profileData, themeColors, wide, activePane, hasFutures, indianFigures])
 
   return (
     <div data-page-flush className="flex min-h-[calc(100dvh-var(--frame-h))] flex-col">
@@ -603,20 +610,28 @@ export default function OIProfile() {
         />
       )}
 
+      {profileData && !hasFutures && (
+        <output className="block px-4 py-2 text-sm text-text-2">
+          {profileData.futures_symbol
+            ? 'No futures candles were returned for this interval.'
+            : 'No matching futures contract was found for this selection.'}
+        </output>
+      )}
+
       {/* Chart */}
       {profilePlot.data.length > 0 && (
         <>
           <PanelHeader
-            title={`${selectedUnderlying} ${convertExpiryForAPI(selectedExpiry)} - Futures with OI Profile`}
+            title={`${selectedUnderlying} ${convertExpiryForAPI(selectedExpiry)} - ${hasFutures ? 'Futures with OI Profile' : 'OI Profile'}`}
           />
           <PhoneTabs
             label="OI Profile panes"
             tabs={[
-              { value: 'futures', label: 'Futures' },
+              ...(hasFutures ? [{ value: 'futures', label: 'Futures' }] : []),
               { value: 'oi', label: 'CE <-> PE OI' },
               { value: 'change', label: 'CE <-> PE Change (D)' },
             ]}
-            value={phonePane}
+            value={activePane}
             onChange={setPhonePane}
           />
         </>
