@@ -1,13 +1,15 @@
 """Fork (Trade): a bundled example's exit is neither skipped on an unsettled book nor sent twice."""
 
 import json
-import runpy
 import shutil
 import sys
+import time
 import types
 from pathlib import Path
 
 import pytest
+
+from test.python_example_clock import run_with_clock
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples/python"
 STOPS = ["stoploss_example.py", "stoploss_target_example.py"]
@@ -50,8 +52,8 @@ class Script:
         self.path = tmp_path / name
         shutil.copy(EXAMPLES / name, self.path)
         self.now = 1_000_000.0
-        monkeypatch.setattr("time.time", lambda: self.now)
-        self.g = runpy.run_path(str(self.path), run_name="example")
+        self.clock = types.SimpleNamespace(time=lambda: self.now, sleep=time.sleep)
+        self.g = run_with_clock(self.path, name="example", clock=self.clock)
         exit_name = "send_exit_order" if "send_exit_order" in self.g else "exit_position"
         self.g = self.g[exit_name].__globals__
         self.g["client"] = broker
@@ -135,10 +137,10 @@ def _restart(monkeypatch, tmp_path, name, broker, state=None, age=300):
     def stop_waiting(_seconds):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("time.sleep", stop_waiting)
+    script.clock.sleep = stop_waiting
     broker.subscribed = []
     broker.subscribe_ltp = lambda *a, **k: broker.subscribed.append(a)
-    runpy.run_path(str(script.path), run_name="__main__")
+    run_with_clock(script.path, name="__main__", clock=script.clock)
 
 
 @pytest.mark.parametrize("name", STOPS)
@@ -171,12 +173,14 @@ def test_an_exit_with_no_clear_answer_is_not_sent_again(monkeypatch, tmp_path, n
     assert json.loads(script.g["STATE_FILE"].read_text())["exit_unanswered"]
 
 
-def _ema(monkeypatch, tmp_path, broker):
+def _ema(monkeypatch, tmp_path, broker, clock):
     sdk = types.ModuleType("openalgo")
     sdk.api = broker
     monkeypatch.setitem(sys.modules, "openalgo", sdk)
     monkeypatch.setenv("QUANTITY", "100")
-    script = runpy.run_path(str(EXAMPLES / "emacrossover_strategy_python.py"), run_name="example")
+    script = run_with_clock(
+        EXAMPLES / "emacrossover_strategy_python.py", name="example", clock=clock
+    )
     bot = script["ConfigurableEMABot"]()
     bot.position, bot.entry_price = "BUY", 100.0
     bot.get_executed_price = lambda _order_id: 99.0
@@ -185,9 +189,9 @@ def _ema(monkeypatch, tmp_path, broker):
 
 def test_the_ema_bot_waits_for_its_fill_to_show(monkeypatch, tmp_path):
     now = [1_000_000.0]
-    monkeypatch.setattr("time.time", lambda: now[0])
+    clock = types.SimpleNamespace(time=lambda: now[0], sleep=time.sleep)
     broker = Broker(held=0)
-    bot = _ema(monkeypatch, tmp_path, broker)
+    bot = _ema(monkeypatch, tmp_path, broker, clock)
     bot.filled_at = now[0]
     bot.place_exit_order("Stoploss")
     assert bot.running and bot.position == "BUY" and broker.sent == []

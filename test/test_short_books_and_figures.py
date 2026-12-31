@@ -20,7 +20,6 @@ from services.tradebook_service import get_tradebook_with_auth
 @pytest.fixture(autouse=True)
 def live_mode(monkeypatch):
     monkeypatch.setattr(settings_db, "get_analyze_mode", lambda: False)
-    monkeypatch.setattr("time.sleep", lambda seconds: None)
     monkeypatch.setenv("BROKER_API_KEY", "key:::id:::secret")
     monkeypatch.setenv("BROKER_API_SECRET", "secret")
 

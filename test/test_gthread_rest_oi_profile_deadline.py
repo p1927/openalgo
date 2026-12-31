@@ -252,7 +252,8 @@ def test_under_eventlet_there_is_no_budget(tmp_path):
             result = ois._fetch_daily_oi_changes([{"symbol": "A", "oi": 5}], "NFO", "key")
         finally:
             ois.time.sleep = real_sleep
-        assert result == {"A": 0.0}, result
+        # A rate-limited history read leaves the previous OI unknown.
+        assert result == {"A": None}, result
         assert slept == [1.0, 2.0], slept
         print("OK")
     """

@@ -1,13 +1,14 @@
 """Fork (Trade): a stop example never gives up on a position because its fill price is not read."""
 
 import json
-import runpy
 import shutil
 import sys
 import types
 from pathlib import Path
 
 import pytest
+
+from test.python_example_clock import run_with_clock
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples/python"
 STOPS = ["stoploss_example.py", "stoploss_target_example.py"]
@@ -68,9 +69,8 @@ def run(monkeypatch, tmp_path, name, broker, give_up_after=600):
         if now[0] - start > give_up_after:
             raise TimeoutError("still waiting")
 
-    monkeypatch.setattr("time.time", lambda: now[0])
-    monkeypatch.setattr("time.sleep", sleep)
-    runpy.run_path(str(path), run_name="__main__")
+    clock = types.SimpleNamespace(time=lambda: now[0], sleep=sleep)
+    run_with_clock(path, name="__main__", clock=clock)
     state = path.with_suffix(".state.json")
     return json.loads(state.read_text()) if state.exists() else None
 

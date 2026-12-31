@@ -22,7 +22,6 @@ def replies(monkeypatch):
         raise AssertionError(f"no reply for {request.url}")
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
-    monkeypatch.setattr("time.sleep", lambda seconds: None)
     monkeypatch.setenv("BROKER_API_KEY", "key:::id:::secret")
     return routes
 
