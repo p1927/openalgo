@@ -7,12 +7,15 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { readJsonReply } from '@/lib/jsonReply'
+import { useAuthStore } from '@/stores/authStore'
 
 type Health = { status?: string; checked_at?: string }
 type ServiceNote = { phase: string; label: string; code: string; message: string }
 
 /** Full-screen repair gate shown only for a confirmed direct recorder 401/403. */
 export function IndMoneyTokenGate({ children }: { children: ReactNode }) {
+  const isAuthenticated = useAuthStore((state) => state.isAuthenticated)
   const [health, setHealth] = useState<Health | null>(null)
   const [token, setToken] = useState('')
   const [showToken, setShowToken] = useState(false)
@@ -24,24 +27,39 @@ export function IndMoneyTokenGate({ children }: { children: ReactNode }) {
   // Stay open to show which service(s) are down even once the token itself
   // is confirmed valid again — closing silently would look like everything
   // synced when it didn't.
-  const showGate = (expired || notes.length > 0) && !dismissed
+  const showGate = isAuthenticated && (expired || notes.length > 0) && !dismissed
 
-  const check = useCallback(async () => {
+  const check = useCallback(async (signal: AbortSignal) => {
     try {
       const response = await fetch(`${API_BASE_URL}/api/broker/indmoney-recorder-token`, {
         credentials: 'include',
+        signal,
       })
-      if (response.ok) setHealth((await response.json()).data)
+      if (response.ok) {
+        const { data } = await readJsonReply<{ data: Health }>(response)
+        if (!signal.aborted) setHealth(data)
+      }
     } catch {
       // An unavailable check must never lock a user out of OpenAlgo.
     }
   }, [])
 
   useEffect(() => {
-    void check()
-    const id = window.setInterval(() => void check(), 5 * 60_000)
-    return () => window.clearInterval(id)
-  }, [check])
+    if (!isAuthenticated) return
+    const controller = new AbortController()
+    void check(controller.signal)
+    const id = window.setInterval(() => void check(controller.signal), 5 * 60_000)
+    return () => {
+      controller.abort()
+      window.clearInterval(id)
+      setHealth(null)
+      setToken('')
+      setShowToken(false)
+      setNotes([])
+      setDismissed(false)
+      setMessage('')
+    }
+  }, [check, isAuthenticated])
 
   const applyPaste = async (value: string) => {
     const pasted = value.trim()

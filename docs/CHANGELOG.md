@@ -8,6 +8,10 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Fixed: signed-out pages stop checking the recorder token
+
+- OpenAlgo checks the INDmoney recorder token after broker sign-in and stops the check when that session ends.
+
 ### Fixed: pressing Close again before the reply no longer sends the exit twice
 
 - On the Positions page, the chart's trading dock and its menu, a second Close of a position whose first Close has
