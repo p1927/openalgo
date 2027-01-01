@@ -87,7 +87,7 @@ def api_simulator_config():
             new_week = str(data["week_mode"]).lower() in {"1", "true", "yes", "on"}
             week_mode_changed = new_week != prior_week_mode
         # A new range end keeps the start date but changes which strikes are listed.
-        if "replay_date" in data or "end_date" in data or week_mode_changed:
+        if prior_replay_date is None or "replay_date" in data or "end_date" in data or week_mode_changed:
             mc_refresh = trigger_mc_rebuild_if_date_changed(
                 prior_replay_date, new_replay_date, force=week_mode_changed or "end_date" in data
             )

@@ -13,17 +13,15 @@ from threading import Thread
 logger = logging.getLogger(__name__)
 
 
-def replay_date_of(status: dict) -> str:
-    """``YYYY-MM-DD`` the simulator clock is parked on, from a ``/control/replay/status`` payload.
-
-    The clock always carries one (live or replay), so a missing key is a bad payload and raises
-    ``KeyError`` instead of being papered over with an invented date.
-    """
+def replay_date_of(status: dict) -> str | None:
+    """Return the date of an active replay, if one is being served."""
+    if status.get("mode") in {"off", "live"}:
+        return None
     return status["clock"]["replay_date"][:10]
 
 
 def trigger_mc_rebuild_if_date_changed(
-    prior_replay_date: str, new_replay_date: str, *, force: bool = False
+    prior_replay_date: str | None, new_replay_date: str | None, *, force: bool = False
 ) -> str | None:
     """Kick off an async master-contract rebuild if the replay date actually
     changed (or ``force=True``, e.g. a week-mode toggle with the same date).
@@ -33,7 +31,7 @@ def trigger_mc_rebuild_if_date_changed(
     whichever day was last armed — without a rebuild, the option-chain
     endpoint 404s on any (strike, expiry) the new day introduced.
     """
-    if not force and (not prior_replay_date or not new_replay_date or new_replay_date == prior_replay_date):
+    if not new_replay_date or (not force and new_replay_date == prior_replay_date):
         return None
 
     from utils.auth_utils import async_master_contract_download
