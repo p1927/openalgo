@@ -28,6 +28,7 @@ Called by everything that places, fills, reads or squares off the book.
 from __future__ import annotations
 
 import threading
+import uuid
 from datetime import datetime
 
 from sqlalchemy import delete, insert, or_, select
@@ -147,6 +148,16 @@ def _current_run_id() -> str | None:
 
         _note_seen(run_id, clock_of(status).astimezone(IST).replace(tzinfo=None))
     return run_id
+
+
+def cache_pass() -> str:
+    """The pass a read cache keys on, so a re-arm, date change or seek never serves the last pass's prices.
+    A pass that cannot be asked gets a token no other read shares: that read is not served from a cache."""
+    try:
+        return pass_token(_current_run_id())
+    except Exception:
+        logger.exception("Could not ask the replay pass; this read is not cached")
+        return f"unknown-{uuid.uuid4().hex}"
 
 
 def of_this_pass(row, run_id: str | None) -> bool:

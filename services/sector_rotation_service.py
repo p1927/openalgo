@@ -302,7 +302,10 @@ def _load_closes(
     Cached per symbol rather than per map, so adding one stock to a map of
     eighteen sectors costs one history request, not nineteen.
     """
+    from sandbox.replay_pass import cache_pass
+
     key = (
+        cache_pass(),
         instrument.symbol,
         instrument.exchange,
         source,

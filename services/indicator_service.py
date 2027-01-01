@@ -106,7 +106,9 @@ def fetch_history_cached(
     range must stay retryable rather than being pinned for the whole TTL.
     Set FLOW_HISTORY_CACHE_TTL=0 to effectively disable caching.
     """
-    key = (_account_tag(client), symbol, exchange, interval, start_date, end_date, source)
+    from sandbox.replay_pass import cache_pass
+
+    key = (cache_pass(), _account_tag(client), symbol, exchange, interval, start_date, end_date, source)
 
     def _cached():
         with _history_cache_lock:
