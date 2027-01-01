@@ -231,6 +231,8 @@ class BasketOrderSchema(IdempotencyKeyMixin, Schema):
         required=True,
         validate=validate.Length(min=1, error="Orders must contain at least 1 item."),
     )  # List of order details
+    # Carries the pass that a replay-bound caller used to prepare the whole basket.
+    replay_pass = fields.Str()
     # The caller confirmed a paper order: refuse rather than send live if the mode changed since.
     require_analyze = fields.Bool(load_default=False)
     # Fork: the caller confirmed a live order: refuse rather than send to the sandbox if the mode changed since.

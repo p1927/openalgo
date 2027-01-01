@@ -1059,3 +1059,54 @@ def test_a_gtt_composed_under_an_earlier_pass_is_refused(market):
     assert (refused[0], refused[2]) == (False, 409)
     assert GTTManager(USER).place_gtt({**_gtt(), "replay_pass": NEXT}, 100)[0]
 
+
+
+def _paper_basket(monkeypatch, market, *, legs=1):
+    from restx_api.schemas import BasketOrderSchema
+    from services import basket_order_service, quotes_service, sandbox_service
+
+    monkeypatch.setattr(basket_order_service, "get_analyze_mode", lambda: True)
+    monkeypatch.setattr(basket_order_service.bus, "publish", lambda _event: None)
+    monkeypatch.setattr(sandbox_service, "get_user_id_from_apikey", lambda _key: USER)
+    monkeypatch.setattr(
+        quotes_service, "get_multiquotes",
+        lambda **_kwargs: (
+            True, {"results": [{"symbol": "ZEEL", "exchange": "NSE", "data": market.quote()}]}, 200
+        ),
+    )
+    leg = {"symbol": "ZEEL", "exchange": "NSE", "action": "BUY", "quantity": 10, "product": "CNC"}
+    payload = {
+        "apikey": "key", "strategy": "paper-replay", "orders": [leg] * legs,
+        "require_analyze": True, "replay_pass": RUN,
+    }
+    basket = BasketOrderSchema().load(payload)
+    return basket_order_service.process_basket_order_with_auth(basket, "token", "stock_simulator", payload)
+
+
+@pytest.mark.parametrize("current_pass", [None, FALLBACK, NEXT])
+def test_an_autonomous_paper_basket_cannot_enter_a_later_pass(market, monkeypatch, current_pass):
+    market.run = current_pass
+    ok, response, status = _paper_basket(monkeypatch, market)
+    assert (ok, status) == (False, 409)
+    assert "replay changed" in response["message"]
+    assert not SandboxOrders.query.filter_by(user_id=USER).count()
+
+
+def test_each_paper_basket_leg_remains_bound_if_the_pass_changes_mid_basket(market, monkeypatch):
+    from services import sandbox_service
+
+    market.run = RUN
+    original_place = sandbox_service.sandbox_place_order
+
+    def place_and_wrap(*args, **kwargs):
+        result = original_place(*args, **kwargs)
+        market.run = NEXT
+        return result
+
+    monkeypatch.setattr(sandbox_service, "sandbox_place_order", place_and_wrap)
+    ok, response, status = _paper_basket(monkeypatch, market, legs=2)
+    assert (ok, status) == (True, 200)
+    first, second = response["results"]
+    assert first["status"] == "success"
+    assert second["status"] == "error" and "replay changed" in second["message"]
+    assert not SandboxOrders.query.filter_by(user_id=USER, replay_run_id=NEXT).count()

@@ -319,7 +319,18 @@ def process_basket_order_with_auth(
 
     # If in analyze mode, route each order to sandbox (Alpaca: its own paper account)
     analyze = get_analyze_mode()
-    if analyze and not has_own_paper_venue(broker):
+    sandbox = analyze and not has_own_paper_venue(broker)
+    replay_pass = basket_data.get("replay_pass")
+    if replay_pass is not None:
+        if not sandbox:
+            return False, {"status": "error", "message": "A replay basket requires the sandbox."}, 409
+        from sandbox.replay_pass import end_previous_pass, stale_pass_refusal
+
+        refusal = stale_pass_refusal(end_previous_pass(), replay_pass)
+        if refusal:
+            return False, {"status": "error", "message": refusal, "mode": "analyze"}, 409
+
+    if sandbox:
         from services.sandbox_service import sandbox_place_order
 
         analyze_results = []
@@ -379,6 +390,9 @@ def process_basket_order_with_auth(
             order_with_auth = order.copy()
             order_with_auth["apikey"] = api_key
             order_with_auth["strategy"] = basket_data["strategy"]
+            if replay_pass is not None:
+                # Recheck each leg where the sandbox accepts it, including a mid-basket wrap.
+                order_with_auth["replay_pass"] = replay_pass
 
             # Validate order
             is_valid, error_message = validate_order(order_with_auth)
