@@ -4,13 +4,16 @@ Scalping Risk Monitor — server-side, EVENT-DRIVEN stop-loss / target / trailin
 The /scalping terminal lets a trader attach an SL, a target (TP) and an optional
 trailing stop to each leg. These used to be evaluated in the browser, so they
 stopped the moment the user left /scalping or closed the tab. This service runs
-the engine server-side and is fully event-driven — there is NO polling:
+the engine server-side and is event-driven; it polls only a stop whose prices stopped:
 
   * Prices arrive as live ticks from the unified WebSocket proxy
     (services/websocket_client.py), and each tick drives one evaluation.
   * The watched-symbol set changes only when an SL is saved/deleted or the trading
     mode is switched, so the monitor never polls the DB either. Only while a stop
     has no prices does it look again, after 5, 10, 30 and then every 60 seconds.
+  * A stop the websocket has not priced for BLIND_AFTER_SEC (broker feed dropped,
+    dead token) reads its price over REST on the pending-stop job; with neither,
+    the trader is told it cannot fire. A price marked stale counts as none.
   * Trailing updates and auto-clears are pushed to the browser via a SocketIO
     'scalping_sl_update' event, so the UI is event-driven too (no interval polling).
 
@@ -104,6 +107,7 @@ EMIT_THROTTLE_SEC = 1.0  # debounce browser SL-update pushes
 EXIT_RETRY_COOLDOWN_SEC = 3.0  # wait after an exit before the leg's next, doubled per refusal
 EXIT_RETRY_LONGEST_SEC = 60.0  # up to this
 EXIT_QUIET_SEC = 120.0  # after this long without a try, the waits start small again
+BLIND_AFTER_SEC = 60.0  # without a websocket price this long, a stop reads it over REST
 NO_ANSWER_SEC = 10.0  # how long an order may go without an answer before the trader is told
 TELL_AFTER_SEC = 90.0  # how long an exit may keep failing before the trader is told
 REMIND_AFTER_SEC = (300.0, 600.0)  # waits before an exit that needs the trader is told again
@@ -621,6 +625,10 @@ class ScalpingRiskMonitor:
         #: Clients of an earlier API key that still deliver prices.
         self._former: list = []
         self._refused: set[str] = set()
+        #: When the websocket last priced a symbol, and the stops told they have no price.
+        self._priced_at: dict[str, float] = {}
+        self._told_blind: set[str] = set()
+        self._blind_check = threading.Lock()
         #: When another part of the app last unsubscribed the symbol of a stop.
         self._taken_at: dict[str, float] = {}
         self._watched_mode: str | None = None
@@ -1078,7 +1086,102 @@ class ScalpingRiskMonitor:
                 return
         except (TypeError, ValueError):
             return
+        if inner.get("stale"):
+            return  # replay: an old price (Trade D671), no stop or target is judged on it
 
+        symkey = _symkey(symbol, exchange)
+        self._priced_at[symkey] = time.monotonic()
+        self._told_blind.discard(symkey)  # the next outage is told again
+        self._judge(symbol, exchange, ltp)
+
+    def check_blind_stops_soon(self) -> None:
+        """Run check_blind_stops off the caller's thread, one at a time.
+
+        A broker that hangs on a quote must not hold up the pending-stop job.
+        """
+        if not self._states or not self._blind_check.acquire(blocking=False):
+            return
+
+        def check() -> None:
+            from utils.db_sessions import remove_all_scoped_sessions
+
+            try:
+                self.check_blind_stops()
+            except Exception:
+                logger.exception("Could not check the scalping stops for prices")
+            finally:
+                remove_all_scoped_sessions()
+                self._blind_check.release()
+
+        if not self._in_background(check):
+            self._blind_check.release()
+
+    def check_blind_stops(self) -> None:
+        """Look after the stops whose websocket prices stopped.
+
+        A dropped broker feed or a dead token leaves the subscription looking fine, so
+        silence is what is measured: the price is then read over REST, and a stop with
+        neither is told once that it cannot fire.
+        """
+        from database.market_calendar_db import is_market_open
+
+        now = time.monotonic()
+        with self._lock:
+            states = dict(self._states)
+        watched = {(s["symbol"], s["exchange"]) for s in states.values()}
+        symkeys = {_symkey(*pair) for pair in watched}
+        # A stop put back later starts afresh.
+        for symkey in list(self._priced_at):
+            if symkey not in symkeys:
+                self._priced_at.pop(symkey, None)
+        self._told_blind &= symkeys
+        silent = []
+        for symbol, exchange in watched:
+            symkey = _symkey(symbol, exchange)
+            if not is_market_open(exchange):
+                # Time spent closed is not silence: at the open the feed gets the full wait
+                # before yesterday's close is read over REST.
+                self._priced_at[symkey] = now
+            elif now - self._priced_at.setdefault(symkey, now) >= BLIND_AFTER_SEC:
+                silent.append((symbol, exchange))
+        api_key = self._resolve_api_key() if silent else None
+        for symbol, exchange in silent:
+            symkey = _symkey(symbol, exchange)
+            ltp = self._rest_price(symbol, exchange, api_key)
+            if ltp is not None:
+                self._told_blind.discard(symkey)
+                self._judge(symbol, exchange, ltp)
+                continue
+            if symkey in self._told_blind:
+                continue
+            self._told_blind.add(symkey)
+            for key, state in states.items():
+                if _symkey(state["symbol"], state["exchange"]) != symkey:
+                    continue
+                self._notify(
+                    self._new_run(key, state),
+                    "error",
+                    f"No price for {symbol}: its stop cannot fire. Check the broker session, "
+                    "or close the position yourself.",
+                    urgent=True,
+                )
+
+    def _rest_price(self, symbol: str, exchange: str, api_key: str | None) -> float | None:
+        if not api_key:
+            return None
+        from services.quotes_service import get_quotes
+
+        try:
+            success, response, _ = get_quotes(symbol, exchange, api_key=api_key)
+            quote = response.get("data") or {} if success else {}
+            ltp = float(quote.get("ltp") or 0)
+        except Exception:
+            logger.exception("Could not read the price of %s for its stop", symbol)
+            return None
+        return ltp if ltp > 0 and not quote.get("stale") else None
+
+    def _judge(self, symbol: str, exchange: str, ltp: float) -> None:
+        """Judge every stop on the symbol against one price, from either source."""
         # The mode is read before the lock: it may touch the settings database,
         # and nothing that can wait belongs inside the lock (see the module note).
         current_mode = self._mode()

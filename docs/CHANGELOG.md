@@ -12,6 +12,13 @@ fix, live in [docs/releases](releases/).
 
 - OpenAlgo checks the INDmoney recorder token after broker sign-in and stops the check when that session ends.
 
+### Fixed: a stop or alert is no longer left blind, or fired, on a price that is not there
+
+- A scalping stop or target whose live prices stop (broker feed dropped, expired login) reads the price over REST;
+  with neither, you are told once that it cannot fire.
+- Scalping stops and Flow price alerts ignore a replayed price marked stale.
+- When a dropped broker feed is rebuilt, the already connected consumers get their subscriptions back.
+
 ### Fixed: pressing Close again before the reply no longer sends the exit twice
 
 - On the Positions page, the chart's trading dock and its menu, a second Close of a position whose first Close has

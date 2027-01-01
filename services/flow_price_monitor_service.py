@@ -316,7 +316,7 @@ class FlowPriceMonitor:
 
             data = result.get("data") or {}
             # Fork (Trade): NaN passed a "<= 0" test and then read as outside every channel.
-            if not is_price(data.get("ltp")):
+            if not is_price(data.get("ltp")) or data.get("stale"):
                 return
             current_price = float(data["ltp"])
 

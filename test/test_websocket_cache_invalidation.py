@@ -89,3 +89,42 @@ def test_internal_client_restores_subscriptions_after_reauthentication():
         ]
 
     asyncio.run(run())
+
+
+def _proxy_with_a_feed_owner(connected: bool):
+    """Client 1 holds a subscription; client 2 is about to sign in for the same user."""
+    proxy = WebSocketProxy.__new__(WebSocketProxy)
+    proxy.clients = {1: AsyncMock(), 2: AsyncMock()}
+    proxy.user_mapping = {1: "alice", 2: "alice"}
+    proxy.user_broker_mapping = {"alice": "zerodha"}
+    row = {"symbol": "SBIN", "exchange": "NSE", "mode": 1, "depth_level": 5, "broker": "zerodha"}
+    proxy.subscriptions = {1: {json.dumps(row)}}
+    old = Mock(connected=connected)
+    proxy.broker_adapters = {"alice": old}
+    return proxy, old
+
+
+def test_a_rebuilt_adapter_gets_the_subscriptions_of_the_sockets_already_signed_in():
+    """A dropped broker adapter is rebuilt at the next sign-in; the others' feed must come with it."""
+    proxy, old = _proxy_with_a_feed_owner(connected=False)
+    new = Mock()
+    new.initialize.return_value = {"status": "success"}
+    new.connect.return_value = {"status": "success"}
+    new.subscribe.return_value = {"status": "success"}
+
+    with (
+        patch("websocket_proxy.server.create_broker_adapter", return_value=new),
+        patch("websocket_proxy.broker_factory.cleanup_pools_for_user"),
+    ):
+        assert asyncio.run(proxy._attach_adapter(2, "alice", "zerodha"))
+
+    old.disconnect.assert_called_once_with()
+    new.subscribe.assert_called_once_with("SBIN", "NSE", 1, 5)
+
+
+def test_a_reused_adapter_is_not_subscribed_again():
+    proxy, old = _proxy_with_a_feed_owner(connected=True)
+
+    assert asyncio.run(proxy._attach_adapter(2, "alice", "zerodha"))
+
+    old.subscribe.assert_not_called()
