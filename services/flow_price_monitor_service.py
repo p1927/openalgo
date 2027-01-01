@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
+from services.flow_node_contracts import spend_one_shot
 from services.flow_openalgo_client import FlowOpenAlgoClient, get_flow_client
 from services.risk.models import is_price
 from utils.env_config import env_int
@@ -545,7 +546,16 @@ class FlowPriceMonitor:
                     "triggered_at": datetime.now().isoformat(),
                 }
 
-                result = execute_workflow(workflow_id, webhook_data=webhook_data, api_key=api_key)
+                spend = {}
+                if one_shot:
+                    def on_first_send():
+                        if self._alerts.get(workflow_id) is alert:
+                            spend_one_shot(workflow_id)
+
+                    spend["on_first_send"] = on_first_send
+                result = execute_workflow(
+                    workflow_id, webhook_data=webhook_data, api_key=api_key, **spend
+                )
                 logger.info(f"Workflow {workflow_id} execution result: {result.get('status')}")
                 # `already_running` means this event never reached the graph.
                 # Anything else did run, whatever the broker made of it.

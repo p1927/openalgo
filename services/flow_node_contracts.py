@@ -1,5 +1,6 @@
 """Side-effect-free contracts shared by Flow node validation and execution."""
 
+import logging
 import re
 from datetime import datetime
 
@@ -120,3 +121,16 @@ def parse_underlying_symbol(underlying: str) -> tuple[str, str | None]:
     if match:
         return match.group(1), match.group(2)
     return underlying.upper(), None
+
+
+def spend_one_shot(workflow_id: int) -> None:
+    """Fork (Trade): clear the active flag of a one-time trigger before its first order is sent, so a
+    restart mid-run cannot re-arm it and send again. A failure is logged, never raised into the send."""
+    try:
+        from database.flow_db import deactivate_workflow
+
+        deactivate_workflow(workflow_id)
+    except Exception:
+        logging.getLogger(__name__).exception(
+            f"Could not spend the one-shot trigger of workflow {workflow_id}"
+        )

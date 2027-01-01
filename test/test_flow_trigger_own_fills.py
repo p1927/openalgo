@@ -86,16 +86,19 @@ def test_a_watch_that_keeps_firing_is_stopped(flow):
 
 
 def test_an_event_whose_run_never_started_does_not_count_toward_the_cap(flow, monkeypatch):
-    """Own fills that land before their id is noted answer 'already running'."""
+    """A fill colliding with another run answers 'already running', waits and counts once."""
     fill, sent, told, monitor = flow
     run = []
 
     def execute_workflow(workflow_id, webhook_data=None, api_key=None):
         run.append(webhook_data["orderid"])
-        return {"status": "error", "already_running": True}
+        if run.count(webhook_data["orderid"]) == 1:
+            return {"status": "error", "already_running": True}
+        return {"status": "success"}
 
     monkeypatch.setattr("services.flow_executor_service.execute_workflow", execute_workflow)
-    for i in range(monitor_service._MAX_RUNS + 3):
+    monkeypatch.setattr(monitor_service.time, "sleep", lambda _s: None)
+    for i in range(monitor_service._MAX_RUNS):
         fill(f"unknown-{i}")
-    assert len(run) == monitor_service._MAX_RUNS + 3
+    assert len(run) == 2 * monitor_service._MAX_RUNS
     assert told == []
