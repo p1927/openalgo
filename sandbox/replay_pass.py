@@ -87,6 +87,44 @@ def _users(model):
     return or_(model.replay_run_id.is_(None), model.replay_run_id == FALLBACK)
 
 
+def run_id_of_status(status: dict) -> str | None:
+    """The pass a simulator status describes: None in live time, FALLBACK while the market is closed and
+    nothing is armed, else the explicit replay's run id. Raises when an explicit replay reports none."""
+    if status.get("mode") == "live":
+        return None
+    if status.get("reason") != "explicit":
+        return FALLBACK
+    from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
+
+    ensure_trade_integrations_path()
+    from trade_integrations.stock_simulator.sim_runs import simulation_run_id
+
+    run_id = simulation_run_id(status)
+    if not run_id:
+        raise RuntimeError("an explicit replay reports no run id")
+    return run_id
+
+
+#: What a screen names for live market time, which has no run id.
+LIVE_PASS = "live"
+
+
+def pass_token(run_id: str | None) -> str:
+    """The name of a pass a screen sends back with an order: the run id, FALLBACK, or LIVE_PASS."""
+    return run_id or LIVE_PASS
+
+
+def stale_pass_refusal(run_id: str | None, named: str | None) -> str | None:
+    """Why an order composed under pass ``named`` is refused now that ``run_id`` is running; None when it is
+    still the same pass, or names none (a request that names no pass follows the current one)."""
+    if named is None or named == pass_token(run_id):
+        return None
+    return (
+        "The replay changed since this order was prepared, so it was not sent. "
+        "Check the new day and prices, then place the order again."
+    )
+
+
 def _current_run_id() -> str | None:
     """The pass now running: None in live time (or when the simulator is not the broker), FALLBACK
     while the market is closed and nothing is armed (stopped included), else the explicit replay's
@@ -97,17 +135,10 @@ def _current_run_id() -> str | None:
 
     ensure_trade_integrations_path()
     from trade_integrations.stock_simulator.integration import simulator_status
-    from trade_integrations.stock_simulator.sim_runs import simulation_run_id
 
     status = simulator_status()
-    if status.get("mode") == "live":
-        return None
-    if status.get("reason") != "explicit":
-        return FALLBACK
-    run_id = simulation_run_id(status)
-    if not run_id:
-        raise RuntimeError("an explicit replay reports no run id")
-    if (status.get("clock") or {}).get("sim_now"):
+    run_id = run_id_of_status(status)
+    if run_id not in (None, FALLBACK) and (status.get("clock") or {}).get("sim_now"):
         from sandbox.book_day import IST
         from sandbox.replay_range import clock_of
 

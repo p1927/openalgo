@@ -192,6 +192,8 @@ export interface PlaceOrderRequest {
   price?: number
   trigger_price?: number
   disclosed_quantity?: number
+  /** The replay pass the form was opened under; the server refuses it once another pass runs. */
+  replay_pass?: string
 }
 
 /** A one-trigger GTT, in the flat shape placegttorder takes. */
@@ -209,6 +211,8 @@ export interface PlaceGttRequest {
   /** Exactly one: `sl` fires when the price falls to it, `tg` when it rises. */
   triggerprice_sl?: number
   triggerprice_tg?: number
+  /** The replay pass the form was opened under; the server refuses it once another pass runs. */
+  replay_pass?: string
 }
 
 export interface ApiResponse<T> {

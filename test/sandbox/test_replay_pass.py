@@ -1023,3 +1023,39 @@ def test_settling_an_expired_position_stores_the_replays_last_instant(market, mo
 
     db_session.expire_all()
     assert SandboxReplaySeen.query.filter_by(run_id=RUN).one().seen == seen
+
+
+def test_an_order_composed_under_an_earlier_pass_is_refused_not_filled(market):
+    market.run = RUN
+    sent = market.buy(replay_pass=replay_pass.pass_token(RUN))
+    assert sent[0]
+
+    market.run = NEXT  # a re-arm between composing the form and sending it
+    refused = market.buy(replay_pass=replay_pass.pass_token(RUN))
+
+    assert (refused[0], refused[2]) == (False, 409)
+    assert "replay changed" in refused[1]["message"]
+    db_session.expire_all()
+    assert SandboxOrders.query.filter_by(user_id=USER, replay_run_id=NEXT).count() == 0
+
+
+def test_an_order_naming_the_current_pass_or_none_is_placed(market):
+    market.run = NEXT
+    assert market.buy(replay_pass=replay_pass.pass_token(NEXT))[0]
+    assert market.buy(replay_pass=None)[0]
+    assert market.buy()[0]  # names none: follows the current pass
+
+
+@pytest.mark.parametrize("composed_in, now", [(None, RUN), (RUN, None), (FALLBACK, RUN)])
+def test_live_time_and_the_fallback_are_passes_too(market, composed_in, now):
+    market.run = now
+    refused = market.buy(replay_pass=replay_pass.pass_token(composed_in))
+    assert (refused[0], refused[2]) == (False, 409)
+
+
+def test_a_gtt_composed_under_an_earlier_pass_is_refused(market):
+    market.run = NEXT
+    refused = GTTManager(USER).place_gtt({**_gtt(), "replay_pass": RUN}, 100)
+    assert (refused[0], refused[2]) == (False, 409)
+    assert GTTManager(USER).place_gtt({**_gtt(), "replay_pass": NEXT}, 100)[0]
+
