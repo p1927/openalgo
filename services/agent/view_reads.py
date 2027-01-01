@@ -184,8 +184,10 @@ def _cache_key(
 ) -> str | None:
     if mode is None:
         return None
+    from sandbox.replay_pass import cache_pass
+
     canonical = json.dumps(args, sort_keys=True, separators=(",", ":"), default=str)
-    return f"{user}\x1f{bot.id}\x1f{mode}\x1f{name}\x1f{canonical}"
+    return f"{user}\x1f{bot.id}\x1f{mode}\x1f{cache_pass()}\x1f{name}\x1f{canonical}"
 
 
 def _kept(cache: LockedTTLCache, key: str, ttl_s: float) -> ViewAnswer | None:

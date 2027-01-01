@@ -421,6 +421,18 @@ class TestAKeptAnswer:
         assert [first.cached, analyzer.cached, again.cached] == [False, False, True]
         assert len(_called(broker, "get_funds")) == 2
 
+    def test_it_is_never_served_across_a_replay_pass(self, broker, monkeypatch):
+        from sandbox import replay_pass
+
+        current = {"id": "run-1"}
+        monkeypatch.setattr(replay_pass, "_current_run_id", lambda: current["id"])
+        first = view_reads.read(_context(), BUILTIN, "funds", {})
+        current["id"] = "run-2"
+        second = view_reads.read(_context(), BUILTIN, "funds", {})
+        again = view_reads.read(_context(), BUILTIN, "funds", {})
+
+        assert [first.cached, second.cached, again.cached] == [False, False, True]
+
     def test_a_paper_bot_never_gets_the_live_answer(self, broker):
         view_reads.read(_context(), BUILTIN, "funds", {})
         paper = view_reads.read(_context(), replace(BUILTIN, paper=True), "funds", {})
