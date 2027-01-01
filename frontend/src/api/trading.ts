@@ -373,9 +373,8 @@ export const tradingApi = {
     mode?: BookMode
   ): Promise<ApiResponse<void>> =>
     // Uses the web route which handles session-based auth with CSRF
-    sendOnceAnswered(
-      ['close', mode ?? screenMode(), symbol, exchange, product].join('|'),
-      () => postKeyed('/close_position', { symbol, exchange, product, mode })
+    sendOnceAnswered(['close', mode ?? screenMode(), symbol, exchange, product].join('|'), () =>
+      postKeyed('/close_position', { symbol, exchange, product, mode })
     ),
 
   /**
