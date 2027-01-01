@@ -151,3 +151,46 @@ def test_the_live_history_row_leaves_a_replays_position_and_charges_out(om, monk
     db_session.expire_all()
     missed = SandboxDailyPnL.query.filter_by(user_id=USER, date=yesterday.date()).first()
     assert missed is None or missed.charges == 0
+
+def _day_figures(day, realized, replayed=False):
+    db_session.add(
+        SandboxDayFigures(
+            user_id=USER, day=day, realized_pnl=Decimal(realized), charges=0, replayed=replayed
+        )
+    )
+    db_session.commit()
+
+
+def test_backfill_covers_every_missed_trading_day_and_no_replayed_one(om, monkeypatch):
+    """A week of downtime, and a T+1 sale booked to an earlier day, still reach the history;
+    a replayed day's figures do not."""
+    monkeypatch.setattr(catch_up_processor, "is_pnl_snapshot_day", lambda day: True)
+    today = datetime.now().date()
+    last, live_gap, replay_gap, yesterday = (today - timedelta(days=n) for n in (5, 4, 3, 1))
+    db_session.add(SandboxDailyPnL(user_id=USER, date=last, realized_pnl=1, total_mtm=1))
+    db_session.commit()
+    _day_figures(live_gap, "250.00")
+    _day_figures(replay_gap, "999.00", replayed=True)
+    _day_figures(yesterday, "40.00")
+
+    catch_up_processor.catch_up_daily_pnl_snapshot()
+    db_session.expire_all()
+
+    rows = {r.date: r for r in SandboxDailyPnL.query.filter_by(user_id=USER).all()}
+    assert rows[live_gap].realized_pnl == Decimal("250.00")
+    assert rows[yesterday].realized_pnl == Decimal("40.00")
+    assert replay_gap not in rows  # replayed figures are no live snapshot
+    assert rows[last].realized_pnl == 1  # an existing snapshot is left alone
+
+
+def test_a_replay_booking_marks_its_day_as_replayed(om):
+    from sandbox.book_day import live_session_day, record_day_figures
+
+    replay_day, live_day = date(2025, 3, 3), live_session_day()
+    record_day_figures(USER, Decimal("5"), Decimal("0"), replay_day)
+    record_day_figures(USER, Decimal("7"), Decimal("0"), None)
+    db_session.commit()
+    flags = {r.day: r.replayed for r in SandboxDayFigures.query.filter_by(user_id=USER).all()}
+    assert flags[replay_day] is True
+    assert flags[live_day] is False
+

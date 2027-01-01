@@ -246,6 +246,8 @@ class SandboxDayFigures(Base):
     day = Column(Date, nullable=False)
     realized_pnl = Column(DECIMAL(15, 2), nullable=False, default=Decimal("0.00"))
     charges = Column(DECIMAL(15, 2), nullable=False, default=Decimal("0.00"))
+    # set when a replay first booked the row: a replayed day, not a live session
+    replayed = Column(Boolean, nullable=False, default=False, server_default="0")
 
     __table_args__ = (UniqueConstraint("user_id", "day", name="unique_day_figures"),)
 
@@ -535,6 +537,7 @@ def init_db():
     migrate_add_replay_run_id()
     migrate_add_broker_timestamp()
     migrate_add_split_adjusted_through()
+    migrate_add_day_figures_replayed()
 
     # Initialize default configuration
     init_default_config()
@@ -695,6 +698,29 @@ def migrate_add_split_adjusted_through() -> bool:
         return True
     except Exception as e:
         logger.exception(f"Could not add split_adjusted_through: {e}")
+        return False
+
+
+def migrate_add_day_figures_replayed() -> bool:
+    """Add sandbox_day_figures.replayed to databases created without it. Existing rows read False:
+    they cannot be told apart now, so the snapshot backfill only looks at days after the user's
+    last snapshot. Run at startup and by upgrade/migrate_day_figures_replayed.py."""
+    from sqlalchemy import text
+
+    try:
+        with engine.connect() as conn:
+            existing = _column_names(conn, "sandbox_day_figures")
+            if existing and "replayed" not in existing:
+                sql = (
+                    "ALTER TABLE sandbox_day_figures "
+                    "ADD COLUMN replayed BOOLEAN NOT NULL DEFAULT 0"
+                )
+                conn.execute(text(sql))
+                conn.commit()
+                logger.info("Added sandbox_day_figures.replayed")
+        return True
+    except Exception as e:
+        logger.exception(f"Could not add sandbox_day_figures.replayed: {e}")
         return False
 
 

@@ -61,7 +61,7 @@ def test_both_writers_use_the_shared_check():
 
     from sandbox import catch_up_processor, squareoff_thread
 
-    assert "is_pnl_snapshot_day(yesterday)" in inspect.getsource(
+    assert "is_pnl_snapshot_day(current)" in inspect.getsource(
         catch_up_processor.catch_up_daily_pnl_snapshot
     )
     assert "is_pnl_snapshot_day(today)" in inspect.getsource(squareoff_thread)

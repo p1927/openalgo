@@ -500,6 +500,10 @@ def catch_up_daily_pnl_reset():
         logger.exception(f"Error in catch-up daily PnL reset: {e}")
 
 
+#: how far back one startup backfills a user's missing snapshots
+MAX_SNAPSHOT_BACKFILL_DAYS = 365
+
+
 def is_pnl_snapshot_day(day) -> bool:
     """Whether a dated P&L snapshot should be written for `day`.
 
@@ -543,18 +547,7 @@ def catch_up_daily_pnl_snapshot():
         from sandbox.book_day import mark_account
         from sandbox.replay_pass import FALLBACK
 
-        today = date.today()
-        yesterday = today - timedelta(days=1)
-
-        # Skip non-trading days (issue #876): without this, an app started on
-        # Monday backfills a Sunday snapshot, and one started on Sunday
-        # backfills Saturday -- manufacturing the same weekend duplication the
-        # 23:59 cron gate now prevents. A 24/7 crypto instance trades every day.
-        if not is_pnl_snapshot_day(yesterday):
-            logger.debug(
-                f"Catch-up: Skipping P&L snapshot backfill for {yesterday}: not a trading day"
-            )
-            return
+        yesterday = date.today() - timedelta(days=1)
 
         # Get all users with funds
         all_funds = SandboxFunds.query.all()
@@ -562,69 +555,90 @@ def catch_up_daily_pnl_snapshot():
         for funds in all_funds:
             user_id = funds.user_id
 
-            # Check if yesterday's snapshot exists
-            existing_snapshot = SandboxDailyPnL.query.filter_by(
-                user_id=user_id, date=yesterday
-            ).first()
-
-            if existing_snapshot:
-                logger.debug(f"Catch-up: Yesterday's snapshot already exists for user {user_id}")
-                continue
-
-            # Each booking is also added to its session day's own row (sandbox/book_day.py)
-            figures = (
-                SandboxDayFigures.query.filter_by(user_id=user_id, day=yesterday)
-                .populate_existing()
-                .first()
+            # Every day since the last snapshot, not only yesterday: P&L booked to an
+            # earlier day (a T+1 holding sale, a late MIS square-off) lands in that
+            # day's figures, and a week of downtime misses a week of snapshots.
+            last = (
+                db_session.query(func.max(SandboxDailyPnL.date))
+                .filter(SandboxDailyPnL.user_id == user_id)
+                .scalar()
             )
-            yesterday_realized = Decimal(str(figures.realized_pnl if figures else 0))
+            day = max(
+                last + timedelta(days=1) if last else yesterday,
+                yesterday - timedelta(days=MAX_SNAPSHOT_BACKFILL_DAYS),
+            )
+            while day <= yesterday:
+                current, day = day, day + timedelta(days=1)
 
-            # For unrealized, we can't know yesterday's values accurately
-            # So we'll set them to 0 (positions may have changed)
-            positions_unrealized = Decimal("0.00")
-            holdings_unrealized = Decimal("0.00")
-
-            # Charges need no reconstruction: every trade carries what it
-            # paid, so yesterday's are the sum over yesterday's trades.
-            day_start = datetime.combine(yesterday, datetime.min.time())
-            yesterday_charges = Decimal(
-                str(
-                    db_session.query(func.coalesce(func.sum(SandboxTrades.total_charges), 0))
-                    .outerjoin(SandboxOrders, SandboxOrders.orderid == SandboxTrades.orderid)
-                    .filter(
-                        # an explicit replay's fills are not the live day's (D749)
-                        or_(
-                            SandboxOrders.replay_run_id.is_(None),
-                            SandboxOrders.replay_run_id == FALLBACK,
-                        ),
-                        SandboxTrades.user_id == user_id,
-                        SandboxTrades.trade_timestamp >= day_start,
-                        SandboxTrades.trade_timestamp < day_start + timedelta(days=1),
+                # Skip non-trading days (issue #876): without this, an app started on
+                # Monday backfills a Sunday snapshot, and one started on Sunday
+                # backfills Saturday -- manufacturing the same weekend duplication the
+                # 23:59 cron gate now prevents. A 24/7 crypto instance trades every day.
+                if not is_pnl_snapshot_day(current):
+                    logger.debug(
+                        f"Catch-up: Skipping P&L snapshot backfill for {current}: not a trading day"
                     )
-                    .scalar()
-                    or 0
-                )
-            )
+                    continue
 
-            # Only create snapshot if there was some activity. A day of buying
-            # only realizes nothing and still paid charges.
-            if yesterday_realized != 0 or funds.realized_pnl or yesterday_charges != 0:
-                snapshot = SandboxDailyPnL(
-                    user_id=user_id,
-                    date=yesterday,
-                    realized_pnl=yesterday_realized,
-                    positions_unrealized_pnl=positions_unrealized,
-                    holdings_unrealized_pnl=holdings_unrealized,
-                    total_mtm=yesterday_realized,  # Only realized since we don't know unrealized
-                    charges=yesterday_charges,
-                    available_balance=funds.available_balance,
-                    used_margin=funds.used_margin,
-                    portfolio_value=mark_account(funds)[3],
+                if SandboxDailyPnL.query.filter_by(user_id=user_id, date=current).first():
+                    continue
+
+                # Each booking is also added to its session day's own row (sandbox/book_day.py);
+                # a replayed day's row is not the live book's, so it is no snapshot of it.
+                figures = (
+                    SandboxDayFigures.query.filter_by(user_id=user_id, day=current, replayed=False)
+                    .populate_existing()
+                    .first()
                 )
-                db_session.add(snapshot)
-                logger.info(
-                    f"Catch-up: Created yesterday's P&L snapshot for user {user_id}, realized={yesterday_realized}"
+                realized = Decimal(str(figures.realized_pnl if figures else 0))
+
+                # For unrealized, we can't know the day's values accurately
+                # So we'll set them to 0 (positions may have changed)
+                positions_unrealized = Decimal("0.00")
+                holdings_unrealized = Decimal("0.00")
+
+                # Charges need no reconstruction: every trade carries what it
+                # paid, so the day's are the sum over the day's trades.
+                day_start = datetime.combine(current, datetime.min.time())
+                charges = Decimal(
+                    str(
+                        db_session.query(func.coalesce(func.sum(SandboxTrades.total_charges), 0))
+                        .outerjoin(SandboxOrders, SandboxOrders.orderid == SandboxTrades.orderid)
+                        .filter(
+                            # an explicit replay's fills are not the live day's (D749)
+                            or_(
+                                SandboxOrders.replay_run_id.is_(None),
+                                SandboxOrders.replay_run_id == FALLBACK,
+                            ),
+                            SandboxTrades.user_id == user_id,
+                            SandboxTrades.trade_timestamp >= day_start,
+                            SandboxTrades.trade_timestamp < day_start + timedelta(days=1),
+                        )
+                        .scalar()
+                        or 0
+                    )
                 )
+
+                # Only create snapshot if there was some activity. A day of buying
+                # only realizes nothing and still paid charges.
+                if realized != 0 or funds.realized_pnl or charges != 0:
+                    db_session.add(
+                        SandboxDailyPnL(
+                            user_id=user_id,
+                            date=current,
+                            realized_pnl=realized,
+                            positions_unrealized_pnl=positions_unrealized,
+                            holdings_unrealized_pnl=holdings_unrealized,
+                            total_mtm=realized,  # Only realized since we don't know unrealized
+                            charges=charges,
+                            available_balance=funds.available_balance,
+                            used_margin=funds.used_margin,
+                            portfolio_value=mark_account(funds)[3],
+                        )
+                    )
+                    logger.info(
+                        f"Catch-up: Created {current} P&L snapshot for user {user_id}, realized={realized}"
+                    )
 
         db_session.commit()
         logger.info("Catch-up: Daily P&L snapshot backfill completed")

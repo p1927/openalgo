@@ -169,7 +169,13 @@ def record_day_figures(
     )
     if not added.rowcount:
         db_session.execute(
-            insert(table).values(user_id=user_id, day=day, realized_pnl=realized, charges=charges)
+            insert(table).values(
+                user_id=user_id,
+                day=day,
+                realized_pnl=realized,
+                charges=charges,
+                replayed=bool(replayed),
+            )
         )
 
 
