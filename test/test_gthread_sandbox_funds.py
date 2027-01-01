@@ -251,3 +251,26 @@ def test_the_quiet_path_writes_the_same_figures_as_before():
     assert row.realized_pnl == two_places(pnl)
     assert row.today_realized_pnl == two_places(pnl)
     db_session.remove()
+
+
+def test_funds_are_written_in_whole_paise():
+    """A P&L with more than two places must not be stored unrounded.
+
+    The row is rounded to paise on every read, so an unrounded stored P&L was rounded away on
+    the next read and the running total drifted from the cash flows (Trade
+    paper-paisa-rounding). Every write now stores paise, so read and stored agree.
+    """
+    from database.sandbox_db import db_session
+    from sandbox.fund_manager import FundManager
+    from sqlalchemy import text
+
+    manager = FundManager(USER)
+    for _ in range(3):
+        ok, message = manager.release_margin(Decimal("0"), Decimal("62.833333"), "close")
+        assert ok, message
+    db_session.commit()
+    db_session.remove()
+    stored = db_session.execute(
+        text("select cast(realized_pnl as float) from sandbox_funds where user_id = :u"), {"u": USER}
+    ).scalar()
+    assert stored == 188.49

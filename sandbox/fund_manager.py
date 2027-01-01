@@ -21,7 +21,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 import pytz
 
@@ -158,6 +158,13 @@ def write_funds_if_unchanged(user_id, snapshot: FundsSnapshot, new_values: dict)
         True if written (or there was nothing to write), False if another
         writer changed the row in between and the caller must read again.
     """
+    # Paise only: the row is rounded to paise on every read, so a finer stored figure would be
+    # rounded away on the next read and the running totals would drift from the cash flows.
+    paise = Decimal("0.01")
+    new_values = {
+        name: value.quantize(paise, rounding=ROUND_HALF_UP) if isinstance(value, Decimal) else value
+        for name, value in new_values.items()
+    }
     changes = {name: value for name, value in new_values.items() if value != snapshot.values[name]}
     if not changes:
         return True
