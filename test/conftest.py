@@ -598,6 +598,18 @@ def module_sleep(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _not_the_in_app_mcp():
+    """Importing blueprints/mcp_http sets this for the whole process, and a later test that
+    registers the Trade tools would find none of them served. A test of that mode sets it.
+
+    Its own MonkeyPatch, as exchange_always_open below: the shared fixture, set up this early,
+    would outlive the other fixtures and put their patches back."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("OPENALGO_MCP_IN_APP", raising=False)
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _rate_limits_start_empty():
     """No test is refused for requests an earlier test made.
 

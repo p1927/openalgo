@@ -55,12 +55,13 @@ TEST_SYMBOLS = [
 ]
 
 
-@pytest.fixture(autouse=True, scope="session")
+@pytest.fixture(autouse=True, scope="module")
 def seed_symbol_master():
     """Ensure ``symtoken`` exists and carries the test instruments.
 
-    Session-scoped and idempotent: the rows are upserted, so running the suite
-    repeatedly against the same test database does not accumulate duplicates.
+    Per module and idempotent: the rows are upserted. Not per session: the
+    master-contract tests outside this directory empty the shared table, and
+    under xdist they run between two sandbox modules in the same process.
     """
     from database.symbol import SymToken, db_session, init_db
 
