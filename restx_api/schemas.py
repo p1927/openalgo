@@ -88,6 +88,9 @@ class OrderSchema(IdempotencyKeyMixin, Schema):
     )  # Optional: passed from options order for execution reference
     # Sent by a caller that means paper: refuse rather than send live if the mode changed since.
     require_analyze = fields.Bool()
+    # The replay pass a screen composed the order under (/sandbox/api/simulator/status `replay_pass`);
+    # the sandbox refuses it (409) once another pass is running. Absent: follows the current pass.
+    replay_pass = fields.Str(missing=None, allow_none=True)
     # Fork (absent by default): this order closes something. Checked when a queued order is
     # approved (services/reduce_only_service.py); it never skips approval.
     reduce_only = fields.Bool()
@@ -608,6 +611,8 @@ class PlaceGTTOrderSchema(IdempotencyKeyMixin, Schema):
     expires_at = fields.Str(missing=None, allow_none=True)
     # A Sandbox screen's assertion: refused (409) rather than placed live, as on placeorder.
     require_analyze = fields.Bool()
+    # The replay pass the screen composed the GTT under; see OrderSchema.replay_pass.
+    replay_pass = fields.Str(missing=None, allow_none=True)
 
     @pre_load
     def coerce_empty_to_none(self, data, **kwargs):

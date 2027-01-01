@@ -111,6 +111,7 @@ def sandbox_place_order(
             "price_type": order_data.get("pricetype") or order_data.get("price_type", "MARKET"),
             "product": order_data.get("product") or order_data.get("product_type", "MIS"),
             "strategy": order_data.get("strategy", ""),
+            "replay_pass": order_data.get("replay_pass"),
         }
 
         # Place order in sandbox

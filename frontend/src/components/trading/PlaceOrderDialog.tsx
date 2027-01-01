@@ -24,12 +24,14 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { useLiveQuote } from '@/hooks/useLiveQuote'
+import { useSimulatorStatus } from '@/hooks/useSimulatorStatus'
 import { useBasketSubmit } from '@/lib/basketExecution'
 import { MICRO, RULE_LINE as RULE } from '@/lib/classes'
 import { ChromeIcon } from '@/lib/trading/glyphs'
 import { currencySign } from '@/lib/trading/quoteCurrency'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
+import { useBrokerStore } from '@/stores/brokerStore'
 import { useModeName } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
 import { CloseButton } from './dialogs/DialogParts'
@@ -390,6 +392,16 @@ export function PlaceOrderDialog({
     useDepthFallback: true,
   })
 
+  // The replay pass the form was composed under, taken from the first status seen after it opens and
+  // never refreshed while it stays open: a re-arm in between makes the server refuse the order,
+  // instead of filling a price the trader composed against another day.
+  const onSimulator = useBrokerStore((s) => s.capabilities?.broker_name === 'stock_simulator')
+  const { status: simulatorStatus } = useSimulatorStatus({ enabled: open && onSimulator })
+  const [composedPass, setComposedPass] = useState<string | null>(null)
+  if (open && composedPass === null && simulatorStatus?.replay_pass) {
+    setComposedPass(simulatorStatus.replay_pass)
+  }
+
   // Reset the form when the dialog opens, or when its values change while it
   // is open. Done during render rather than in an effect, so the dialog never
   // shows the previous order's figures for a frame.
@@ -416,7 +428,10 @@ export function PlaceOrderDialog({
     )
   ) {
     setSeenInputs(formInputs)
-    if (open && !seenInputs?.open) reset()
+    if (open && !seenInputs?.open) {
+      reset()
+      setComposedPass(null)
+    }
     if (open) {
       setFormAction(initialAction)
       setFormQuantity(initialQuantity ?? lotSize)
@@ -561,6 +576,7 @@ export function PlaceOrderDialog({
             quantity: formQuantity,
             pricetype: formPriceType as 'MARKET' | 'LIMIT',
             price: needsPrice ? formPrice : 0,
+            ...(composedPass && { replay_pass: composedPass }),
             ...(gttSide === 'falls'
               ? { triggerprice_sl: formTriggerPrice }
               : { triggerprice_tg: formTriggerPrice }),
@@ -598,7 +614,12 @@ export function PlaceOrderDialog({
           }
         }
         // Note: orderid is at root level, not in data field
-        const body = { apikey: apiKey as string, strategy, ...order }
+        const body = {
+          apikey: apiKey as string,
+          strategy,
+          ...order,
+          ...(composedPass && { replay_pass: composedPass }),
+        }
         // A ticket turned to the other side, or raised past the holding, no longer only closes.
         const stillCloses =
           closes && order.action === initialAction && order.quantity <= (initialQuantity ?? 0)

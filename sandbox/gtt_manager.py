@@ -49,6 +49,7 @@ from sandbox.replay_pass import (
     held_contract_refusal,
     is_explicit,
     of_current_pass,
+    stale_pass_refusal,
 )
 from utils.logging import get_logger
 from utils.symbol_utils import is_future, is_option
@@ -244,6 +245,9 @@ class GTTManager:
                 return False, {"status": "error", "mode": "analyze", "message": refusal}, 400
 
             run_id = end_previous_pass()  # before anything is staged: it commits
+            refusal = stale_pass_refusal(run_id, gtt_data.get("replay_pass"))
+            if refusal:
+                return False, {"status": "error", "mode": "analyze", "message": refusal}, 409
             refusal = held_contract_refusal(run_id, self.user_id, symbol, exchange, product)
             if refusal:
                 return False, {"status": "error", "mode": "analyze", "message": refusal}, 400

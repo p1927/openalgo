@@ -8,6 +8,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { tradingApi } from '@/api/trading'
+import { useBrokerStore } from '@/stores/brokerStore'
 import { render, screen, userEvent, waitFor } from '@/test/test-utils'
 import { showToast } from '@/utils/toast'
 import { lotsFor, PlaceOrderDialog } from './PlaceOrderDialog'
@@ -33,6 +34,12 @@ vi.mock('@/stores/authStore', () => ({
 }))
 
 let quoteError: string | null = null
+
+let replayPass: string | undefined
+
+vi.mock('@/hooks/useSimulatorStatus', () => ({
+  useSimulatorStatus: () => ({ status: replayPass ? { replay_pass: replayPass } : null }),
+}))
 
 vi.mock('@/hooks/useLiveQuote', () => ({
   useLiveQuote: () => ({
@@ -328,5 +335,28 @@ describe('a quantity that is not whole lots', () => {
     await userEvent.tab()
     expect(box).toHaveValue(75)
     expect(screen.getByRole('button', { name: 'Place BUY Order' })).toBeEnabled()
+  })
+})
+
+describe('an order composed before a replay re-arm', () => {
+  beforeEach(() => {
+    storedApiKey = 'test-api-key'
+    placeOrder.mockReset().mockResolvedValue({ status: 'success', orderid: 'O1' })
+    useBrokerStore.setState({ capabilities: { broker_name: 'stock_simulator' } as never })
+  })
+
+  it('names the pass the ticket opened under, not the one running when it is sent', async () => {
+    replayPass = 'sim_a_e1'
+    const view = render(<PlaceOrderDialog {...nifty} />)
+    await screen.findByRole('button', { name: /Place BUY Order/ })
+
+    replayPass = 'sim_a_e2' // the replay was re-armed while the form stayed open
+    view.rerender(<PlaceOrderDialog {...nifty} />)
+    await userEvent.click(screen.getByRole('button', { name: /Place BUY Order/ }))
+
+    await waitFor(() => expect(placeOrder).toHaveBeenCalled())
+    expect(placeOrder.mock.calls[0][0]).toMatchObject({ replay_pass: 'sim_a_e1' })
+    useBrokerStore.setState({ capabilities: null })
+    replayPass = undefined
   })
 })

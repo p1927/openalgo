@@ -12,6 +12,7 @@ Daily OI change is computed from daily history (parallel execution).
 """
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -138,6 +139,52 @@ def _find_futures_symbol(
     except Exception as e:
         logger.warning(f"Error finding futures symbol: {e}")
         return None
+
+
+_FUTURES_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="oi-profile-futures")
+
+
+def _load_futures_candles(
+    underlying: str,
+    options_exchange: str,
+    expiry_date: str,
+    interval: str,
+    days: int,
+    api_key: str,
+) -> tuple[str | None, list[dict]]:
+    """Resolve the futures contract and load its candles; (None, []) when no contract resolves."""
+    futures_info = _find_futures_symbol(underlying, options_exchange, expiry_date, api_key)
+    if not futures_info:
+        return None, []
+
+    futures_symbol = futures_info["symbol"]
+    ist = pytz.timezone("Asia/Kolkata")
+    # Generous calendar window; post-filter the returned candles to the last N
+    # distinct trading dates with data so "3 days" stays 3 days even when queried
+    # before market open / on holidays.
+    start_date, end_date = _resolve_trading_window(days, ist)
+
+    success, hist_response, _ = get_history(
+        symbol=futures_symbol,
+        exchange=futures_info["exchange"],
+        interval=interval,
+        start_date=start_date,
+        end_date=end_date,
+        api_key=api_key,
+    )
+    if not (success and hist_response.get("data")):
+        return futures_symbol, []
+
+    candles = hist_response["data"]
+    # The helper reads a `time` key (Unix seconds); get_history returns `timestamp` in seconds or ms.
+    for c in candles:
+        if "time" not in c and "timestamp" in c:
+            try:
+                ts_val = c["timestamp"]
+                c["time"] = int(ts_val // 1000) if ts_val > 1e12 else int(ts_val)
+            except (TypeError, ValueError):
+                pass
+    return futures_symbol, _cap_last_n_trading_dates(candles, days, ist)
 
 
 def _previous_day_oi(rows: list[dict], today: date) -> float | None:
@@ -292,6 +339,12 @@ def get_oi_profile_data(
         elif options_exchange in ("BSE_INDEX", "BSE"):
             options_exchange = "BFO"
 
+        # The futures contract and its candles do not depend on the chain or the
+        # previous-day OI, so they load alongside both.
+        futures_job = _FUTURES_POOL.submit(
+            _load_futures_candles, underlying, options_exchange, expiry_date, interval, days, api_key
+        )
+
         # Step 1: Get option chain (current OI via multiquotes - efficient)
         success, chain_response, status_code = get_option_chain(
             underlying=underlying,
@@ -302,6 +355,7 @@ def get_oi_profile_data(
         )
 
         if not success:
+            futures_job.cancel()
             return False, chain_response, status_code
 
         full_chain = chain_response.get("chain", [])
@@ -352,47 +406,7 @@ def get_oi_profile_data(
                 }
             )
 
-        # Step 2: Find futures symbol and fetch candles
-        futures_info = _find_futures_symbol(underlying, options_exchange, expiry_date, api_key)
-        candles = []
-        futures_symbol = None
-
-        if futures_info:
-            futures_symbol = futures_info["symbol"]
-            fut_exchange = futures_info["exchange"]
-
-            ist = pytz.timezone("Asia/Kolkata")
-            # Generous calendar window; post-filter the returned candles to
-            # the last N distinct trading dates with data so "3 days" stays
-            # 3 days even when queried before market open / on holidays.
-            start_date, end_date = _resolve_trading_window(days, ist)
-
-            success_h, hist_response, _ = get_history(
-                symbol=futures_symbol,
-                exchange=fut_exchange,
-                interval=interval,
-                start_date=start_date,
-                end_date=end_date,
-                api_key=api_key,
-            )
-
-            if success_h and hist_response.get("data"):
-                candles = hist_response["data"]
-                # Normalize each candle's timestamp key so the helper can
-                # read it — get_history returns `timestamp` in seconds/ms.
-                # The helper expects a `time` key (Unix seconds) so tag that
-                # from the existing `timestamp` column if needed.
-                for c in candles:
-                    if "time" not in c and "timestamp" in c:
-                        try:
-                            ts_val = c["timestamp"]
-                            # Heuristic: ms if > 10^12, else seconds.
-                            c["time"] = int(ts_val // 1000) if ts_val > 1e12 else int(ts_val)
-                        except (TypeError, ValueError):
-                            pass
-                candles = _cap_last_n_trading_dates(candles, days, ist)
-
-        # Step 3: Fetch daily OI changes (parallel)
+        # Step 2: Fetch daily OI changes
         prev_oi_map = _fetch_daily_oi_changes(
             option_symbols_for_history,
             options_exchange,
@@ -402,7 +416,9 @@ def get_oi_profile_data(
         oi_change_requested = len({s["symbol"] for s in option_symbols_for_history})
         oi_change_loaded = len(prev_oi_map)
 
-        # Step 4: Compute OI changes
+        futures_symbol, candles = futures_job.result()
+
+        # Step 3: Compute OI changes
         for item in oi_chain:
             ce_sym = item.get("ce_symbol")
             pe_sym = item.get("pe_symbol")

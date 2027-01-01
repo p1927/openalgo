@@ -18,8 +18,12 @@ import os
 
 from flask import Blueprint, jsonify, request
 
-from broker.stock_simulator.api._mc_rebuild import replay_date_of, trigger_mc_rebuild_if_date_changed
+from broker.stock_simulator.api._mc_rebuild import (
+    replay_date_of,
+    trigger_mc_rebuild_if_date_changed,
+)
 from limiter import limiter
+from sandbox.replay_pass import pass_token, run_id_of_status
 from utils.logging import get_logger
 from utils.session import check_session_validity
 
@@ -53,6 +57,8 @@ def api_simulator_status():
         client = _client()
         payload = client.status()
         payload.update(client.mode())
+        # What a screen sends back with an order (`replay_pass`), so one composed before a re-arm is refused
+        payload["replay_pass"] = pass_token(run_id_of_status(payload))
         return jsonify({"status": "success", "simulator": payload})
     except Exception as e:
         return _failed("status", e)

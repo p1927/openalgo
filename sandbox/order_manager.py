@@ -32,7 +32,13 @@ from sandbox.book_day import booking_instant, replay_day, stamped_on
 from sandbox.fund_manager import FundManager
 from sandbox.position_locks import holds_position_lock
 from sandbox.position_manager import PositionManager, expired_contract_refusal
-from sandbox.replay_pass import FALLBACK, end_previous_pass, gtt_stamp, held_contract_refusal
+from sandbox.replay_pass import (
+    FALLBACK,
+    end_previous_pass,
+    gtt_stamp,
+    held_contract_refusal,
+    stale_pass_refusal,
+)
 from sandbox.session_boundary import IST
 from utils.constants import VALID_EXCHANGES
 from utils.logging import get_logger
@@ -223,6 +229,9 @@ class OrderManager:
 
             # Before this order exists, so it is never taken for one of the earlier pass
             run_id = end_previous_pass()
+            refusal = stale_pass_refusal(run_id, order_data.get("replay_pass"))
+            if refusal:
+                return False, {"status": "error", "message": refusal, "mode": "analyze"}, 409
             leg_id = order_data.get("gtt_leg_id")
             replay_run_id = run_id
             if leg_id:

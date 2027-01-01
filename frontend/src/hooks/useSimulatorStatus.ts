@@ -22,6 +22,8 @@ export interface SimulatorStatus {
   data_watermark?: string | null
   active_expiry?: string | null
   listing_window?: { replay_date?: string | null } | null
+  /** The pass the sandbox runs orders under: a replay's run id, 'fallback', or 'live'. */
+  replay_pass?: string
 }
 
 interface UseSimulatorStatusOptions {
