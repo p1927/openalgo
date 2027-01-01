@@ -106,10 +106,34 @@ export interface BasketOrderResponse {
   mode?: 'live' | 'analyze' | 'semi_auto'
 }
 
-/** How long an unanswered Close of one position holds the next press of it back. */
-const CLOSE_REPLY_WAIT_MS = 30_000
-/** Closes still waiting for a reply, each with when it was sent. */
-const closing = new Map<string, number>()
+/** How long an unanswered Close, Cancel or Modify holds the next press of it back. */
+const REPLY_WAIT_MS = 30_000
+/** Sends still waiting for a reply, each with when it was sent. */
+const awaiting = new Map<string, number>()
+
+/**
+ * A second press before the first is answered can send the same change again while the book is
+ * still to move (Trade). Time-boxed, so a reply that never comes cannot hold a cancel or exit back.
+ */
+async function sendOnceAnswered<T>(
+  what: string,
+  send: () => Promise<ApiResponse<T>>
+): Promise<ApiResponse<T>> {
+  const since = awaiting.get(what)
+  if (since !== undefined && Date.now() - since < REPLY_WAIT_MS) {
+    return {
+      status: 'error',
+      message: `The first request (${what.split('|').slice(1).join(' ')}) has no reply yet, so it was not sent again. Wait for it, or check your order book and positions.`,
+    }
+  }
+  const sentAt = Date.now()
+  awaiting.set(what, sentAt)
+  try {
+    return await send()
+  } finally {
+    if (awaiting.get(what) === sentAt) awaiting.delete(what)
+  }
+}
 
 /** The new-order routes that take an `idempotency_key`. */
 const KEYED_PATHS = new Set([
@@ -326,13 +350,17 @@ export const tradingApi = {
       disclosed_quantity?: number
     }
   ): Promise<ApiResponse<{ orderid: string }>> =>
-    postKeyed('/modify_order', { orderid, ...orderData }),
+    sendOnceAnswered(`modify|${screenMode()}|${orderid}`, () =>
+      postKeyed('/modify_order', { orderid, ...orderData })
+    ),
 
   /**
    * Cancel order (uses session auth with CSRF)
    */
   cancelOrder: async (orderid: string): Promise<ApiResponse<{ orderid: string }>> =>
-    postKeyed('/cancel_order', { orderid }),
+    sendOnceAnswered(`cancel|${screenMode()}|${orderid}`, () =>
+      postKeyed('/cancel_order', { orderid })
+    ),
 
   /**
    * Close a specific position (uses session auth with CSRF). With `mode`, the
@@ -343,26 +371,12 @@ export const tradingApi = {
     exchange: string,
     product: string,
     mode?: BookMode
-  ): Promise<ApiResponse<void>> => {
-    // A second press before the first is answered can send the exit again while the book is
-    // still to move (Trade). Time-boxed, so a reply that never comes cannot hold an exit back.
-    const position = [mode ?? screenMode(), symbol, exchange, product].join('|')
-    const since = closing.get(position)
-    if (since !== undefined && Date.now() - since < CLOSE_REPLY_WAIT_MS) {
-      return {
-        status: 'error',
-        message: `The first Close of ${symbol} has no reply yet, so it was not sent again. Wait for it, or check your positions.`,
-      }
-    }
-    const sentAt = Date.now()
-    closing.set(position, sentAt)
-    try {
-      // Uses the web route which handles session-based auth with CSRF
-      return await postKeyed('/close_position', { symbol, exchange, product, mode })
-    } finally {
-      if (closing.get(position) === sentAt) closing.delete(position)
-    }
-  },
+  ): Promise<ApiResponse<void>> =>
+    // Uses the web route which handles session-based auth with CSRF
+    sendOnceAnswered(
+      ['close', mode ?? screenMode(), symbol, exchange, product].join('|'),
+      () => postKeyed('/close_position', { symbol, exchange, product, mode })
+    ),
 
   /**
    * Close all positions (uses session auth with CSRF). `mode` as in closePosition.
@@ -373,7 +387,8 @@ export const tradingApi = {
   /**
    * Cancel all orders (uses session auth with CSRF)
    */
-  cancelAllOrders: async (): Promise<ApiResponse<void>> => postKeyed('/cancel_all_orders', {}),
+  cancelAllOrders: async (): Promise<ApiResponse<void>> =>
+    sendOnceAnswered(`cancel-all|${screenMode()}`, () => postKeyed('/cancel_all_orders', {})),
 
   /**
    * Get the GTT (Good Till Triggered) order book — active triggers + recent history.
