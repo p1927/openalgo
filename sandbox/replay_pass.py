@@ -249,9 +249,11 @@ def end_previous_pass() -> str | None:
     with ExecutionEngine._position_lock, FundManager._lock, _lock:
         run_id = _latest_pass  # the newest pass any caller saw: another caller may have moved on meanwhile
         orders, gtts, positions = _stale_rows(run_id)
-        _cancel_resting(orders, gtts)
-        for position in positions:
+        failure = _cancel_resting(orders, gtts)
+        for position in positions:  # one order that will not cancel must not keep these open
             _close(position)
+        if failure:
+            raise RuntimeError(failure)
     # Outside the locks: a Sandbox strategy run holding one of them is told, as it got no fill.
     from services.strategy_module import replay_end
 
@@ -259,7 +261,8 @@ def end_previous_pass() -> str | None:
     return run_id
 
 
-def _cancel_resting(orders, gtts) -> None:
+def _cancel_resting(orders, gtts) -> str | None:
+    """Cancel every resting order and GTT; the message of the failures, None when all were cancelled."""
     from sandbox.gtt_manager import GTTManager
     from sandbox.order_manager import OrderManager
 
@@ -267,11 +270,13 @@ def _cancel_resting(orders, gtts) -> None:
     why = "Cancelled: its replay ended (another day, a new pass or a stop)"
     cancels = [(OrderManager(o.user_id).cancel_order, (o.orderid, why)) for o in orders]
     cancels += [(GTTManager(g.user_id).cancel_gtt, (g.gtt_id,)) for g in gtts]
+    failures = []
     for cancel, args in cancels:
         ok, response, _status = cancel(*args)
         if not ok:
             # The row stays stale: the next call retries, and nothing fills meanwhile.
-            raise RuntimeError(f"could not cancel {args[0]} of the ended pass: {response}")
+            failures.append(f"could not cancel {args[0]} of the ended pass: {response}")
+    return "; ".join(failures) or None
 
 
 def _close(position) -> None:

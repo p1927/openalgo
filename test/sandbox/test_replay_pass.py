@@ -1132,3 +1132,20 @@ def test_the_simulator_is_never_asked_while_the_pass_locks_are_held(market, monk
     assert asked_under_lock == [False]
     assert SandboxPositions.query.filter_by(user_id=USER, symbol="ZEEL").one().quantity == 0
 
+
+def test_one_failed_cancel_does_not_keep_the_rest_of_the_ended_pass_open(market, monkeypatch):
+    market.run = RUN
+    assert market.buy()[0]  # a position of RUN
+    response = market.buy(price_type="LIMIT", price=90)  # a resting order of RUN
+    real = OrderManager.cancel_order
+    monkeypatch.setattr(
+        OrderManager, "cancel_order", lambda self, *a, **k: (False, {"message": "boom"}, 500)
+    )
+    market.run = NEXT
+    with pytest.raises(RuntimeError, match="boom"):
+        replay_pass.end_previous_pass()
+    assert _position().quantity == 0  # the stale position is closed all the same
+    assert _order(response).order_status == "open"  # the failed one stays stale, to be retried
+    monkeypatch.setattr(OrderManager, "cancel_order", real)
+    replay_pass.end_previous_pass()
+    assert _order(response).order_status == "cancelled"
