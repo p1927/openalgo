@@ -213,6 +213,58 @@ def test_the_success_message_is_unchanged_when_the_run_confirms(monkeypatch):
     assert service.stop_run(RUN, close=True) == (True, "closed and stopped")
 
 
+def _alerting(monkeypatch, user_id="owner"):
+    told: list[tuple] = []
+    monkeypatch.setattr(service, "close_failed", lambda *a: told.append(a))
+    running(Child(ends_when_asked=False))
+    service.RUNNING_RUNS[RUN]["user_id"] = user_id
+    return told
+
+
+def test_a_stop_whose_close_did_not_happen_reaches_the_owner_and_not_only_the_page(monkeypatch):
+    told = _alerting(monkeypatch)
+
+    ok, why = service.stop_run(RUN, close=True)
+
+    assert ok is False
+    assert told == [("owner", "turn.oscript", why, "")]
+
+
+def test_a_stop_of_a_run_that_is_not_running_is_not_alerted(monkeypatch):
+    told = _alerting(monkeypatch)
+    service.RUNNING_RUNS.clear()
+
+    service.stop_run(RUN, close=True)
+
+    assert told == []
+
+
+def test_a_pause_never_alerts_a_failed_close(monkeypatch):
+    told = _alerting(monkeypatch)
+
+    service.stop_run(RUN, close=False)
+
+    assert told == []
+
+
+def test_the_failed_close_alert_is_the_needs_you_message(monkeypatch):
+    import services.unprotected_alert as alert
+
+    said: list[tuple] = []
+    monkeypatch.setattr(alert, "tell_once", lambda *a: said.append(a))
+
+    alert.close_failed("owner", "turn.oscript", "not closed", "")
+    alert.close_failed(None, "turn.oscript", "not closed", "")
+
+    assert len(said) == 1
+    assert said[0][1:] == (
+        "owner",
+        "turn.oscript",
+        "A strategy Stop did not close its position",
+        "turn.oscript: not closed",
+    )
+
+
 def test_an_instruction_that_was_not_carried_out_is_not_left_to_be_retried():
     """Catches a closing order sent on every wake for the rest of the session.
 
