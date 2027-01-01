@@ -255,8 +255,9 @@ def transform_tradebook_data(tradebook_data):
             "average_price": average_price,
             "trade_value": quantity * average_price,
             "orderid": exact_order_id(trade.get("AppOrderID")),
-            "timestamp": trade.get("OrderGeneratedDateTime", ""),
-            "order_time": True,  # when the order was made, not when it filled
+            "timestamp": trade.get("LastExecutionTransactTime")
+            or trade.get("OrderGeneratedDateTime", ""),
+            **({} if trade.get("LastExecutionTransactTime") else {"order_time": True}),
         }
         transformed_data.append(transformed_trade)
     return transformed_data

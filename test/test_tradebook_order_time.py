@@ -12,6 +12,8 @@ XTS = ("compositedge", "iifl", "ibulls", "jainamxts", "rmoney", "wisdom")
     "broker, row, marked",
     [
         *((b, {"OrderGeneratedDateTime": "30-12-2026 10:00:00"}, True) for b in XTS),
+        *((b, {"LastExecutionTransactTime": "30-12-2026 10:00:00"}, False) for b in XTS),
+        ("upstox", {"exchange_timestamp": "30-Dec-2026 10:00:00", "order_timestamp": "2026-12-30 09:00:00"}, False),
         ("fivepaisaxts", {"LastExecutionTransactTime": "30-12-2026 10:00:00"}, False),
         ("fivepaisaxts", {"OrderGeneratedDateTime": "30-12-2026 10:00:00"}, True),
         ("upstox", {"order_timestamp": "2026-12-30 10:00:00"}, True),

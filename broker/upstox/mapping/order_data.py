@@ -190,8 +190,10 @@ def transform_tradebook_data(tradebook_data):
             "average_price": trade.get("average_price", 0.0),
             "trade_value": trade.get("quantity", 0) * trade.get("average_price", 0.0),
             "orderid": trade.get("order_id", ""),
-            "timestamp": trade.get("order_timestamp", ""),
-            "order_time": True,  # the order's time, not the fill's
+            # exchange_timestamp is the trade's time (docs: "at when the trade occurred",
+            # "03-Aug-2017 15:03:42"); order_timestamp is the order's.
+            "timestamp": trade.get("exchange_timestamp") or trade.get("order_timestamp", ""),
+            **({} if trade.get("exchange_timestamp") else {"order_time": True}),
         }
         transformed_data.append(transformed_trade)
     return transformed_data
