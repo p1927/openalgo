@@ -59,7 +59,11 @@ describe('a repeat press before the first is answered', () => {
     ],
   ])('sends %s once, then again after the reply', async (_n, press, url) => {
     let answer: (v: unknown) => void = () => {}
-    post.mockReturnValueOnce(new Promise((r) => (answer = r)))
+    post.mockReturnValueOnce(
+      new Promise((r) => {
+        answer = r
+      })
+    )
     const first = press()
     const second = await press()
     expect(second.status).toBe('error')
