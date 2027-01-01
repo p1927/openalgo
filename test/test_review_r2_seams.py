@@ -277,6 +277,48 @@ def _load_custom_tools():
     return module
 
 
+@pytest.mark.parametrize("mode", ["explicit", "market_closed", "unavailable"])
+def test_us_mcp_reads_respect_the_simulator_mode(monkeypatch, mode):
+    from trade_integrations.dataflows import alpaca
+    from trade_integrations.stock_simulator import integration
+
+    monkeypatch.delenv("OPENALGO_MCP_IN_APP", raising=False)
+    monkeypatch.delattr(integration, "replay_explicitly_armed", raising=False)
+
+    def status():
+        if mode == "unavailable":
+            raise integration.SimulatorModeUnavailable("down")
+        return {"mode": "replay", "reason": mode}
+
+    calls = []
+    monkeypatch.setattr(integration, "simulator_status", status)
+    monkeypatch.setattr(alpaca, "alpaca_configured", lambda: True)
+    monkeypatch.setattr(alpaca, "fetch_alpaca_quote", lambda symbol: calls.append(symbol) or {"ltp": 2})
+    monkeypatch.setattr(alpaca, "fetch_alpaca_account", lambda: calls.append("account") or {"equity": 2})
+    tools = {}
+
+    def register_tool(*_args, **_kwargs):
+        def register(fn):
+            tools[fn.__name__] = fn
+            return fn
+        return register
+
+    _load_custom_tools().register(types.SimpleNamespace(
+        openalgo_tool=register_tool, RISK_BROKER_STRUCTURED="broker_structured", RISK_EXTERNAL_TEXT="external_text",
+        TOOL_META={},
+    ))
+    quote = tools["get_us_quote"]("AAPL")
+    account = tools["get_us_paper_account"]()
+
+    if mode == "market_closed":
+        assert calls == ["AAPL", "account"]
+        assert '"ltp": 2' in quote and '"equity": 2' in account
+    else:
+        assert calls == []
+        detail = "a replay is armed" if mode == "explicit" else "down"
+        assert detail in quote and detail in account
+
+
 def test_tradingagents_poll_does_not_start_a_second_debate(monkeypatch) -> None:
     release = threading.Event()
     started: list[str] = []

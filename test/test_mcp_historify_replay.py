@@ -30,6 +30,9 @@ ARGS = ("NIFTY", "NSE_INDEX", "D", "2026-07-01", "2026-07-31")
 )
 def test_db_source_is_refused_to_a_replaying_caller(monkeypatch, sim_broker, status, refused):
     ensure_trade_integrations_path()
+    from trade_integrations.stock_simulator import integration
+
+    monkeypatch.delattr(integration, "replay_explicitly_armed", raising=False)
     monkeypatch.setattr(
         "trade_integrations.stock_simulator.integration.simulator_status", lambda: status
     )
@@ -59,7 +62,8 @@ def test_db_source_is_read_by_openalgo_on_its_own(monkeypatch):
     assert history_service._local_history_refusal("k", None) is None
 
 
-def test_db_source_is_refused_when_the_simulator_cannot_say(monkeypatch):
+@pytest.mark.parametrize("sim_broker", [True, False])
+def test_db_source_is_refused_when_the_simulator_cannot_say(monkeypatch, sim_broker):
     ensure_trade_integrations_path()
     from trade_integrations.stock_simulator.integration import SimulatorModeUnavailable
 
@@ -69,7 +73,7 @@ def test_db_source_is_refused_when_the_simulator_cannot_say(monkeypatch):
     monkeypatch.setattr(
         "trade_integrations.stock_simulator.integration.simulator_status", unavailable
     )
-    monkeypatch.setattr(expiry_reference, "_broker_is_stock_simulator", lambda key: True)
+    monkeypatch.setattr(expiry_reference, "_broker_is_stock_simulator", lambda key: sim_broker)
 
     success, _, code = history_service.get_history(*ARGS, api_key="k", source="db")
 

@@ -91,9 +91,9 @@ def register(mcpserver):
     RISK_EXTERNAL_TEXT = mcpserver.RISK_EXTERNAL_TEXT
 
     def _us_refused_in_replay() -> str | None:
-        from trade_integrations.stock_simulator.integration import replay_explicitly_armed
+        from broker.stock_simulator.api.replay_guard import is_replay_active
 
-        if replay_explicitly_armed():
+        if is_replay_active():
             return "Error: a replay is armed, so today's US prices would be from after its time. Nothing is read."
         return None
 

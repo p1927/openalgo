@@ -272,6 +272,7 @@ def _local_history_refusal(
     broker's research is left alone by the simulator's nightly market-closed fallback."""
     from broker.stock_simulator.api._trade_path import ensure_trade_integrations_path
     from broker.stock_simulator.api.expiry_reference import _broker_is_stock_simulator
+    from broker.stock_simulator.api.replay_guard import is_replay_active
 
     ensure_trade_integrations_path()
     try:
@@ -281,10 +282,9 @@ def _local_history_refusal(
             raise
         return None  # OpenAlgo on its own: there is no simulator to replay
     try:
-        if broker == "stock_simulator" or _broker_is_stock_simulator(api_key):
-            replaying = integration.simulator_mode() == "replay"
-        else:
-            replaying = integration.replay_explicitly_armed()
+        replaying = is_replay_active(
+            include_market_closed_fallback=broker == "stock_simulator" or _broker_is_stock_simulator(api_key)
+        )
     except integration.SimulatorModeUnavailable:
         logger.exception("Cannot tell whether a replay is running")
         message = "The simulator is not answering, so local history cannot be read. Start it and try again."
