@@ -27,7 +27,7 @@
       "group": "security-control-not-enforced",
       "issues": [],
       "why": "A Socket.IO connection carries the trader's order events, device list and pairing codes, so a page from another origin (a cross-site page, or another port or subdomain the browser counts as the same site) must not connect with the trader's session cookie.",
-      "where": "extensions.py socketio = SerializedSocketIO(cors_allowed_origins=...)"
+      "where": "cors.py is_socket_origin_allowed, passed to SerializedSocketIO in extensions.py"
     },
     "hygiene-python-pins": {
       "group": "dependency-drift",

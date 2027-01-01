@@ -112,7 +112,7 @@ jobs:
             test/test_claude_setup_portable.py \
             test/test_ci_runner_retry.py \
             test/test_ci_security_scan.py \
-            test/test_manual_scripts_not_collected.py \
+            test/test_manual_scripts_not_collected.py test/test_socket_origin.py \
             test/test_tests_reach_no_network.py \
             test/test_tests_leave_the_stack_alone.py \
             test/test_conftest_exported_broker.py \

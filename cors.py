@@ -1,6 +1,7 @@
 # cors.py
 
 import os
+from urllib.parse import urlsplit
 
 from flask_cors import CORS
 
@@ -49,6 +50,54 @@ def get_cors_config():
         cors_config["max_age"] = int(max_age)
 
     return cors_config
+
+
+def _host_of(url):
+    """``host:port`` of a URL, lower case, without the scheme's default port."""
+    parts = urlsplit(url.strip())
+    default = {"http": ":80", "https": ":443"}.get(parts.scheme, "")
+    return parts.netloc.lower().removesuffix(default) if default else parts.netloc.lower()
+
+
+def is_socket_origin_allowed(origin, environ):
+    """Whether a Socket.IO handshake sent from ``origin`` may go ahead.
+
+    The connection carries the trader's session cookie and receives order events,
+    so only OpenAlgo's own pages may open it. Any one of these names such a page:
+    the browser's own ``Sec-Fetch-Site: same-origin`` mark (sent over https and on
+    localhost); the address the request was sent to (``Host``, or
+    ``X-Forwarded-Host`` behind a proxy, which covers loopback, LAN and tunnel
+    addresses); ``HOST_SERVER``; and ``CORS_ALLOWED_ORIGINS`` when CORS is on. A
+    browser sets these on its own and another site cannot forge them. Clients that
+    send no ``Origin`` are not asked.
+
+    For the request's address the host and port are compared, not the scheme: a
+    proxy that ends TLS without ``X-Forwarded-Proto`` shows the app ``http`` for an
+    ``https`` page. A configured address is compared with its scheme; its path is
+    ignored, because an origin has none.
+    """
+    if not origin or environ.get("HTTP_SEC_FETCH_SITE") == "same-origin":
+        return True
+    host = _host_of(origin)
+    scheme = urlsplit(origin).scheme
+    asked_for = [environ.get("HTTP_HOST", "")]
+    asked_for += environ.get("HTTP_X_FORWARDED_HOST", "").split(",")[:1]
+    asked_for = [_host_of(f"{scheme}://{name.strip()}") for name in asked_for if name.strip()]
+    configured = [os.getenv("HOST_SERVER", "")]
+    if is_cors_enabled():
+        configured += get_cors_config()["origins"]
+    if host and (
+        host in asked_for
+        or (scheme, host) in [(urlsplit(url.strip()).scheme, _host_of(url)) for url in configured]
+    ):
+        return True
+    logger.warning(
+        "Live updates refused for a page opened at %r: OpenAlgo does not know that address. "
+        "Set HOST_SERVER to it and restart OpenAlgo, or make the reverse proxy send "
+        "'proxy_set_header Host $http_host;'.",
+        origin,
+    )
+    return False
 
 
 def init_cors(app):

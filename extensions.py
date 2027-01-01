@@ -3,6 +3,7 @@ from collections.abc import Callable
 
 from flask_socketio import SocketIO
 
+from cors import is_socket_origin_allowed
 from utils import real_threading
 from utils.logging import get_logger, redact_event
 from utils.runtime import is_monkey_patched
@@ -84,7 +85,7 @@ class SerializedSocketIO(SocketIO):
 # async_mode stays "threading" under every worker: Flask-SocketIO's eventlet
 # mode would run its own server loop, which the gunicorn worker already is.
 socketio = SerializedSocketIO(
-    cors_allowed_origins="*",
+    cors_allowed_origins=is_socket_origin_allowed,
     async_mode="threading",
     # engine.io defaults. The previous 10s/5s was too tight for the single
     # gunicorn+eventlet worker: when that one worker is busy (placing orders,

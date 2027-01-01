@@ -19,6 +19,12 @@ fix, live in [docs/releases](releases/).
 - Scalping stops and Flow price alerts ignore a replayed price marked stale.
 - When a dropped broker feed is rebuilt, the already connected consumers get their subscriptions back.
 
+### Live updates open only from OpenAlgo's own address
+
+- **Another site, port or local app can no longer receive your order events.**
+  Behind a reverse proxy on a port other than 80 or 443 without https, set
+  `HOST_SERVER` to the address you open, or send `Host $http_host` from the proxy.
+
 ### Fixed: pressing Close again before the reply no longer sends the exit twice
 
 - On the Positions page, the chart's trading dock and its menu, a second Close of a position whose first Close has

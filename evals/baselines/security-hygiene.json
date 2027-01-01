@@ -11,7 +11,7 @@
   "hygiene-security-scans-can-fail": true,
   "hygiene-socket-binds": true,
   "hygiene-cors-disabled-honoured": false,
-  "hygiene-socketio-foreign-origin": false,
+  "hygiene-socketio-foreign-origin": true,
   "hygiene-security-headers": false,
   "hygiene-cookie-flags": true,
   "hygiene-csrf-switch-warns": false,
@@ -36,7 +36,7 @@
   "hygiene-security-scans-can-fail.ecosystems_never_audited": 0.0,
   "hygiene-security-scans-can-fail.steps_that_cannot_fail": 0.0,
   "hygiene-socket-binds.wildcard_binds": 0.0,
-  "hygiene-socketio-foreign-origin.failing.security-control-not-enforced": 1.0,
-  "hygiene-socketio-foreign-origin.foreign_origin_connections": 4.0
+  "hygiene-socketio-foreign-origin.failing.security-control-not-enforced": 0.0,
+  "hygiene-socketio-foreign-origin.foreign_origin_connections": 0.0
  }
 }

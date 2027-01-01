@@ -18,6 +18,7 @@ import pytest
 from flask_socketio import SocketIO
 
 import extensions
+from cors import is_socket_origin_allowed
 from extensions import SerializedSocketIO, emit_from_any_thread, socketio
 
 THREADS = 16
@@ -30,7 +31,7 @@ def test_the_app_socketio_is_a_drop_in_subclass_with_the_same_settings():
     assert socketio.server_options["async_mode"] == "threading"
     assert socketio.server_options["ping_timeout"] == 60
     assert socketio.server_options["ping_interval"] == 25
-    assert socketio.server_options["cors_allowed_origins"] == "*"
+    assert socketio.server_options["cors_allowed_origins"] is is_socket_origin_allowed
 
 
 @pytest.fixture
