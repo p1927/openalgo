@@ -516,6 +516,8 @@ jobs:
             test/test_basket_hedge_first.py \
             test/test_close_all_square_off.py \
             test/test_paper_and_scalping_buy_backs_first.py \
+            test/test_close_all_exit_claim.py \
+            test/test_scalping_exit_claim.py \
             test/test_close_one_and_close_all_once.py \
             test/test_close_all_guard_gaps.py \
             test/test_close_all_repeat_and_hedge.py \

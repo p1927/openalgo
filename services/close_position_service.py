@@ -1,6 +1,7 @@
 import copy
 import importlib
 import threading
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, Dict, Optional, Tuple
@@ -66,6 +67,7 @@ def scalping_close_all_claim(broker: str) -> Iterator[bool]:
 # first returned but before a lagging book shows it is not caught (item 2026-12-30-named-close-twice-before-book-moves).
 _exiting: set[tuple[str, ...]] = set()
 _exiting_lock = threading.Lock()
+_scalping_sends: Counter[tuple[str, ...]] = Counter()  # Scalping's holds of those claims
 
 EXIT_UNDER_WAY = (
     "An exit of {symbol} is already being sent. Nothing new was sent. "
@@ -86,6 +88,30 @@ def exit_claim(broker: str, symbol: str, exchange: str, product: str) -> Iterato
         if is_ours:  # a failure, a timeout or a killed request never keeps the next one out
             with _exiting_lock:
                 _exiting.discard(key)
+
+
+@contextmanager
+def scalping_exit_claim(broker: str, symbol: str, exchange: str, product: str) -> Iterator[bool]:
+    """:func:`exit_claim` for Scalping's stop and Close, which may hold it together.
+
+    Every other exit is refused meanwhile, and this yields False while one of them has it. Between
+    themselves the monitor already sees that nothing is sent twice.
+    """
+    key = (broker, *(str(part or "").strip().upper() for part in (symbol, exchange, product)))
+    with _exiting_lock:
+        is_ours = bool(_scalping_sends[key]) or key not in _exiting
+        if is_ours:
+            _exiting.add(key)
+            _scalping_sends[key] += 1
+    try:
+        yield is_ours
+    finally:
+        if is_ours:
+            with _exiting_lock:
+                _scalping_sends[key] -= 1
+                if not _scalping_sends[key]:
+                    del _scalping_sends[key]
+                    _exiting.discard(key)
 
 
 def emit_analyzer_error(request_data: dict[str, Any], error_message: str) -> dict[str, Any]:

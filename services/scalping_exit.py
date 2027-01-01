@@ -12,7 +12,8 @@ from __future__ import annotations
 import json
 import sys
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import NamedTuple
 
@@ -482,6 +483,21 @@ def _outcomes(
         return [OrderOutcome(size, Outcome.REFUSED, reason) for size in sizes]
     outcome = Outcome.ACCEPTED if response.get("orderid") else Outcome.UNKNOWN
     return [OrderOutcome(size, outcome) for size in sizes]
+
+
+@contextmanager
+def claimed(leg: Leg, auth: Auth) -> Iterator[bool]:
+    """Scalping's hold of a position's one exit (D859). Yields False while another path sends it."""
+    from services.close_position_service import scalping_exit_claim
+
+    api_key, _auth_token, broker = auth
+    try:
+        broker = broker or _broker_of(api_key)
+    except Exception:
+        # Not knowing the broker must never keep a stop from selling.
+        logger.exception("The broker of the account could not be read")
+    with scalping_exit_claim(broker or "", *leg) as is_ours:
+        yield is_ours
 
 
 def read_positions(auth: Auth) -> tuple[list[dict], str]:

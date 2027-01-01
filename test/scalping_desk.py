@@ -12,6 +12,7 @@ import importlib
 import inspect
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import date, timedelta
@@ -42,6 +43,7 @@ from broker.stock_simulator.api import expiry_reference
 from database import scalping_db
 from events.scalping_events import StopExitEvent
 from services import (
+    close_position_service,
     place_order_service,
     positionbook_service,
     scalping_exit,
@@ -428,6 +430,8 @@ class Desk:
         """What a restart leaves: the database. Whatever was running is gone."""
         self._killed += self.clock._due
         self.clock._due.clear()
+        self._monkeypatch.setattr(close_position_service, "_exiting", set())
+        self._monkeypatch.setattr(close_position_service, "_scalping_sends", Counter())
         self._monkeypatch.setattr(ScalpingRiskMonitor, "_instance", None)
         self.monitor = ScalpingRiskMonitor()
         for name, value in (

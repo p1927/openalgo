@@ -72,6 +72,7 @@ from zoneinfo import ZoneInfo
 
 from database.settings_db import analyze_mode_pinned
 from events.scalping_events import StopExitEvent
+from services.close_position_service import EXIT_UNDER_WAY
 from services.scalping_exit import (
     ARM_AGAIN,
     CLOSE_THE_REST,
@@ -80,6 +81,7 @@ from services.scalping_exit import (
     ExitAnswer,
     Leg,
     StopExit,
+    claimed,
     describe,
     read_open_quantity,
     read_open_quantity_in_time,
@@ -126,6 +128,7 @@ CLOSE_CUT_OFF = "OpenAlgo stopped while your Close was under way."
 CLOSE_UNDER_WAY = "Your Close is already under way. Nothing was sent for this one."
 ALL_WENT_OUT = "Every order to close the position has gone out."
 NOTHING_SENT = "Nothing was sent."
+ANOTHER_EXIT = "Another exit of this position was being sent, so the stop sent nothing."
 PRESS_AGAIN = "Look in your order book, and press Close again if it is not there."
 HAS_NO_STOP = "What is open has no stop."
 LOST_ITS_STOP = "The stop was taken off while your order was on its way."
@@ -1407,10 +1410,19 @@ class ScalpingRiskMonitor:
                 self._watch_for_silence(run, answered)
             return True
 
-        with analyze_mode_pinned(run.mode == "analyze" if run.mode else None):
-            answer = send_exit(
-                run.leg, action, quantity, auth, starting, partial(self._may_send, run)
-            )
+        with claimed(run.leg, auth) as is_ours:
+            if not is_ours:
+                logger.warning(
+                    "Scalping auto-exit for %s: another exit is sending it, "
+                    "the stop stays on and is tried again",
+                    symbol,
+                )
+                self._note_failure(run, ANOTHER_EXIT)
+                return None
+            with analyze_mode_pinned(run.mode == "analyze" if run.mode else None):
+                answer = send_exit(
+                    run.leg, action, quantity, auth, starting, partial(self._may_send, run)
+                )
         with run.telling:
             run.is_sending = False
         with self._lock:
@@ -2501,6 +2513,23 @@ class ScalpingRiskMonitor:
                 is what the browser shows, which is not refreshed while an exit
                 is on its way.
         """
+        with claimed(leg, auth) as is_ours:
+            if is_ours:
+                return self._close_claimed(leg, mode, action, quantity, auth, read)
+        message = EXIT_UNDER_WAY.format(symbol=leg.symbol)
+        refused = (OrderOutcome(quantity, Outcome.NOT_SENT),)
+        return ExitAnswer(refused, {"status": "error", "message": message}, 409)
+
+    def _close_claimed(
+        self,
+        leg: Leg,
+        mode: str,
+        action: str,
+        quantity: int,
+        auth: Auth,
+        read: BookRead | None,
+    ) -> ExitAnswer:
+        """:meth:`close_by_hand`, once no other exit is sending the position."""
         run = self._new_run(_slkey(*leg), {**leg._asdict(), "mode": mode})
         run.is_by_trader = True
         run.seen_at = time.monotonic() if read is None else read.answered_at

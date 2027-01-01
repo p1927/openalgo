@@ -59,7 +59,8 @@ an MIS order still resting at that time no longer fills; an expired contract is 
 
 - The cancel, cancel all, modify, close and GTT APIs take `idempotency_key` too, and the web screens send it on
   Exit, Close All, cancel, modify, GTT and Scalping's closes.
-- A second exit of a position while the first is still being sent is refused.
+- A second exit of a position while the first is still being sent is refused. Scalping's stops and Close
+  buttons count too: such a stop stays on, tries again and tells you if it keeps being held back.
 - A Positions Exit whose broker reply was lost says the outcome is unknown, not that it was refused.
 
 ### Changed: Approve All leaves a queued short pending when the buy queued beside it was lost
