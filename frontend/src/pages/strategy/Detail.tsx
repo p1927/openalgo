@@ -49,6 +49,7 @@ import { Spinner } from '@/components/ui/page-loader'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { usePendingIds } from '@/hooks/usePendingIds'
 import { failedRequest } from '@/lib/basketExecution'
 import { PHONE_QUERY } from '@/lib/breakpoints'
 import { cn } from '@/lib/utils'
@@ -152,7 +153,7 @@ export default function StrategyDetail() {
   const [confirmEnableLive, setConfirmEnableLive] = useState(false)
   const [startDialogOpen, setStartDialogOpen] = useState(false)
   const [startMode, setStartMode] = useState<RunMode>('sandbox')
-  const [closingLegId, setClosingLegId] = useState<number | null>(null)
+  const closingLegs = usePendingIds<number>()
   const [rotatedToken, setRotatedToken] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState('live')
 
@@ -244,14 +245,13 @@ export default function StrategyDetail() {
           : 'Leg close requested: exit order is pending'
       )
       if (result.warning) showToast.warning(result.warning)
-      setClosingLegId(null)
       invalidateAll()
     },
     onError: (err: Error) => {
-      setClosingLegId(null)
       showToast.error(failedRequest(err, err.message || 'Close-leg failed'))
       invalidateAll()
     },
+    onSettled: (_result, _err, legId) => closingLegs.end(legId),
   })
 
   const rotateMutation = useMutation({
@@ -589,10 +589,9 @@ export default function StrategyDetail() {
             orders={orders}
             live={live}
             lastRun={runs[0] ?? null}
-            closingLegId={closingLegId}
+            closingLegIds={closingLegs.pending}
             onCloseLeg={(legId) => {
-              setClosingLegId(legId)
-              closeLegMutation.mutate(legId)
+              if (closingLegs.begin(legId)) closeLegMutation.mutate(legId)
             }}
           />
         </TabsContent>

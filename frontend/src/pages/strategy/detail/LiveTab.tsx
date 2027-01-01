@@ -209,7 +209,7 @@ export function LiveTab({
   orders,
   live,
   lastRun,
-  closingLegId,
+  closingLegIds,
   onCloseLeg,
 }: {
   strategy: Strategy
@@ -217,7 +217,7 @@ export function LiveTab({
   live: StrategyLiveState
   /** The most recent run, so a stopped strategy still shows its last result. */
   lastRun: Run | null
-  closingLegId: number | null
+  closingLegIds: ReadonlySet<number>
   onCloseLeg: (legId: number) => void
 }) {
   const phone = useMediaQuery(PHONE_QUERY)
@@ -297,11 +297,11 @@ export function LiveTab({
     <Button
       size={phone ? 'touch' : 'xs'}
       variant="danger-outline"
-      disabled={!row.isOpen || closingLegId === row.leg.id || !isRunning}
+      disabled={!row.isOpen || closingLegIds.has(row.leg.id) || !isRunning}
       onClick={() => onCloseLeg(row.leg.id)}
       title={closeLegReason(row)}
     >
-      {closingLegId === row.leg.id ? 'Closing…' : 'Close leg'}
+      {closingLegIds.has(row.leg.id) ? 'Closing…' : 'Close leg'}
     </Button>
   )
 

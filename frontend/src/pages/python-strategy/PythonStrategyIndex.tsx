@@ -39,6 +39,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { usePendingIds } from '@/hooks/usePendingIds'
 import { failedRequest } from '@/lib/basketExecution'
 import { XL_UP_QUERY } from '@/lib/breakpoints'
 import { cn } from '@/lib/utils'
@@ -91,7 +92,7 @@ export default function PythonStrategyIndex() {
   const [strategies, setStrategies] = useState<PythonStrategy[]>([])
   const [masterStatus, setMasterStatus] = useState<MasterContractStatus | null>(null)
   const [loading, setLoading] = useState(true)
-  const [actionLoading, setActionLoading] = useState<string | null>(null)
+  const actions = usePendingIds<string>()
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [strategyToDelete, setStrategyToDelete] = useState<PythonStrategy | null>(null)
   const [currentTime, setCurrentTime] = useState(new Date())
@@ -148,8 +149,8 @@ export default function PythonStrategyIndex() {
   }, [])
 
   const handleStart = async (strategy: PythonStrategy) => {
+    if (!actions.begin(strategy.id)) return
     try {
-      setActionLoading(strategy.id)
       const response = await pythonStrategyApi.startStrategy(strategy.id)
       if (response.status === 'success') {
         // Use response message which differs for immediate start vs armed for schedule
@@ -163,13 +164,13 @@ export default function PythonStrategyIndex() {
       showToast.error(failedRequest(error, 'Failed to start strategy'), 'pythonStrategy')
       fetchData()
     } finally {
-      setActionLoading(null)
+      actions.end(strategy.id)
     }
   }
 
   const handleStop = async (strategy: PythonStrategy) => {
+    if (!actions.begin(strategy.id)) return
     try {
-      setActionLoading(strategy.id)
       const response = await pythonStrategyApi.stopStrategy(strategy.id)
       if (response.status === 'success') {
         // Use response message which differs for running vs scheduled strategies
@@ -182,13 +183,13 @@ export default function PythonStrategyIndex() {
       showToast.error(failedRequest(error, 'Failed to stop strategy'), 'pythonStrategy')
       fetchData()
     } finally {
-      setActionLoading(null)
+      actions.end(strategy.id)
     }
   }
 
   const handleClearError = async (strategy: PythonStrategy) => {
+    if (!actions.begin(strategy.id)) return
     try {
-      setActionLoading(strategy.id)
       const response = await pythonStrategyApi.clearError(strategy.id)
       if (response.status === 'success') {
         showToast.success('Error cleared', 'pythonStrategy')
@@ -199,14 +200,15 @@ export default function PythonStrategyIndex() {
     } catch (_error) {
       showToast.error('Failed to clear error', 'pythonStrategy')
     } finally {
-      setActionLoading(null)
+      actions.end(strategy.id)
     }
   }
 
   const handleDelete = async () => {
     if (!strategyToDelete) return
+    const { id } = strategyToDelete
+    if (!actions.begin(id)) return
     try {
-      setActionLoading(strategyToDelete.id)
       const response = await pythonStrategyApi.deleteStrategy(strategyToDelete.id)
       if (response.status === 'success') {
         showToast.success('Strategy deleted', 'pythonStrategy')
@@ -217,7 +219,7 @@ export default function PythonStrategyIndex() {
     } catch (_error) {
       showToast.error('Failed to delete strategy', 'pythonStrategy')
     } finally {
-      setActionLoading(null)
+      actions.end(id)
       setDeleteDialogOpen(false)
       setStrategyToDelete(null)
     }
@@ -241,8 +243,8 @@ export default function PythonStrategyIndex() {
   }
 
   const handleCheckContracts = async () => {
+    if (!actions.begin('master')) return
     try {
-      setActionLoading('master')
       const response = await pythonStrategyApi.checkAndStartPending()
       if (response.status === 'success') {
         const started = response.data?.started || 0
@@ -254,7 +256,7 @@ export default function PythonStrategyIndex() {
     } catch (_error) {
       showToast.error('Failed to check contracts', 'pythonStrategy')
     } finally {
-      setActionLoading(null)
+      actions.end('master')
     }
   }
 
@@ -364,7 +366,7 @@ export default function PythonStrategyIndex() {
                   variant="outline"
                   className="h-11 px-4 text-sm md:h-9 md:px-3 xl:h-6 xl:px-[7px] xl:text-xs"
                   onClick={handleCheckContracts}
-                  disabled={actionLoading === 'master'}
+                  disabled={actions.pending.has('master')}
                 >
                   Check
                 </Button>
@@ -565,7 +567,7 @@ export default function PythonStrategyIndex() {
                             size="xs"
                             className={ROW_RUN_BUTTON}
                             onClick={() => handleStop(strategy)}
-                            disabled={actionLoading === strategy.id}
+                            disabled={actions.pending.has(strategy.id)}
                           >
                             <Square className="h-4 w-4 xl:size-3.5" />
                             {strategy.status === 'running' ? 'Stop' : 'Cancel'}
@@ -585,7 +587,7 @@ export default function PythonStrategyIndex() {
                             size="xs"
                             className={ROW_RUN_BUTTON}
                             onClick={() => handleStart(strategy)}
-                            disabled={actionLoading === strategy.id}
+                            disabled={actions.pending.has(strategy.id)}
                           >
                             <Play className="h-4 w-4 xl:size-3.5" />
                             Start

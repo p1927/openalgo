@@ -210,7 +210,6 @@ export function InboxPanel({ inbox, bots, busy, onOpenChat, onLeave }: InboxPane
   /** The row focus goes back to when the list shows again. */
   const [returnTo, setReturnTo] = useState<number | null>(null)
   const [said, setSaid] = useState('')
-  const acting = useRef(false)
   const { rows } = inbox.view
   const opened = rows.find((item) => item.id === openId) ?? null
 
@@ -228,13 +227,7 @@ export function InboxPanel({ inbox, bots, busy, onOpenChat, onLeave }: InboxPane
     )
   }
   const settle = async (item: InboxItem, work: () => Promise<boolean>, done: string) => {
-    if (acting.current) return
-    acting.current = true
-    try {
-      if (await work()) moveOn(item, done)
-    } finally {
-      acting.current = false
-    }
+    if (await work()) moveOn(item, done)
   }
 
   return (
@@ -264,7 +257,7 @@ export function InboxPanel({ inbox, bots, busy, onOpenChat, onLeave }: InboxPane
           bots={bots}
           sender={senderOf(opened, bots)}
           busy={busy}
-          sending={inbox.sending === opened.id}
+          sending={inbox.sending.has(opened.id)}
           onBack={() => {
             setReturnTo(opened.id)
             setOpenId(null)

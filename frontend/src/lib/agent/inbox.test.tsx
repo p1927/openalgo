@@ -131,9 +131,38 @@ describe('useInbox', () => {
       dismissed = result.current.dismiss(failed)
     })
 
-    await waitFor(() => expect(result.current.sending).toBe(4))
+    await waitFor(() => expect([...result.current.sending]).toEqual([4]))
     release()
     expect(await dismissed).toBe(true)
+  })
+  it('keeps the first item sending while a second goes, and sends a repeated press once', async () => {
+    const first = item(4, { kind: 'failed' })
+    const second = item(5, { kind: 'failed' })
+    server.view = view([first, second])
+    let release = () => {}
+    server.dismissing = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { result } = renderHook(() => useInbox(), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    })
+    await waitFor(() => expect(result.current.ready).toBe(true))
+
+    let runs: Promise<boolean>[] = []
+    act(() => {
+      runs = [
+        result.current.dismiss(first),
+        result.current.dismiss(second),
+        result.current.dismiss(first),
+      ]
+    })
+
+    await waitFor(() => expect([...result.current.sending]).toEqual([4, 5]))
+    release()
+    expect(await Promise.all(runs)).toEqual([true, true, false])
   })
 })
 

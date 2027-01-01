@@ -50,6 +50,7 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { usePendingIds } from '@/hooks/usePendingIds'
 import { failedChange } from '@/lib/basketExecution'
 import { PHONE_QUERY } from '@/lib/breakpoints'
 import { cn } from '@/lib/utils'
@@ -264,8 +265,8 @@ export default function ActionCenterPage() {
   // Confirmation dialogs
   const [orderToDelete, setOrderToDelete] = useState<PendingOrder | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
-  const [isApproving, setIsApproving] = useState<number | null>(null)
-  const [isRejecting, setIsRejecting] = useState<number | null>(null)
+  const approving = usePendingIds<number>()
+  const rejecting = usePendingIds<number>()
   const [isApprovingAll, setIsApprovingAll] = useState(false)
   // Approving sends an order: not from a list the server no longer answers for. Reject stays.
   const serverLost = useServerLost()
@@ -406,7 +407,7 @@ export default function ActionCenterPage() {
   }
 
   const handleApprove = async (orderId: number) => {
-    setIsApproving(orderId)
+    if (!approving.begin(orderId)) return
     try {
       refuseWhileServerLost()
       const response = await webClient.post<{ status: string; message: string }>(
@@ -431,12 +432,12 @@ export default function ActionCenterPage() {
       )
       fetchData()
     } finally {
-      setIsApproving(null)
+      approving.end(orderId)
     }
   }
 
   const handleReject = async (orderId: number) => {
-    setIsRejecting(orderId)
+    if (!rejecting.begin(orderId)) return
     try {
       const response = await webClient.post<{ status: string; message: string }>(
         `/action-center/reject/${orderId}`,
@@ -457,7 +458,7 @@ export default function ActionCenterPage() {
       )
       fetchData()
     } finally {
-      setIsRejecting(null)
+      rejecting.end(orderId)
     }
   }
 
@@ -890,9 +891,9 @@ export default function ActionCenterPage() {
                                   variant="outline"
                                   className={ROW_ACTION}
                                   onClick={() => handleApprove(order.id)}
-                                  disabled={isApproving === order.id || serverLost}
+                                  disabled={approving.pending.has(order.id) || serverLost}
                                 >
-                                  {isApproving === order.id ? (
+                                  {approving.pending.has(order.id) ? (
                                     <RefreshCw className="animate-spin" />
                                   ) : (
                                     <Check />
@@ -904,9 +905,9 @@ export default function ActionCenterPage() {
                                   variant="danger-outline"
                                   className={ROW_ACTION}
                                   onClick={() => handleReject(order.id)}
-                                  disabled={isRejecting === order.id}
+                                  disabled={rejecting.pending.has(order.id)}
                                 >
-                                  {isRejecting === order.id ? (
+                                  {rejecting.pending.has(order.id) ? (
                                     <RefreshCw className="animate-spin" />
                                   ) : (
                                     <X />

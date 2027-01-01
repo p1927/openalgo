@@ -64,7 +64,7 @@ function inbox(rows: InboxItem[], answers = true) {
     listError: null,
     retry: vi.fn(),
     error: null,
-    sending: null,
+    sending: new Set<number>(),
     answer: vi.fn(async (_item: InboxItem, _answer: InboxAnswer) => answers),
     dismiss: vi.fn(async (_item: InboxItem) => answers),
   } satisfies UseInboxResult
@@ -396,7 +396,7 @@ describe('InboxPanel', () => {
 
   it('keeps every action of an item off while its answer or dismissal is on its way', async () => {
     const failed = item(1, { kind: 'failed', conversation_id: null, text: 'No API key.' })
-    panel({ ...inbox([failed, item(2, { subject: 'Evening scan' })]), sending: 1 })
+    panel({ ...inbox([failed, item(2, { subject: 'Evening scan' })]), sending: new Set([1]) })
 
     await open(/Morning scan/)
 

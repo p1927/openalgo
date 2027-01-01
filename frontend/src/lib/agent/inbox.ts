@@ -12,6 +12,7 @@ import {
   type InboxView,
   type StoppedChannel,
 } from '@/api/agent'
+import { usePendingIds } from '@/hooks/usePendingIds'
 import { failedRequest } from '@/lib/basketExecution'
 import { notifyIfHidden } from '@/lib/trading/alertNotify'
 
@@ -40,8 +41,8 @@ export interface UseInboxResult {
   retry: () => void
   /** Why the last answer or dismissal failed. */
   error: string | null
-  /** The item whose answer or dismissal is on its way. */
-  sending: number | null
+  /** The items whose answer or dismissal is on its way. */
+  sending: ReadonlySet<number>
   /** Answer an item; resolves true once the server took the answer. */
   answer: (item: InboxItem, answer: InboxAnswer) => Promise<boolean>
   dismiss: (item: InboxItem) => Promise<boolean>
@@ -68,19 +69,20 @@ export function useInbox(): UseInboxResult {
     onError: (failure) => setError(agentErrorMessage(failure, 'Could not dismiss it')),
     onSettled: refresh,
   })
-  const settle = async (work: () => Promise<unknown>): Promise<boolean> => {
+  const { pending: sending, begin, end } = usePendingIds<number>()
+  // One request per item: another item can go while this one is on its way, and a
+  // second press on this one sends nothing.
+  const settle = async (id: number, work: () => Promise<unknown>): Promise<boolean> => {
+    if (!begin(id)) return false
     try {
       await work()
       return true
     } catch {
       return false
+    } finally {
+      end(id)
     }
   }
-  const sending = answered.isPending
-    ? (answered.variables?.item.id ?? null)
-    : dismissed.isPending
-      ? (dismissed.variables?.id ?? null)
-      : null
   return {
     view: listing.data ?? EMPTY,
     ready: listing.data !== undefined,
@@ -90,8 +92,8 @@ export function useInbox(): UseInboxResult {
     retry: () => void listing.refetch(),
     error,
     sending,
-    answer: (item, answer) => settle(() => answered.mutateAsync({ item, answer })),
-    dismiss: (item) => settle(() => dismissed.mutateAsync(item)),
+    answer: (item, answer) => settle(item.id, () => answered.mutateAsync({ item, answer })),
+    dismiss: (item) => settle(item.id, () => dismissed.mutateAsync(item)),
   }
 }
 

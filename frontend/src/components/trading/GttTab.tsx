@@ -26,6 +26,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/page-loader'
+import { usePendingIds } from '@/hooks/usePendingIds'
 import { failedChange } from '@/lib/basketExecution'
 import { ChromeIcon } from '@/lib/trading/glyphs'
 import { cn, makeFormatCurrency, sanitizeCSV } from '@/lib/utils'
@@ -124,7 +125,7 @@ export default function GttTab({ refuse, onRows }: GttTabProps = {}) {
   const [isLoading, setIsLoading] = useState(true)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [cancellingId, setCancellingId] = useState<string | null>(null)
+  const cancelling = usePendingIds<string>()
 
   // Modify dialog state
   const [modifyOpen, setModifyOpen] = useState(false)
@@ -194,7 +195,7 @@ export default function GttTab({ refuse, onRows }: GttTabProps = {}) {
 
   const handleCancel = async (triggerId: string) => {
     if (refuse?.()) return
-    setCancellingId(triggerId)
+    if (!cancelling.begin(triggerId)) return
     try {
       const response = await tradingApi.cancelGttOrder(triggerId)
       if (response.status === 'success') {
@@ -212,7 +213,7 @@ export default function GttTab({ refuse, onRows }: GttTabProps = {}) {
       )
       fetchGtts(true)
     } finally {
-      setCancellingId(null)
+      cancelling.end(triggerId)
     }
   }
 
@@ -555,10 +556,10 @@ export default function GttTab({ refuse, onRows }: GttTabProps = {}) {
                                 'text-loss hover:bg-loss-soft/56 hover:text-loss active:bg-loss-soft active:text-loss',
                                 ICON_TOUCH
                               )}
-                              disabled={cancellingId === g.trigger_id}
+                              disabled={cancelling.pending.has(g.trigger_id)}
                               aria-label={`Cancel GTT ${g.trigger_id}`}
                             >
-                              {cancellingId === g.trigger_id ? (
+                              {cancelling.pending.has(g.trigger_id) ? (
                                 <Spinner />
                               ) : (
                                 <ChromeIcon id="close" />

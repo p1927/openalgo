@@ -75,7 +75,7 @@ describe('stale mark (D752)', () => {
         orders={[]}
         live={live}
         lastRun={null}
-        closingLegId={null}
+        closingLegIds={new Set()}
         onCloseLeg={() => {}}
       />
     )
