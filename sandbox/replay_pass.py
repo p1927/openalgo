@@ -52,6 +52,9 @@ _lock = threading.Lock()
 #: The stamp of the automatic market-closed replay.
 FALLBACK = "fallback"
 
+#: The pass the latest `end_previous_pass` call saw. Read under the locks instead of asking the simulator again there.
+_latest_pass: str | None = None
+
 #: run id -> the last instant (IST) of its replay clock seen here; stored once a minute for a restart
 _last_seen: dict[str, datetime] = {}
 _SEEN = SandboxReplaySeen.__table__
@@ -231,8 +234,10 @@ def gtt_stamp(leg_id: int) -> str | None:
 
 def end_previous_pass() -> str | None:
     """Cancel and close what an explicit replay pass other than the current one left behind.
-    Returns the pass now running (``_current_run_id``)."""
-    run_id = _current_run_id()
+    Returns the pass now running (``_current_run_id``), asked once, before any lock is taken."""
+    global _latest_pass
+    run_id = _current_run_id()  # the only ask of the simulator: an HTTP call, never made under a lock
+    _latest_pass = run_id
     if not any(_stale_rows(run_id)):
         return run_id
 
@@ -242,7 +247,7 @@ def end_previous_pass() -> str | None:
     # Position lock first: a fill already holds it when it calls here. The funds lock, as at expiry
     # settlement, is held until each closed row is committed with the margin it releases.
     with ExecutionEngine._position_lock, FundManager._lock, _lock:
-        run_id = _current_run_id()  # asked again under the locks: another caller may have moved on
+        run_id = _latest_pass  # the newest pass any caller saw: another caller may have moved on meanwhile
         orders, gtts, positions = _stale_rows(run_id)
         _cancel_resting(orders, gtts)
         for position in positions:

@@ -1110,3 +1110,25 @@ def test_each_paper_basket_leg_remains_bound_if_the_pass_changes_mid_basket(mark
     assert first["status"] == "success"
     assert second["status"] == "error" and "replay changed" in second["message"]
     assert not SandboxOrders.query.filter_by(user_id=USER, replay_run_id=NEXT).count()
+
+
+def test_the_simulator_is_never_asked_while_the_pass_locks_are_held(market, monkeypatch):
+    """Every fill, funds change and order waits on these locks; the simulator's answer (an HTTP call and a DB
+    write) must come before them, not while they are held."""
+    market.run = RUN
+    market.buy()
+    asked_under_lock = []
+
+    def ask():
+        asked_under_lock.append(
+            replay_pass._lock.locked()
+            or FundManager._lock._is_owned()
+            or ExecutionEngine._position_lock._is_owned()
+        )
+        return NEXT
+
+    monkeypatch.setattr(replay_pass, "_current_run_id", ask)
+    assert replay_pass.end_previous_pass() == NEXT
+    assert asked_under_lock == [False]
+    assert SandboxPositions.query.filter_by(user_id=USER, symbol="ZEEL").one().quantity == 0
+
