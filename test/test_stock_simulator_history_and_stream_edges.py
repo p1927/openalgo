@@ -96,7 +96,7 @@ def test_unconfigured_stream_logs_once_and_idles(monkeypatch, caplog, module_sle
 @pytest.mark.unit
 def test_streamed_close_is_the_previous_close_never_the_ltp():
     adapter = Stock_simulatorWebSocketAdapter.__new__(Stock_simulatorWebSocketAdapter)
-    adapter._last_ltp, adapter._last_sim_ts, sent = {}, {}, []
+    adapter._last_ltp, adapter._last_sim_ts, adapter._last_quote, sent = {}, {}, {}, []
     adapter._mode_for = lambda *_a: 2
     adapter.publish_market_data = lambda _topic, data: sent.append(data)
     adapter._publish_quote("NIFTY", "NSE_INDEX", {"ltp": 101.0, "prev_close": 99.0}, is_live=False)
@@ -145,6 +145,7 @@ def test_a_simulator_restart_is_followed_by_a_resubscribe(monkeypatch):
         adapter = Stock_simulatorWebSocketAdapter.__new__(Stock_simulatorWebSocketAdapter)
         adapter.running, adapter._generation, adapter.lock = True, 1, threading.Lock()
         adapter.subscriptions, adapter._last_ltp, adapter._last_sim_ts = {}, {}, {}
+        adapter._last_quote = {}
         adapter.broker_name, published = "stock_simulator", []
         seen = threading.Event()
 

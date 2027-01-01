@@ -59,6 +59,7 @@ class Stock_simulatorWebSocketAdapter(BaseBrokerWebSocketAdapter):
         self.lock = threading.Lock()
         self._last_ltp: dict[str, float] = {}
         self._last_sim_ts: dict[str, str | None] = {}
+        self._last_quote: dict[str, dict[str, Any]] = {}
 
     def initialize(self, broker_name: str, user_id: str, auth_data: dict | None = None) -> None:
         self.user_id = user_id
@@ -113,6 +114,7 @@ class Stock_simulatorWebSocketAdapter(BaseBrokerWebSocketAdapter):
             # A new subscriber gets the current quote even if it has not moved (a paused replay).
             self._last_ltp.pop(sub_key, None)
             self._last_sim_ts.pop(sub_key, None)
+            self._last_quote.pop(sub_key, None)
             logger.info("Replay subscribe %s (%s mode=%s)", symbol, exchange, mode)
             return {
                 "status": "success",
@@ -134,6 +136,7 @@ class Stock_simulatorWebSocketAdapter(BaseBrokerWebSocketAdapter):
             self.subscriptions.pop(sub_key, None)
             self._last_ltp.pop(sub_key, None)
             self._last_sim_ts.pop(sub_key, None)
+            self._last_quote.pop(sub_key, None)
             return {"status": "success", "message": f"Unsubscribed from {symbol}"}
 
     def _desired_subscriptions(self) -> set[tuple[str, str]]:
@@ -207,6 +210,7 @@ class Stock_simulatorWebSocketAdapter(BaseBrokerWebSocketAdapter):
     def _handle_snapshot(self, payload: dict[str, Any]) -> None:
         mode_info = payload.get("mode") or {}
         is_live = mode_info.get("mode") == "live"
+        answered: set[str] = set()
         for entry in payload.get("quotes") or []:
             symbol = entry.get("symbol")
             exchange = entry.get("exchange")
@@ -214,6 +218,17 @@ class Stock_simulatorWebSocketAdapter(BaseBrokerWebSocketAdapter):
             if not symbol or not exchange or not quote:
                 continue
             self._publish_quote(symbol, exchange, quote, is_live=is_live)
+            answered.add(f"{exchange}_{symbol}")
+        # A subscribed symbol the service sent no quote for (an error entry, a replay date with no data,
+        # a stopped simulator) keeps its last tick on subscribers' screens: say once that it is stale.
+        with self.lock:
+            unanswered = [
+                (self.subscriptions[k]["symbol"], self.subscriptions[k]["exchange"], q)
+                for k, q in self._last_quote.items()
+                if k not in answered and k in self.subscriptions and not q.get("stale")
+            ]
+        for symbol, exchange, last in unanswered:
+            self._publish_quote(symbol, exchange, {**last, "stale": True}, is_live=is_live)
 
     def _publish_quote(self, symbol: str, exchange: str, quote: dict[str, Any], *, is_live: bool) -> None:
         sub_key = f"{exchange}_{symbol}"
@@ -225,14 +240,17 @@ class Stock_simulatorWebSocketAdapter(BaseBrokerWebSocketAdapter):
         sim_ts_str = quote.get("sim_ts")
         prev_ltp = self._last_ltp.get(sub_key)
         prev_sim = self._last_sim_ts.get(sub_key)
+        prev_stale = bool((self._last_quote.get(sub_key) or {}).get("stale"))
         if (
             prev_ltp is not None
+            and prev_stale == bool(quote.get("stale"))
             and prev_sim == sim_ts_str
             and abs(prev_ltp - ltp) < 0.001
         ):
             return
         self._last_ltp[sub_key] = ltp
         self._last_sim_ts[sub_key] = sim_ts_str
+        self._last_quote[sub_key] = quote
 
         tick_ms = _sim_timestamp_ms(sim_ts_str)
         market_data: dict[str, Any] = {

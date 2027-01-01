@@ -34,6 +34,8 @@ def _make_adapter() -> Stock_simulatorWebSocketAdapter:
     adapter.subscriptions = {}
     adapter._last_ltp = {}
     adapter._last_sim_ts = {}
+    adapter._last_quote = {}
+    adapter._last_quote = {}
     adapter.published: list[tuple[str, dict]] = []
     adapter.publish_market_data = lambda topic, data: adapter.published.append((topic, data))
     return adapter
@@ -266,3 +268,24 @@ def test_a_new_subscriber_gets_the_current_quote_even_when_the_price_has_not_mov
     adapter.subscribe("NIFTY", "NSE_INDEX", mode=2)  # a second client, replay clock paused
     adapter._publish_quote("NIFTY", "NSE_INDEX", _quote(), is_live=False)
     assert len(adapter.published) == 2
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("payload_after", [
+    {"mode": {"mode": "replay"}, "quotes": [{"symbol": "NIFTY", "exchange": "NSE_INDEX", "error": "no data"}]},
+    {"mode": {"mode": "off"}},
+])
+def test_symbol_without_a_quote_is_marked_stale_once_then_recovers(payload_after):
+    adapter = _make_adapter()
+    adapter.subscribe("NIFTY", "NSE_INDEX", mode=2)
+    fresh = {"mode": {"mode": "replay"}, "quotes": [{"symbol": "NIFTY", "exchange": "NSE_INDEX", "data": _quote()}]}
+    adapter._handle_snapshot(fresh)
+    adapter._handle_snapshot(payload_after)
+    adapter._handle_snapshot(payload_after)
+
+    assert len(adapter.published) == 2
+    assert not adapter.published[0][1].get("stale")
+    assert adapter.published[1][1]["stale"] is True and adapter.published[1][1]["ltp"] == 100.0
+
+    adapter._handle_snapshot(fresh)
+    assert len(adapter.published) == 3 and not adapter.published[2][1].get("stale")
