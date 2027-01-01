@@ -6,6 +6,7 @@ from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
 from events import AnalyzerErrorEvent, OrderModifiedEvent, OrderModifyFailedEvent
 from utils.broker_backpressure import BrokerBusyError
+from utils.broker_session_refused import send_order_change
 from utils.event_bus import bus
 from utils.logging import get_logger
 
@@ -158,7 +159,9 @@ def modify_order_with_auth(
 
     try:
         # Use the dynamically imported module's function to modify the order
-        response_message, status_code = broker_module.modify_order(order_data, auth_token)
+        response_message, status_code = send_order_change(
+            broker, lambda: broker_module.modify_order(order_data, auth_token)
+        )
     except BrokerBusyError as e:
         # Refused before it was sent: the broker's request queue was longer
         # than a caller may wait under the gthread worker. Never raised under

@@ -2182,6 +2182,11 @@
    "why_no_invalidation": "Read from a broker plugin's plugin.json, fixed while the server runs."
   },
   {
+   "id": "utils/broker_session_refused.py:_ALERTED",
+   "role": "throttle",
+   "why": "One dropped-order alert per user per quarter hour."
+  },
+  {
    "id": "utils/chart_sync/document.py:is_private_name",
    "role": "cache",
    "owner": "chart sync",

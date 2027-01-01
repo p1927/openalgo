@@ -15,6 +15,8 @@ strategies and positions under scalping protection.
 
 import sys
 
+from flask import g, has_request_context
+
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -84,6 +86,16 @@ def previous_broker(username):
     except Exception:
         logger.exception("Could not read the broker logged in to last")
         return None
+
+
+def name_login_account(account):
+    """Fork (Trade D763): the broker account a login answered for.
+
+    For the plugins whose ``authenticate_broker`` returns only the token. The
+    login stores it and refuses another account while Live automation runs.
+    """
+    if account and has_request_context():
+        g.broker_login_account = str(account).strip()
 
 
 def refusal_for_login(broker, username, account=None):

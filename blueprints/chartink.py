@@ -51,6 +51,7 @@ from events.agent_events import NeedsYouEvent
 from limiter import limiter
 from services import webhook_alert_dedupe
 from utils import runtime
+from utils.broker_session_refused import alert_unsent_order
 from utils.db_sessions import releases_scoped_sessions, remove_all_scoped_sessions
 from utils.event_bus import bus
 from utils.logging import get_logger
@@ -166,6 +167,9 @@ def _place_in_process(endpoint, payload):
         # sessions each order bound.
         remove_all_scoped_sessions()
     message = response.get("message") if isinstance(response, dict) else response
+    if not ok:
+        # Fork (Trade D763): over HTTP, /api/v1 does this for itself.
+        alert_unsent_order(message, api_key, payload)
     return bool(ok), message
 
 

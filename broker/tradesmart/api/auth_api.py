@@ -16,6 +16,7 @@ import json
 import os
 
 from broker.tradesmart.api.baseurl import GENACSTOK_URL, get_api_key
+from utils.broker_switch import name_login_account
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 
@@ -88,6 +89,7 @@ def authenticate_broker(code, password=None, totp_code=None):
                 or response_data.get("client_id")
                 or response_data.get("uname")
             )
+            name_login_account(uid)
             if uid:
                 return f"{uid}:::{token}", None
             return token, None

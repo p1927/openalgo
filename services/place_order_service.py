@@ -20,9 +20,11 @@ from utils.logging import get_logger
 from utils.sandbox_routing import has_own_paper_venue
 from services.reduce_only_service import send_freeze_safe
 from utils.order_outcome import (
+    MAY_BE_PLACED,
     note_sandbox_order,
     refusal_reason,
     refused_reply,
+    unclear_reply,
 )
 
 # Initialize logger
@@ -307,9 +309,12 @@ def place_order_with_auth(
         return True, order_response_data, 200
     else:
         message = refusal_reason(response_data) or "Failed to place order"
+        unclear = res.status == 200 and unclear_reply(response_data)
         if unanswered:
             # The broker caught the lost response itself and reported a failure.
             message = unanswered_message(response_data)
+        elif unclear:
+            message = f"{message.rstrip('.')}. {MAY_BE_PLACED}"
         error_response = {"status": "error", "message": message}
         bus.publish(
             OrderFailedEvent(
@@ -323,7 +328,7 @@ def place_order_with_auth(
                 error_message=message,
             )
         )
-        if unanswered:
+        if unanswered or unclear:
             return False, error_response, 502
         return False, error_response, res.status if res.status != 200 else 400
 

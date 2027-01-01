@@ -216,6 +216,13 @@ def watch_for_refused_token() -> Iterator[list[str]]:
             previous.extend(refused)
 
 
+def note_refused_token(reason: str) -> None:
+    """Fork (Trade D763): tell a watch of a token refused on a socket, not by HTTP."""
+    refused = getattr(_watch, "refused", None)
+    if refused is not None:
+        refused.append(reason)
+
+
 class _Unreadable(list):
     """The bodies of failed requests; one is dropped when the same request is later answered."""
 
