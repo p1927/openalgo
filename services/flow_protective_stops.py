@@ -7,6 +7,9 @@ without one of the entries wired before it (that entry may refuse, or not yet ha
 leg), when the node already had a leg stopped after a failure, or when the run's entry on that
 contract is over unfilled (rejected or cancelled: the stop is then no larger than what filled).
 
+A stop behind an entry that is still resting is held (services/flow_pending_stops_service.py, D832)
+and placed for what fills; it is sent with the entry only when it cannot be held.
+
 A failed order node stops its branch, so the SL and SL-M orders later in it run from here, only
 against what the failed node's and the run's earlier entries are shown to have FILLED, and only
 through the same proof. A run with no entry at all sizes them by the proof alone. No entry is
@@ -27,6 +30,7 @@ from typing import Any
 from database.auth_db import verify_api_key
 from database.settings_db import analyze_mode_pinned
 from services.flow_openalgo_client import FlowOpenAlgoClient, _may_be_sent
+from services.flow_pending_stops_service import defer_stop
 from services.unprotected_alert import tell_once
 from utils.logging import get_logger
 from utils.order_outcome import FILL_WAITS_S
@@ -499,18 +503,18 @@ class _StopsOnly:
         return _send_rows(self._send_one, [], rows, order.get("strategy", "flow_workflow"))
 
 
-def _entry_states(client: FlowOpenAlgoClient, ids: list[str]) -> tuple[dict, set, dict]:
+def _entry_states(client: FlowOpenAlgoClient, ids: list[str]) -> tuple[dict, dict, dict]:
     """``(over, waiting, entered)`` by (symbol, exchange, product, entry side): ``over`` holds what filled
     of the entries that were rejected or cancelled and have no other entry still live there;
-    ``waiting`` names those not yet shown complete; ``entered`` is what the entries may hold.
+    ``waiting`` maps each leg to the ids of those not yet shown complete; ``entered`` is what the entries may hold.
     While any order is unread (it may have filled anywhere) ``over`` caps nothing: the proof
     alone sizes the stop."""
     filled: dict = {}
     live: set = set()
-    waiting: set = set()
+    waiting: dict = {}
     entered: dict = {}
     rows = _read_orders(client, ids)
-    for row in rows.values():
+    for order_id, row in rows.items():
         key = tuple(
             str(row.get(f) or "").upper() for f in ("symbol", "exchange", "product", "action")
         )
@@ -525,7 +529,7 @@ def _entry_states(client: FlowOpenAlgoClient, ids: list[str]) -> tuple[dict, set
             live.add(key)
             entered[key] = entered.get(key, 0.0) + _size(row.get("quantity"))
             if status != "complete":
-                waiting.add(key)
+                waiting.setdefault(key, []).append(order_id)
     over = {k: v for k, v in filled.items() if k not in live}
     if not all(rows.values()):
         over = dict.fromkeys(over, float("inf"))
@@ -544,19 +548,25 @@ class _StopGuard:
         self.sent = context.sent_stops.get(node_id, set())  # stopped after a failed node
         self.proved = context.proved_stops.setdefault(node_id, set())
         self.refused = context.refused_stops.setdefault(node_id, set())
-        self._states: tuple[dict, set, dict] | None = None
+        self._states: tuple[dict, dict, dict] | None = None
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.client, name)
 
-    def _entries(self) -> tuple[dict, set, dict]:
+    def _entries(self) -> tuple[dict, dict, dict]:
         # ponytail: read once per stop node, so each stop behind a resting entry waits it out
         if self._states is None:
             self._states = _entry_states(self.client, self.context.entry_orders)
         return self._states
 
     def _guarding(self) -> bool:
-        return bool(self.around or self.sent or self.context.unanswered_stops or self._entries()[0])
+        return bool(
+            self.around
+            or self.sent
+            or self.context.unanswered_stops
+            or self._entries()[0]
+            or self._entries()[1]
+        )
 
     def _noted(self, order: dict, result: dict) -> dict:
         """``result`` of a send that did not go through the proof, its lost stops kept."""
@@ -598,12 +608,8 @@ class _StopGuard:
                 self.refused.add(("unproven",))
                 return {"status": "error", "error": note}
         if not (self.around or self.sent or lost or entry in over):
-            if entry in waiting:
-                self.log(
-                    f"{key[3]} stop on {key[0]} is sent before its entry shows filled: if the "
-                    "entry never fills, cancel this stop",
-                    "warning",
-                )
+            if entry in waiting and (held := self._hold(entry, waiting[entry], order)):
+                return held
             return self._unproven(self._noted(order, plain()))
         proof = _StopsOnly(self.client, {entry: cap}, self.context)
         result = getattr(proof, method)(**order)
@@ -621,6 +627,20 @@ class _StopGuard:
             # only a leg the run had not yet entered may be cleared by a later visit
             self.refused.add(("unproven",) if entry in entered else key)
         return result
+
+    def _hold(self, entry: tuple, ids: list, order: dict) -> dict | None:
+        """Hold a stop behind an entry that is still resting (D832): it is placed when the entry
+        fills, for what filled, and dropped when the entry dies unfilled. None when it cannot be
+        held, and the stop is then sent with the entry as before."""
+        asked = int(_size(order.get("quantity")))
+        if not defer_stop(self.client, ids, entry, order, asked):
+            return None
+        note = (
+            f"{order['action']} stop on {order['symbol']} held until its entry fills: it is "
+            "placed for what fills, and dropped if the entry ends unfilled"
+        )
+        self.log(note, "warning")
+        return {"status": "success", "message": note, "deferred": True}
 
     def _unproven(self, result: dict) -> dict:
         if result.get("status") != "success":  # a real failure: never dropped by a later visit

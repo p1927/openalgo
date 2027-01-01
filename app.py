@@ -1036,6 +1036,13 @@ def setup_environment(app):
                 logger.exception("Failed to restore Flow order-update watches")
 
             try:
+                from services.flow_pending_stops_service import start_reconciler
+
+                start_reconciler()
+            except Exception:
+                logger.exception("Failed to start the Flow pending-stop reconciler")
+
+            try:
                 from services.flow_price_monitor_service import restore_price_alerts
 
                 restore_price_alerts()

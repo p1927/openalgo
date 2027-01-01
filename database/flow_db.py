@@ -652,3 +652,102 @@ def clear_workflow_cache():
     _workflow_webhook_cache.clear()
     _workflow_cache.clear()
     logger.info("Flow workflow cache cleared")
+
+
+class FlowPendingStop(Base):
+    """Fork (Trade D832): a stop held back until its resting entry fills.
+
+    Written before the run that sends the entry ends. The stop is placed for what has filled, once,
+    and dropped when every entry is over unfilled. Rows outlive a restart; the api key is stored
+    encrypted, as on flow_workflows.
+    """
+
+    __tablename__ = "flow_pending_stops"
+
+    id = Column(Integer, primary_key=True, index=True)
+    workflow_id = Column(Integer, nullable=False, index=True)
+    api_key = Column(String(255), nullable=True)
+    analyze = Column(Boolean, default=False)  # the venue the run started in
+    entry_orderids = Column(JSON, default=list)
+    entry_key = Column(JSON, default=list)  # [symbol, exchange, product, entry side]
+    stop_order = Column(JSON, default=dict)  # what client.place_order takes
+    asked_qty = Column(Integer, nullable=False)
+    placed_qty = Column(Integer, default=0)  # claimed before each send: a fill is never stopped twice
+    attempts = Column(Integer, default=0)
+    state = Column(String(20), default="pending", index=True)  # pending, done, dropped
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+def add_pending_stop(workflow_id, api_key, analyze, entry_orderids, entry_key, stop_order, asked_qty):
+    """Store a held-back stop; returns its id. Raises on a failed write (the caller then sends)."""
+    row = FlowPendingStop(
+        workflow_id=workflow_id,
+        api_key=_encrypt_api_key(api_key),
+        analyze=bool(analyze),
+        entry_orderids=list(entry_orderids),
+        entry_key=list(entry_key),
+        stop_order=dict(stop_order),
+        asked_qty=int(asked_qty),
+    )
+    try:
+        db_session.add(row)
+        db_session.commit()
+        return row.id
+    except Exception:
+        db_session.rollback()
+        raise
+
+
+def _pending_view(row):
+    return {
+        "id": row.id,
+        "workflow_id": row.workflow_id,
+        "api_key": get_workflow_api_key(row),
+        "analyze": bool(row.analyze),
+        "entry_orderids": list(row.entry_orderids or []),
+        "entry_key": tuple(row.entry_key or ()),
+        "stop_order": dict(row.stop_order or {}),
+        "asked_qty": row.asked_qty,
+        "placed_qty": row.placed_qty or 0,
+        "attempts": row.attempts or 0,
+        "created_at": row.created_at,
+    }
+
+
+def get_pending_stops():
+    """Every stop still waiting, as plain dicts (no ORM instance leaves the session)."""
+    try:
+        rows = FlowPendingStop.query.filter_by(state="pending").order_by(FlowPendingStop.id).all()
+        return [_pending_view(r) for r in rows]
+    except Exception:
+        logger.exception("Error reading pending stops")
+        db_session.rollback()
+        return []
+
+
+def claim_pending_stop(stop_id, expected_placed, new_placed):
+    """Raise placed_qty from expected_placed to new_placed only if nobody else did first."""
+    try:
+        done = FlowPendingStop.query.filter_by(
+            id=stop_id, state="pending", placed_qty=expected_placed
+        ).update({"placed_qty": new_placed})
+        db_session.commit()
+        return bool(done)
+    except Exception:
+        logger.exception("Error claiming pending stop %s", stop_id)
+        db_session.rollback()
+        return False
+
+
+def update_pending_stop(stop_id, **fields):
+    """Set state / placed_qty / attempts / note of a pending stop."""
+    try:
+        FlowPendingStop.query.filter_by(id=stop_id).update(fields)
+        db_session.commit()
+        return True
+    except Exception:
+        logger.exception("Error updating pending stop %s", stop_id)
+        db_session.rollback()
+        return False

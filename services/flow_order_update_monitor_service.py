@@ -223,6 +223,9 @@ class FlowOrderUpdateMonitor:
         twice (duplicate orders). An every_time watch queues each new fill, and
         `triggered` says its queue is being run.
         """
+        from services.flow_pending_stops_service import on_order_update
+
+        on_order_update(event)  # a stop held for this entry is placed, or dropped, by it
         claimed, runaway = [], []
         now = time.monotonic()
         with self._watches_lock:
