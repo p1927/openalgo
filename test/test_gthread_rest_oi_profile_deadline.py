@@ -266,3 +266,34 @@ def test_under_eventlet_there_is_no_budget(tmp_path):
         timeout=120,
     )
     assert "OK" in result.stdout, result.stdout + result.stderr
+
+
+def test_futures_load_while_the_chain_is_still_loading(stubs):
+    """The chain, the futures history and the previous-day OI were read one after another (33 s)."""
+    futures_started = threading.Event()
+
+    def slow_chain(**kwargs):
+        # Sequential code reaches the futures history only after this returns.
+        assert futures_started.wait(5), "futures history did not start while the chain was loading"
+        return _chain()
+
+    def history(**kwargs):
+        if kwargs["interval"] == "5m":
+            futures_started.set()
+            return True, {"data": [{"timestamp": time.time(), "open": 1, "high": 1, "low": 1, "close": 1}]}, 200
+        return _history(0.0)(**kwargs)
+
+    stubs.setattr(runtime, "gthread_active", lambda: False)
+    _no_pauses(stubs)
+    stubs.setattr(ois, "get_option_chain", slow_chain)
+    stubs.setattr(ois, "_find_futures_symbol", lambda *a: {"symbol": "NIFTY28OCT25FUT", "exchange": "NFO"})
+    stubs.setattr(ois, "get_history", history)
+    stubs.setattr(ois, "_cap_last_n_trading_dates", lambda candles, *a: candles)
+
+    ok, body, status = _profile()
+
+    assert (ok, status) == (True, 200)
+    assert body["futures_symbol"] == "NIFTY28OCT25FUT"
+    assert len(body["candles"]) == 1
+    assert all(row["ce_oi_change"] == 400 for row in body["oi_chain"])
+
