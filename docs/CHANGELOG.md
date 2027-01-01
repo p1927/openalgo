@@ -25,6 +25,12 @@ fix, live in [docs/releases](releases/).
   Behind a reverse proxy on a port other than 80 or 443 without https, set
   `HOST_SERVER` to the address you open, or send `Host $http_host` from the proxy.
 
+### Zerodha and Fyers streaming ticks state the exchange's time as `observed_at`
+
+A consumer can tell how old a price is from the exchange's own time, never from when it was received. A packet that
+carries none has no `observed_at`. Zerodha sends a time only in its full packet (Quote and Depth subscriptions, and the
+price copy made from them), not in LTP mode.
+
 ### Fixed: pressing Close again before the reply no longer sends the exit twice
 
 - On the Positions page, the chart's trading dock and its menu, a second Close of a position whose first Close has
