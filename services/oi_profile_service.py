@@ -286,12 +286,14 @@ def _fetch_daily_oi_changes(
     # Process in batches to respect rate limits
     for i in range(0, len(symbols_to_fetch), BATCH_SIZE):
         batch = symbols_to_fetch[i : i + BATCH_SIZE]
-        for symbol in batch:
-            if out_of_time():
-                break
-            sym, prev_oi, answered = fetch_one_with_retry(symbol)
-            if answered:  # an answer with no figure is kept as None: fetched, and unknown
-                results[sym] = prev_oi
+        if out_of_time():
+            break
+        # The batch's contracts are read together, so a batch costs its slowest
+        # read rather than the sum of five (the history limiter still paces them).
+        with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+            for sym, prev_oi, answered in pool.map(fetch_one_with_retry, batch):
+                if answered:  # an answer with no figure is kept as None: fetched, and unknown
+                    results[sym] = prev_oi
 
         # Delay between batches (skip after last batch)
         if i + BATCH_SIZE < len(symbols_to_fetch):

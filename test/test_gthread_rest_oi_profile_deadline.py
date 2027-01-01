@@ -194,8 +194,8 @@ def test_without_gthread_refusals_are_retried_as_before(stubs):
     )
 
     assert result == {"A": None, "B": None}
-    assert calls == ["A", "A", "A", "B", "B", "B"]
-    assert slept == [1.0, 2.0, 1.0, 2.0]
+    assert sorted(calls) == ["A", "A", "A", "B", "B", "B"]
+    assert sorted(slept) == [1.0, 1.0, 2.0, 2.0]
 
 
 # --- eventlet neutrality -----------------------------------------------------
@@ -297,3 +297,27 @@ def test_futures_load_while_the_chain_is_still_loading(stubs):
     assert len(body["candles"]) == 1
     assert all(row["ce_oi_change"] == 400 for row in body["oi_chain"])
 
+
+
+def test_previous_day_oi_reads_of_a_batch_run_together(stubs):
+    """Sequential per-contract reads were the bulk of the ~33 s OI Profile response."""
+    _no_pauses(stubs)
+    lock = threading.Lock()
+    state = {"now": 0, "peak": 0}
+
+    def get_history(**kwargs):
+        with lock:
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+        time.sleep(0.05)
+        with lock:
+            state["now"] -= 1
+        return True, {"data": [{"timestamp": 1, "oi": 7}]}, 200
+
+    stubs.setattr(ois, "get_history", get_history)
+    symbols = [{"symbol": f"S{n}", "oi": 5} for n in range(10)]
+
+    result = ois._fetch_daily_oi_changes(symbols, "NFO", "key")
+
+    assert set(result) == {f"S{n}" for n in range(10)}
+    assert state["peak"] > 1
