@@ -19,7 +19,7 @@ from utils.constants import INVALID_API_KEY
 from utils.db_sessions import session_cleanup
 from utils.device_auth.revocation_bus import DEVICE_REVOKE_TOPIC, DEVICE_SIGN_IN_OFF
 from utils.device_auth.scopes import READ_ACCOUNT, READ_MARKET
-from utils.host_gate import MESSAGE, host_refused
+from utils.host_gate import host_refused, refusal
 from utils.logging import get_logger, highlight_url, redact_frame
 
 from . import device_auth
@@ -274,7 +274,7 @@ class WebSocketProxy:
     def _refuse_foreign_host(self, connection, request):
         """403 a handshake whose Host is foreign (DNS rebinding); None lets it through."""
         if host_refused(request.headers.get("Host"), self.host):
-            return connection.respond(403, MESSAGE + "\n")
+            return connection.respond(403, refusal(request.headers.get("Host")) + "\n")
         return None
 
     async def stop(self):

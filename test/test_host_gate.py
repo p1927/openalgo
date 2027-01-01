@@ -69,3 +69,9 @@ def test_the_server_is_started_with_the_gate():
     from websocket_proxy.server import WebSocketProxy
 
     assert "process_request=self._refuse_foreign_host" in inspect.getsource(WebSocketProxy.start)
+
+
+def test_refusal_names_the_host_and_the_setting():
+    status, body = _get("rebind.evil.example:5001")
+    assert status.startswith("403")
+    assert b"rebind.evil.example" in body and b"TRADE_ALLOWED_HOSTS" in body

@@ -20,7 +20,10 @@ logger = get_logger(__name__)
 
 RULE_FILE = Path(__file__).resolve().parents[2] / "integrations" / "trade_integrations" / "host_allow.py"
 CONFIGURED = ("HOST_SERVER", "MCP_LOOPBACK_URL", "REDIRECT_URL", "WEBSOCKET_URL")
-MESSAGE = "host header refused; set HOST_SERVER to this address or add the name to TRADE_ALLOWED_HOSTS"
+
+
+def refusal(host: str | None) -> str:
+    return f"host header refused: {host!r} is not allowed; set HOST_SERVER to this address or add the name to TRADE_ALLOWED_HOSTS"
 
 
 def _load_rule():
@@ -44,7 +47,7 @@ def host_refused(host: str | None, bind: str) -> bool:
         return False
     if _rule(host, tuple(os.getenv(name, "") for name in CONFIGURED)):
         return False
-    logger.warning(f"{MESSAGE} (refused: {host!r})")
+    logger.warning(refusal(host))
     return True
 
 
@@ -54,7 +57,7 @@ def host_gate_wsgi(wsgi_app):
     def gated(environ, start_response):
         if host_refused(environ.get("HTTP_HOST"), os.getenv("FLASK_HOST_IP", "127.0.0.1")):
             start_response("403 Forbidden", [("Content-Type", "text/plain")])
-            return [MESSAGE.encode()]
+            return [refusal(environ.get("HTTP_HOST")).encode()]
         return wsgi_app(environ, start_response)
 
     return gated
