@@ -138,6 +138,28 @@ def traded_pnl(trades, close: pd.Series) -> pd.Series:
     return pnl
 
 
+def carried_lot(trades, position):
+    """The lot a symbol held when today began, as (signed quantity, average price), or None when
+    it began flat. The quantity is what is held now less today's net fills; the average is the one
+    that makes the position's P&L at its last price equal today's fills plus that lot, so it holds
+    whatever the order of adds, part closes and flips."""
+    net = 0.0
+    for trade in trades:
+        quantity = float(trade.get("quantity", 0))
+        net += quantity if trade.get("action") == "BUY" else -quantity
+    quantity = position["quantity"] - net
+    if abs(quantity) < 1e-9:
+        return None
+    last = position["ltp"]
+    if last <= 0:
+        return quantity, position["average_price"]
+    made = 0.0
+    for trade in trades:
+        sign = 1 if trade.get("action") == "BUY" else -1
+        made += (last - float(trade.get("average_price", 0))) * float(trade.get("quantity", 0)) * sign
+    return quantity, last - (position["pnl"] - made) / quantity
+
+
 # Rate limiter for historical data API calls
 class RateLimiter:
     """Thread-safe rate limiter for API calls"""
@@ -495,6 +517,15 @@ def get_pnl_data():
                             df_hist[f"{symbol}_pnl"] = traded_pnl(
                                 trades_list, df_hist[f"{symbol}_price"]
                             )
+                            carried = (
+                                carried_lot(trades_list, current_positions[symbol_key])
+                                if symbol_key in current_positions
+                                else None
+                            )
+                            if carried:
+                                df_hist[f"{symbol}_pnl"] += (
+                                    df_hist[f"{symbol}_price"] - carried[1]
+                                ) * carried[0]
 
                             # Add to portfolio
                             if portfolio_pnl is None:
@@ -594,146 +625,6 @@ def get_pnl_data():
                     except Exception as e:
                         logger.exception(
                             f"Error processing carry-forward position {symbol}: {e}"
-                        )
-                        unpriced.add(symbol)
-                        continue
-
-                # Case 2: Closed carry-forward position (exit-only trades today, no entry trade)
-                elif qty == 0 and position_pnl_value != 0 and pos_key in symbol_trades:
-                    trades_for_symbol = symbol_trades[pos_key]
-                    if not trades_for_symbol:
-                        continue
-
-                    # Check if only exit trades exist (not a same-day round-trip)
-                    actions = [t.get("action") for t in trades_for_symbol]
-                    if "BUY" in actions and "SELL" in actions:
-                        continue  # Same-day round-trip, trade processing handled it
-
-                    if all(a == "SELL" for a in actions):
-                        was_long = True
-                    elif all(a == "BUY" for a in actions):
-                        was_long = False
-                    else:
-                        continue
-
-                    total_exit_qty = sum(
-                        float(t.get("quantity", 0)) for t in trades_for_symbol
-                    )
-                    if total_exit_qty == 0:
-                        continue
-
-                    total_value = sum(
-                        float(t.get("average_price", 0)) * float(t.get("quantity", 0))
-                        for t in trades_for_symbol
-                    )
-                    exit_price = total_value / total_exit_qty
-
-                    # Reconstruct entry price from realized PnL
-                    if was_long:
-                        entry_price = exit_price - position_pnl_value / total_exit_qty
-                    else:
-                        entry_price = exit_price + position_pnl_value / total_exit_qty
-
-                    close_time = trades_for_symbol[-1].get("parsed_time")
-
-                    try:
-                        history_rate_limiter.wait()
-                        success, hist_response, _ = priced_history(
-                            symbol=symbol,
-                            exchange=exchange,
-                            interval="1m",
-                            start_date=today_str,
-                            end_date=today_str,
-                            api_key=api_key,
-                        )
-
-                        if success and "data" in hist_response:
-                            df_hist = pd.DataFrame(hist_response["data"])
-                            if not df_hist.empty:
-                                df_hist = convert_timestamp_to_ist(df_hist, symbol)
-
-                                if df_hist is not None:
-                                    current_time = datetime.now(ist)
-                                    market_open = df_hist.index[0].replace(
-                                        hour=9, minute=15, second=0, microsecond=0
-                                    )
-                                    df_hist = df_hist[df_hist.index >= market_open]
-                                    df_hist = df_hist[df_hist.index <= current_time]
-
-                                    df_hist = df_hist[["close"]].copy()
-                                    df_hist.rename(
-                                        columns={"close": f"{symbol}_price"},
-                                        inplace=True,
-                                    )
-
-                                    # MTM before close, realized PnL after close
-                                    df_hist[pnl_col] = 0.0
-
-                                    if close_time:
-                                        before_close = df_hist.index <= close_time
-                                        after_close = df_hist.index > close_time
-                                    else:
-                                        before_close = pd.Series(
-                                            True, index=df_hist.index
-                                        )
-                                        after_close = pd.Series(
-                                            False, index=df_hist.index
-                                        )
-
-                                    if was_long:
-                                        df_hist.loc[before_close, pnl_col] = (
-                                            df_hist.loc[
-                                                before_close, f"{symbol}_price"
-                                            ]
-                                            - entry_price
-                                        ) * total_exit_qty
-                                    else:
-                                        df_hist.loc[before_close, pnl_col] = (
-                                            entry_price
-                                            - df_hist.loc[
-                                                before_close, f"{symbol}_price"
-                                            ]
-                                        ) * total_exit_qty
-
-                                    if after_close.any():
-                                        df_hist.loc[after_close, pnl_col] = (
-                                            position_pnl_value
-                                        )
-
-                                    # Remove incorrect trade-based column if present
-                                    if (
-                                        portfolio_pnl is not None
-                                        and pnl_col in portfolio_pnl.columns
-                                    ):
-                                        portfolio_pnl.drop(
-                                            columns=[pnl_col], inplace=True
-                                        )
-                                        if len(portfolio_pnl.columns) == 0:
-                                            portfolio_pnl = None
-
-                                    if portfolio_pnl is None:
-                                        portfolio_pnl = df_hist[[pnl_col]].copy()
-                                    else:
-                                        portfolio_pnl = portfolio_pnl.join(
-                                            df_hist[[pnl_col]], how="outer"
-                                        )
-
-                                    has_carryforward_positions = True
-                                    logger.info(
-                                        f"Added PnL for carry-forward closed position {symbol}: "
-                                        f"{len(df_hist)} data points, "
-                                        f"entry={entry_price:.2f}, exit={exit_price:.2f}, "
-                                        f"realized PnL={position_pnl_value}"
-                                    )
-                        else:
-                            logger.warning(
-                                f"Could not get historical data for carry-forward "
-                                f"closed position {symbol}"
-                            )
-
-                    except Exception as e:
-                        logger.exception(
-                            f"Error processing carry-forward closed position {symbol}: {e}"
                         )
                         unpriced.add(symbol)
                         continue
