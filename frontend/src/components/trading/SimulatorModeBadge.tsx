@@ -1,71 +1,71 @@
+import { Link } from 'react-router'
 import { formatSimNow, useSimulatorStatus } from '@/hooks/useSimulatorStatus'
+import { cn } from '@/lib/utils'
 import { useBrokerStore } from '@/stores/brokerStore'
 
-/** LIVE / REPLAY badge for the stock_simulator broker, sharing the same
- * status hook OptionChain.tsx polls so the trade view never shows
- * unlabeled replay data as if it were live. */
+/** Keep the data mode visible and let the simulator trader open replay controls. */
 export function SimulatorModeBadge() {
-  const { capabilities } = useBrokerStore()
-  const isSimulator = capabilities?.broker_name === 'stock_simulator'
+  const isSimulator = useBrokerStore(
+    (state) => state.capabilities?.broker_name === 'stock_simulator'
+  )
   const { status, available, error } = useSimulatorStatus({ pollMs: 5000, enabled: isSimulator })
 
   if (!isSimulator) return null
+
+  let label = 'Replay settings'
+  let detail = 'Open the Stock Simulator replay controls in Sandbox'
+  let tone = 'border-muted-foreground/40 text-muted-foreground'
+  let replayDay: string | undefined
+  let replayTime: string | undefined
+
   if (error) {
-    return (
-      <span
-        title={error}
-        className="flex items-center gap-1.5 rounded border border-rose-600/40 bg-rose-600/10 px-2 py-0.5 text-xs font-medium text-rose-500"
-      >
-        <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
-        SIM STATUS UNKNOWN
-      </span>
-    )
+    label = 'SIM STATUS UNKNOWN'
+    detail = error
+    tone = 'border-loss/40 bg-loss-soft text-loss'
+  } else if (available && status) {
+    switch (status.mode) {
+      case 'live':
+        label = 'LIVE'
+        tone = 'border-profit/40 bg-profit-soft text-profit'
+        break
+      case 'off':
+        label = 'SIM STOPPED'
+        detail = 'Market is closed and replay is stopped. Open replay controls in Sandbox.'
+        break
+      case 'replay':
+        label = 'REPLAY'
+        tone = 'border-warning/40 bg-warning-soft text-warning'
+        // A manually started replay puts the date on the clock.
+        replayDay = status.replay_date ?? status.clock?.replay_date ?? undefined
+        replayTime = /^\d{4}-\d{2}-\d{2} (\d{2}:\d{2})/.exec(
+          formatSimNow(status.clock?.sim_now)
+        )?.[1]
+        if (status.reason === 'market_closed_fallback') {
+          detail =
+            'Market is closed, showing the most recently recorded day. Open replay controls in Sandbox.'
+        }
+        break
+    }
   }
-  if (!available || !status) return null
-
-  if (status.mode === 'live') {
-    return (
-      <span className="flex items-center gap-1.5 rounded border border-emerald-600/40 bg-emerald-600/10 px-2 py-0.5 text-xs font-medium text-emerald-500">
-        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-        LIVE
-      </span>
-    )
-  }
-
-  if (status.mode === 'off') {
-    return (
-      <span
-        title="Market is closed and the replay is stopped: no simulator quotes"
-        className="flex items-center gap-1.5 rounded border border-muted-foreground/40 px-2 py-0.5 text-xs font-medium text-muted-foreground"
-      >
-        <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground" />
-        SIM STOPPED
-      </span>
-    )
-  }
-
-  // An explicit replay names its day on the clock, not at the top level.
-  const day = status.replay_date ?? status.clock?.replay_date
-  const time = /^\d{4}-\d{2}-\d{2} (\d{2}:\d{2})/.exec(formatSimNow(status.clock?.sim_now))?.[1]
-
-  const title =
-    status.reason === 'market_closed_fallback'
-      ? 'Market is closed — showing the most recently recorded day'
-      : 'Replay explicitly started from Sandbox'
 
   return (
-    <span
-      title={title}
-      className="flex items-center gap-1.5 rounded border border-amber-600/40 bg-amber-600/10 px-2 py-0.5 text-xs font-medium text-amber-500"
+    <Link
+      to="/sandbox"
+      title={detail}
+      className={cn(
+        'flex min-h-6 shrink-0 items-center gap-1.5 rounded border px-2 py-0.5 text-xs font-medium underline decoration-current/45 underline-offset-2 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+        tone
+      )}
     >
-      <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-      REPLAY
-      {day ? (
+      {label}
+      {replayDay ? (
         <span className="hidden xl:inline">
-          — {day}
-          {time ? ` ${time}` : ''}
+          {' '}
+          {replayDay}
+          {replayTime ? ` ${replayTime}` : ''}
         </span>
       ) : null}
-    </span>
+      {label !== 'Replay settings' && <span className="sr-only"> · Replay settings</span>}
+    </Link>
   )
 }

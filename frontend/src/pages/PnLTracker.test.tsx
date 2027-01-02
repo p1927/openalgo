@@ -1,3 +1,4 @@
+import { MemoryRouter } from 'react-router'
 /**
  * What this pins.
  *
@@ -176,7 +177,7 @@ afterEach(() => {
 
 describe('PnLTracker', () => {
   it('draws MTM over drawdown, 3 to 1, both split at zero', () => {
-    render(<PnLTracker />)
+    render(<PnLTracker />, { wrapper: MemoryRouter })
     expect(harness.createChart).toHaveBeenCalledTimes(1)
     expect(chart().options.shortcuts).toBe(false)
 
@@ -200,7 +201,7 @@ describe('PnLTracker', () => {
   })
 
   it('formats both axes as money', () => {
-    render(<PnLTracker />)
+    render(<PnLTracker />, { wrapper: MemoryRouter })
     for (const series of chart().series) {
       const format = (series.options.priceFormat as { formatter: (v: number) => string }).formatter
       expect(format(1234.5)).toContain('1,234.50')
@@ -208,7 +209,7 @@ describe('PnLTracker', () => {
   })
 
   it('hands the engine real UTC seconds, sorted, without an IST shift', async () => {
-    render(<PnLTracker />)
+    render(<PnLTracker />, { wrapper: MemoryRouter })
     await waitFor(() => expect(pnlSeries().setData).toHaveBeenCalled())
     expect(pnlSeries().setData).toHaveBeenLastCalledWith([
       { time: T0, value: 400 },
@@ -222,7 +223,7 @@ describe('PnLTracker', () => {
   })
 
   it('colours the MTM value tag by where the day stands', async () => {
-    render(<PnLTracker />)
+    render(<PnLTracker />, { wrapper: MemoryRouter })
     await waitFor(() => expect(pnlSeries().setData).toHaveBeenCalled())
     // The day ended below zero, so the tag is the loss colour.
     expect(chart().setTheme).toHaveBeenLastCalledWith(
@@ -234,7 +235,7 @@ describe('PnLTracker', () => {
   })
 
   it('marks the current drawdown in amber, and moves the mark on refresh', async () => {
-    render(<PnLTracker />)
+    render(<PnLTracker />, { wrapper: MemoryRouter })
     await waitFor(() => expect(chart().priceLines).toHaveLength(1))
     const line = chart().priceLines[0]
     expect(line.pane).toBe(1)
@@ -248,7 +249,7 @@ describe('PnLTracker', () => {
   })
 
   it('re-themes in place on a theme change, without a rebuild or a refetch', async () => {
-    render(<PnLTracker />)
+    render(<PnLTracker />, { wrapper: MemoryRouter })
     await waitFor(() => expect(pnlSeries().setData).toHaveBeenCalled())
     const fetches = pnlFetches()
 
@@ -275,7 +276,7 @@ describe('PnLTracker', () => {
     })
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 
-    render(<PnLTracker />)
+    render(<PnLTracker />, { wrapper: MemoryRouter })
     await waitFor(() => expect(pnlSeries().setData).toHaveBeenCalled())
     fireEvent.click(screen.getByRole('button', { name: /Screenshot/ }))
     await waitFor(() => expect(harness.html2canvas).toHaveBeenCalledTimes(1))
@@ -324,7 +325,7 @@ describe('PnLTracker', () => {
     const cellText = (label: string) => screen.getByText(label).parentElement?.textContent ?? ''
     const labels = ['Current MTM', 'Max MTM', 'Min MTM', 'Max Drawdown']
 
-    render(<PnLTracker />)
+    render(<PnLTracker />, { wrapper: MemoryRouter })
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
     // The read failed, so no figure stands in for the missing ones, not even a zero.
     for (const label of labels) {
@@ -348,7 +349,7 @@ describe('PnLTracker', () => {
   })
 
   it('destroys the chart and empties its host on unmount', () => {
-    const { unmount } = render(<PnLTracker />)
+    const { unmount } = render(<PnLTracker />, { wrapper: MemoryRouter })
     const built = chart()
     unmount()
     expect(built.destroyed).toBe(1)

@@ -24,6 +24,7 @@ import {
   withAlpha,
 } from 'openalgo-charts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router'
 import { API_BASE_URL } from '@/api/basePath'
 import { fetchCSRFToken } from '@/api/client'
 import { BookBand, StatCell, StatStrip } from '@/components/books-a/BookParts'
@@ -434,9 +435,12 @@ export default function PnLTracker() {
       <BookBand
         title="PnL Tracker"
         description="Monitor your intraday profit and loss"
-        actionsClassName="max-md:ml-0 max-md:w-full"
+        actionsClassName="max-md:ml-0 max-md:w-full max-md:flex-wrap"
         actions={
           <>
+            <Button asChild variant="link" className="max-md:h-11">
+              <Link to="/portfolio-ledger">Portfolio Ledger</Link>
+            </Button>
             <Button
               variant="secondary"
               className={cn(BAND_BUTTON, 'max-md:flex-1')}

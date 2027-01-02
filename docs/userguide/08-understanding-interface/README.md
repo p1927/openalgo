@@ -30,7 +30,7 @@ The charting terminal at `/charts` fills the viewport and has its own toolbar wi
 
 With the side rail, and on a phone, the profile menu holds only what belongs to your account: **Profile**, **API Key**, **Connected devices** and **Logout**. The side rail and the phone menu list every other page.
 
-With the **Top bar** style, and in the charting terminal, nothing else on the screen leads to those pages, so the profile menu lists them too, under the side rail's headings: **PnL Tracker**, **Holdings** and **Action Center** under Books, **Scalping** under Terminals, **Python Strategies**, **Flow Editor** and **Alerts** under Automate, **Historify**, **Search** and **Master Contract** under Data, and **Sandbox**, **Leverage**, **Admin** and **Docs** under System. Where this guide says to open a page from the side rail, look there.
+With the **Top bar** style, and in the charting terminal, nothing else on the screen leads to those pages, so the profile menu lists them too, under the side rail's headings: **PnL Tracker**, **Portfolio Ledger**, **Holdings** and **Action Center** under Books, **Scalping** under Terminals, **Python Strategies**, **Flow Editor** and **Alerts** under Automate, **Historify**, **Search** and **Master Contract** under Data, and **Sandbox**, **Leverage**, **Admin** and **Docs** under System. Where this guide says to open a page from the side rail, look there.
 
 The Flow editor, Historify and the Playground fill the screen and have a profile menu of their own, which lists all of these pages.
 
@@ -51,6 +51,12 @@ Entries follow broker capabilities: Holdings is hidden for a crypto broker, and 
 | Agent settings and Remote MCP administration | `/admin` | Agent Configuration card and [Remote MCP](../remote-mcp.md) |
 
 Historify (`/historify`) downloads local market history and opens its chart view at `/historify/charts`. Scalping (`/scalping`) is a separate terminal for index options using NRML or MIS; see the [Scalping guide](../../scalping/PRD.md). WhatsApp setup is described in [WhatsApp alerts](../../whatsapp.md).
+
+## Trade Tools
+
+- Open **Portfolio Ledger** from **Positions**, **PnL Tracker** or the **Books** menu to review strategy performance.
+- Open **Strategy Builder** from **Strategies** or **Tools** to plan an options trade. **Draw Target** and **Find the Cheese** are available before you add a leg. Strategies also links directly to **Find the Cheese** and to **Strategy Portfolio** for saved plans.
+- With **Stock Simulator** selected, the underlined simulator status in the account controls, including on **Charts**, opens **Sandbox**. Use **NSE Simulator (Historical Replay)** there to choose the replay day and speed.
 
 ## Mode and Theme Controls
 

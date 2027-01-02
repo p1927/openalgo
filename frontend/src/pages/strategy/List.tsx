@@ -261,6 +261,21 @@ export default function StrategyList() {
         }
       />
 
+      <nav
+        aria-label="Options planning"
+        className="border-line flex flex-wrap items-center gap-x-4 border-b px-3 py-1 xl:px-4"
+      >
+        <Button asChild variant="link" size={phone ? 'touch' : 'default'}>
+          <Link to="/strategybuilder">Strategy Builder</Link>
+        </Button>
+        <Button asChild variant="link" size={phone ? 'touch' : 'default'}>
+          <Link to="/strategybuilder?tab=cheese">Find the Cheese</Link>
+        </Button>
+        <Button asChild variant="link" size={phone ? 'touch' : 'default'}>
+          <Link to="/strategybuilder/portfolio">Strategy Portfolio</Link>
+        </Button>
+      </nav>
+
       <StratPanel
         title="Saved strategies"
         meta={

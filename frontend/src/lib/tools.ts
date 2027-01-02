@@ -17,12 +17,12 @@ export const tools: Tool[] = [
   {
     title: 'Strategy Builder',
     description:
-      'Build multi-leg option strategies with live Greeks, payoff diagram and what-if simulators',
+      'Build multi-leg options plans, explore payoff and what-if scenarios, or scan for setups in Find the Cheese',
     href: '/strategybuilder',
   },
   {
     title: 'Strategy Portfolio',
-    description: 'Saved strategies across MyTrades and Simulation watchlists',
+    description: 'Reopen your saved options plans from MyTrades and Simulation watchlists',
     href: '/strategybuilder/portfolio',
   },
   {

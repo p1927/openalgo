@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Improved: find the existing Trade tools from the pages where you use them
+
+- Positions and PnL Tracker link to Portfolio Ledger for strategy performance.
+- Strategies links to Strategy Builder, Find the Cheese and Strategy Portfolio. Find the Cheese and Draw Target open before the first options leg is added.
+- The Stock Simulator status in the account controls opens the replay settings in Sandbox.
+
 ### Fixed: signed-out pages stop checking the recorder token
 
 - OpenAlgo checks the INDmoney recorder token after broker sign-in and stops the check when that session ends.

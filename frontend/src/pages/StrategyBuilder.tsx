@@ -261,7 +261,19 @@ export default function StrategyBuilder() {
     setExecutePlanOpen,
   } = usePlanState()
   const [planLegsKey, setPlanLegsKey] = useState('')
-  const [activeTab, setActiveTab] = useState('payoff')
+  const [analysisTab, setActiveTab] = useState('payoff')
+  const linkedToCheese = searchParams.get('tab') === 'cheese'
+  const activeTab = linkedToCheese ? 'cheese' : analysisTab
+
+  const selectAnalysisTab = (tab: string) => {
+    if (tab !== 'cheese') setActiveTab(tab)
+    if (linkedToCheese !== (tab === 'cheese')) {
+      const next = new URLSearchParams(searchParams)
+      if (tab === 'cheese') next.set('tab', 'cheese')
+      else next.delete('tab')
+      setSearchParams(next)
+    }
+  }
   // Within the Payoff tab: 'adjust' shows the read-only chart + strike
   // sliders (fine-tuning an existing strategy); 'draw' shows the
   // click-to-place-points canvas (sketching a target shape to search legs
@@ -2178,6 +2190,40 @@ export default function StrategyBuilder() {
   const portraitLayout = useMediaQuery(TABLET_UP_QUERY)
   const payoffHeight = desktopLayout ? 440 : tabletLayout ? 330 : portraitLayout ? 300 : 260
 
+  const cheesePanel = (
+    <CheeseTab
+      chain={activeChain?.chain ?? null}
+      forwardPrice={futuresPrice}
+      years={chainYears}
+      atmStrike={atmStrike}
+      underlyingLtp={spotPrice}
+      underlyingPrevClose={activeChain?.underlying_prev_close ?? null}
+      selectedExpiry={selectedExpiry}
+      underlyings={underlyings}
+      selectedUnderlying={selectedUnderlying}
+      onUnderlyingChange={handleUnderlyingChange}
+      expiries={expiries}
+      onExpiryChange={handleExpiryChange}
+      resolveContract={resolveLegContract}
+      onAdd={handleAddManualLeg}
+      formatCurrency={formatCurrency}
+    />
+  )
+  const drawPanel = spotPrice ? (
+    <DrawTargetPayoff
+      underlying={selectedUnderlying}
+      exchange={underlyingExchangeFor(selectedExchange, selectedUnderlying)}
+      expiry={normalizeExpiryCode(selectedExpiry)}
+      strikes={availableStrikes}
+      spotPrice={spotPrice}
+      resolveContract={resolveLegContract}
+      onAdd={handleAddLegFromDraw}
+    />
+  ) : (
+    <p className="p-4 text-sm text-text-2">Load an option chain to draw a target payoff.</p>
+  )
+  const emptyTool = activeTab === 'cheese' ? 'cheese' : payoffMode === 'draw' ? 'draw' : null
+
   // From 1024 the workspace fills the window under the frame (--frame-h).
   return (
     <div
@@ -2244,7 +2290,26 @@ export default function StrategyBuilder() {
       )}
 
       <h2 className="sr-only">Build a strategy</h2>
+      {legs.length === 0 && (
+        <div className="border-b border-line px-3 py-2">
+          <Segmented
+            aria-label="Start a strategy"
+            className="max-md:h-12"
+            value={emptyTool ?? 'build'}
+            options={[
+              { value: 'build', label: 'Build strategy' },
+              { value: 'draw', label: 'Draw Target' },
+              { value: 'cheese', label: 'Find the Cheese' },
+            ]}
+            onValueChange={(tool) => {
+              selectAnalysisTab(tool === 'cheese' ? 'cheese' : 'payoff')
+              setPayoffMode(tool === 'draw' ? 'draw' : 'adjust')
+            }}
+          />
+        </div>
+      )}
       <WorkspaceLayout
+        emptyCanvasFirst={emptyTool !== null}
         legCount={legs.length}
         library={
           <TemplateGrid
@@ -2268,9 +2333,14 @@ export default function StrategyBuilder() {
           />
         }
         emptyCanvas={
-          // The working area appears with the first leg: a flat payoff and an
-          // empty Positions panel read as a broken state on first load.
-          planKind === 'stock' && loadedPlanName && stockOrder ? (
+          emptyTool ? (
+            <section
+              aria-label={emptyTool === 'cheese' ? 'Find the Cheese' : 'Draw Target'}
+              className="w-full self-start"
+            >
+              {emptyTool === 'cheese' ? cheesePanel : drawPanel}
+            </section>
+          ) : planKind === 'stock' && loadedPlanName && stockOrder ? (
             <div className="flex flex-col items-center px-6 py-10 text-center">
               <LineChart className="size-6 text-text-3" />
               <h3 className="pt-3 text-sm leading-5 font-medium text-foreground">
@@ -2362,7 +2432,7 @@ export default function StrategyBuilder() {
         analysis={
           <Tabs
             value={activeTab}
-            onValueChange={setActiveTab}
+            onValueChange={selectAnalysisTab}
             className="w-full min-w-0 max-w-full gap-0 lg:h-full lg:min-h-0"
           >
             {/* The tabs, with Portfolio at the right of the same band. */}
@@ -2449,15 +2519,7 @@ export default function StrategyBuilder() {
                     />
                   </div>
                   <div className={cn('px-2 pb-2', payoffMode === 'draw' ? undefined : 'hidden')}>
-                    <DrawTargetPayoff
-                      underlying={selectedUnderlying}
-                      exchange={underlyingExchangeFor(selectedExchange, selectedUnderlying)}
-                      expiry={normalizeExpiryCode(selectedExpiry)}
-                      strikes={availableStrikes}
-                      spotPrice={spotPrice}
-                      resolveContract={resolveLegContract}
-                      onAdd={handleAddLegFromDraw}
-                    />
+                    {drawPanel}
                   </div>
                 </>
               ) : (
@@ -2522,23 +2584,7 @@ export default function StrategyBuilder() {
               )}
             </TabsContent>
             <TabsContent value="cheese" className="min-w-0 lg:min-h-0 lg:overflow-y-auto">
-              <CheeseTab
-                chain={activeChain?.chain ?? null}
-                forwardPrice={futuresPrice}
-                years={chainYears}
-                atmStrike={atmStrike}
-                underlyingLtp={spotPrice}
-                underlyingPrevClose={activeChain?.underlying_prev_close ?? null}
-                selectedExpiry={selectedExpiry}
-                underlyings={underlyings}
-                selectedUnderlying={selectedUnderlying}
-                onUnderlyingChange={handleUnderlyingChange}
-                expiries={expiries}
-                onExpiryChange={handleExpiryChange}
-                resolveContract={resolveLegContract}
-                onAdd={handleAddManualLeg}
-                formatCurrency={formatCurrency}
-              />
+              {cheesePanel}
             </TabsContent>
           </Tabs>
         }

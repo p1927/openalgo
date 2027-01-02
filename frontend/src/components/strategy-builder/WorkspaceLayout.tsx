@@ -17,8 +17,10 @@ interface WorkspaceLayoutProps {
   whatIf: ReactNode
   /** The Positions panel, or null before the first leg (the builder renders none). */
   positions: ReactNode | null
-  /** The first-run card, shown in place of the analysis and Positions while there are no legs. */
+  /** The first-run card or discovery tool shown before the first leg. */
   emptyCanvas: ReactNode
+  /** Put the selected discovery tool ahead of the Library on narrow screens. */
+  emptyCanvasFirst: boolean
   /** Leg count for the switch's Positions label. */
   legCount: number
 }
@@ -39,7 +41,7 @@ const SWITCH_ITEMS: Array<{ value: LeftPanel; label: string }> = [
  *   Add a Position (a layout switch, not app state) | analysis over What-If.
  * - Below 1024: one column. With legs: analysis, Positions, What-If, then the
  *   Library and Add a Position. With none: Library and Add a Position first,
- *   then the first-run card.
+ *   then the first-run card. An open discovery tool comes before the Library.
  *
  * The DOM order is the order drawn at each width, so keyboard and
  * screen-reader order follow the screen; no CSS order is used. Explicit grid
@@ -61,6 +63,7 @@ export function WorkspaceLayout({
   whatIf,
   positions,
   emptyCanvas,
+  emptyCanvasFirst,
   legCount,
 }: WorkspaceLayoutProps) {
   const [chosen, setChosen] = useState<LeftPanel>('positions')
@@ -140,21 +143,23 @@ export function WorkspaceLayout({
     </div>
   )
 
+  const emptyPanel = (
+    <div
+      key="empty"
+      className={cn(
+        'flex min-w-0 items-center justify-center bg-surface max-lg:border-t',
+        RULE,
+        'lg:col-start-2 lg:row-span-3 lg:row-start-1 lg:min-h-0 lg:overflow-y-auto',
+        'xl:col-span-2 xl:row-span-2'
+      )}
+    >
+      {emptyCanvas}
+    </div>
+  )
+  const emptyPanels =
+    !twoColumns && emptyCanvasFirst ? [emptyPanel, libraryColumn] : [libraryColumn, emptyPanel]
   const panels = !hasLegs
-    ? [
-        libraryColumn,
-        <div
-          key="empty"
-          className={cn(
-            'flex min-w-0 items-center justify-center bg-surface max-lg:border-t',
-            RULE,
-            'lg:col-start-2 lg:row-span-3 lg:row-start-1',
-            'xl:col-span-2 xl:row-span-2'
-          )}
-        >
-          {emptyCanvas}
-        </div>,
-      ]
+    ? emptyPanels
     : threeColumns
       ? [libraryColumn, analysisPanel, whatIfPanel, positionsPanel]
       : twoColumns

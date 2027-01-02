@@ -1,5 +1,6 @@
 import { ChartCandlestick, Download, RefreshCw, X } from 'lucide-react'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router'
 import { tradingApi } from '@/api/trading'
 import {
   BookBand,
@@ -897,8 +898,12 @@ export default function Positions() {
         titleRef={titleRef}
         description="Monitor and manage your active trading positions"
         tag={<FeedTag isLive={isLive} isPaused={isPaused} isQuiet={isQuiet} />}
+        actionsClassName="max-md:ml-0 max-md:w-full max-md:flex-wrap"
         actions={
           <>
+            <Button asChild variant="link" className="max-md:h-11">
+              <Link to="/portfolio-ledger">Portfolio Ledger</Link>
+            </Button>
             <PositionSettingsDialog
               open={settingsOpen}
               onOpenChange={setSettingsOpen}

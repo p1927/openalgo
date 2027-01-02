@@ -1,3 +1,4 @@
+import { MemoryRouter } from 'react-router'
 /** Positions by strategy: the column, the grouping, the filter, and what Close says first. */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -139,7 +140,7 @@ const headline = () => screen.getAllByText('Total P&L')[0].parentElement as HTML
 async function open(positions = [SBIN, INFY, TCS], strategies: unknown = answer()) {
   mocks.getPositions.mockResolvedValue(book(positions))
   mocks.getPositionStrategies.mockResolvedValue(strategies)
-  render(<Positions />)
+  render(<Positions />, { wrapper: MemoryRouter })
   await screen.findAllByText(positions[0].symbol)
   await waitFor(() => expect(screen.queryByText('Reading the strategy')).not.toBeInTheDocument())
 }
@@ -225,7 +226,7 @@ describe('while the strategies are not known', () => {
     save({ grouping: 'strategy', filters: { strategy: ['strategy:EMA Cross'] } })
     mocks.getPositions.mockResolvedValue(book([SBIN, INFY]))
     mocks.getPositionStrategies.mockReturnValue(new Promise(() => {}))
-    render(<Positions />)
+    render(<Positions />, { wrapper: MemoryRouter })
 
     expect(await screen.findByText('SBIN')).toBeInTheDocument()
     expect(cells(row('INFY'))[7]).toBe('-₹500.00')
@@ -244,7 +245,7 @@ describe('while the strategies are not known', () => {
   ])('keeps the positions after %s, with one line and the missing sign', async (_, reply) => {
     mocks.getPositions.mockResolvedValue(book([SBIN, INFY]))
     mocks.getPositionStrategies.mockImplementation(reply)
-    render(<Positions />)
+    render(<Positions />, { wrapper: MemoryRouter })
 
     expect(await screen.findByRole('status')).toHaveTextContent('could not be read')
     expect(cells(row('SBIN')).slice(3, 5)).toEqual(['--The strategies could not be read', '150'])
@@ -272,7 +273,7 @@ describe('which answer counts', () => {
   it('asks for the mode the positions came from', async () => {
     mocks.getPositions.mockResolvedValue(book([SBIN], { mode: 'analyze' }))
     mocks.getPositionStrategies.mockResolvedValue(answer({ mode: 'sandbox' }))
-    render(<Positions />)
+    render(<Positions />, { wrapper: MemoryRouter })
     expect(await screen.findByText('EMA Cross + Manual')).toBeInTheDocument()
     expect(mocks.getPositionStrategies.mock.calls).toEqual([['sandbox']])
   })
@@ -281,7 +282,7 @@ describe('which answer counts', () => {
     const live = deferred<PositionStrategies>()
     mocks.getPositions.mockResolvedValue(book([SBIN]))
     mocks.getPositionStrategies.mockReturnValueOnce(live.promise)
-    render(<Positions />)
+    render(<Positions />, { wrapper: MemoryRouter })
     await screen.findByText('SBIN')
 
     mocks.getPositions.mockResolvedValue(book([SBIN], { mode: 'analyze' }))
@@ -425,7 +426,7 @@ describe('the strategy filter', () => {
     save({ grouping: 'none', filters: { strategy: ['strategy:Gone'] } })
     mocks.getPositions.mockResolvedValue(book([SBIN]))
     mocks.getPositionStrategies.mockResolvedValue(answer())
-    render(<Positions />)
+    render(<Positions />, { wrapper: MemoryRouter })
     await userEvent.click(await screen.findByRole('button', { name: 'Clear Filters' }))
     expect(row('SBIN')).toBeInTheDocument()
   })
@@ -479,7 +480,7 @@ describe('Close on a shared position', () => {
   ])('closes at once when who holds the position %s', async (_, reply) => {
     mocks.getPositions.mockResolvedValue(book([SBIN]))
     mocks.getPositionStrategies.mockImplementation(reply)
-    render(<Positions />)
+    render(<Positions />, { wrapper: MemoryRouter })
     await screen.findByText('SBIN')
     await userEvent.click(closeSbin())
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -588,7 +589,7 @@ describe('Close on a shared position', () => {
   it('names Sandbox when the positions are of the Sandbox', async () => {
     mocks.getPositions.mockResolvedValue(book([SBIN], { mode: 'analyze' }))
     mocks.getPositionStrategies.mockResolvedValue(answer({ mode: 'sandbox' }))
-    render(<Positions />)
+    render(<Positions />, { wrapper: MemoryRouter })
     await screen.findByText('EMA Cross + Manual')
     await userEvent.click(closeSbin())
     expect(await screen.findByRole('dialog')).toHaveTextContent(
@@ -709,7 +710,7 @@ describe('Close All', () => {
     save({ filters: { exchange: ['MCX'] } })
     mocks.getPositions.mockResolvedValue(book([SBIN]))
     mocks.getPositionStrategies.mockResolvedValue(answer())
-    render(<Positions />)
+    render(<Positions />, { wrapper: MemoryRouter })
     await screen.findByText('No positions match your filters')
     expect(screen.getByRole('button', { name: 'Close All' })).toBeEnabled()
   })
@@ -908,7 +909,7 @@ describe('a close the server refuses because it is in the other mode', () => {
     useThemeStore.setState({ appMode: 'analyzer' })
     mocks.getPositions.mockResolvedValue(book([SBIN, INFY], { mode: 'analyze' }))
     mocks.getPositionStrategies.mockImplementation((mode) => Promise.resolve(answer({ mode })))
-    render(<Positions />)
+    render(<Positions />, { wrapper: MemoryRouter })
     await screen.findByText('EMA Cross + Manual')
     mocks.closePosition.mockRejectedValue(refusal)
     mocks.closeAllPositions.mockRejectedValue(refusal)
@@ -1028,7 +1029,7 @@ describe('what a strategy filter leaves out', () => {
     save({ filters: { strategy: ['strategy:EMA Cross'] } })
     mocks.getPositions.mockResolvedValue(book([SBIN, SBIN]))
     mocks.getPositionStrategies.mockResolvedValue(answer({ legs: [unseen('SBIN')] }))
-    render(<Positions />)
+    render(<Positions />, { wrapper: MemoryRouter })
     await screen.findByText('No positions match your filters')
     expect(note()).toHaveTextContent('hides 1 position that is not confirmed')
   })
@@ -1037,7 +1038,7 @@ describe('what a strategy filter leaves out', () => {
     save({ filters: { strategy: ['strategy:EMA Cross'] } })
     mocks.getPositions.mockResolvedValue(book([SBIN]))
     mocks.getPositionStrategies.mockResolvedValue(answer({ legs: [unseen('SBIN')] }))
-    render(<Positions />)
+    render(<Positions />, { wrapper: MemoryRouter })
     await screen.findByText('No positions match your filters')
     expect(note()).toHaveTextContent('hides 1 position that is not confirmed')
   })
@@ -1052,7 +1053,7 @@ describe('what a strategy filter leaves out', () => {
     mocks.getPositionStrategies.mockResolvedValue(
       answer({ legs: [unseen('SBIN'), leg('INFY', 'EMA Cross', -10, { product: 'CNC' })] })
     )
-    render(<Positions />)
+    render(<Positions />, { wrapper: MemoryRouter })
     await screen.findByText('EMA Cross', { selector: 'td *' })
     expect(note()).not.toBeInTheDocument()
   })

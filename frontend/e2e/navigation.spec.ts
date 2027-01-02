@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { ensureAuthenticated } from './fixtures/live-backend-auth'
 
 test.describe('Navigation - Desktop', () => {
   test.use({ viewport: { width: 1280, height: 720 } })
@@ -85,4 +86,37 @@ test.describe('Navigation - Responsive', () => {
     // Page should not crash or show errors during resize
     await expect(page.locator('body')).toBeVisible()
   })
+})
+
+test('custom tools open from their trading workflows', async ({ page }) => {
+  test.skip(!process.env.OPENALGO_E2E_LIVE_BACKEND, 'Requires the isolated simulator stack')
+  test.setTimeout(90_000)
+  await ensureAuthenticated(page)
+
+  await page.goto('/positions')
+  await page.getByRole('main').getByRole('link', { name: 'Portfolio Ledger' }).click()
+  await expect(page.getByRole('heading', { name: 'Portfolio Ledger' })).toBeAttached()
+
+  await page.goto('/strategy')
+  const planning = page.getByRole('navigation', { name: 'Options planning' })
+  await planning.getByRole('link', { name: 'Strategy Builder' }).click()
+  const start = page.getByRole('radiogroup', { name: 'Start a strategy' })
+  await start.getByRole('radio', { name: 'Draw Target' }).click()
+  await expect(page.getByRole('region', { name: 'Draw Target' })).toBeVisible()
+  await start.getByRole('radio', { name: 'Find the Cheese' }).click()
+  await expect(page.getByRole('region', { name: 'Find the Cheese' })).toBeVisible()
+  await expect(page).toHaveURL(/\/strategybuilder\?tab=cheese$/)
+  await page.reload()
+  await expect(start.getByRole('radio', { name: 'Find the Cheese' })).toHaveAttribute('aria-checked', 'true')
+  await page.goto('/strategy')
+  await planning.getByRole('link', { name: 'Find the Cheese' }).click()
+  await expect(page.getByRole('region', { name: 'Find the Cheese' })).toBeVisible()
+  await page.goBack()
+  await planning.getByRole('link', { name: 'Strategy Portfolio' }).click()
+  await expect(page.getByRole('heading', { name: 'Strategy Portfolio' })).toBeAttached()
+
+  await page.goto('/charts')
+  await page.getByRole('link', { name: /Replay settings/ }).click()
+  await expect(page).toHaveURL(/\/sandbox$/)
+  await expect(page.getByText('NSE Simulator (Historical Replay)')).toBeVisible()
 })

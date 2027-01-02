@@ -1,3 +1,4 @@
+import { MemoryRouter } from 'react-router'
 /**
  * A squared-off position offers no Close button.
  *
@@ -103,7 +104,7 @@ const strategiesAnswer = (more: Partial<PositionStrategies> = {}): PositionStrat
 async function renderPositions(positions: Position[], legs: StrategyLeg[] = []) {
   mocks.getPositions.mockResolvedValue({ status: 'success', data: positions })
   mocks.getPositionStrategies.mockResolvedValue(strategiesAnswer({ legs }))
-  render(<Positions />)
+  render(<Positions />, { wrapper: MemoryRouter })
   // The first row to arrive tells us the fetch has resolved and painted.
   await screen.findByText(positions[0].symbol)
   await vi.waitFor(() => expect(screen.queryByText('Reading the strategy')).not.toBeInTheDocument())
