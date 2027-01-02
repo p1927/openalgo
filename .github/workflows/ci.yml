@@ -461,9 +461,11 @@ jobs:
             test/test_multileg_hedge_guard.py \
             test/test_flow_partial_legs.py \
             test/test_flow_protective_stops.py \
+            test/test_flow_pending_stops.py \
             test/test_unprotected_alert.py \
             test/test_unprotected_alert_after.py \
             test/sandbox/test_pnl_tracker_hand_worked.py \
+            test/test_pnltracker_carried_position.py \
             test/test_flow_builder_skill.py \
             test/test_flow_custom_legs.py \
             test/test_flow_default_product.py \
@@ -483,7 +485,9 @@ jobs:
             test/test_replay_mis_booking_instant.py \
             test/test_flow_partly_sent_exit.py \
             test/test_flow_trigger_own_fills.py \
+            test/test_flow_trigger_redelivery.py \
             test/test_flow_price_alert_every_time.py \
+            test/test_flow_price_alert_stale_quote.py \
             test/test_strategy_kit_no_cnc.py \
             test/test_python_examples_exit_size.py \
             test/test_python_examples_exit_guard_edges.py \
@@ -494,6 +498,7 @@ jobs:
             test/test_python_examples_unread_fill.py \
             test/test_noren_trade_book_fill.py \
             test/test_order_book_status_and_fill.py \
+            test/test_check_orderbook_fill.py \
             test/test_order_update_unstated_fill.py \
             test/test_unstated_fill_consumers.py \
             test/test_lot_defaults.py \
@@ -518,6 +523,7 @@ jobs:
             test/test_paper_and_scalping_buy_backs_first.py \
             test/test_close_all_exit_claim.py \
             test/test_scalping_exit_claim.py \
+            test/test_scalping_stops_without_prices.py \
             test/test_close_one_and_close_all_once.py \
             test/test_close_all_guard_gaps.py \
             test/test_close_all_repeat_and_hedge.py \
@@ -525,12 +531,15 @@ jobs:
             test/test_fractional_order_size.py \
             test/test_hedge_refused_replies.py \
             test/test_broker_session_expired_reads.py \
+            test/test_dead_session_order_alert.py \
             test/test_broker_failed_reads_not_empty.py \
             test/test_partial_segment_book_is_an_error.py \
             test/test_short_books_and_figures.py \
+            test/test_check_holdings_shape.py \
             test/test_indmoney_book_reads.py \
             test/test_indmoney_broker_fixes.py \
             test/test_indmoney_funds_failed_read.py \
+            test/test_indmoney_segment_probe.py \
             test/test_live_exit_freeze_all_brokers.py \
             test/test_leftover_stops_other_closes.py \
             test/test_partly_sent_exit_stops.py \
@@ -593,6 +602,7 @@ jobs:
             test/test_basket_require_analyze.py \
             test/test_bot_config_unread.py \
             test/test_broker_credentials.py \
+            test/test_broker_login_account.py \
             test/test_broker_env_sync_master_contract.py \
             test/test_broker_env_sync_stock_simulator.py \
             test/test_broker_switch_while_logged_in.py \
@@ -622,6 +632,7 @@ jobs:
             test/test_queued_short_lost_hedge.py \
             test/test_semi_auto_queued_reply.py \
             test/test_order_reply_unclear.py \
+            test/test_order_refusal_envelopes.py \
             test/test_portfolio_ledger_restx.py \
             test/test_portfolio_ledger_routes.py \
             test/test_portfolio_ledger_service.py \
@@ -630,6 +641,7 @@ jobs:
             test/test_removed_session_less_callbacks.py \
             test/test_replay_clock_oi_window.py \
             test/test_replay_expiry_wall_clock.py \
+            test/test_replay_pass_read_caches.py \
             test/test_gtt_modify_ui_validation.py \
             test/test_order_quantity_validation.py \
             test/test_order_services_import_first.py \
