@@ -165,6 +165,11 @@ def test_a_live_build_lists_a_contract_with_no_recorded_tape(tmp_path, monkeypat
             raise RuntimeError("vendor down")
         return {"data": {"strikes": {"24000": {"ce": {}, "pe": {}}}}}
 
+    def list_contracts(underlyings: list[str]) -> dict[str, list[tuple[date, float, str]]]:
+        if not vendor_answers:
+            raise RuntimeError("vendor down")
+        return {underlying: [] for underlying in underlyings}
+
     today = date.today()
     expiry = today + timedelta(days=7)
     window = {"replay_date": today.isoformat(), "window_end": today.isoformat()}
@@ -181,6 +186,7 @@ def test_a_live_build_lists_a_contract_with_no_recorded_tape(tmp_path, monkeypat
         lambda: SimpleNamespace(
             list_expiries=lambda underlying, **kw: [expiry.isoformat()],
             get_raw_option_chain=chain,
+            list_contracts=list_contracts,
         ),
     )
 
